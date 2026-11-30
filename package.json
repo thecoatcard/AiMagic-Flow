@@ -41,7 +41,8 @@
       "!chat-markdown-renderer.mjs",
       "!**/.cache/**",
       "!**/*.map",
-      "!project.zip"
+      "!project.zip",
+      "!flow-engine-src/**"
     ],
     "electronLanguages": [
       "en-US"

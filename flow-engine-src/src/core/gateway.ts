@@ -1,0 +1,537 @@
+import { randomUUID } from 'node:crypto';
+import type { CleanupClient } from './cleanup';
+import type { LiveConnect, LiveHandlers, LiveSessionLike } from './stt';
+
+export type GatewayOperation = 'dictation_cleanup' | 'dictation_ask' | 'dictation_command';
+
+export interface GatewayErrorOptions {
+  status?: number;
+  code?: string;
+  requestId?: string;
+  outcomeUnknown?: boolean;
+  cause?: unknown;
+}
+
+export class GatewayError extends Error {
+  readonly status?: number;
+  readonly code?: string;
+  readonly requestId?: string;
+  readonly outcomeUnknown: boolean;
+
+  constructor(message: string, opts: GatewayErrorOptions = {}) {
+    super(message, opts.cause !== undefined ? { cause: opts.cause } : undefined);
+    this.name = 'GatewayError';
+    this.status = opts.status;
+    this.code = opts.code;
+    this.requestId = opts.requestId;
+    this.outcomeUnknown =
+      opts.outcomeUnknown ?? (opts.status === 409 && opts.code === 'OUTCOME_UNKNOWN');
+  }
+}
+
+export interface GatewayWebSocketLike {
+  binaryType: string;
+  readonly readyState: number;
+  send(data: string | Uint8Array | ArrayBuffer): void;
+  close(code?: number, reason?: string): void;
+  onopen: ((ev?: unknown) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+  onclose: ((ev: { code?: number; reason?: string }) => void) | null;
+}
+
+export interface GatewayClientConfig {
+  /** Base HTTP(S) URL of AiMagicBackend, e.g. "https://api.example.com". */
+  baseUrl: string;
+  /** Returns the v2 installation Bearer access token. */
+  getAccessToken: () => string | Promise<string>;
+  /** Installation ID bound to the v2 session (required for Live `hello`). */
+  installationId?: string;
+  /** Optional fetch implementation (defaults to globalThis.fetch). */
+  fetch?: typeof fetch;
+  /** Optional WebSocket factory (defaults to globalThis.WebSocket). */
+  createWebSocket?: (url: string, protocols: string[]) => GatewayWebSocketLike;
+  /** Optional Idempotency-Key generator (defaults to randomUUID). */
+  newIdempotencyKey?: () => string;
+}
+
+export interface GatewayCleanupOptions {
+  /** Gateway operation ID. Defaults to 'dictation_cleanup'. */
+  operation?: GatewayOperation;
+  /** Logical model alias. Defaults to 'text_fast'. */
+  model?: string;
+  /** Sampling temperature. Defaults to 0. */
+  temperature?: number;
+  /** Usage callback when the gateway reports token counts. */
+  onUsage?: (u: { inputTokens: number; outputTokens: number }) => void;
+}
+
+export interface GatewayStatusResult {
+  status: 'available' | 'unavailable';
+  policyVersion?: string;
+  product?: string;
+  capabilities: { http: boolean; live: boolean };
+}
+
+export interface GatewayLiveOptions {
+  /** Gateway live operation ID. Defaults to 'dictation_live'. */
+  operation?: string;
+  /** Logical model alias. Defaults to 'live_stt'. */
+  model?: string;
+  /** Allowlisted tool names. Defaults to []. */
+  tools?: string[];
+  /** Timeout waiting for WS open + `ready` frame. Defaults to 10000 ms. */
+  connectTimeoutMs?: number;
+  /** Optional token refresh hook called on `auth_expiring`. Defaults to `config.getAccessToken`. */
+  onReauth?: () => Promise<string | null>;
+}
+
+type LiveMessage = Parameters<LiveHandlers['onmessage']>[0];
+type LiveServerContent = NonNullable<LiveMessage['serverContent']>;
+
+function liveMessage(serverContent: LiveServerContent): LiveMessage {
+  return { serverContent } as LiveMessage;
+}
+const WS_OPEN = 1;
+const WS_CONNECTING = 0;
+
+function normalizeBaseUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new GatewayError('Invalid gateway base URL.', {
+      status: 400,
+      code: 'INVALID_REQUEST',
+    });
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new GatewayError('Gateway base URL must use http or https.', {
+      status: 400,
+      code: 'INVALID_REQUEST',
+    });
+  }
+  // Strip any query string or hash so credentials/params can never leak into URLs.
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
+
+function toWebSocketUrl(httpBaseUrl: string, connectPath: string): string {
+  const cleanPath = connectPath.split('?')[0]!.split('#')[0]!;
+  const pathWithSlash = cleanPath.startsWith('/') ? cleanPath : `/${cleanPath}`;
+  const wsOrigin = httpBaseUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+  return `${wsOrigin}${pathWithSlash}`;
+}
+
+async function resolveAccessToken(config: GatewayClientConfig): Promise<string> {
+  const token = (await config.getAccessToken()).trim();
+  if (!token) {
+    throw new GatewayError('Missing gateway access token.', {
+      status: 401,
+      code: 'UNAUTHORIZED',
+    });
+  }
+  return token;
+}
+
+async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
+  try {
+    const data: unknown = await res.json();
+    return typeof data === 'object' && data !== null && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function httpErrorFromBody(status: number, body: Record<string, unknown>): GatewayError {
+  const code = typeof body.code === 'string' ? body.code : undefined;
+  const message =
+    typeof body.error === 'string' && body.error
+      ? body.error
+      : code
+        ? `Gateway error ${status} (${code})`
+        : `Gateway HTTP ${status}`;
+  const requestId =
+    typeof body.request_id === 'string'
+      ? body.request_id
+      : typeof body.session_id === 'string'
+        ? body.session_id
+        : undefined;
+  return new GatewayError(message, {
+    status,
+    code,
+    requestId,
+    outcomeUnknown: status === 409 && code === 'OUTCOME_UNKNOWN',
+  });
+}
+
+function mapCloseCodeToStatus(closeCode: unknown): number | undefined {
+  switch (closeCode) {
+    case 4401:
+      return 401;
+    case 4403:
+    case 4410:
+      return 403;
+    case 4429:
+      return 429;
+    case 4503:
+      return 503;
+    default:
+      return undefined;
+  }
+}
+
+function extractUsage(
+  usage: unknown,
+): { inputTokens: number; outputTokens: number } | undefined {
+  if (typeof usage !== 'object' || usage === null || Array.isArray(usage)) return undefined;
+  const u = usage as Record<string, unknown>;
+  const input =
+    typeof u.input_tokens === 'number'
+      ? u.input_tokens
+      : typeof u.inputTokens === 'number'
+        ? u.inputTokens
+        : typeof u.prompt_tokens === 'number'
+          ? u.prompt_tokens
+          : undefined;
+  const output =
+    typeof u.output_tokens === 'number'
+      ? u.output_tokens
+      : typeof u.outputTokens === 'number'
+        ? u.outputTokens
+        : typeof u.completion_tokens === 'number'
+          ? u.completion_tokens
+          : undefined;
+  if (input === undefined && output === undefined) return undefined;
+  return { inputTokens: input ?? 0, outputTokens: output ?? 0 };
+}
+
+function defaultWebSocketFactory(url: string, protocols: string[]): GatewayWebSocketLike {
+  const WS = globalThis.WebSocket as unknown as new (
+    url: string,
+    protocols?: string | string[],
+  ) => GatewayWebSocketLike;
+  if (typeof WS !== 'function') {
+    throw new GatewayError('WebSocket is not available in this runtime.', {
+      code: 'WEBSOCKET_UNAVAILABLE',
+    });
+  }
+  return new WS(url, protocols);
+}
+
+/**
+ * Creates a CleanupClient backed by AiMagicBackend's `POST /v1/ai/generate` gateway endpoint.
+ */
+export function createGatewayCleanupClient(
+  config: GatewayClientConfig,
+  options: GatewayCleanupOptions = {},
+): CleanupClient {
+  const baseUrl = normalizeBaseUrl(config.baseUrl);
+  const fetchFn = config.fetch ?? globalThis.fetch;
+  const newKey = config.newIdempotencyKey ?? randomUUID;
+  const operation: GatewayOperation = options.operation ?? 'dictation_cleanup';
+  const model = options.model ?? 'text_fast';
+  const temperature = options.temperature ?? 0;
+
+  return {
+    async generate(
+      system: string,
+      user: string,
+      signal?: AbortSignal,
+      reqOptions?: { search?: boolean },
+    ): Promise<string> {
+      const token = await resolveAccessToken(config);
+      const tools =
+        operation === 'dictation_ask' && reqOptions?.search ? ['google_search'] : [];
+      const input: Record<string, unknown> = {
+        text: user,
+        temperature,
+        ...(system ? { systemInstruction: system } : {}),
+      };
+      const res = await fetchFn(`${baseUrl}/v1/ai/generate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'Idempotency-Key': newKey(),
+        },
+        body: JSON.stringify({ operation, model, input, tools }),
+        signal,
+      });
+      const body = await parseJsonSafe(res);
+      if (!res.ok) throw httpErrorFromBody(res.status, body);
+      const usage = extractUsage(body.usage);
+      if (usage) options.onUsage?.(usage);
+      return typeof body.text === 'string' ? body.text : '';
+    },
+  };
+}
+
+/**
+ * Checks gateway availability and product capabilities via `GET /v1/ai/status`.
+ */
+export async function checkGatewayStatus(
+  config: GatewayClientConfig,
+  signal?: AbortSignal,
+): Promise<GatewayStatusResult> {
+  const baseUrl = normalizeBaseUrl(config.baseUrl);
+  const fetchFn = config.fetch ?? globalThis.fetch;
+  const token = await resolveAccessToken(config);
+  const res = await fetchFn(`${baseUrl}/v1/ai/status`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    signal,
+  });
+  const body = await parseJsonSafe(res);
+  if (!res.ok) throw httpErrorFromBody(res.status, body);
+  const caps =
+    typeof body.capabilities === 'object' && body.capabilities !== null
+      ? (body.capabilities as Record<string, unknown>)
+      : {};
+  return {
+    status: body.status === 'available' ? 'available' : 'unavailable',
+    ...(typeof body.policy_version === 'string' ? { policyVersion: body.policy_version } : {}),
+    ...(typeof body.product === 'string' ? { product: body.product } : {}),
+    capabilities: {
+      http: Boolean(caps.http),
+      live: Boolean(caps.live),
+    },
+  };
+}
+
+/**
+ * Creates a LiveConnect backed by AiMagicBackend's `aimagic-live.v1` gateway protocol:
+ * 1. `POST /v1/ai/live/sessions` -> `{ session_id, ticket, connect_path, subprotocol }`
+ * 2. WebSocket to `<wsBaseUrl><connect_path>` with subprotocols `[subprotocol, "ticket.<ticket>"]`
+ * 3. `hello` -> `ready` -> binary PCM 16-bit mono 16kHz frames -> `audio_end` -> `transcript` / `turn_complete` -> `close`
+ */
+export function createGatewayLiveConnect(
+  config: GatewayClientConfig,
+  options: GatewayLiveOptions = {},
+): LiveConnect {
+  const baseUrl = normalizeBaseUrl(config.baseUrl);
+  const fetchFn = config.fetch ?? globalThis.fetch;
+  const createWs = config.createWebSocket ?? defaultWebSocketFactory;
+  const newKey = config.newIdempotencyKey ?? randomUUID;
+  const operation = options.operation ?? 'dictation_live';
+  const model = options.model ?? 'live_stt';
+  const tools = options.tools ?? [];
+  const connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
+
+  return async (handlers: LiveHandlers): Promise<LiveSessionLike> => {
+    const installationId = config.installationId?.trim();
+    if (!installationId) {
+      throw new GatewayError('Missing installationId for gateway live session.', {
+        status: 400,
+        code: 'INVALID_REQUEST',
+      });
+    }
+    const token = await resolveAccessToken(config);
+    const sessionRes = await fetchFn(`${baseUrl}/v1/ai/live/sessions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': newKey(),
+      },
+      body: JSON.stringify({ operation, model, tools }),
+    });
+    const sessionBody = await parseJsonSafe(sessionRes);
+    if (!sessionRes.ok) throw httpErrorFromBody(sessionRes.status, sessionBody);
+
+    const sessionId =
+      typeof sessionBody.session_id === 'string' ? sessionBody.session_id : '';
+    const ticket = typeof sessionBody.ticket === 'string' ? sessionBody.ticket : '';
+    const connectPath =
+      typeof sessionBody.connect_path === 'string' && sessionBody.connect_path
+        ? sessionBody.connect_path
+        : '/v1/ai/live/connect';
+    const subprotocol =
+      typeof sessionBody.subprotocol === 'string' && sessionBody.subprotocol
+        ? sessionBody.subprotocol
+        : 'aimagic-live.v1';
+
+    if (!sessionId || !ticket) {
+      throw new GatewayError('Gateway live session response missing session_id or ticket.', {
+        status: sessionRes.status,
+        code: 'INVALID_RESPONSE',
+      });
+    }
+
+    const wsUrl = toWebSocketUrl(baseUrl, connectPath);
+    const ws = createWs(wsUrl, [subprotocol, `ticket.${ticket}`]);
+    ws.binaryType = 'arraybuffer';
+
+    let closedByClient = false;
+
+    const adapter: LiveSessionLike = {
+      sendRealtimeInput(p) {
+        if (ws.readyState !== WS_OPEN) return;
+        if (p.audio?.data) {
+          const pcm = Buffer.from(p.audio.data, 'base64');
+          ws.send(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+        }
+        if (p.audioStreamEnd) {
+          ws.send(JSON.stringify({ type: 'audio_end' }));
+        }
+      },
+      close() {
+        if (closedByClient) return;
+        closedByClient = true;
+        try {
+          if (ws.readyState === WS_OPEN) {
+            ws.send(JSON.stringify({ type: 'close' }));
+            ws.close(1000);
+          } else if (ws.readyState === WS_CONNECTING) {
+            ws.close(1000);
+          }
+        } catch {
+          // Socket may already be closing or closed.
+        }
+      },
+    };
+
+    return new Promise<LiveSessionLike>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        adapter.close();
+        reject(
+          new GatewayError('Timed out waiting for gateway live session ready.', {
+            code: 'CONNECT_TIMEOUT',
+          }),
+        );
+      }, connectTimeoutMs);
+
+      const finishResolve = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(adapter);
+      };
+
+      const finishReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      };
+
+      ws.onopen = () => {
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'hello',
+              session_id: sessionId,
+              installation_id: installationId,
+            }),
+          );
+        } catch (err) {
+          finishReject(err);
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== 'string') return; // binary model audio frames are ignored for STT
+        let frame: Record<string, unknown>;
+        try {
+          const parsed: unknown = JSON.parse(ev.data);
+          if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return;
+          frame = parsed as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        switch (frame.type) {
+          case 'ready':
+            finishResolve();
+            return;
+          case 'transcript': {
+            if (frame.role !== 'input' || typeof frame.text !== 'string') return;
+            if (frame.final) {
+              handlers.onmessage(liveMessage({ inputTranscription: { text: frame.text } }));
+            } else {
+              handlers.onmessage(
+                liveMessage({ interimInputTranscription: { text: frame.text } }),
+              );
+            }
+            return;
+          }
+          case 'text': {
+            if (typeof frame.text === 'string') {
+              handlers.onmessage(
+                liveMessage({ modelTurn: { parts: [{ text: frame.text }] } }),
+              );
+            }
+            return;
+          }
+          case 'turn_complete':
+            handlers.onmessage(liveMessage({ turnComplete: true }));
+            return;
+          case 'auth_expiring': {
+            const refresh = options.onReauth ?? (() => Promise.resolve(config.getAccessToken()));
+            void Promise.resolve(refresh())
+              .then((fresh) => {
+                if (fresh && ws.readyState === WS_OPEN) {
+                  ws.send(JSON.stringify({ type: 'reauth', access_token: fresh.trim() }));
+                }
+              })
+              .catch(() => undefined);
+            return;
+          }
+          case 'closing': {
+            const code = typeof frame.code === 'string' ? frame.code : 'CLOSING';
+            const message =
+              typeof frame.message === 'string' && frame.message ? frame.message : code;
+            const err = new GatewayError(message, {
+              code,
+              status: mapCloseCodeToStatus(frame.close_code),
+              requestId: sessionId,
+            });
+            if (!settled) finishReject(err);
+            else handlers.onerror(err);
+            return;
+          }
+          default:
+            return;
+        }
+      };
+
+      ws.onerror = (ev) => {
+        if (!settled) {
+          finishReject(
+            ev instanceof Error
+              ? ev
+              : new GatewayError('Gateway live WebSocket error.', {
+                  code: 'WEBSOCKET_ERROR',
+                  cause: ev,
+                }),
+          );
+        } else {
+          handlers.onerror(ev);
+        }
+      };
+
+      ws.onclose = (ev) => {
+        if (!settled) {
+          finishReject(
+            new GatewayError(
+              `Gateway live socket closed before ready (${ev?.code ?? 'unknown'}).`,
+              {
+                code: 'SOCKET_CLOSED',
+                status: mapCloseCodeToStatus(ev?.code),
+              },
+            ),
+          );
+        } else {
+          handlers.onclose(ev);
+        }
+      };
+    });
+  };
+}

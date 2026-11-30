@@ -1,8 +1,21 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { GoogleGenAI, ThinkingLevel } = require('@google/genai');
+const {
+  FLOW_OPERATIONS,
+  normalizeGatewayUrl,
+  streamFlowChat,
+  generateFlow,
+  checkFlowGatewayStatus,
+  createFlowLiveSession,
+  requestFlowOtp,
+  verifyFlowOtpAndLogin,
+  refreshFlowSession,
+  logoutFlowSession,
+  fetchFlowUsage,
+  fetchFlowUsageEvents,
+} = require('./gateway-client');
 const { startFlowEngine } = require('./flow-dist/flow-engine');
 const { CaptureBridgeClient, CaptureManager } = require('./capture-manager');
 const { prepareAiImagePayload } = require('./image-validator');
@@ -54,21 +67,183 @@ const DEFAULT_MODELS = {
   cleanup: 'gemini-3.5-flash-lite',
 };
 let appModels = { ...DEFAULT_MODELS };
-let cachedGenAi = { key: '', client: null };
 const chatSearchCapabilities = new Map();
+
+const DEFAULT_GATEWAY_URL = (process.env.AIMAGIC_GATEWAY_URL || 'https://api.aimagic.app').trim();
+const SIGN_IN_REQUIRED_MSG = 'Please sign in to AiMagic first.';
+let gatewayAuth = {
+  baseUrl: DEFAULT_GATEWAY_URL,
+  email: '',
+  installationId: (process.env.AIMAGIC_INSTALLATION_ID || '').trim(),
+  accessToken: (process.env.AIMAGIC_ACCESS_TOKEN || '').trim(),
+  refreshToken: '',
+  user: null,
+};
+let refreshInFlight = null;
 
 const boundsFile = () => path.join(app.getPath('userData'), 'window-bounds.json');
 const shortcutsFile = () => path.join(app.getPath('userData'), 'aimagic-shortcuts.json');
 const modelsFile = () => path.join(app.getPath('userData'), 'aimagic-models.json');
+const gatewaySessionFile = () => path.join(app.getPath('userData'), 'aimagic-gateway-session.enc');
 const captureBridgeExeFile = () => path.join(app.getPath('userData'), 'capture-bridge.exe');
 const runtimeSourceFile = (name) => path.join(app.isPackaged ? process.resourcesPath : __dirname, app.isPackaged ? 'app.asar.unpacked' : '', name);
 
-function getGeminiClient() {
-  const key = flowEngine?.getKey?.() || '';
-  if (!key) return null;
-  if (cachedGenAi.client && cachedGenAi.key === key) return cachedGenAi.client;
-  cachedGenAi = { key, client: new GoogleGenAI({ apiKey: key }) };
-  return cachedGenAi.client;
+function isSecureStorageAvailable() {
+  try {
+    return !!(safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable());
+  } catch {
+    return false;
+  }
+}
+
+function hasGatewayAuth() {
+  return !!(gatewayAuth.baseUrl && gatewayAuth.accessToken);
+}
+
+function getPublicSessionStatus() {
+  return {
+    authenticated: hasGatewayAuth(),
+    baseUrl: gatewayAuth.baseUrl || DEFAULT_GATEWAY_URL,
+    email: gatewayAuth.email || gatewayAuth.user?.email || '',
+    installationId: gatewayAuth.installationId || '',
+    user: gatewayAuth.user || (gatewayAuth.email ? { email: gatewayAuth.email } : null),
+    secureStorageAvailable: isSecureStorageAvailable(),
+  };
+}
+
+function notifySessionChanged() {
+  sendWindowMessage('auth:session-changed', getPublicSessionStatus());
+}
+
+function saveGatewaySession(session) {
+  if (!isSecureStorageAvailable()) {
+    throw new Error('Secure storage is unavailable on this device. Cannot save session.');
+  }
+  const payload = JSON.stringify({
+    baseUrl: session.baseUrl,
+    email: session.email || session.user?.email || '',
+    installationId: session.installationId || '',
+    accessToken: session.accessToken || '',
+    refreshToken: session.refreshToken || '',
+    user: session.user || null,
+  });
+  const encrypted = safeStorage.encryptString(payload);
+  const file = gatewaySessionFile();
+  fs.writeFileSync(file + '.tmp', encrypted);
+  fs.renameSync(file + '.tmp', file);
+}
+
+function clearGatewaySessionFile() {
+  try {
+    fs.rmSync(gatewaySessionFile(), { force: true });
+  } catch {}
+}
+
+function loadGatewaySession() {
+  if (!isSecureStorageAvailable()) return false;
+  const file = gatewaySessionFile();
+  if (!fs.existsSync(file)) return false;
+  try {
+    const encrypted = fs.readFileSync(file);
+    const decrypted = safeStorage.decryptString(encrypted);
+    const parsed = JSON.parse(decrypted);
+    if (!parsed || typeof parsed !== 'object') return false;
+    const baseUrl = normalizeGatewayUrl(parsed.baseUrl || DEFAULT_GATEWAY_URL);
+    const accessToken = typeof parsed.accessToken === 'string' ? parsed.accessToken.trim() : '';
+    const refreshToken = typeof parsed.refreshToken === 'string' ? parsed.refreshToken.trim() : '';
+    const installationId = typeof parsed.installationId === 'string' ? parsed.installationId.trim() : '';
+    const email = typeof parsed.email === 'string' ? parsed.email.trim() : '';
+    if (!accessToken && !refreshToken) return false;
+    gatewayAuth = {
+      baseUrl,
+      email: email || parsed.user?.email || '',
+      installationId,
+      accessToken,
+      refreshToken,
+      user: parsed.user && typeof parsed.user === 'object' ? parsed.user : (email ? { email } : null),
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearGatewayAuth({ keepBaseUrl = true } = {}) {
+  gatewayAuth = {
+    baseUrl: keepBaseUrl ? (gatewayAuth.baseUrl || DEFAULT_GATEWAY_URL) : DEFAULT_GATEWAY_URL,
+    email: '',
+    installationId: '',
+    accessToken: '',
+    refreshToken: '',
+    user: null,
+  };
+  clearGatewaySessionFile();
+}
+
+async function refreshGatewayAccessToken() {
+  if (refreshInFlight) return refreshInFlight;
+  if (!gatewayAuth.baseUrl || !gatewayAuth.refreshToken || !gatewayAuth.installationId) {
+    clearGatewayAuth();
+    sendWindowMessage('auth:revoked');
+    notifySessionChanged();
+    return null;
+  }
+  refreshInFlight = (async () => {
+    try {
+      const refreshed = await refreshFlowSession({
+        gatewayUrl: gatewayAuth.baseUrl,
+        refreshToken: gatewayAuth.refreshToken,
+        installationId: gatewayAuth.installationId,
+      });
+      gatewayAuth = {
+        ...gatewayAuth,
+        baseUrl: refreshed.gatewayUrl,
+        installationId: refreshed.installationId,
+        accessToken: refreshed.accessToken,
+        refreshToken: refreshed.refreshToken,
+        user: refreshed.user || gatewayAuth.user,
+        email: refreshed.user?.email || gatewayAuth.email,
+      };
+      saveGatewaySession(gatewayAuth);
+      notifySessionChanged();
+      return gatewayAuth.accessToken;
+    } catch {
+      clearGatewayAuth();
+      sendWindowMessage('auth:revoked');
+      notifySessionChanged();
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+function getGatewayAuth() {
+  return {
+    gatewayUrl: gatewayAuth.baseUrl,
+    baseUrl: gatewayAuth.baseUrl,
+    email: gatewayAuth.email,
+    accessToken: gatewayAuth.accessToken,
+    refreshToken: gatewayAuth.refreshToken,
+    installationId: gatewayAuth.installationId,
+    user: gatewayAuth.user,
+    onUnauthorizedRefresh: refreshGatewayAccessToken,
+  };
+}
+
+function requireSignedInGatewayAuth() {
+  if (!hasGatewayAuth()) {
+    throw new Error(SIGN_IN_REQUIRED_MSG);
+  }
+  return getGatewayAuth();
+}
+
+function normalizeUsage(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  const inputTokens = usage.input_tokens ?? usage.inputTokens ?? usage.promptTokenCount ?? 0;
+  const outputTokens = usage.output_tokens ?? usage.outputTokens ?? ((usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0));
+  return { inputTokens, outputTokens };
 }
 
 function loadAppModels() {
@@ -427,9 +602,9 @@ async function captureScreen(opts = {}) {
 }
 
 async function triggerAltZ() {
-  if (!flowEngine?.hasKey()) {
+  if (!hasGatewayAuth()) {
     showWindow();
-    showToast('API key required.', 2500);
+    showToast('Sign in to AiMagic first.', 2500);
     return;
   }
   const res = await captureScreen();
@@ -445,22 +620,86 @@ async function triggerAltZ() {
   });
 }
 
-function formatGeminiError(err) {
-  const msg = err?.message || String(err || 'Gemini request failed.');
-  if (/API_KEY_INVALID|API key not valid|401|403/i.test(msg)) {
-    return 'Invalid Gemini API key. Please check your key in Settings.';
+function formatGatewayError(err) {
+  const code = err?.code || '';
+  const status = err?.status || 0;
+  const msg = err?.message || String(err || 'AiMagic gateway request failed.');
+  if (code === 'UNAUTHORIZED' || status === 401) {
+    return 'Session expired or unauthorized. Please sign in again.';
   }
-  if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
-    return 'Gemini rate limit or quota exceeded. Please wait and try again.';
+  if (code === 'CAPABILITY_DENIED' || code === 'FORBIDDEN' || status === 403) {
+    return 'This AI capability is not enabled for your account.';
+  }
+  if (code === 'QUOTA_EXCEEDED' || code === 'RATE_LIMITED' || status === 429) {
+    return 'Rate limit or quota exceeded. Please wait and try again.';
+  }
+  if (code === 'GATEWAY_UNAVAILABLE' || status === 503) {
+    return 'AiMagic gateway is temporarily unavailable. Please try again.';
   }
   return msg;
 }
 
-// Streams a generation directly from Gemini to the renderer: chat:chunk / chat:done / chat:error.
+async function* streamFlowChatChunks(params) {
+  const queue = [];
+  let wake = null;
+  let done = false;
+  let failure = null;
+
+  const notify = () => {
+    if (wake) {
+      const fn = wake;
+      wake = null;
+      fn();
+    }
+  };
+
+  const promise = streamFlowChat({
+    ...params,
+    onChunk: (text) => {
+      queue.push({ text });
+      notify();
+    },
+  }).then(
+    (result) => {
+      const usage = normalizeUsage(result?.usage);
+      if (usage) {
+        queue.push({
+          usageMetadata: {
+            promptTokenCount: usage.inputTokens,
+            candidatesTokenCount: usage.outputTokens,
+            thoughtsTokenCount: 0,
+          },
+        });
+      }
+      done = true;
+      notify();
+    },
+    (err) => {
+      failure = err;
+      done = true;
+      notify();
+    }
+  );
+
+  try {
+    while (true) {
+      while (queue.length) {
+        yield queue.shift();
+      }
+      if (failure) throw failure;
+      if (done) break;
+      await new Promise((resolve) => { wake = resolve; });
+    }
+  } finally {
+    await promise.catch(() => {});
+  }
+}
+
+// Streams a generation through the AiMagic gateway to the renderer: chat:chunk / chat:done / chat:error.
 async function startChat({ prompt, systemInstruction, history, imageData, requestId }) {
   const send = (channel, value) => sendWindowMessage(channel, { requestId, value });
   const reportActivity = (message) => send('chat:activity', { message });
-  if (!flowEngine?.hasKey()) return send('chat:error', 'Add your Gemini API key first.');
+  if (!hasGatewayAuth()) return send('chat:error', 'Sign in to AiMagic first.');
 
   if (chatAbort) {
     chatAbort.abort();
@@ -469,59 +708,47 @@ async function startChat({ prompt, systemInstruction, history, imageData, reques
   const controller = new AbortController();
   chatAbort = controller;
 
-  const contents = [];
+  const normalizedHistory = [];
   if (Array.isArray(history)) {
     for (const item of history) {
       if (!item || !item.text) continue;
-      contents.push({
+      normalizedHistory.push({
         role: item.role === 'model' ? 'model' : 'user',
-        parts: [{ text: String(item.text) }],
+        text: String(item.text),
       });
     }
   }
 
-  const userParts = [];
+  const images = [];
   if (imageData) {
     const prepared = prepareAiImagePayload(imageData);
     if (prepared && prepared.base64) {
-      userParts.push({ inlineData: { mimeType: prepared.mimeType, data: prepared.base64 } });
+      images.push({ mimeType: prepared.mimeType, data: prepared.base64 });
     }
   }
-  userParts.push({ text: prompt });
-  contents.push({ role: 'user', parts: userParts });
 
   try {
-    const ai = getGeminiClient();
-    const model = appModels.chat || flowEngine.getModel();
+    const auth = getGatewayAuth();
+    const model = 'text_fast';
     let modelStarted = false;
     const response = await runChatWithWebSearch({
       model,
       prompt,
-      contents,
+      contents: normalizedHistory,
       systemInstruction,
       signal: controller.signal,
       capabilities: chatSearchCapabilities,
-      generateStream: ({ model: selectedModel, contents: requestContents, systemInstruction: system, signal, tools }) =>
-        ai.models.generateContentStream({
+      generateStream: ({ model: selectedModel, systemInstruction: system, signal, tools }) =>
+        streamFlowChatChunks({
+          gatewayUrl: auth.gatewayUrl,
+          accessToken: auth.accessToken,
           model: selectedModel,
-          contents: requestContents,
-          config: {
-            ...(system ? { systemInstruction: system } : {}),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-            abortSignal: signal,
-            ...(tools ? { tools } : {}),
-          },
-        }),
-      generateToolCall: ({ model: selectedModel, contents: requestContents, systemInstruction: system, signal, tools }) =>
-        ai.models.generateContent({
-          model: selectedModel,
-          contents: requestContents,
-          config: {
-            ...(system ? { systemInstruction: system } : {}),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-            abortSignal: signal,
-            ...(tools?.length ? { tools } : {}),
-          },
+          text: prompt,
+          systemInstruction: system,
+          history: normalizedHistory,
+          images,
+          tools: Array.isArray(tools) && tools.some((t) => t && t.googleSearch) ? ['google_search'] : [],
+          signal,
         }),
       callTool: async (name, args, { signal }) => {
         if (name === 'web_search') {
@@ -573,7 +800,7 @@ async function startChat({ prompt, systemInstruction, history, imageData, reques
     if (e && e.name === 'AbortError') {
       send('chat:done', null);
     } else {
-      send('chat:error', formatGeminiError(e));
+      send('chat:error', formatGatewayError(e));
     }
   } finally {
     if (chatAbort === controller) chatAbort = null;
@@ -604,14 +831,37 @@ app.whenReady().then(() => {
     },
     onChatVoiceStopping: () => sendWindowMessage('chat:voice-stopping'),
     onChatVoiceResult: (result) => sendWindowMessage('chat:voice-result', result),
+    gateway: {
+      generateCleanup: (opts) => generateFlow({ ...getGatewayAuth(), operation: FLOW_OPERATIONS.CLEANUP, tools: [], ...opts }),
+      generateAsk: (opts) => generateFlow({ ...getGatewayAuth(), operation: FLOW_OPERATIONS.ASK, tools: ['google_search'], ...opts }),
+      generateCommand: (opts) => generateFlow({ ...getGatewayAuth(), operation: FLOW_OPERATIONS.COMMAND, tools: [], ...opts }),
+      createLiveSession: (opts) => createFlowLiveSession({ ...getGatewayAuth(), ...opts }),
+      checkStatus: (opts) => checkFlowGatewayStatus({ ...getGatewayAuth(), ...opts }),
+    },
   });
   createTray();
   require('./updates').startUpdates(app, ipcMain, sendWindowMessage);
 
-  ipcMain.handle('auth:status', () => !!flowEngine?.hasKey());
+  const checkGatewayStatus = async () => {
+    if (!hasGatewayAuth()) {
+      return { ok: false, status: 'unavailable', capabilities: { http: false, live: false }, error: 'Sign in to AiMagic first.' };
+    }
+    try {
+      const res = await checkFlowGatewayStatus(getGatewayAuth());
+      return { ok: res.status === 'available', status: res.status, capabilities: res.capabilities };
+    } catch (err) {
+      return { ok: false, status: 'unavailable', capabilities: { http: false, live: false }, error: formatGatewayError(err), code: err?.code || 'GATEWAY_ERROR' };
+    }
+  };
+
+  ipcMain.handle('auth:status', () => hasGatewayAuth());
+  ipcMain.handle('gateway:status', checkGatewayStatus);
   ipcMain.handle('aimagic:key-set', (_e, key) => flowEngine.setKey(key));
-  ipcMain.handle('aimagic:key-test', () => flowEngine.testKey());
-  ipcMain.handle('auth:logout', () => flowEngine.clearKey());
+  ipcMain.handle('aimagic:key-test', checkGatewayStatus);
+  ipcMain.handle('auth:logout', () => {
+    clearGatewayAuth();
+    return flowEngine.clearKey();
+  });
   ipcMain.handle('account:stats', fetchAccountStats);
   ipcMain.on('flow:open-settings', () => flowEngine?.openSettings());
   ipcMain.handle('chat:voice-start', () => flowEngine.startChatVoice());
@@ -800,7 +1050,7 @@ async function fetchAccountStats() {
   if (!flowEngine) return { ok: false, error: 'Flow engine not initialized.' };
   return {
     ok: true,
-    hasKey: flowEngine.hasKey(),
+    hasKey: hasGatewayAuth(),
     summary: flowEngine.getUsageSummary(),
   };
 }
@@ -929,35 +1179,10 @@ function toggleTypingMode() {
 
 let mcqInFlight = false;
 
-async function fetchWithRetry(url, options, { retries = 1, timeoutMs = 45000 } = {}) {
-  let lastErr;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, { ...options, signal: controller.signal });
-      clearTimeout(timer);
-      if (res.status >= 500 && res.status !== 503 && attempt < retries) {
-        await new Promise((r) => setTimeout(r, 500));
-        continue;
-      }
-      return res;
-    } catch (err) {
-      clearTimeout(timer);
-      lastErr = err;
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 500));
-        continue;
-      }
-    }
-  }
-  throw lastErr;
-}
-
 async function solveMcqFromScreen() {
   if (mcqInFlight) return;
-  if (!flowEngine?.hasKey()) {
-    showToast('API key required.', 2500);
+  if (!hasGatewayAuth()) {
+    showToast('Sign in to AiMagic first.', 2500);
     return;
   }
 
@@ -982,35 +1207,27 @@ async function solveMcqFromScreen() {
       '- Multiple MCQs: return one per line as "Q1: <OptionLetter>) <Exact Option Text>", "Q2: ...", etc.\n' +
       '- If no MCQ is visible, reply "No MCQ detected on screen."';
 
-    const ai = getGeminiClient();
-    const res = await ai.models.generateContent({
-      model: appModels.chat || flowEngine.getModel(),
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { inlineData: { mimeType: prepared.mimeType, data: prepared.base64 } },
-            { text: mcqPrompt },
-          ],
-        },
-      ],
-      config: {
-        temperature: 0,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-      },
+    const auth = getGatewayAuth();
+    const res = await generateFlow({
+      gatewayUrl: auth.gatewayUrl,
+      accessToken: auth.accessToken,
+      operation: FLOW_OPERATIONS.SOLVE,
+      model: 'text_fast',
+      text: mcqPrompt,
+      images: [{ mimeType: prepared.mimeType, data: prepared.base64 }],
+      temperature: 0,
+      tools: [],
     });
 
-    if (res.usageMetadata) {
-      flowEngine.recordUsage({
-        inputTokens: res.usageMetadata.promptTokenCount ?? 0,
-        outputTokens: (res.usageMetadata.candidatesTokenCount ?? 0) + (res.usageMetadata.thoughtsTokenCount ?? 0),
-      });
+    const usage = normalizeUsage(res.usage);
+    if (usage) {
+      flowEngine.recordUsage(usage);
     }
 
     const answer = (res.text || '').trim();
     showToast(answer || 'No answer returned.', 8000);
   } catch (err) {
-    showToast(formatGeminiError(err), 4000);
+    showToast(formatGatewayError(err), 4000);
   } finally {
     mcqInFlight = false;
   }
@@ -1022,8 +1239,8 @@ let codingInFlight = false;
 
 async function solveCodingFromScreen() {
   if (codingInFlight) return;
-  if (!flowEngine?.hasKey()) {
-    showToast('API key required.', 2500);
+  if (!hasGatewayAuth()) {
+    showToast('Sign in to AiMagic first.', 2500);
     return;
   }
 
@@ -1052,29 +1269,21 @@ async function solveCodingFromScreen() {
       '4. NO markdown code fences (```), NO language header, NO explanation, NO prose.\n' +
       '5. If no coding problem is visible, reply exactly: NO_CODING_PROBLEM';
 
-    const ai = getGeminiClient();
-    const res = await ai.models.generateContent({
-      model: appModels.chat || flowEngine.getModel(),
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { inlineData: { mimeType: prepared.mimeType, data: prepared.base64 } },
-            { text: codingPrompt },
-          ],
-        },
-      ],
-      config: {
-        temperature: 0,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-      },
+    const auth = getGatewayAuth();
+    const res = await generateFlow({
+      gatewayUrl: auth.gatewayUrl,
+      accessToken: auth.accessToken,
+      operation: FLOW_OPERATIONS.SOLVE,
+      model: 'text_fast',
+      text: codingPrompt,
+      images: [{ mimeType: prepared.mimeType, data: prepared.base64 }],
+      temperature: 0,
+      tools: [],
     });
 
-    if (res.usageMetadata) {
-      flowEngine.recordUsage({
-        inputTokens: res.usageMetadata.promptTokenCount ?? 0,
-        outputTokens: (res.usageMetadata.candidatesTokenCount ?? 0) + (res.usageMetadata.thoughtsTokenCount ?? 0),
-      });
+    const usage = normalizeUsage(res.usage);
+    if (usage) {
+      flowEngine.recordUsage(usage);
     }
 
     let code = (res.text || '').trim();
@@ -1093,7 +1302,7 @@ async function solveCodingFromScreen() {
     clipboard.writeText(code);
     showToast(`Code copied (${appShortcuts.typingMode} to type)`, 3500);
   } catch (err) {
-    showToast(formatGeminiError(err), 4000);
+    showToast(formatGatewayError(err), 4000);
   } finally {
     codingInFlight = false;
   }

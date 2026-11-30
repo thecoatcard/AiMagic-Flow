@@ -1,0 +1,1073 @@
+'use strict';
+
+const crypto = require('node:crypto');
+
+const FLOW_OPERATIONS = Object.freeze({
+  CHAT: 'flow_chat',
+  SOLVE: 'flow_solve',
+  ASK: 'flow_ask',
+  CLEANUP: 'flow_cleanup',
+  COMMAND: 'flow_command',
+  LIVE: 'flow_live',
+});
+
+const LIVE_SUBPROTOCOL = 'aimagic-live.v1';
+const FLOW_PRODUCT = 'flow';
+const DEFAULT_TEXT_MODEL = 'text_fast';
+const DEFAULT_LIVE_MODEL = 'live_stt';
+const DEFAULT_CONNECT_PATH = '/v1/ai/live/connect';
+
+class GatewayError extends Error {
+  constructor(message, { status = 0, code = 'GATEWAY_ERROR', requestId = null, state = null, partialText = '' } = {}) {
+    super(message);
+    this.name = 'GatewayError';
+    this.status = status;
+    this.code = code;
+    this.requestId = requestId;
+    this.state = state;
+    if (partialText) this.partialText = partialText;
+  }
+}
+
+function normalizeGatewayUrl(gatewayUrl) {
+  const raw = String(gatewayUrl || '').trim();
+  if (!raw) throw new GatewayError('Gateway URL is required.', { code: 'INVALID_CONFIG' });
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new GatewayError('Invalid gateway URL.', { code: 'INVALID_CONFIG' });
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new GatewayError('Gateway URL must use http or https.', { code: 'INVALID_CONFIG' });
+  }
+  if (parsed.username || parsed.password) {
+    throw new GatewayError('Gateway URL must not contain credentials.', { code: 'INVALID_CONFIG' });
+  }
+  if (parsed.search || parsed.hash) {
+    throw new GatewayError('Gateway URL must not contain query parameters or fragments.', { code: 'INVALID_CONFIG' });
+  }
+  return parsed.href.replace(/\/+$/, '');
+}
+
+function toWsBaseUrl(gatewayUrl) {
+  const base = normalizeGatewayUrl(gatewayUrl);
+  return base.startsWith('https://')
+    ? `wss://${base.slice('https://'.length)}`
+    : `ws://${base.slice('http://'.length)}`;
+}
+
+function requireAccessToken(accessToken) {
+  const token = String(accessToken || '').trim();
+  if (!token) {
+    throw new GatewayError('Access token is required.', { status: 401, code: 'UNAUTHORIZED' });
+  }
+  return token;
+}
+
+function normalizePlatform(platform) {
+  const raw = String(platform || process.platform || '').trim().toLowerCase();
+  if (raw === 'win32' || raw === 'windows') return 'windows';
+  if (raw === 'darwin' || raw === 'macos' || raw === 'mac') return 'macos';
+  if (raw === 'linux') return 'linux';
+  throw new GatewayError(`Unsupported platform: ${raw || 'unknown'}`, { code: 'INVALID_REQUEST' });
+}
+
+function extractRefreshedToken(refreshed) {
+  if (typeof refreshed === 'string') return refreshed.trim();
+  if (refreshed && typeof refreshed === 'object') {
+    const candidate = refreshed.accessToken || refreshed.access_token || '';
+    if (typeof candidate === 'string') return candidate.trim();
+  }
+  return '';
+}
+
+async function fetchWithAuthRefresh({ accessToken, onUnauthorizedRefresh, makeRequest }) {
+  const initialToken = requireAccessToken(accessToken);
+  const firstResponse = await makeRequest(initialToken);
+  if (firstResponse.status !== 401 || typeof onUnauthorizedRefresh !== 'function') {
+    return { response: firstResponse, accessToken: initialToken };
+  }
+  const refreshed = await onUnauthorizedRefresh(initialToken);
+  const nextToken = extractRefreshedToken(refreshed);
+  if (!nextToken) {
+    return { response: firstResponse, accessToken: initialToken };
+  }
+  const retryResponse = await makeRequest(nextToken);
+  return { response: retryResponse, accessToken: nextToken };
+}
+
+async function readJsonSafe(response) {
+  if (typeof response.json === 'function') {
+    try {
+      return await response.json();
+    } catch {
+      return null;
+    }
+  }
+  if (typeof response.text === 'function') {
+    try {
+      const raw = await response.text();
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function createIdempotencyKey(explicit) {
+  if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
+  return crypto.randomUUID();
+}
+
+function buildAuthHeaders({ accessToken, idempotencyKey, accept, contentType }) {
+  const headers = {
+    Authorization: `Bearer ${requireAccessToken(accessToken)}`,
+  };
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+  if (accept) headers.Accept = accept;
+  if (contentType) headers['Content-Type'] = contentType;
+  return headers;
+}
+
+function normalizeHistory(history) {
+  if (!Array.isArray(history)) return [];
+  const out = [];
+  for (const item of history) {
+    if (!item || typeof item.text !== 'string' || !item.text) continue;
+    out.push({
+      role: item.role === 'model' ? 'model' : 'user',
+      text: item.text,
+    });
+  }
+  return out;
+}
+
+function normalizeImages(images) {
+  if (!Array.isArray(images)) return [];
+  const out = [];
+  for (const img of images) {
+    if (!img || !img.data) continue;
+    out.push({
+      mimeType: String(img.mimeType || 'image/png'),
+      data: String(img.data),
+    });
+  }
+  return out;
+}
+
+async function readErrorResponse(response) {
+  let payload = null;
+  let rawText = '';
+  try {
+    rawText = await response.text();
+    payload = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    payload = null;
+  }
+  const message = payload?.error || payload?.message || rawText || `Gateway returned HTTP ${response.status}.`;
+  const code = payload?.code || (
+    response.status === 401 ? 'UNAUTHORIZED'
+      : response.status === 403 ? 'CAPABILITY_DENIED'
+      : response.status === 429 ? 'QUOTA_EXCEEDED'
+      : response.status === 503 ? 'GATEWAY_UNAVAILABLE'
+      : 'GATEWAY_ERROR'
+  );
+  return new GatewayError(message, {
+    status: response.status,
+    code,
+    requestId: payload?.request_id || null,
+    state: payload?.state || null,
+  });
+}
+
+function parseSseBlock(block) {
+  const lines = block.split(/\r?\n/);
+  let event = 'message';
+  let id = null;
+  const dataLines = [];
+
+  for (const line of lines) {
+    if (!line || line.startsWith(':')) continue;
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+
+    if (field === 'event') event = value;
+    else if (field === 'data') dataLines.push(value);
+    else if (field === 'id') id = value;
+  }
+
+  if (!dataLines.length && event === 'message' && id === null) return null;
+  const rawData = dataLines.join('\n');
+  let data = null;
+  if (rawData) {
+    try {
+      data = JSON.parse(rawData);
+    } catch {
+      data = { text: rawData };
+    }
+  }
+  return { event, id, data };
+}
+
+async function* iterateBodyChunks(body) {
+  if (!body) return;
+  if (typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) yield value;
+      }
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+    return;
+  }
+  if (typeof body[Symbol.asyncIterator] === 'function') {
+    for await (const chunk of body) {
+      if (chunk) yield chunk;
+    }
+  }
+}
+
+async function streamFlowChat({
+  gatewayUrl,
+  accessToken,
+  text,
+  systemInstruction,
+  history,
+  images,
+  temperature,
+  model = DEFAULT_TEXT_MODEL,
+  tools = [],
+  idempotencyKey,
+  signal,
+  onChunk,
+  onEvent,
+  onUnauthorizedRefresh,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const key = createIdempotencyKey(idempotencyKey);
+
+  const input = {
+    text: String(text ?? ''),
+  };
+  if (systemInstruction) input.systemInstruction = String(systemInstruction);
+  const normalizedHistory = normalizeHistory(history);
+  if (normalizedHistory.length) input.history = normalizedHistory;
+  const normalizedImages = normalizeImages(images);
+  if (normalizedImages.length) input.images = normalizedImages;
+  if (typeof temperature === 'number') input.temperature = temperature;
+
+  const body = JSON.stringify({
+    operation: FLOW_OPERATIONS.CHAT,
+    model,
+    input,
+    tools: Array.isArray(tools) ? tools : [],
+  });
+
+  const { response } = await fetchWithAuthRefresh({
+    accessToken,
+    onUnauthorizedRefresh,
+    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/stream`, {
+      method: 'POST',
+      headers: buildAuthHeaders({
+        accessToken: token,
+        idempotencyKey: key,
+        contentType: 'application/json',
+        accept: 'text/event-stream',
+      }),
+      body,
+      signal,
+    }),
+  });
+
+  if (!response.ok) {
+    throw await readErrorResponse(response);
+  }
+
+  let accumulated = '';
+  let requestId = null;
+  let modelUsed = null;
+  let usage = null;
+  let state = null;
+
+  const handleParsed = (parsed) => {
+    if (!parsed) return;
+    const { event, data } = parsed;
+    if (data?.request_id) requestId = data.request_id;
+    onEvent?.(parsed);
+
+    if (event === 'started') {
+      if (data?.state) state = data.state;
+      return;
+    }
+    if (event === 'delta') {
+      const piece = typeof data?.text === 'string' ? data.text : '';
+      if (piece) {
+        accumulated += piece;
+        onChunk?.(piece, data);
+      }
+      return;
+    }
+    if (event === 'completed') {
+      if (data?.model_used) modelUsed = data.model_used;
+      if (data?.usage) usage = data.usage;
+      if (data?.state) state = data.state;
+      if (!accumulated && typeof data?.text === 'string' && data.text) {
+        accumulated = data.text;
+        onChunk?.(data.text, data);
+      }
+      return;
+    }
+    if (event === 'error') {
+      throw new GatewayError(data?.error || data?.message || 'Gateway stream failed.', {
+        code: data?.code || 'STREAM_ERROR',
+        requestId: data?.request_id || requestId,
+        state: data?.state || null,
+        partialText: accumulated,
+      });
+    }
+  };
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  try {
+    for await (const rawChunk of iterateBodyChunks(response.body)) {
+      if (signal?.aborted) break;
+      const chunkStr = typeof rawChunk === 'string'
+        ? rawChunk
+        : decoder.decode(rawChunk, { stream: true });
+      buffer += chunkStr;
+
+      let match;
+      while ((match = /\r?\n\r?\n/.exec(buffer)) !== null) {
+        const block = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
+        handleParsed(parseSseBlock(block));
+      }
+    }
+
+    if (!signal?.aborted) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        handleParsed(parseSseBlock(buffer));
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted || err?.name === 'AbortError') {
+      return {
+        text: accumulated,
+        requestId,
+        modelUsed,
+        usage,
+        state: 'CANCELLED',
+        aborted: true,
+        idempotencyKey: key,
+      };
+    }
+    throw err;
+  }
+
+  return {
+    text: accumulated,
+    requestId,
+    modelUsed,
+    usage,
+    state: signal?.aborted ? 'CANCELLED' : (state || 'SUCCEEDED'),
+    aborted: !!signal?.aborted,
+    idempotencyKey: key,
+  };
+}
+
+async function generateFlow({
+  gatewayUrl,
+  accessToken,
+  operation,
+  text,
+  systemInstruction,
+  images,
+  temperature,
+  model = DEFAULT_TEXT_MODEL,
+  tools = [],
+  idempotencyKey,
+  signal,
+  onUnauthorizedRefresh,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  const op = String(operation || '').trim();
+  if (!op) {
+    throw new GatewayError('Operation is required.', { code: 'INVALID_REQUEST' });
+  }
+
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const key = createIdempotencyKey(idempotencyKey);
+
+  const input = {
+    text: String(text ?? ''),
+  };
+  if (systemInstruction) input.systemInstruction = String(systemInstruction);
+  const normalizedImages = normalizeImages(images);
+  if (normalizedImages.length) input.images = normalizedImages;
+  if (typeof temperature === 'number') input.temperature = temperature;
+
+  const body = JSON.stringify({
+    operation: op,
+    model,
+    input,
+    tools: Array.isArray(tools) ? tools : [],
+  });
+
+  const { response } = await fetchWithAuthRefresh({
+    accessToken,
+    onUnauthorizedRefresh,
+    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/generate`, {
+      method: 'POST',
+      headers: buildAuthHeaders({
+        accessToken: token,
+        idempotencyKey: key,
+        contentType: 'application/json',
+        accept: 'application/json',
+      }),
+      body,
+      signal,
+    }),
+  });
+
+  if (!response.ok) {
+    throw await readErrorResponse(response);
+  }
+
+  const payload = await response.json();
+  return {
+    requestId: payload?.request_id || null,
+    modelUsed: payload?.model_used || null,
+    text: typeof payload?.text === 'string' ? payload.text : '',
+    usage: payload?.usage || null,
+    idempotencyKey: key,
+    raw: payload,
+  };
+}
+
+async function checkFlowGatewayStatus({
+  gatewayUrl,
+  accessToken,
+  signal,
+  onUnauthorizedRefresh,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const { response } = await fetchWithAuthRefresh({
+    accessToken,
+    onUnauthorizedRefresh,
+    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/status`, {
+      method: 'GET',
+      headers: buildAuthHeaders({
+        accessToken: token,
+        accept: 'application/json',
+      }),
+      signal,
+    }),
+  });
+
+  if (!response.ok) {
+    throw await readErrorResponse(response);
+  }
+
+  const payload = await response.json();
+  return {
+    status: payload?.status === 'available' ? 'available' : 'unavailable',
+    capabilities: {
+      http: !!payload?.capabilities?.http,
+      live: !!payload?.capabilities?.live,
+    },
+    raw: payload,
+  };
+}
+
+function addWsListener(ws, event, handler) {
+  if (typeof ws.addEventListener === 'function') {
+    ws.addEventListener(event, handler);
+    return () => ws.removeEventListener(event, handler);
+  }
+  ws.on(event, handler);
+  return () => ws.off?.(event, handler);
+}
+
+async function createFlowLiveSession({
+  gatewayUrl,
+  accessToken,
+  installationId,
+  model = DEFAULT_LIVE_MODEL,
+  tools = [],
+  idempotencyKey,
+  signal,
+  onTranscript,
+  onText,
+  onTurnComplete,
+  onClosing,
+  onWarning,
+  onUsageCheckpoint,
+  onClose,
+  onError,
+  onUnauthorizedRefresh,
+  readyTimeoutMs = 10000,
+  fetchImpl = globalThis.fetch,
+  WebSocketImpl = globalThis.WebSocket,
+}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  if (typeof WebSocketImpl !== 'function') {
+    throw new GatewayError('WebSocket implementation is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  const instId = String(installationId || '').trim();
+  if (!instId) {
+    throw new GatewayError('installationId is required for Live sessions.', { code: 'INVALID_REQUEST' });
+  }
+
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const key = createIdempotencyKey(idempotencyKey);
+
+  const sessionBody = JSON.stringify({
+    operation: FLOW_OPERATIONS.LIVE,
+    model,
+    tools: Array.isArray(tools) ? tools : [],
+  });
+
+  const { response: sessionResponse, accessToken: activeAccessToken } = await fetchWithAuthRefresh({
+    accessToken,
+    onUnauthorizedRefresh,
+    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/live/sessions`, {
+      method: 'POST',
+      headers: buildAuthHeaders({
+        accessToken: token,
+        idempotencyKey: key,
+        contentType: 'application/json',
+        accept: 'application/json',
+      }),
+      body: sessionBody,
+      signal,
+    }),
+  });
+
+  if (!sessionResponse.ok) {
+    throw await readErrorResponse(sessionResponse);
+  }
+
+  const meta = await sessionResponse.json();
+  const sessionId = meta?.session_id;
+  const ticket = meta?.ticket;
+  const connectPath = String(meta?.connect_path || DEFAULT_CONNECT_PATH);
+  const subprotocol = String(meta?.subprotocol || LIVE_SUBPROTOCOL);
+
+  if (!sessionId || !ticket) {
+    throw new GatewayError('Gateway live session response missing session_id or ticket.', {
+      code: 'GATEWAY_ERROR',
+    });
+  }
+  if (!connectPath.startsWith('/') || connectPath.includes('?') || connectPath.includes('#')) {
+    throw new GatewayError('Invalid connect_path returned by gateway.', {
+      code: 'GATEWAY_ERROR',
+    });
+  }
+
+  const wsUrl = `${toWsBaseUrl(baseUrl)}${connectPath}`;
+  const ws = new WebSocketImpl(wsUrl, [subprotocol, `ticket.${ticket}`]);
+  ws.binaryType = 'arraybuffer';
+
+  let ready = false;
+  let closed = false;
+  let closingFrame = null;
+
+  const readyFrame = await new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (err) reject(err);
+      else resolve(value);
+    };
+
+    const timer = setTimeout(() => {
+      try { ws.close(1000, 'ready_timeout'); } catch {}
+      finish(new GatewayError('Timed out waiting for gateway live ready frame.', { code: 'READY_TIMEOUT' }));
+    }, readyTimeoutMs);
+
+    const onAbort = () => {
+      try { ws.close(1000, 'aborted'); } catch {}
+      const err = new Error('Live session aborted.');
+      err.name = 'AbortError';
+      finish(err);
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    addWsListener(ws, 'open', () => {
+      ws.send(JSON.stringify({
+        type: 'hello',
+        session_id: sessionId,
+        installation_id: instId,
+      }));
+    });
+
+    addWsListener(ws, 'message', (event) => {
+      const raw = event?.data !== undefined ? event.data : event;
+      if (typeof raw !== 'string') return;
+      let frame;
+      try {
+        frame = JSON.parse(raw);
+      } catch {
+        return;
+      }
+
+      if (!ready) {
+        if (frame.type === 'ready') {
+          ready = true;
+          finish(null, frame);
+          return;
+        }
+        if (frame.type === 'closing') {
+          closingFrame = frame;
+          finish(new GatewayError(frame.message || 'Gateway closed live session.', {
+            code: frame.code || 'LIVE_CLOSED',
+            requestId: sessionId,
+          }));
+          return;
+        }
+        return;
+      }
+
+      if (frame.type === 'transcript') onTranscript?.(frame);
+      else if (frame.type === 'text') onText?.(frame);
+      else if (frame.type === 'turn_complete') onTurnComplete?.(frame);
+      else if (frame.type === 'closing') {
+        closingFrame = frame;
+        onClosing?.(frame);
+      } else if (frame.type === 'warning') onWarning?.(frame);
+      else if (frame.type === 'usage_checkpoint') onUsageCheckpoint?.(frame);
+    });
+
+    addWsListener(ws, 'error', (event) => {
+      const err = event?.error instanceof Error
+        ? event.error
+        : new GatewayError(event?.message || 'Gateway live WebSocket error.', { code: 'LIVE_WS_ERROR', requestId: sessionId });
+      if (!ready) finish(err);
+      else onError?.(err);
+    });
+
+    addWsListener(ws, 'close', (event) => {
+      closed = true;
+      const code = event?.code ?? 1006;
+      const reason = event?.reason ?? '';
+      if (!ready) {
+        finish(new GatewayError(
+          closingFrame?.message || reason || `Gateway live WebSocket closed (${code}).`,
+          { code: closingFrame?.code || 'LIVE_CLOSED', requestId: sessionId }
+        ));
+      } else {
+        onClose?.({ code, reason, closing: closingFrame });
+      }
+    });
+  });
+
+  const ensureOpen = () => {
+    if (closed || ws.readyState !== 1) {
+      throw new GatewayError('Live session is not open.', { code: 'LIVE_NOT_OPEN', requestId: sessionId });
+    }
+  };
+
+  return {
+    sessionId,
+    limits: readyFrame.limits || meta.limits || null,
+    expiresAt: readyFrame.expires_at || null,
+    authExpiresAt: readyFrame.auth_expires_at || null,
+    sendAudio(pcmChunk) {
+      ensureOpen();
+      const bytes = pcmChunk instanceof Uint8Array
+        ? pcmChunk
+        : pcmChunk instanceof ArrayBuffer
+          ? new Uint8Array(pcmChunk)
+          : Buffer.isBuffer(pcmChunk)
+            ? pcmChunk
+            : null;
+      if (!bytes || bytes.byteLength === 0) {
+        throw new GatewayError('Audio chunk must be non-empty binary PCM data.', { code: 'INVALID_FRAME' });
+      }
+      if (bytes.byteLength % 2 !== 0) {
+        throw new GatewayError('PCM 16-bit audio chunk must have even byte length.', { code: 'INVALID_FRAME' });
+      }
+      ws.send(bytes);
+    },
+    sendAudioEnd() {
+      ensureOpen();
+      ws.send(JSON.stringify({ type: 'audio_end' }));
+    },
+    reauth(newAccessToken) {
+      ensureOpen();
+      ws.send(JSON.stringify({ type: 'reauth', access_token: requireAccessToken(newAccessToken) }));
+    },
+    ping(id) {
+      ensureOpen();
+      ws.send(JSON.stringify(id !== undefined ? { type: 'ping', id } : { type: 'ping' }));
+    },
+    close() {
+      if (closed) return;
+      if (ws.readyState === 1) {
+        try { ws.send(JSON.stringify({ type: 'close' })); } catch {}
+      }
+      try { ws.close(1000, 'client_close'); } catch {}
+    },
+    async cancel() {
+      this.close();
+      try {
+        await fetchImpl(`${baseUrl}/v1/ai/live/sessions/${encodeURIComponent(sessionId)}`, {
+          method: 'DELETE',
+          headers: buildAuthHeaders({ accessToken: activeAccessToken, accept: 'application/json' }),
+        });
+      } catch {}
+    },
+  };
+}
+
+async function requestFlowOtp({
+  gatewayUrl,
+  email,
+  signal,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (!normalizedEmail || !normalizedEmail.includes('@')) {
+    throw new GatewayError('A valid email address is required.', { code: 'INVALID_REQUEST' });
+  }
+
+  const response = await fetchImpl(`${baseUrl}/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ email: normalizedEmail }),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await readErrorResponse(response);
+  }
+
+  const payload = await readJsonSafe(response);
+  return {
+    ok: true,
+    email: normalizedEmail,
+    gatewayUrl: baseUrl,
+    raw: payload,
+  };
+}
+
+async function verifyFlowOtpAndLogin({
+  gatewayUrl,
+  email,
+  otp,
+  platform,
+  version = '1.0.0',
+  signal,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const normalizedOtp = String(otp || '').trim();
+  if (!normalizedEmail || !normalizedEmail.includes('@')) {
+    throw new GatewayError('A valid email address is required.', { code: 'INVALID_REQUEST' });
+  }
+  if (!normalizedOtp) {
+    throw new GatewayError('OTP code is required.', { code: 'INVALID_REQUEST' });
+  }
+  const resolvedPlatform = normalizePlatform(platform);
+  const resolvedVersion = String(version || '1.0.0').trim() || '1.0.0';
+
+  const verifyResponse = await fetchImpl(`${baseUrl}/auth/verify`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ email: normalizedEmail, otp: normalizedOtp }),
+    signal,
+  });
+
+  if (!verifyResponse.ok) {
+    throw await readErrorResponse(verifyResponse);
+  }
+
+  const verifyPayload = await readJsonSafe(verifyResponse);
+  const legacyToken = String(verifyPayload?.token || '').trim();
+  if (!legacyToken) {
+    throw new GatewayError('Verification response missing auth token.', { code: 'GATEWAY_ERROR' });
+  }
+
+  const sessionResponse = await fetchImpl(`${baseUrl}/auth/v2/installations/session`, {
+    method: 'POST',
+    headers: buildAuthHeaders({
+      accessToken: legacyToken,
+      contentType: 'application/json',
+      accept: 'application/json',
+    }),
+    body: JSON.stringify({
+      product: FLOW_PRODUCT,
+      platform: resolvedPlatform,
+      version: resolvedVersion,
+    }),
+    signal,
+  });
+
+  if (!sessionResponse.ok) {
+    throw await readErrorResponse(sessionResponse);
+  }
+
+  const sessionPayload = await readJsonSafe(sessionResponse);
+  const installationId = String(sessionPayload?.installation_id || '').trim();
+  const accessToken = String(sessionPayload?.access_token || '').trim();
+  const refreshToken = String(sessionPayload?.refresh_token || '').trim();
+
+  if (!installationId || !accessToken || !refreshToken) {
+    throw new GatewayError('Installation session response missing required credentials.', {
+      code: 'GATEWAY_ERROR',
+    });
+  }
+
+  const user = sessionPayload?.user || verifyPayload?.user || { email: normalizedEmail };
+  return {
+    gatewayUrl: baseUrl,
+    installationId,
+    product: sessionPayload?.product || FLOW_PRODUCT,
+    accessToken,
+    accessExpiresIn: sessionPayload?.access_expires_in ?? null,
+    refreshToken,
+    refreshExpiresAt: sessionPayload?.refresh_expires_at ?? null,
+    user: {
+      email: user?.email || normalizedEmail,
+      role: user?.role || null,
+      plan: user?.plan || null,
+    },
+    raw: sessionPayload,
+  };
+}
+
+async function refreshFlowSession({
+  gatewayUrl,
+  refreshToken,
+  installationId,
+  signal,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const token = String(refreshToken || '').trim();
+  const instId = String(installationId || '').trim();
+  if (!token || !instId) {
+    throw new GatewayError('refreshToken and installationId are required to refresh session.', {
+      status: 401,
+      code: 'UNAUTHORIZED',
+    });
+  }
+
+  const response = await fetchImpl(`${baseUrl}/auth/v2/installations/refresh`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      refresh_token: token,
+      installation_id: instId,
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await readErrorResponse(response);
+  }
+
+  const payload = await readJsonSafe(response);
+  const nextAccessToken = String(payload?.access_token || '').trim();
+  const nextRefreshToken = String(payload?.refresh_token || '').trim();
+  if (!nextAccessToken || !nextRefreshToken) {
+    throw new GatewayError('Refresh response missing rotated tokens.', { code: 'GATEWAY_ERROR' });
+  }
+
+  return {
+    gatewayUrl: baseUrl,
+    installationId: String(payload?.installation_id || instId),
+    accessToken: nextAccessToken,
+    accessExpiresIn: payload?.access_expires_in ?? null,
+    refreshToken: nextRefreshToken,
+    refreshExpiresAt: payload?.refresh_expires_at ?? null,
+    user: payload?.user || null,
+    raw: payload,
+  };
+}
+
+async function logoutFlowSession({
+  gatewayUrl,
+  refreshToken,
+  installationId,
+  signal,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const token = String(refreshToken || '').trim();
+  const instId = String(installationId || '').trim();
+  if (!token || !instId) {
+    throw new GatewayError('refreshToken and installationId are required to logout.', {
+      code: 'INVALID_REQUEST',
+    });
+  }
+
+  const response = await fetchImpl(`${baseUrl}/auth/v2/installations/logout`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      refresh_token: token,
+      installation_id: instId,
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await readErrorResponse(response);
+  }
+
+  const payload = await readJsonSafe(response);
+  return { ok: true, raw: payload };
+}
+
+async function fetchFlowUsage({
+  gatewayUrl,
+  accessToken,
+  from,
+  to,
+  signal,
+  onUnauthorizedRefresh,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const params = new URLSearchParams();
+  if (from) params.set('from', String(from));
+  if (to) params.set('to', String(to));
+  const query = params.toString();
+  const url = `${baseUrl}/v1/ai/usage${query ? `?${query}` : ''}`;
+
+  const { response } = await fetchWithAuthRefresh({
+    accessToken,
+    onUnauthorizedRefresh,
+    makeRequest: (token) => fetchImpl(url, {
+      method: 'GET',
+      headers: buildAuthHeaders({
+        accessToken: token,
+        accept: 'application/json',
+      }),
+      signal,
+    }),
+  });
+
+  if (!response.ok) {
+    throw await readErrorResponse(response);
+  }
+
+  const payload = await readJsonSafe(response);
+  return payload || {};
+}
+
+async function fetchFlowUsageEvents({
+  gatewayUrl,
+  accessToken,
+  limit = 20,
+  signal,
+  onUnauthorizedRefresh,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const parsedLimit = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(100, Math.round(Number(limit)))) : 20;
+  const url = `${baseUrl}/v1/ai/usage/events?limit=${parsedLimit}`;
+
+  const { response } = await fetchWithAuthRefresh({
+    accessToken,
+    onUnauthorizedRefresh,
+    makeRequest: (token) => fetchImpl(url, {
+      method: 'GET',
+      headers: buildAuthHeaders({
+        accessToken: token,
+        accept: 'application/json',
+      }),
+      signal,
+    }),
+  });
+
+  if (!response.ok) {
+    throw await readErrorResponse(response);
+  }
+
+  const payload = await readJsonSafe(response);
+  return payload || { events: [] };
+}
+
+module.exports = {
+  FLOW_OPERATIONS,
+  FLOW_PRODUCT,
+  LIVE_SUBPROTOCOL,
+  GatewayError,
+  normalizeGatewayUrl,
+  toWsBaseUrl,
+  streamFlowChat,
+  generateFlow,
+  checkFlowGatewayStatus,
+  createFlowLiveSession,
+  requestFlowOtp,
+  verifyFlowOtpAndLogin,
+  refreshFlowSession,
+  logoutFlowSession,
+  fetchFlowUsage,
+  fetchFlowUsageEvents,
+};

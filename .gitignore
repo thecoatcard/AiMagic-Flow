@@ -8,3 +8,4 @@ typing-hook.exe
 .env.*
 *.pfx
 *.p12
+flow-engine-src/.build/

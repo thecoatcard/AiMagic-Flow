@@ -8,6 +8,14 @@ const onChat = (channel, callback) => on(channel, ({ requestId, value }) => {
 
 contextBridge.exposeInMainWorld('api', {
   status: () => ipcRenderer.invoke('auth:status'),
+  gatewayStatus: () => ipcRenderer.invoke('gateway:status'),
+  requestOtp: (payload) => ipcRenderer.invoke('auth:request-otp', payload),
+  verifyOtp: (payload) => ipcRenderer.invoke('auth:verify-otp', payload),
+  logout: () => ipcRenderer.invoke('auth:logout'),
+  getSessionStatus: () => ipcRenderer.invoke('auth:session-status'),
+  getUsageSummary: (params) => ipcRenderer.invoke('usage:summary', params),
+  getUsageEvents: (params) => ipcRenderer.invoke('usage:events', params),
+  onSessionChanged: (cb) => on('auth:session-changed', cb),
   setWindowOpacity: (pct) => ipcRenderer.send('settings:window-opacity', pct),
   setToastOpacity: (pct) => ipcRenderer.send('settings:toast-opacity', pct),
   capture: () => ipcRenderer.invoke('capture'),

@@ -1,0 +1,16 @@
+{
+  "name": "flow-engine-src",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Reproducible source for flow-dist/flow-engine.js (scratch build only, does not touch flow-dist)",
+  "scripts": {
+    "build": "node build.mjs",
+    "provenance": "node tools/update-provenance.cjs"
+  },
+  "dependencies": {
+    "@google/genai": "1.52.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
