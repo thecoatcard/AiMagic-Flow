@@ -1,0 +1,147 @@
+<!doctype html>
+<html class="theme-dark" lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Chat rendering playground</title>
+    <link rel="stylesheet" href="../node_modules/katex/dist/katex.min.css">
+    <link rel="stylesheet" href="../styles.css">
+    <style>
+      body { margin: 0; padding: 20px; background: var(--bg); color: var(--ink); }
+      main { max-width: 1000px; margin: auto; }
+      .playground-tools { display: flex; gap: 8px; margin-bottom: 12px; }
+      #messages { display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+      .aiMagic-chat-message { max-width: 100%; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="playground-tools">
+        <button id="theme" type="button">Toggle light / dark</button>
+        <button id="stream" type="button">Simulate streaming</button>
+      </div>
+      <div id="messages" class="aimagic-chat-messages"></div>
+    </main>
+    <script src="../flow-dist/chat-markdown-renderer.js"></script>
+    <script type="text/markdown" id="sample-content">
+
+Paragraphs support **bold**, *italic*, ***both***, ~~strikethrough~~, inline `const x = 1`, Unicode ✓ 🧪, and https://example.com.
+
+## Mathematics
+
+Inline: $x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}$ and \(\alpha_1 + \beta^2\).
+
+$$
+\sum_{n=1}^{\infty}\frac{1}{n^2}=\frac{\pi^2}{6},\qquad
+\int_0^1 x^2\,dx=\frac{1}{3}
+$$
+
+## Chemistry
+
+\[\ce{2H2 + O2 -> 2H2O}\]
+
+## Code
+
+```java
+public class Main {
+  public static void main(String[] args) {
+    System.out.println("Hello");
+  }
+}
+```
+
+```python
+def greet(name):
+    return f"Hello, {name}!"
+```
+
+```javascript
+const answer = 42;
+console.log(answer);
+```
+
+```sql
+SELECT name, COUNT(*) FROM users GROUP BY name;
+```
+
+```json
+{"ok": true, "count": 3}
+```
+
+```yaml
+app:
+  theme: dark
+  enabled: true
+```
+
+## Table and nested lists
+
+| Name | Age | Note |
+|:--|--:|:--:|
+| Ada | 36 | `analytical engine` |
+| Lin | 41 | **researcher** |
+
+- Parent
+  - Nested
+    1. Ordered inside
+- [x] Complete
+- [ ] Pending
+
+> A blockquote with **Markdown**.
+>
+> > Nested quote.
+
+![Responsive sample](https://placehold.co/640x240/png)
+
+[Open example](https://example.com)
+
+## Special cases
+
+Currency $5 and malformed formula $\frac{ should remain readable.
+
+Long content __LONG_LINE__ ends here.
+    </script>
+    <script>
+      const samples = document.getElementById('sample-content').textContent.replace('__LONG_LINE__', 'word '.repeat(140));
+      const messages = document.getElementById('messages');
+      const render = (text, options) => {
+        messages.innerHTML = `<div class="aiMagic-chat-message ai"><div class="aiMagic-chat-message-content">${window.AiMagicMessageRenderer.render(text, options)}</div></div>`;
+      };
+      render(samples);
+      document.getElementById('theme').onclick = () => {
+        document.documentElement.classList.toggle('theme-light');
+        document.documentElement.classList.toggle('theme-dark');
+      };
+      document.getElementById('stream').onclick = () => {
+        let index = 0;
+        messages.innerHTML = '<div class="aiMagic-chat-message ai"><div class="aiMagic-chat-message-content" id="streaming"></div></div>';
+        const target = document.getElementById('streaming');
+        const tick = () => {
+          index = Math.min(samples.length, index + 18);
+          target.innerHTML = window.AiMagicMessageRenderer.render(samples.slice(0, index), { streaming: true });
+          if (index < samples.length) requestAnimationFrame(tick);
+          else target.innerHTML = window.AiMagicMessageRenderer.render(samples);
+        };
+        tick();
+      };
+      messages.addEventListener('click', async (event) => {
+        const button = event.target.closest('.aiMagic-copy-btn');
+        if (!button) return;
+        const ok = await window.AiMagicMessageRenderer.copyCode(
+          window.AiMagicMessageRenderer.decodeCode(button.dataset.code),
+          (text) => navigator.clipboard.writeText(text),
+          (text) => {
+            const field = document.createElement('textarea');
+            field.value = text;
+            document.body.appendChild(field);
+            field.select();
+            const copied = document.execCommand('copy');
+            field.remove();
+            if (!copied) throw new Error('Clipboard unavailable');
+          },
+        );
+        button.querySelector('span').textContent = ok ? 'Copied!' : 'Copy failed';
+      });
+    </script>
+  </body>
+</html>

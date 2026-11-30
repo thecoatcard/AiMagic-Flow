@@ -1,0 +1,833 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; script-src 'self'" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AiMagic Flow</title>
+  <link rel="stylesheet" href="flow-dist/ui.css" />
+  <link rel="stylesheet" href="flow-dist/theme.css" />
+  <link rel="stylesheet" href="flow-dist/settings.css" />
+  <link rel="stylesheet" href="node_modules/katex/dist/katex.min.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+
+<body>
+  <div class="aimagic-frame">
+    <!-- Draggable Window Topbar -->
+    <header class="aimagic-topbar">
+      <div class="aimagic-topbar-left">
+        <button class="aimagic-icon-btn" id="aimagic-rail-toggle" title="Toggle sidebar" aria-label="Toggle sidebar"
+          aria-expanded="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"
+            stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="6" x2="20" y2="6" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="18" x2="20" y2="18" />
+          </svg>
+        </button>
+        <img src="assets/icon.png" alt="" class="aimagic-topbar-icon" />
+        <span class="aimagic-topbar-title">AiMagic Flow</span>
+      </div>
+      <div class="aimagic-topbar-actions">
+
+        <button class="aimagic-icon-btn" id="aimagic-theme-btn" title="Theme: Dark" aria-label="Switch theme">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4" />
+            <path d="M12 2v2" />
+            <path d="M12 20v2" />
+            <path d="m4.9 4.9 1.4 1.4" />
+            <path d="m17.7 17.7 1.4 1.4" />
+            <path d="M2 12h2" />
+            <path d="M20 12h2" />
+            <path d="m6.3 17.7-1.4 1.4" />
+            <path d="m19.1 4.9-1.4 1.4" />
+          </svg>
+        </button>
+        <button class="aimagic-icon-btn" id="aiMagic-chat-clear-btn" title="New chat (Ctrl+L)"
+          aria-label="New chat">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
+        <span class="aimagic-topbar-divider" aria-hidden="true"></span>
+        <button class="aimagic-icon-btn aimagic-window-control" id="aimagic-window-minimize" title="Minimize"
+          aria-label="Minimize window">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" aria-hidden="true">
+            <path d="M5 12h14" />
+          </svg>
+        </button>
+        <button class="aimagic-icon-btn aimagic-window-control" id="aimagic-window-maximize" title="Maximize"
+          aria-label="Maximize window" aria-pressed="false">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+            stroke-linejoin="round" aria-hidden="true">
+            <rect x="5" y="5" width="14" height="14" rx="1" />
+          </svg>
+        </button>
+        <button class="aimagic-icon-btn aimagic-icon-danger" id="aiMagic-chat-close-btn" title="Hide (Alt+Space)"
+          aria-label="Hide window">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6L6 18" />
+            <path d="M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="shell aimagic-shell">
+      <aside class="rail">
+        <div class="brand"><img src="assets/icon.png" alt="" /><span>AiMagic</span></div>
+        <a class="skip" href="#settings-main">Skip to content</a>
+        <nav id="nav" aria-label="Navigation">
+          <span class="nav-ind" aria-hidden="true"></span>
+          <button data-page="chat" data-new-chat>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+            <span>New chat</span>
+          </button>
+          <button data-page="chat-history">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.2 4.2" /></svg>
+            <span>Search chats</span>
+          </button>
+          <div class="sidebar-history-heading">Recent</div>
+          <div class="sidebar-chat-list" id="sidebar-chat-list" aria-label="Recent conversations"></div>
+          <div class="rail-foot">
+            <span class="dot" id="raildot"></span><span id="railtext">Checking…</span>
+          </div>
+          <button class="rail-settings" data-page="settings" id="settings-nav-button">Settings</button>
+        </nav>
+      </aside>
+
+      <main id="settings-main" tabindex="-1">
+        <!-- ===== Chat (Default) ===== -->
+        <section class="page aimagic-chat-page" id="page-chat">
+          <h1 class="visually-hidden">Chat</h1>
+          <div class="aimagic-key-banner" id="aimagic-key-banner" hidden>
+            <span>Add your Google Gemini API key to start chatting and dictating.</span>
+            <button class="btn primary" id="aimagic-goto-key" type="button">Add API Key</button>
+          </div>
+
+          <div id="aiMagic-chat-screenshot-preview" class="aimagic-screenshot-strip" style="display: none;">
+            <img id="aiMagic-chat-preview-img" alt="Screenshot" />
+            <div class="aimagic-preview-meta">
+              <span class="aiMagic-chat-preview-label">Screenshot attached</span>
+              <span class="aimagic-preview-hint">Ready to send with prompt</span>
+            </div>
+            <button class="aimagic-icon-btn" id="aiMagic-chat-preview-remove" title="Remove screenshot"
+              aria-label="Remove screenshot">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 6L6 18" />
+                <path d="M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+
+          <div id="aiMagic-chat-messages" class="aimagic-chat-messages">
+            <div class="aiMagic-chat-welcome">
+              <span>Ask anything, or press <kbd id="aimagic-welcome-kbd">Alt+Z</kbd> to capture screen.</span>
+            </div>
+          </div>
+
+          <div class="aimagic-composer-wrap">
+            <div class="aimagic-composer">
+              <button class="aimagic-tool-btn" id="aiMagic-chat-camera-btn" type="button" title="Capture screenshot"
+                aria-label="Capture screenshot">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path
+                    d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                  <circle cx="12" cy="13" r="3" />
+                </svg>
+              </button>
+              <textarea id="aiMagic-chat-input" class="aimagic-chat-input"
+                placeholder="Ask anything… (Shift+Enter for new line)" aria-label="Chat message" rows="1"></textarea>
+              <button class="aimagic-tool-btn aimagic-mic-btn" id="aiMagic-chat-mic-btn" type="button"
+                title="Start voice to text" aria-label="Start voice to text">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" y1="19" x2="12" y2="22" />
+                </svg>
+              </button>
+              <button class="btn primary aimagic-send-btn" id="aiMagic-chat-send-btn" type="button" title="Send (Enter)"
+                aria-label="Send message" disabled>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 19V5" />
+                  <path d="m5 12 7-7 7 7" />
+                </svg>
+              </button>
+              <button class="btn danger aimagic-stop-btn" id="aiMagic-chat-stop-btn" type="button"
+                title="Stop generating" aria-label="Stop generating" hidden>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="2.5" />
+                </svg>
+              </button>
+            </div>
+            <span id="aiMagic-chat-mic-status" class="aimagic-mic-status" role="status"></span>
+          </div>
+        </section>
+
+        <section class="page" id="page-chat-history" hidden>
+          <header class="ph">
+            <h1>Chat history</h1>
+            <p>Find and reopen previous conversations. Your chats stay on this device.</p>
+          </header>
+          <div class="adder chat-history-toolbar">
+            <input id="chat-history-search" type="search" placeholder="Search conversations" aria-label="Search conversations" />
+            <button class="btn primary" id="chat-history-new" type="button">New chat</button>
+            <button class="btn quiet" id="chat-history-clear" type="button" disabled>Clear history</button>
+          </div>
+          <p class="msg" id="chat-history-status" role="status" aria-live="polite"></p>
+          <ul class="list" id="chat-history-list" aria-label="Saved conversations"></ul>
+        </section>
+
+        <section class="page" id="page-settings" hidden>
+          <header class="ph">
+            <h1>Settings</h1>
+            <p>Manage how AiMagic Flow works. Choose a section to update its preferences.</p>
+          </header>
+          <div class="settings-groups">
+            <section><h2>General</h2><div class="settings-links">
+              <button data-settings-page="app"><strong>App preferences</strong><span>Appearance, behavior, models and app controls</span></button>
+              <button data-settings-page="dictation"><strong>Dictation</strong><span>Microphone, dictation behavior and API connection</span></button>
+            </div></section>
+            <section><h2>Dictation and writing</h2><div class="settings-links">
+              <button data-settings-page="words"><strong>Words and tone</strong><span>Personal dictionary, terminology and tone preferences</span></button>
+              <button data-settings-page="style"><strong>Writing style</strong><span>Set and refine your default writing style</span></button>
+            </div></section>
+            <section><h2>History and data</h2><div class="settings-links">
+              <button data-settings-page="usage"><strong>Usage</strong><span>Review usage and estimated costs</span></button>
+              <button data-settings-page="history"><strong>Dictation history</strong><span>Search, correct and manage dictations</span></button>
+            </div></section>
+            <section><h2>Notes and reminders</h2><div class="settings-links">
+              <button data-settings-page="memory"><strong>Saved notes and reminders</strong><span>Review or delete items saved by Flow</span></button>
+            </div></section>
+            <section><h2>Shortcuts and access</h2><div class="settings-links">
+              <button data-settings-page="app" data-settings-anchor="app-shortcuts-title"><strong>Keyboard shortcuts</strong><span>View and customize supported shortcuts</span></button>
+              <button data-settings-page="access"><strong>Permissions</strong><span>Check microphone and system access</span></button>
+            </div></section>
+            <section><h2>Backup and restore</h2><div class="settings-links">
+              <button data-settings-page="backup"><strong>Backup</strong><span>Export or restore your writing preferences</span></button>
+              <button data-settings-page="updates"><strong>Updates</strong><span>Check the installed version and restart to update</span></button>
+            </div></section>
+          </div>
+        </section>
+
+        <!-- ===== Dictation ===== -->
+        <section class="page" id="page-dictation" hidden>
+          <header class="ph">
+            <h1>Dictation</h1>
+            <p>Speak instead of typing. AiMagic Flow puts your words where your cursor is.</p>
+          </header>
+
+          <section class="guide" id="guide" aria-labelledby="guide-title" hidden>
+            <div class="guide-h">
+              <div>
+                <h2 id="guide-title">Welcome to AiMagic Flow</h2>
+                <div class="d" id="guidesub" role="status"></div>
+              </div>
+              <button class="btn quiet" id="guidehide" type="button">Hide</button>
+            </div>
+            <ol id="guidesteps"></ol>
+          </section>
+
+          <h2>Google connection</h2>
+          <div class="rows">
+            <div class="row stack">
+              <div>
+                <div class="t">Google API key</div>
+                <div class="d">Encrypted on this PC. Used for Chat, Screen Solve, and Dictation.</div>
+              </div>
+              <div class="ctl">
+                <input id="key" class="key" type="password" autocomplete="off" spellcheck="false"
+                  placeholder="Paste a key to replace it" aria-label="Google API key" />
+                <button class="btn quiet" id="showkey" type="button" aria-pressed="false">Show</button>
+                <button class="btn primary" id="savekey" type="button">Save key</button>
+              </div>
+              <div class="ctl">
+                <span class="chip" id="keychip"><span class="dot"></span><span id="keychiptext">Checking…</span></span>
+                <button class="btn" id="testkey" type="button">Test key</button>
+                <button class="btn quiet" id="clearkey" type="button">Remove</button>
+              </div>
+              <div class="msg" id="keymsg" role="status"></div>
+            </div>
+          </div>
+
+          <h2>Check your microphone</h2>
+          <p class="hint">
+            Speak for five seconds. The line should move as you talk, then your words appear below.
+          </p>
+          <div class="scope" id="scope">
+            <canvas id="wave" aria-label="Live microphone level"></canvas>
+            <div class="bar"><i id="countdown"></i></div>
+            <div class="foot">
+              <div class="grow">
+                <span class="idle-label hint">Ready when you are.</span>
+                <span class="live-label">Listening</span>
+              </div>
+              <button class="btn primary" id="rec" type="button">Start check</button>
+            </div>
+          </div>
+          <div id="recresult"></div>
+
+          <h2>Controls</h2>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Dictation shortcut</div>
+                <div class="d">Choose a key or record a shortcut. A Copilot key always uses tap to start and stop.</div>
+                <div class="d" id="keytestmsg" role="status"></div>
+              </div>
+              <div class="ctl">
+                <select id="hotkey" aria-label="Dictation shortcut"></select>
+                <button class="btn" id="rechotkey" type="button">Record shortcut</button>
+                <button class="btn quiet" id="keytestbtn" type="button">Test my key</button>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Command Mode shortcut</div>
+                <div class="d">Select text in any app, hold this shortcut and say what to do, such as “make this
+                  shorter”, “translate to English” or “fix the grammar”.</div>
+              </div>
+              <div class="ctl">
+                <span class="t" id="cmdkey"></span>
+                <button class="btn" id="reccmd" type="button">Record shortcut</button>
+                <button class="btn quiet" id="cmdoff" type="button">Turn off</button>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Ask shortcut</div>
+                <div class="d">Hold to ask by voice, or press with text selected to answer the selection in a popup. Say
+                  “read that back” after any dictation to hear it.</div>
+              </div>
+              <div class="ctl">
+                <span class="t" id="askkey"></span>
+                <button class="btn" id="recask" type="button">Record shortcut</button>
+                <button class="btn quiet" id="askoff" type="button">Turn off</button>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">How it listens</div>
+                <div class="d">Hold to talk records while the key is down. A quick tap keeps recording until you tap
+                  again.</div>
+              </div>
+              <div class="ctl">
+                <div class="seg" id="mode" role="radiogroup" aria-label="How it listens">
+                  <span class="thumb"></span>
+                  <button type="button" role="radio" data-v="hold">Hold to talk</button>
+                  <button type="button" role="radio" data-v="toggle">Press to start and stop</button>
+                </div>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Microphone</div>
+                <div class="d">If the chosen one is unplugged, Flow uses the system default.</div>
+              </div>
+              <div class="ctl">
+                <select id="mic" aria-label="Microphone">
+                  <option value="">System default</option>
+                </select>
+                <button class="btn" id="refreshmics" type="button">Find microphones</button>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Floating icon</div>
+                <div class="d">Drag it anywhere. Click it to open these settings.</div>
+              </div>
+              <div class="ctl">
+                <div class="seg" id="overlay" role="radiogroup" aria-label="Floating icon">
+                  <span class="thumb"></span>
+                  <button type="button" role="radio" data-v="always">Fade after 5 seconds</button>
+                  <button type="button" role="radio" data-v="active">Only while dictating</button>
+                </div>
+                <button class="btn quiet" id="resetpos" type="button">Reset position</button>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Sound cues</div>
+                <div class="d">A short chime when recording starts and stops.</div>
+              </div>
+              <div class="ctl">
+                <button class="btn quiet" id="playcue" type="button">Play</button>
+                <button class="switch" id="soundcues" role="switch" aria-checked="true"
+                  aria-label="Sound cues"></button>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Mute sound while dictating</div>
+                <div class="d">Silences music and videos while you speak, then restores the volume. Windows only.</div>
+              </div>
+              <div class="ctl">
+                <button class="switch" id="mutewhile" role="switch" aria-checked="false"
+                  aria-label="Mute sound while dictating"></button>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Use the window title to spell names</div>
+                <div class="d">Tells the cleanup model the title of the window you are typing into so names come out
+                  spelled right.</div>
+              </div>
+              <div class="ctl">
+                <button class="switch" id="usecontext" role="switch" aria-checked="true"
+                  aria-label="Use the window title to spell names"></button>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Start with Windows</div>
+                <div class="d" id="autonote">Launch quietly in the tray when you sign in.</div>
+              </div>
+              <div class="ctl">
+                <button class="switch" id="autostart" role="switch" aria-checked="false"
+                  aria-label="Start with Windows"></button>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Setup guide</div>
+                <div class="d">The short checklist at the top of this page for first-time setup.</div>
+              </div>
+              <div class="ctl">
+                <button class="btn" id="guideshow" type="button">Show again</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===== Words and tone ===== -->
+        <section class="page" id="page-words" hidden>
+          <header class="ph">
+            <h1>Words and tone</h1>
+            <p>Teach Flow how to write in each app and which words to spell exactly.</p>
+          </header>
+          <h2>Tone by app</h2>
+          <p class="hint">Casual and professional shape the wording. Literal keeps your words and only removes fillers.
+            Code adds no capitals or punctuation.</p>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Everywhere else</div>
+                <div class="d">Used when the app has no tone of its own.</div>
+              </div>
+              <div class="ctl"><select id="deftone" aria-label="Default tone"></select></div>
+            </div>
+          </div>
+          <ul class="list" id="apptones"></ul>
+          <div class="adder">
+            <input id="appname" type="text" list="recent" placeholder="App, e.g. slack or outlook"
+              aria-label="App name" />
+            <datalist id="recent"></datalist>
+            <select id="apptone" aria-label="Tone for the new app"></select>
+            <button class="btn primary" id="addapp" type="button">Add app</button>
+          </div>
+          <p class="hint">Apps you dictate into appear in the suggestions.</p>
+
+          <h2>Dictionary</h2>
+          <p class="hint">Names and technical terms Flow should always spell exactly.</p>
+          <ul class="list" id="dict"></ul>
+          <div class="adder">
+            <input id="term" type="text" placeholder="Term, e.g. Spring Boot" aria-label="Term" />
+            <input id="hint" type="text" placeholder="Note (optional)" aria-label="Note" />
+            <button class="btn primary" id="addterm" type="button">Add term</button>
+          </div>
+
+          <h2>Snippets</h2>
+          <p class="hint">Say the trigger and Flow types the expansion exactly as written.</p>
+          <ul class="list" id="snips"></ul>
+          <div class="adder">
+            <input id="trigger" type="text" placeholder="Say, e.g. my email" aria-label="Trigger phrase" />
+            <input id="expansion" type="text" placeholder="Type, e.g. me@example.com" aria-label="Expansion" />
+            <button class="btn primary" id="addsnip" type="button">Add snippet</button>
+          </div>
+        </section>
+
+        <!-- ===== Writing style ===== -->
+        <section class="page" id="page-style" hidden>
+          <header class="ph">
+            <h1>Writing style</h1>
+            <p>A short description of how you write. Flow follows it when it tidies what you said.</p>
+          </header>
+          <h2>Auto cleanup</h2>
+          <p class="hint">Choose how much Flow edits after transcription. Applies to every app.</p>
+          <div class="seg" id="cleanupLevel" role="radiogroup" aria-label="Auto cleanup level">
+            <span class="thumb"></span>
+            <button type="button" role="radio" data-v="none">None</button>
+            <button type="button" role="radio" data-v="auto">Auto</button>
+            <button type="button" role="radio" data-v="light">Light</button>
+            <button type="button" role="radio" data-v="medium">Medium</button>
+          </div>
+          <p class="hint" id="cleanupHelp">Light removes fillers and fixes grammar with minimal rewriting.</p>
+          <h2>Smart formatting</h2>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Lists, paragraphs and bold</div>
+                <div class="d">Shapes long speech into lists, paragraphs, and bold emphasis where supported.</div>
+              </div>
+              <div class="ctl">
+                <button class="switch" id="smartformat" role="switch" aria-checked="true"
+                  aria-label="Smart formatting"></button>
+              </div>
+            </div>
+          </div>
+          <h2>Hindi</h2>
+          <p class="hint">Choose how spoken Hindi is written. English stays English.</p>
+          <div class="seg" id="hindiOutput" role="radiogroup" aria-label="How Hindi is written">
+            <span class="thumb"></span>
+            <button type="button" role="radio" data-v="hinglish">Hinglish (Roman letters)</button>
+            <button type="button" role="radio" data-v="devanagari">Devanagari (हिन्दी)</button>
+          </div>
+          <p class="hint" id="hindiHelp">Hindi speech is typed in English letters, like “main kal office jaunga”.</p>
+          <h2>Write in</h2>
+          <p class="hint">Speak in any language and Flow writes it in the one you pick.</p>
+          <select id="outputLanguage" aria-label="Language to write in">
+            <option value="">As I speak</option>
+            <option>English</option>
+            <option>Hindi</option>
+            <option>Bengali</option>
+            <option>Gujarati</option>
+            <option>Marathi</option>
+            <option>Tamil</option>
+            <option>Telugu</option>
+            <option>Urdu</option>
+            <option>Spanish</option>
+            <option>French</option>
+            <option>German</option>
+            <option>Portuguese</option>
+            <option>Arabic</option>
+          </select>
+          <h2>Your style</h2>
+          <textarea id="style" rows="4" maxlength="800" aria-label="Your writing style"
+            placeholder="e.g. Short sentences. No exclamation marks. Indian English spelling."></textarea>
+          <div class="adder">
+            <button class="btn primary" id="savestyle" type="button">Save style</button>
+          </div>
+          <h2>Learn it from your writing</h2>
+          <p class="hint">Paste two or three pieces of your own writing, separated by a blank line.</p>
+          <textarea id="samples" rows="7" aria-label="Writing samples"></textarea>
+          <div class="adder">
+            <button class="btn" id="learn" type="button">Draft my style</button>
+          </div>
+          <div class="msg" id="stylemsg" role="status"></div>
+        </section>
+
+        <!-- ===== Usage ===== -->
+        <section class="page" id="page-usage" hidden>
+          <header class="ph">
+            <h1>Usage</h1>
+            <p id="usagesub">This month</p>
+          </header>
+          <p class="msg" id="usage-status" role="status"></p>
+          <div id="usage-summary" hidden>
+            <div class="stats">
+              <div class="stat"><b id="u-dict">0</b><span>dictations</span></div>
+              <div class="stat"><b id="u-min">0</b><span>minutes of speech</span></div>
+              <div class="stat"><b id="u-cost">$0</b><span>estimated cost</span></div>
+            </div>
+            <h2>Cost breakdown</h2>
+            <div class="cost-chart" id="u-chart" aria-hidden="true"></div>
+            <p class="cost-key hint"><span id="u-stt"></span><span id="u-cleanup"></span></p>
+            <p class="hint" id="u-detail"></p>
+          </div>
+          <h2>Price settings</h2>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Speech price per hour</div>
+                <div class="d">Check ai.google.dev/pricing and enter the live transcription rate.</div>
+              </div>
+              <div class="ctl">
+                <input id="rate" type="number" min="0" step="0.01" style="width: 90px"
+                  aria-label="Speech price in US dollars per hour" />
+                <button class="btn" id="saverate" type="button">Save price</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===== Dictation History ===== -->
+        <section class="page" id="page-history" hidden>
+          <header class="ph">
+            <h1>Dictation history</h1>
+            <p>Search, copy or correct dictations saved on this PC.</p>
+          </header>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Keep dictation history</div>
+                <div class="d">Keep up to 300 dictations. Corrections can suggest terms for your dictionary.</div>
+              </div>
+              <div class="ctl">
+                <button class="switch" id="keephistory" role="switch" aria-checked="true"
+                  aria-label="Keep dictation history"></button>
+              </div>
+            </div>
+          </div>
+          <div class="adder">
+            <input id="histq" type="search" placeholder="Search your dictations" aria-label="Search history" />
+            <button class="btn quiet" id="histclear" type="button">Clear history</button>
+          </div>
+          <div class="msg" id="histlearn" role="status"></div>
+          <p class="msg" id="history-status" role="status"></p>
+          <ul class="list" id="histlist"></ul>
+        </section>
+
+        <!-- ===== Notes and reminders ===== -->
+        <section class="page" id="page-memory" hidden>
+          <header class="ph">
+            <h1>Notes and reminders</h1>
+            <p>Hold the Ask shortcut and say “remember that…” or “remind me to…”. Stored on this PC.</p>
+          </header>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Let Ask read my notes and reminders</div>
+                <div class="d">Allows Ask to answer questions about your saved notes and reminders.</div>
+              </div>
+              <div class="ctl">
+                <button class="switch" id="askusesnotes" role="switch" aria-checked="true"
+                  aria-label="Let Ask read my notes and reminders"></button>
+              </div>
+            </div>
+          </div>
+          <p class="msg" id="memory-status" role="status"></p>
+          <h2>Reminders</h2>
+          <p class="hint">When one is due, the floating icon turns red. Hover it to mark Done or Snooze.</p>
+          <ul class="list" id="remlist"></ul>
+          <h2>Notes</h2>
+          <ul class="list" id="notelist"></ul>
+        </section>
+
+        <!-- ===== Shortcuts & App ===== -->
+        <section class="page" id="page-app" hidden>
+          <header class="ph">
+            <h1>Shortcuts &amp; App</h1>
+            <p>AiMagic Flow window opacity, global shortcuts, and quick actions.</p>
+          </header>
+
+          <h2>Appearance</h2>
+          <div class="rows">
+            <div class="row">
+              <div><div class="t">Theme</div><div class="d">Choose dark, light or system appearance.</div></div>
+              <div class="ctl" id="theme-setting-location"></div>
+            </div>
+            <div class="row">
+              <div>
+                <label class="t" for="sideUiOpacity">Window Opacity</label>
+                <div class="d">Adjust transparency of the AiMagic Flow window (<span id="sideUiOpacityVal">100%</span>).
+                </div>
+              </div>
+              <div class="ctl" style="min-width: 180px;">
+                <input type="range" id="sideUiOpacity" min="10" max="100" value="100"
+                  style="width: 160px; accent-color: var(--accent);" />
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <label class="t" for="sideToastOpacity">Toast Opacity</label>
+                <div class="d">Adjust transparency of quick MCQ &amp; coding popups (<span
+                    id="sideToastOpacityVal">100%</span>).</div>
+              </div>
+              <div class="ctl" style="min-width: 180px;">
+                <input type="range" id="sideToastOpacity" min="10" max="100" value="100"
+                  style="width: 160px; accent-color: var(--accent);" />
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Window Position</div>
+                <div class="d">Restore default size and position on the primary screen.</div>
+              </div>
+              <div class="ctl">
+                <button class="btn" id="sideResetWindowBtn" type="button">Reset window</button>
+              </div>
+            </div>
+          </div>
+
+          <h2 id="app-shortcuts-title" tabindex="-1">AiMagic Flow Global Shortcuts</h2>
+          <p class="hint">Click <b>Record</b> and press any modifier + key combination (e.g. Alt+Z, Ctrl+Shift+M). Press
+            Esc to cancel.</p>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Show / Hide AiMagic Flow</div>
+                <div class="d">Toggle this window from anywhere</div>
+              </div>
+              <div class="ctl"><kbd class="aimagic-kbd" id="sc-val-toggleWindow">Alt+Space</kbd><button class="btn"
+                  type="button" data-sc-rec="toggleWindow">Record</button></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Screenshot &amp; Solve</div>
+                <div class="d">Capture screen and send to Chat</div>
+              </div>
+              <div class="ctl"><kbd class="aimagic-kbd" id="sc-val-screenshotSolve">Alt+Z</kbd><button class="btn"
+                  type="button" data-sc-rec="screenshotSolve">Record</button></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Quick MCQs</div>
+                <div class="d">Solve visible MCQs in a toast</div>
+              </div>
+              <div class="ctl"><kbd class="aimagic-kbd" id="sc-val-quickMcq">Alt+M</kbd><button class="btn"
+                  type="button" data-sc-rec="quickMcq">Record</button></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Quick Coding</div>
+                <div class="d">Solve visible coding problem to clipboard</div>
+              </div>
+              <div class="ctl"><kbd class="aimagic-kbd" id="sc-val-quickCoding">Alt+C</kbd><button class="btn"
+                  type="button" data-sc-rec="quickCoding">Record</button></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Typing Mode</div>
+                <div class="d">Type clipboard char-by-char on any keypress</div>
+              </div>
+              <div class="ctl"><kbd class="aimagic-kbd" id="sc-val-typingMode">Alt+T</kbd><button class="btn"
+                  type="button" data-sc-rec="typingMode">Record</button></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Clear Chat</div>
+                <div class="d">Clear current chat conversation (when window is focused)</div>
+              </div>
+              <div class="ctl"><kbd class="aimagic-kbd">Ctrl+L</kbd></div>
+            </div>
+          </div>
+          <div class="adder">
+            <button class="btn quiet" id="sc-reset-all" type="button">Reset shortcuts to defaults</button>
+          </div>
+          <div class="msg" id="sc-msg" role="status"></div>
+
+          <h2>AI Models</h2>
+          <p class="hint">View or change the Gemini model IDs used for Chat, Voice-to-Text, and Dictation cleanup.</p>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Chat &amp; Screen Solve</div>
+                <div class="d">Used for Chat, Quick MCQs, and Quick Coding</div>
+              </div>
+              <div class="ctl"><input id="model-chat" type="text" list="chat-model-list" style="width: 240px;"
+                  aria-label="Chat model" /></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Voice to Text (Live STT)</div>
+                <div class="d">Used for Chat Voice and Push-to-Talk dictation</div>
+              </div>
+              <div class="ctl"><input id="model-stt" type="text" list="stt-model-list" style="width: 240px;"
+                  aria-label="Voice to text model" /></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Dictation Cleanup</div>
+                <div class="d">Used for transcript formatting, Command Mode, and Ask</div>
+              </div>
+              <div class="ctl"><input id="model-cleanup" type="text" list="chat-model-list" style="width: 240px;"
+                  aria-label="Cleanup model" /></div>
+            </div>
+          </div>
+          <datalist id="chat-model-list">
+            <option value="gemini-3.5-flash-lite"></option>
+            <option value="gemini-2.5-flash"></option>
+            <option value="gemini-2.5-flash-lite"></option>
+            <option value="gemini-2.5-pro"></option>
+          </datalist>
+          <datalist id="stt-model-list">
+            <option value="gemini-3.5-transcribe-live"></option>
+            <option value="gemini-2.5-flash-native-audio-preview-09-2025"></option>
+          </datalist>
+          <div class="adder">
+            <button class="btn primary" id="model-save" type="button">Save models</button>
+            <button class="btn quiet" id="model-reset" type="button">Reset defaults</button>
+          </div>
+          <div class="msg" id="model-msg" role="status"></div>
+        </section>
+
+        <section class="page" id="page-updates" hidden>
+          <header class="ph"><h1>Updates</h1><p>Installed version <span id="upd-version"></span></p></header>
+          <p id="upd-detail" role="status"></p>
+          <div class="adder">
+            <button class="btn" id="upd-check" type="button">Check for updates</button>
+            <button class="btn primary" id="upd-install" type="button" style="display:none">Restart and install</button>
+          </div>
+          <div class="msg" id="upd-msg" role="status"></div>
+        </section>
+
+        <!-- ===== Permissions ===== -->
+        <section class="page" id="page-access" hidden>
+          <header class="ph">
+            <h1>Permissions</h1>
+            <p>What Flow needs from your system to hear you and type for you.</p>
+          </header>
+          <p class="msg" id="permissions-status" role="status"></p>
+          <div class="rows" id="perms"></div>
+          <div class="adder">
+            <button class="btn" id="recheck" type="button">Check again</button>
+          </div>
+        </section>
+
+        <!-- ===== Backup ===== -->
+        <section class="page" id="page-backup" hidden>
+          <header class="ph">
+            <h1>Backup</h1>
+            <p>Move your dictionary, tones, cleanup level, snippets and style to another PC.</p>
+          </header>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Export</div>
+                <div class="d">Save everything above to a file.</div>
+              </div>
+              <div class="ctl"><button class="btn" id="export" type="button">Export…</button></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="t">Import</div>
+                <div class="d">Replaces your current dictionary, tones, cleanup level, snippets and style.</div>
+              </div>
+              <div class="ctl"><button class="btn" id="import" type="button">Import…</button></div>
+            </div>
+          </div>
+        </section>
+      </main>
+      <div class="page-exit" id="page-exit" inert aria-hidden="true" hidden></div>
+    </div>
+  </div>
+
+  <div class="scrim" id="dialog" hidden>
+    <div class="dlg" role="alertdialog" aria-modal="true" aria-labelledby="dlgtitle" aria-describedby="dlgbody">
+      <h3 id="dlgtitle"></h3>
+      <p id="dlgbody"></p>
+      <div class="dlg-actions">
+        <button class="btn" id="dlgcancel" type="button">Cancel</button>
+        <button class="btn danger" id="dlgok" type="button"></button>
+      </div>
+    </div>
+  </div>
+  <div id="toasts" role="status" aria-live="polite"></div>
+
+  <script src="flow-dist/settings.js"></script>
+  <script src="flow-dist/chat-markdown-renderer.js"></script>
+  <script src="renderer.js"></script>
+</body>
+
+</html>

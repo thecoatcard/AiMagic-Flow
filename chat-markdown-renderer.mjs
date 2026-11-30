@@ -1,0 +1,225 @@
+import { marked } from 'marked';
+import markedKatex from 'marked-katex-extension';
+import katex from 'katex';
+import 'katex/contrib/mhchem';
+import hljs from 'highlight.js/lib/core';
+import javascript from 'highlight.js/lib/languages/javascript';
+import typescript from 'highlight.js/lib/languages/typescript';
+import python from 'highlight.js/lib/languages/python';
+import java from 'highlight.js/lib/languages/java';
+import xml from 'highlight.js/lib/languages/xml';
+import css from 'highlight.js/lib/languages/css';
+import scss from 'highlight.js/lib/languages/scss';
+import json from 'highlight.js/lib/languages/json';
+import yaml from 'highlight.js/lib/languages/yaml';
+import sql from 'highlight.js/lib/languages/sql';
+import bash from 'highlight.js/lib/languages/bash';
+import powershell from 'highlight.js/lib/languages/powershell';
+import c from 'highlight.js/lib/languages/c';
+import cpp from 'highlight.js/lib/languages/cpp';
+import csharp from 'highlight.js/lib/languages/csharp';
+import go from 'highlight.js/lib/languages/go';
+import rust from 'highlight.js/lib/languages/rust';
+import php from 'highlight.js/lib/languages/php';
+import ruby from 'highlight.js/lib/languages/ruby';
+import kotlin from 'highlight.js/lib/languages/kotlin';
+import swift from 'highlight.js/lib/languages/swift';
+import graphql from 'highlight.js/lib/languages/graphql';
+import dockerfile from 'highlight.js/lib/languages/dockerfile';
+import markdown from 'highlight.js/lib/languages/markdown';
+
+const languages = {
+  javascript, js: javascript, jsx: javascript,
+  typescript, ts: typescript, tsx: typescript,
+  python, py: python,
+  java,
+  html: xml, xml, svg: xml,
+  css, scss,
+  json, jsonc: json,
+  yaml, yml: yaml,
+  sql,
+  bash, sh: bash, shell: bash, zsh: bash,
+  powershell, ps1: powershell, pwsh: powershell,
+  c, cpp, 'c++': cpp, cc: cpp, cxx: cpp,
+  csharp, 'c#': csharp, cs: csharp,
+  go, golang: go,
+  rust, rs: rust,
+  php, ruby, rb: ruby,
+  kotlin, kt: kotlin,
+  swift,
+  graphql, gql: graphql,
+  dockerfile, docker: dockerfile,
+  markdown, md: markdown,
+};
+
+for (const [name, language] of Object.entries(languages)) {
+  if (!hljs.getLanguage(name)) hljs.registerLanguage(name, language);
+}
+
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[char]));
+
+function normalizedLanguage(value = '') {
+  return value.trim().split(/[\s,{]/, 1)[0].toLowerCase();
+}
+
+function encodeCode(code) {
+  const bytes = new TextEncoder().encode(code);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function decodeCode(encoded) {
+  const binary = atob(encoded);
+  return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
+}
+
+function renderCode({ text, lang = '' }) {
+  const language = normalizedLanguage(lang);
+  const knownLanguage = hljs.getLanguage(language) ? language : '';
+  const label = knownLanguage || (language ? language : 'text');
+  let highlighted;
+  try {
+    highlighted = knownLanguage
+      ? hljs.highlight(text, { language: knownLanguage, ignoreIllegals: true }).value
+      : escapeHtml(text);
+  } catch {
+    highlighted = escapeHtml(text);
+  }
+  const copyButton = streamingRender ? '' : `<button class="aiMagic-copy-btn" type="button" aria-label="Copy ${escapeHtml(label)} code" data-code="${encodeCode(text)}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
+  return `<div class="aiMagic-code-container"><div class="aiMagic-code-header"><span class="aiMagic-code-lang">${escapeHtml(label)}</span>${copyButton}</div><pre><code class="hljs${knownLanguage ? ` language-${escapeHtml(knownLanguage)}` : ''}">${highlighted}</code></pre></div>`;
+}
+
+function safeHref(value, { image = false } = {}) {
+  if (typeof value !== 'string' || /[\u0000-\u0020\\]/.test(value)) return null;
+  try {
+    const url = new URL(value);
+    if (image) return ['https:', 'http:'].includes(url.protocol) ? value : null;
+    return ['https:', 'http:', 'mailto:'].includes(url.protocol) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+let streamingRender = false;
+let rawFenceContents = [];
+
+function normalizeLineEndings(text) {
+  return text.replace(/\r\n?/g, '\n');
+}
+
+function preserveCodeLineEndings(text) {
+  const index = rawFenceContents.findIndex((raw) => normalizeLineEndings(raw) === text);
+  return index < 0 ? text : rawFenceContents.splice(index, 1)[0];
+}
+
+const renderer = {
+  code(token) {
+    return renderCode({ ...token, text: preserveCodeLineEndings(token.text) });
+  },
+  html({ text }) {
+    return escapeHtml(text);
+  },
+  link({ href, title, tokens }) {
+    const label = this.parser.parseInline(tokens);
+    const safe = safeHref(href);
+    if (!safe) return label;
+    const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+    return `<a href="${escapeHtml(safe)}"${titleAttr} target="_blank" rel="noopener noreferrer" data-external-link="true">${label}</a>`;
+  },
+  image({ href, title, text }) {
+    const safe = safeHref(href, { image: true });
+    if (!safe) return escapeHtml(text || 'Image unavailable');
+    const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+    return `<img class="aiMagic-chat-image is-loading" src="${escapeHtml(safe)}" alt="${escapeHtml(text)}"${titleAttr} loading="lazy" referrerpolicy="no-referrer" aria-busy="true">`;
+  },
+};
+
+const latexBracketExtension = {
+  name: 'latexBracket',
+  level: 'inline',
+  start(source) {
+    const round = source.indexOf('\\(');
+    const square = source.indexOf('\\[');
+    if (round < 0) return square < 0 ? undefined : square;
+    return square < 0 ? round : Math.min(round, square);
+  },
+  tokenizer(source) {
+    const displayMode = source.startsWith('\\[');
+    const open = displayMode ? '\\[' : '\\(';
+    const close = displayMode ? '\\]' : '\\)';
+    if (!source.startsWith(open)) return undefined;
+    const end = source.indexOf(close, open.length);
+    if (end < open.length) return undefined;
+    const raw = source.slice(0, end + close.length);
+    return { type: 'latexBracket', raw, formula: source.slice(open.length, end), displayMode };
+  },
+  renderer(token) {
+    try {
+      return katex.renderToString(token.formula, { displayMode: token.displayMode, throwOnError: true, strict: 'ignore' });
+    } catch {
+      return escapeHtml(token.raw);
+    }
+  },
+};
+
+const latexDisplayExtension = {
+  name: 'latexDisplay',
+  level: 'block',
+  start(source) {
+    const index = source.indexOf('\\[');
+    return index < 0 ? undefined : index;
+  },
+  tokenizer(source) {
+    const match = source.match(/^\\\[([\s\S]+?)\\\](?:\n|$)/);
+    if (!match) return undefined;
+    return { type: 'latexDisplay', raw: match[0], formula: match[1] };
+  },
+  renderer(token) {
+    try {
+      return katex.renderToString(token.formula, { displayMode: true, throwOnError: true, strict: 'ignore' });
+    } catch {
+      return escapeHtml(token.raw);
+    }
+  },
+};
+
+marked.use({ renderer, gfm: true, breaks: false, extensions: [latexBracketExtension, latexDisplayExtension] });
+marked.use(markedKatex({ throwOnError: false, nonStandard: false }));
+
+function renderChatMarkdown(source, { streaming = false } = {}) {
+  if (typeof source !== 'string' || !source) return '';
+  try {
+    streamingRender = streaming;
+    rawFenceContents = [...source.matchAll(/^ {0,3}(`{3,}|~{3,})[^\r\n]*\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?:\r?\n|$)/gm)]
+      .map((match) => match[2].replace(/\r?\n$/, ''));
+    return marked.parse(source);
+  } catch {
+    return `<p>${escapeHtml(source).replace(/\r?\n/g, '<br>')}</p>`;
+  } finally {
+    streamingRender = false;
+    rawFenceContents = [];
+  }
+}
+
+async function copyCode(text, primaryWriter, fallbackWriter) {
+  try {
+    await primaryWriter(text);
+    return true;
+  } catch {
+    try {
+      await fallbackWriter(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.AiMagicMessageRenderer = { render: renderChatMarkdown, decodeCode, copyCode };
+}
+
+export { renderChatMarkdown, decodeCode, copyCode, safeHref };

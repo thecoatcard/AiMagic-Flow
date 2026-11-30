@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.cache/
+.vscode/
+project.zip
+typing-hook.exe
+.env
+.env.*
+*.pfx
+*.p12

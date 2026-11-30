@@ -1,0 +1,310 @@
+'use strict';
+
+function isStockPriceIntent(prompt) {
+  return /\b(stock|share|market|ticker)\s+(price|prize|quote|value)\b|\b(stock trades|stock trading at|current price of|price of .* stock)\b/i.test(String(prompt || ''));
+}
+
+function extractStockTicker(prompt) {
+  const text = String(prompt || '');
+  const yahoo = text.match(/finance\.yahoo\.com\/quote\/([A-Z0-9^=.-]{1,10})/i);
+  if (yahoo) return yahoo[1].toUpperCase();
+  const labeled = text.match(/\b(?:NYSE|NASDAQ|AMEX|ticker)\s*[:(]?\s*([A-Z][A-Z0-9.-]{0,5})\b/i);
+  if (labeled) return labeled[1].toUpperCase();
+  if (/\bEPAM(?:\s+Systems)?\b/i.test(text)) return 'EPAM';
+  const ignored = new Set(['I', 'A', 'AM', 'PM', 'USD', 'NYSE', 'NASDAQ', 'AMEX', 'EPS', 'CEO', 'ETF', 'US']);
+  const candidates = text.match(/\b[A-Z][A-Z0-9.-]{0,5}\b/g) || [];
+  return candidates.find((symbol) => !ignored.has(symbol)) || null;
+}
+
+async function fetchYahooStockQuote(symbol, { fetchImpl = globalThis.fetch, signal, timeoutMs = 5000, now = Date.now } = {}) {
+  const ticker = String(symbol || '').toUpperCase();
+  if (!/^[A-Z0-9^=.-]{1,10}$/.test(ticker)) throw new Error('Invalid stock ticker.');
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch is unavailable.');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new Error('Quote request timed out.')), timeoutMs);
+  const abort = () => controller.abort(signal.reason);
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  try {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=1d&interval=1m&includePrePost=true`;
+    const response = await fetchImpl(url, {
+      signal: controller.signal,
+      headers: { 'user-agent': 'AiMagicFlow/1.0 (market quote)', accept: 'application/json' },
+    });
+    if (!response.ok) throw new Error(`Yahoo Finance returned HTTP ${response.status}.`);
+    const payload = await response.json();
+    const chart = payload?.chart;
+    if (chart?.error) throw new Error(chart.error.description || 'Yahoo Finance quote unavailable.');
+    const result = chart?.result?.[0];
+    const meta = result?.meta;
+    if (!meta) throw new Error('Yahoo Finance did not return a quote.');
+
+    const quotes = result?.indicators?.quote?.[0];
+    const timestamps = result?.timestamp || [];
+    let lastClose = null;
+    let lastTimestamp = null;
+    for (let index = timestamps.length - 1; index >= 0; index--) {
+      const close = quotes?.close?.[index];
+      if (Number.isFinite(close)) {
+        lastClose = close;
+        lastTimestamp = timestamps[index];
+        break;
+      }
+    }
+    const currentEpoch = Math.floor(now() / 1000);
+    const periods = meta.currentTradingPeriod || {};
+    let marketState = meta.marketState;
+    if (!marketState) {
+      marketState = Object.entries(periods).find(([, period]) => currentEpoch >= period.start && currentEpoch < period.end)?.[0]?.toUpperCase();
+    }
+    marketState = String(marketState || 'CLOSED').toUpperCase();
+    const extended = marketState.startsWith('PRE') || marketState.startsWith('POST');
+    const price = extended && lastClose != null ? lastClose : Number.isFinite(meta.regularMarketPrice) ? meta.regularMarketPrice : lastClose;
+    if (!Number.isFinite(price) || price <= 0) throw new Error('Yahoo Finance quote did not include a valid price.');
+    const quoteEpoch = extended && lastTimestamp ? lastTimestamp : meta.regularMarketTime || lastTimestamp;
+    const session = marketState === 'REGULAR' ? 'Regular session' : marketState.startsWith('PRE') ? 'Pre-market' : marketState.startsWith('POST') ? 'After-hours' : 'Latest close';
+    return {
+      symbol: ticker,
+      name: meta.longName || meta.shortName || ticker,
+      price,
+      currency: meta.currency || 'USD',
+      marketState,
+      session,
+      quoteTime: Number.isFinite(quoteEpoch) ? new Date(quoteEpoch * 1000).toISOString() : null,
+      url: `https://finance.yahoo.com/quote/${encodeURIComponent(ticker)}/`,
+    };
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
+function decodeHtml(value) {
+  return String(value)
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp|#39);/gi, (entity, name) => {
+      const key = name.toLowerCase();
+      if (key === 'amp') return '&';
+      if (key === 'lt') return '<';
+      if (key === 'gt') return '>';
+      if (key === 'quot') return '"';
+      if (key === 'apos' || key === '#39') return "'";
+      if (key === 'nbsp') return ' ';
+      const code = key.startsWith('#x') ? parseInt(key.slice(2), 16) : Number(key.slice(1));
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ' ';
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function resultUrl(rawHref) {
+  try {
+    const parsed = new URL(rawHref, 'https://html.duckduckgo.com');
+    const redirected = parsed.searchParams.get('uddg');
+    const target = new URL(redirected || parsed.href);
+    if (target.protocol !== 'https:' && target.protocol !== 'http:') return null;
+    if (target.hostname.endsWith('duckduckgo.com')) return null;
+    target.hash = '';
+    return target.href;
+  } catch {
+    return null;
+  }
+}
+
+function parseDuckDuckGoHtml(html, limit = 5) {
+  const sections = String(html || '').split(/(?=<div\b[^>]*class=["'][^"']*\bresult\b)/i).filter(Boolean);
+  const results = [];
+  const seen = new Set();
+  for (const section of sections) {
+    const link = section.match(/<a\b[^>]*class=["'][^"']*\bresult__a\b[^"']*["'][^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+    if (!link) continue;
+    const url = resultUrl(link[1]);
+    if (!url || seen.has(url)) continue;
+    const snippetMatch = section.match(/<(?:a|div)\b[^>]*class=["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>([\s\S]*?)<\/(?:a|div)>/i);
+    const title = decodeHtml(link[2]);
+    const snippet = snippetMatch ? decodeHtml(snippetMatch[1]) : '';
+    if (!title) continue;
+    seen.add(url);
+    results.push({ title: title.slice(0, 240), url, snippet: snippet.slice(0, 700) });
+    if (results.length >= limit) break;
+  }
+  return results;
+}
+
+async function searchDuckDuckGo(query, { fetchImpl = globalThis.fetch, signal, timeoutMs = 5000 } = {}) {
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch is unavailable.');
+  const text = String(query || '').trim().slice(0, 300);
+  if (!text) return [];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new Error('Search timed out.')), timeoutMs);
+  const abort = () => controller.abort(signal.reason);
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  try {
+    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(text)}`;
+    const response = await fetchImpl(url, {
+      signal: controller.signal,
+      headers: { 'user-agent': 'AiMagicFlow/1.0 (web search fallback)', accept: 'text/html' },
+    });
+    if (!response.ok) throw new Error(`DuckDuckGo search returned HTTP ${response.status}.`);
+    const html = await response.text();
+    return parseDuckDuckGoHtml(html.slice(0, 1_000_000));
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
+function isNativeSearchUnavailable(error) {
+  const message = `${error?.message || error || ''} ${error?.status || ''}`;
+  return /(?:google[_ ]?search|grounding|search tool|tools?).{0,120}(?:not supported|unsupported|not available|invalid|unknown)|(?:not supported|unsupported).{0,120}(?:google[_ ]?search|grounding|search tool|tools?)/i.test(message);
+}
+
+function groundingSources(chunk) {
+  const sources = [];
+  for (const candidate of chunk?.candidates || []) {
+    for (const item of candidate?.groundingMetadata?.groundingChunks || []) {
+      const web = item?.web;
+      if (web?.uri) sources.push({ title: web.title || web.uri, url: web.uri });
+    }
+  }
+  return sources;
+}
+
+async function runChatWithWebSearch({
+  model,
+  prompt,
+  contents,
+  systemInstruction,
+  signal,
+  capabilities,
+  generateStream,
+  generateToolCall,
+  callTool,
+  sendText = () => {},
+  onActivity = () => {},
+}) {
+  const useNative = capabilities.get(model) !== false;
+  const needsFreshInfo = isStockPriceIntent(prompt) || /\b(current|currently|latest|today|right now|live|recent|news|weather|forecast|price|release|version)\b/i.test(String(prompt || ''));
+
+  const run = async (nativeSearch, system = systemInstruction) => {
+    if (nativeSearch) onActivity('Asking the model with Google Search available');
+    const stream = await generateStream({
+      model, contents, systemInstruction: system, signal,
+      tools: nativeSearch ? [{ googleSearch: {} }] : undefined,
+    });
+    let text = '';
+    let usage = null;
+    const sources = [];
+    let reportedSearch = false;
+    let usedGoogleSearch = false;
+    try {
+      for await (const chunk of stream) {
+        if (signal?.aborted) break;
+        if (chunk?.text) {
+          text += chunk.text;
+          sendText(chunk.text);
+        }
+        if (chunk?.usageMetadata) usage = chunk.usageMetadata;
+        const found = groundingSources(chunk);
+        const queries = (chunk?.candidates || []).flatMap((candidate) => candidate?.groundingMetadata?.webSearchQueries || []);
+        if ((found.length || queries.length) && !reportedSearch) {
+          reportedSearch = true;
+          usedGoogleSearch = true;
+          onActivity(`Google Search returned ${found.length || queries.length} result${(found.length || queries.length) === 1 ? '' : 's'}`);
+        }
+        if (found.length || queries.length) usedGoogleSearch = true;
+        sources.push(...found);
+      }
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      failure.partialText = text;
+      throw failure;
+    }
+    const uniqueSources = [...new Map(sources.map((source) => [source.url, source])).values()];
+    return { text, usage, sources: uniqueSources, usedGoogleSearch, aborted: !!signal?.aborted };
+  };
+
+  if (!needsFreshInfo) {
+    const response = await run(false);
+    return { ...response, searchProvider: null, quote: null };
+  }
+
+  const sources = [];
+  let quote = null;
+  let searchProvider = null;
+  let context = systemInstruction || '';
+  let searchContextAdded = false;
+  if (isStockPriceIntent(prompt) && callTool) {
+    const symbol = extractStockTicker(prompt);
+    if (symbol) {
+      onActivity(`Getting the latest ${symbol} quote from Yahoo Finance`);
+      try {
+        const result = await callTool('get_stock_quote', { symbol }, { signal });
+        quote = result?.quote || null;
+        sources.push(...(result?.sources || []));
+        if (quote) context += `\n\nCurrent quote data: ${JSON.stringify(quote)}. State the quoted price and market session clearly.`;
+      } catch {}
+    }
+  }
+  if (!useNative && callTool && !quote) {
+    onActivity('Searching DuckDuckGo');
+    try {
+      const result = await callTool('web_search', { query: String(prompt || '') }, { signal });
+      sources.push(...(result?.sources || []));
+      searchProvider = result?.sources?.length ? 'DuckDuckGo' : null;
+      if (result?.results?.length) {
+          searchContextAdded = true;
+        context += `\n\nFresh web search results (use these as sources and answer the question directly):\n${result.results.map((item) => `${item.title}: ${item.snippet} (${item.url})`).join('\n')}`;
+      }
+    } catch {}
+  }
+
+  if (!useNative && !searchContextAdded && !quote) onActivity('Web search is unavailable; answering from model knowledge');
+  try {
+    const response = await run(useNative, context);
+    const uniqueSources = [...new Map([...sources, ...response.sources].map((source) => [source.url, source])).values()];
+    return { ...response, sources: uniqueSources, quote, searchProvider: useNative ? 'Google' : searchProvider };
+  } catch (error) {
+    if (signal?.aborted) return { text: '', usage: null, sources: [], aborted: true };
+    if (error?.partialText) throw error;
+    const unavailable = isNativeSearchUnavailable(error);
+    const retryWithoutNativeSearch = useNative && needsFreshInfo && !error?.partialText && !/API_KEY_INVALID|API key not valid|401|403/i.test(`${error?.message || ''} ${error?.status || ''}`);
+    if (unavailable) {
+      capabilities.set(model, false);
+    }
+    if (unavailable || retryWithoutNativeSearch) {
+      onActivity(unavailable
+        ? 'Google Search is not supported by this model; using DuckDuckGo fallback'
+        : 'Google Search failed before a response; retrying with DuckDuckGo');
+    } else {
+      throw error;
+    }
+    if (callTool && !quote) {
+      onActivity('Searching DuckDuckGo');
+      const result = await callTool('web_search', { query: String(prompt || '') }, { signal }).catch(() => null);
+      const fallbackSources = result?.sources || [];
+      const searchContext = result?.results?.length
+        ? `${context}\n\nFresh web search results (use these as sources and answer the question directly):\n${result.results.map((item) => `${item.title}: ${item.snippet} (${item.url})`).join('\n')}`
+        : context;
+      if (!result?.results?.length && !quote) onActivity('Web search is unavailable; answering from model knowledge');
+      const response = await run(false, searchContext);
+      return { ...response, sources: [...new Map([...sources, ...fallbackSources].map((source) => [source.url, source])).values()], quote, searchProvider: fallbackSources.length ? 'DuckDuckGo' : null };
+    }
+    if (!quote && !searchContextAdded) onActivity('Web search is unavailable; answering from model knowledge');
+    return { ...await run(false, context), quote, sources, searchProvider: null };
+  }
+}
+
+module.exports = {
+  isStockPriceIntent,
+  extractStockTicker,
+  fetchYahooStockQuote,
+  parseDuckDuckGoHtml,
+  searchDuckDuckGo,
+  isNativeSearchUnavailable,
+  groundingSources,
+  runChatWithWebSearch,
+};

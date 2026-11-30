@@ -1,0 +1,65 @@
+{
+  "name": "aimagic-flow",
+  "version": "1.0.0",
+  "description": "AiMagic Flow desktop assistant",
+  "main": "main.js",
+  "scripts": {
+    "start": "npm run build:renderer && electron .",
+    "test": "node --test",
+    "build:renderer": "esbuild ./chat-markdown-renderer.mjs --bundle --format=iife --platform=browser --global-name=ChatMarkdownRendererBundle --outfile=flow-dist/chat-markdown-renderer.js",
+    "build:win": "npm run build:renderer && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "active-win": "^9.0.0",
+    "electron-updater": "^6.8.11",
+    "highlight.js": "^11.12.0",
+    "katex": "^0.18.10",
+    "koffi": "^3.3.8",
+    "marked": "^18.3.0",
+    "marked-katex-extension": "^5.1.13",
+    "uiohook-napi": "^1.5.5"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.28.2"
+  },
+  "build": {
+    "appId": "com.aimagicflow.desktop",
+    "productName": "AiMagic Flow",
+    "artifactName": "AiMagic-Flow-Setup-${version}-${arch}.${ext}",
+    "publish": { "provider": "github", "owner": "thecoatcard", "repo": "aimagic-flow" },
+    "files": [
+      "!test/**",
+      "!dist/**",
+      "!.github/**",
+      "!.vscode/**",
+      "!typing-hook.exe",
+      "!.env*",
+      "!**/*.{pfx,p12}",
+      "!chat-markdown-renderer.mjs",
+      "!**/.cache/**",
+      "!**/*.map",
+      "!project.zip"
+    ],
+    "electronLanguages": [
+      "en-US"
+    ],
+    "npmRebuild": false,
+    "electronDist": "node_modules/electron/dist",
+    "asarUnpack": [
+      "**/*.cs"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

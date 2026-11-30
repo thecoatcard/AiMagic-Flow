@@ -1,0 +1,83 @@
+/* Shared app palette. Explicit theme classes override the system preference. */
+:root {
+  color-scheme: light dark;
+  --bg: #eceff2;
+  --rail: #e2e6ea;
+  --panel: #f8f9fa;
+  --field: #ffffff;
+  --ink: #14181d;
+  --ink-2: #55606b;
+  --line: #d5dae0;
+  --control-line: #7e8894;
+  --accent: #2b44d6;
+  --accent-ink: #ffffff;
+  --accent-soft: #e1e6ff;
+  --rec: #b72e23;
+  --ok: #11694e;
+  --warn: #8b5000;
+  --danger: #b72e23;
+  --danger-ink: #ffffff;
+  --font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light):not(.theme-dark) {
+    color-scheme: dark;
+    --bg: #121417;
+    --rail: #171a1e;
+    --panel: var(--flow-glass);
+    --field: #14171b;
+    --ink: var(--flow-ink);
+    --ink-2: #98a2ad;
+    --line: #2a2f36;
+    --control-line: #66717d;
+    --accent: var(--flow-accent);
+    --accent-ink: #0f1322;
+    --accent-soft: #252b4a;
+    --rec: var(--flow-red);
+    --ok: var(--flow-ok);
+    --warn: var(--flow-warn);
+    --danger: var(--flow-red);
+    --danger-ink: #191316;
+  }
+}
+
+html.theme-light {
+  color-scheme: light;
+  --bg: #eceff2;
+  --rail: #e2e6ea;
+  --panel: #f8f9fa;
+  --field: #ffffff;
+  --ink: #14181d;
+  --ink-2: #55606b;
+  --line: #d5dae0;
+  --control-line: #7e8894;
+  --accent: #2b44d6;
+  --accent-ink: #ffffff;
+  --accent-soft: #e1e6ff;
+  --rec: #b72e23;
+  --ok: #11694e;
+  --warn: #8b5000;
+  --danger: #b72e23;
+  --danger-ink: #ffffff;
+}
+
+html.theme-dark {
+  color-scheme: dark;
+  --bg: #121417;
+  --rail: #171a1e;
+  --panel: #1b1e23;
+  --field: #14171b;
+  --ink: #eef0f3;
+  --ink-2: #98a2ad;
+  --line: #2a2f36;
+  --control-line: #66717d;
+  --accent: #8e9cff;
+  --accent-ink: #0f1322;
+  --accent-soft: #252b4a;
+  --rec: #ff6b5a;
+  --ok: #5fd0a2;
+  --warn: #ffb454;
+  --danger: #ff6b5a;
+  --danger-ink: #191316;
+}
