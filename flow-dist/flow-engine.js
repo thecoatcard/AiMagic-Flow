@@ -25487,6 +25487,55 @@ function liveMessage(serverContent) {
 }
 var WS_OPEN = 1;
 var WS_CONNECTING = 0;
+var GATEWAY_FIRST_BYTE_TIMEOUT_MS = 2e4;
+var GATEWAY_RETRY_DELAYS_MS = [400, 1500];
+var RETRYABLE_STATUSES = /* @__PURE__ */ new Set([502, 503, 504]);
+function sleep(ms) {
+  return new Promise((resolve2) => setTimeout(resolve2, ms));
+}
+async function fetchWithRetry(fetchFn, url, init, opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? GATEWAY_FIRST_BYTE_TIMEOUT_MS;
+  const delays = opts.delaysMs ?? GATEWAY_RETRY_DELAYS_MS;
+  const outer = init.signal ?? void 0;
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    let timedOut = false;
+    const onOuterAbort = () => controller.abort();
+    if (outer?.aborted) controller.abort();
+    else outer?.addEventListener("abort", onOuterAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      const res = await fetchFn(url, { ...init, signal: controller.signal });
+      if (RETRYABLE_STATUSES.has(res.status) && attempt < delays.length) {
+        try {
+          await res.body?.cancel();
+        } catch {
+        }
+      } else {
+        return res;
+      }
+    } catch (err) {
+      if (outer?.aborted) throw err;
+      if (attempt >= delays.length) {
+        if (timedOut) {
+          throw new GatewayError("The AiMagic server did not respond in time.", {
+            code: "TIMEOUT",
+            cause: err
+          });
+        }
+        throw err;
+      }
+    } finally {
+      clearTimeout(timer);
+      outer?.removeEventListener("abort", onOuterAbort);
+    }
+    await sleep(delays[attempt]);
+    if (outer?.aborted) throw new DOMException("Aborted", "AbortError");
+  }
+}
 function normalizeBaseUrl(baseUrl) {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   let parsed;
@@ -25532,7 +25581,7 @@ async function parseJsonSafe(res) {
 }
 function httpErrorFromBody(status, body) {
   const code = typeof body.code === "string" ? body.code : void 0;
-  const message = typeof body.error === "string" && body.error ? body.error : code ? `Gateway error ${status} (${code})` : `Gateway HTTP ${status}`;
+  const message = typeof body.error === "string" && body.error ? body.error : code ? `Gateway error ${status} (${code})` : RETRYABLE_STATUSES.has(status) ? "AiMagic is temporarily unavailable. Try again soon." : `Gateway HTTP ${status}`;
   const requestId = typeof body.request_id === "string" ? body.request_id : typeof body.session_id === "string" ? body.session_id : void 0;
   return new GatewayError(message, {
     status,
@@ -25589,7 +25638,7 @@ function createGatewayCleanupClient(config, options = {}) {
         temperature,
         ...system ? { systemInstruction: system } : {}
       };
-      const res = await fetchFn(`${baseUrl}/v1/ai/generate`, {
+      const res = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/generate`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -25649,7 +25698,7 @@ function createGatewayLiveConnect(config, options = {}) {
       });
     }
     const token = await resolveAccessToken(config);
-    const sessionRes = await fetchFn(`${baseUrl}/v1/ai/live/sessions`, {
+    const sessionRes = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/live/sessions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -26979,6 +27028,22 @@ var SpeechMeter = class {
 // src/desktop/dictation.js
 var MAX_ASK_SELECTION = 4e3;
 var SELECTION_PROBE_MS = 200;
+var TAIL_WAIT_MS = 120;
+var CLEANUP_TIMEOUT_MS = 6e3;
+async function processWithFallback(process2, transcript, timeoutMs = CLEANUP_TIMEOUT_MS) {
+  let timer;
+  const raw = { kind: "insert", text: String(transcript ?? "").trim() };
+  const deadline = new Promise((resolve2) => {
+    timer = setTimeout(() => resolve2(raw), timeoutMs);
+  });
+  try {
+    return await Promise.race([Promise.resolve().then(process2), deadline]);
+  } catch {
+    return raw;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 var TERMINALS = /* @__PURE__ */ new Set([
   "windowsterminal",
   "cmd",
@@ -27075,7 +27140,7 @@ var Dictation = class {
     const stt = this.stt;
     try {
       await this.starting;
-      const tail = this.d.tailMs ?? 200;
+      const tail = this.d.tailMs ?? TAIL_WAIT_MS;
       if (tail > 0) await new Promise((r3) => setTimeout(r3, tail));
       await this.d.mic.stop();
       this.d.media?.end();
@@ -27096,7 +27161,8 @@ var Dictation = class {
       this.state = "cleaning";
       const t1 = this.d.now();
       const appId = await this.app;
-      const result = await this.d.process(r2.text, appId, await this.title);
+      const title = await this.title;
+      const result = await processWithFallback(() => this.d.process(r2.text, appId, title), r2.text, this.d.cleanupTimeoutMs ?? CLEANUP_TIMEOUT_MS);
       this.d.log("cleanup", { ms: this.d.now() - t1 });
       if (result.kind === "command") {
         if (result.command === "delete-last") {
@@ -28497,7 +28563,10 @@ function startFlowEngine(opts = {}) {
           return { ok: true, text: "" };
         }
         const cleanupAt = Date.now();
-        const processed = await processVoice(r2.text, "chat-voice-cleanup-error");
+        const processed = await processWithFallback(
+          () => processVoice(r2.text, "chat-voice-cleanup-error"),
+          r2.text
+        );
         debugLog("chat-voice-cleanup", { ms: Date.now() - cleanupAt, total: Date.now() - stoppedAt });
         const outText = processed.kind === "insert" ? processed.text : r2.text;
         if (store.get().app.keepHistory && outText.trim()) {

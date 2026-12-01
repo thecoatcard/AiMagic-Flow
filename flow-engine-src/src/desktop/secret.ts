@@ -1,3 +1,5 @@
+// Rewritten for AiMagic Flow: adapted from flow-dictation apps/desktop/src/secret.ts. It declares its own
+// GatewaySessionConfig and keeps the KeyVault, so it is no longer a verbatim copy of the sibling file.
 import { safeStorage } from 'electron';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 

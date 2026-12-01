@@ -35,7 +35,7 @@ import { AnswerWindow } from './desktop/answer-window';
 import { MicCapture } from './desktop/capture';
 import { ConfigStore } from './desktop/config-store';
 import { debugLog } from './desktop/debug-log';
-import { Dictation } from './desktop/dictation';
+import { Dictation, processWithFallback } from './desktop/dictation';
 import { createChatAwareHotkeyTarget, createHotkeyHandler, parseCombo } from './desktop/hotkey';
 import { HistoryStore } from './desktop/history-store';
 import { Inserter } from './desktop/inserter';
@@ -639,7 +639,10 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
           return { ok: true, text: '' };
         }
         const cleanupAt = Date.now();
-        const processed: any = await processVoice(r.text, 'chat-voice-cleanup-error');
+        const processed: any = await processWithFallback(
+          () => processVoice(r.text, 'chat-voice-cleanup-error'),
+          r.text,
+        );
         debugLog('chat-voice-cleanup', { ms: Date.now() - cleanupAt, total: Date.now() - stoppedAt });
         const outText = processed.kind === 'insert' ? processed.text : r.text;
         if (store.get().app.keepHistory && outText.trim()) {

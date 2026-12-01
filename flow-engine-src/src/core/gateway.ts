@@ -103,6 +103,66 @@ function liveMessage(serverContent: LiveServerContent): LiveMessage {
 const WS_OPEN = 1;
 const WS_CONNECTING = 0;
 
+/** Connect and first-byte timeout for one HTTP attempt. Bodies and streams have no overall cap. */
+export const GATEWAY_FIRST_BYTE_TIMEOUT_MS = 20_000;
+/** Waits before retry 1 and retry 2. A cold Render start can fail the first calls with 502/503/504. */
+export const GATEWAY_RETRY_DELAYS_MS: readonly number[] = [400, 1500];
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * fetch with a first-byte timeout and up to two retries on network errors and 502/503/504.
+ * The caller builds the headers once, so every retry carries the SAME Idempotency-Key.
+ */
+export async function fetchWithRetry(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  opts: { timeoutMs?: number; delaysMs?: readonly number[] } = {},
+): Promise<Response> {
+  const timeoutMs = opts.timeoutMs ?? GATEWAY_FIRST_BYTE_TIMEOUT_MS;
+  const delays = opts.delaysMs ?? GATEWAY_RETRY_DELAYS_MS;
+  const outer = init.signal ?? undefined;
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    let timedOut = false;
+    const onOuterAbort = () => controller.abort();
+    if (outer?.aborted) controller.abort();
+    else outer?.addEventListener('abort', onOuterAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      const res = await fetchFn(url, { ...init, signal: controller.signal });
+      if (RETRYABLE_STATUSES.has(res.status) && attempt < delays.length) {
+        try { await res.body?.cancel(); } catch { /* ignore */ }
+      } else {
+        return res;
+      }
+    } catch (err) {
+      if (outer?.aborted) throw err;
+      if (attempt >= delays.length) {
+        if (timedOut) {
+          throw new GatewayError('The AiMagic server did not respond in time.', {
+            code: 'TIMEOUT',
+            cause: err,
+          });
+        }
+        throw err;
+      }
+    } finally {
+      clearTimeout(timer);
+      outer?.removeEventListener('abort', onOuterAbort);
+    }
+    await sleep(delays[attempt]!);
+    if (outer?.aborted) throw new DOMException('Aborted', 'AbortError');
+  }
+}
+
 function normalizeBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '');
   let parsed: URL;
@@ -160,7 +220,9 @@ function httpErrorFromBody(status: number, body: Record<string, unknown>): Gatew
       ? body.error
       : code
         ? `Gateway error ${status} (${code})`
-        : `Gateway HTTP ${status}`;
+        : RETRYABLE_STATUSES.has(status)
+          ? 'AiMagic is temporarily unavailable. Try again soon.'
+          : `Gateway HTTP ${status}`;
   const requestId =
     typeof body.request_id === 'string'
       ? body.request_id
@@ -258,7 +320,7 @@ export function createGatewayCleanupClient(
         temperature,
         ...(system ? { systemInstruction: system } : {}),
       };
-      const res = await fetchFn(`${baseUrl}/v1/ai/generate`, {
+      const res = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/generate`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -339,7 +401,7 @@ export function createGatewayLiveConnect(
       });
     }
     const token = await resolveAccessToken(config);
-    const sessionRes = await fetchFn(`${baseUrl}/v1/ai/live/sessions`, {
+    const sessionRes = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/live/sessions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

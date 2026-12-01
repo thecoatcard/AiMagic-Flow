@@ -133,29 +133,68 @@ function validateScreenshot(input, opts = {}) {
 }
 
 /**
+ * Reads width and height from JPEG headers without decoding pixels. Returns null if not a readable JPEG.
+ */
+function readJpegSize(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 9 < buf.length) {
+    if (buf[i] !== 0xff) { i += 1; continue; }
+    const marker = buf[i + 1];
+    if (marker === 0xff) { i += 1; continue; }
+    // Standalone markers have no length field.
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { i += 2; continue; }
+    const len = buf.readUInt16BE(i + 2);
+    const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (isSof) return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+    if (len < 2) return null;
+    i += 2 + len;
+  }
+  return null;
+}
+
+/**
  * Ensures screenshot payload fits AI API size limits and uses valid image/jpeg encoding.
+ * A JPEG that is already within the byte and size limits is passed through without decode or re-encode.
+ * Anything else is downscaled so the long edge is at most maxEdge, then encoded as JPEG.
  */
 function prepareAiImagePayload(dataUrl, opts = {}) {
-  const { maxBytes = 2_400_000, maxWidth = 1920 } = opts;
+  const { maxBytes = 2_400_000, maxEdge = 1600, nativeImage = electronNativeImage } = opts;
   if (!dataUrl || typeof dataUrl !== 'string') return null;
 
   const b64 = dataUrl.split(',')[1] || '';
   if (!b64) return null;
 
   const buf = Buffer.from(b64, 'base64');
-  if (!electronNativeImage) {
+  const jpegSize = readJpegSize(buf);
+  if (jpegSize && buf.length <= maxBytes && Math.max(jpegSize.width, jpegSize.height) <= maxEdge) {
+    return {
+      base64: b64,
+      mimeType: 'image/jpeg',
+      width: jpegSize.width,
+      height: jpegSize.height,
+      byteSize: buf.length,
+      resized: false,
+    };
+  }
+  if (!nativeImage) {
     return { base64: b64, mimeType: 'image/jpeg', byteSize: buf.length, resized: false };
   }
 
-  let img = electronNativeImage.createFromBuffer(buf);
+  let img = nativeImage.createFromBuffer(buf);
   if (img.isEmpty()) return null;
 
   let { width, height } = img.getSize();
   let resized = false;
 
-  if (width > maxWidth) {
-    const newHeight = Math.max(1, Math.round((height * maxWidth) / width));
-    img = img.resize({ width: maxWidth, height: newHeight, quality: 'good' });
+  const longEdge = Math.max(width, height);
+  if (longEdge > maxEdge) {
+    const scale = maxEdge / longEdge;
+    img = img.resize({
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale)),
+      quality: 'good',
+    });
     ({ width, height } = img.getSize());
     resized = true;
   }
@@ -182,4 +221,5 @@ module.exports = {
   analyzeBitmapPixels,
   validateScreenshot,
   prepareAiImagePayload,
+  readJpegSize,
 };

@@ -47,4 +47,48 @@ function sessionPhase({ restoring, authenticated }) {
   return authenticated ? 'authenticated' : 'signed-out';
 }
 
-module.exports = { decodeJwtExpMs, isAccessTokenFresh, resolveStartupAuth, isAiAllowed, sessionPhase };
+// A counter that changes on every sign-in and sign-out. Async work remembers the number it started with
+// and drops its result when the number has moved on, so a slow refresh can never undo a logout.
+function createSessionGuard() {
+  let generation = 0;
+  return {
+    current: () => generation,
+    bump: () => {
+      generation += 1;
+      return generation;
+    },
+    isCurrent: (value) => value === generation,
+  };
+}
+
+// True only when the stored tokens are still exactly the ones read at startup.
+// A fresh sign-in or a rotated token during startup must not be cleared by the startup block.
+function tokensUnchanged(atStartup, now) {
+  return (atStartup?.accessToken || '') === (now?.accessToken || '')
+    && (atStartup?.refreshToken || '') === (now?.refreshToken || '');
+}
+
+// fetch wrapper: on a 401 it refreshes once and repeats the call with the new bearer token.
+// `init.headers` may be a plain object, an array of pairs, or a Headers instance.
+function createAuthedFetch({ fetchFn, refresh }) {
+  return async (url, init = {}) => {
+    const response = await fetchFn(url, init);
+    const headers = new Headers(init.headers || {});
+    if (response.status !== 401 || !headers.get('Authorization')) return response;
+    const token = await refresh();
+    if (!token) return response;
+    headers.set('Authorization', `Bearer ${token}`);
+    return fetchFn(url, { ...init, headers });
+  };
+}
+
+module.exports = {
+  decodeJwtExpMs,
+  isAccessTokenFresh,
+  resolveStartupAuth,
+  isAiAllowed,
+  sessionPhase,
+  createSessionGuard,
+  tokensUnchanged,
+  createAuthedFetch,
+};

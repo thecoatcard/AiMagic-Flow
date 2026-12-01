@@ -16,8 +16,19 @@ const {
   fetchFlowUsage,
   fetchFlowUsageEvents,
   summarizeFlowUsage,
+  warmUpGateway,
+  clipUtf8,
+  normalizeHistory,
+  CHAT_LIMITS,
 } = require('./gateway-client');
-const { resolveStartupAuth, isAiAllowed, sessionPhase } = require('./startup-auth');
+const {
+  resolveStartupAuth,
+  isAiAllowed,
+  sessionPhase,
+  createSessionGuard,
+  tokensUnchanged,
+  createAuthedFetch,
+} = require('./startup-auth');
 const { friendlyAuthError } = require('./auth-messages');
 const { startFlowEngine } = require('./flow-dist/flow-engine');
 const { CaptureBridgeClient, CaptureManager } = require('./capture-manager');
@@ -86,8 +97,14 @@ let gatewayAuth = {
 let authRestoring = true;
 let refreshInFlight = null;
 let refreshTimer = null;
+// Changes on every sign-in and sign-out. A refresh that started before the change is dropped.
+const sessionGuard = createSessionGuard();
+// A free Render host sleeps when idle. A cheap GET /health every 5 minutes keeps it awake while signed in.
+const WARMUP_INTERVAL_MS = 5 * 60_000;
+let warmupTimer = null;
 
 const boundsFile = () => path.join(app.getPath('userData'), 'window-bounds.json');
+const themeFile = () => path.join(app.getPath('userData'), 'aimagic-theme.json');
 const shortcutsFile = () => path.join(app.getPath('userData'), 'aimagic-shortcuts.json');
 const modelsFile = () => path.join(app.getPath('userData'), 'aimagic-models.json');
 const gatewaySessionFile = () => path.join(app.getPath('userData'), 'aimagic-gateway-session.enc');
@@ -175,7 +192,44 @@ function loadGatewaySession() {
   }
 }
 
+function warmUpBackend() {
+  if (!gatewayAuth.baseUrl) return;
+  // Not awaited. Failures are ignored inside warmUpGateway.
+  void warmUpGateway({ gatewayUrl: gatewayAuth.baseUrl });
+}
+
+function stopWarmupLoop() {
+  if (warmupTimer) {
+    clearInterval(warmupTimer);
+    warmupTimer = null;
+  }
+}
+
+function startWarmupLoop() {
+  stopWarmupLoop();
+  warmUpBackend();
+  warmupTimer = setInterval(warmUpBackend, WARMUP_INTERVAL_MS);
+  warmupTimer.unref?.();
+}
+
+function loadSavedTheme() {
+  try {
+    const mode = JSON.parse(fs.readFileSync(themeFile(), 'utf8'))?.mode;
+    if (mode === 'dark' || mode === 'light' || mode === 'system') return mode;
+  } catch {}
+  return 'dark';
+}
+
+function saveTheme(mode) {
+  try {
+    fs.writeFileSync(themeFile(), JSON.stringify({ mode }));
+  } catch {}
+}
+
 function clearGatewayAuth({ keepBaseUrl = true } = {}) {
+  // Anything still in flight (a refresh, for example) now belongs to the old session.
+  sessionGuard.bump();
+  stopWarmupLoop();
   if (refreshTimer) {
     clearTimeout(refreshTimer);
     refreshTimer = null;
@@ -215,6 +269,7 @@ async function refreshGatewayAccessToken() {
     revokeLocalSession();
     return null;
   }
+  const generation = sessionGuard.current();
   refreshInFlight = (async () => {
     try {
       const refreshed = await refreshFlowSession({
@@ -222,6 +277,8 @@ async function refreshGatewayAccessToken() {
         refreshToken: gatewayAuth.refreshToken,
         installationId: gatewayAuth.installationId,
       });
+      // The user signed out or signed in again while this call was running. Drop the result.
+      if (!sessionGuard.isCurrent(generation)) return null;
       gatewayAuth = {
         ...gatewayAuth,
         baseUrl: refreshed.gatewayUrl,
@@ -236,6 +293,7 @@ async function refreshGatewayAccessToken() {
       notifySessionChanged();
       return gatewayAuth.accessToken;
     } catch (err) {
+      if (!sessionGuard.isCurrent(generation)) return null;
       // Only a rejected refresh token ends the session. Network and server outages keep it and retry later.
       const status = err?.status || 0;
       if (status === 400 || status === 401 || status === 403) {
@@ -266,14 +324,10 @@ function getGatewayAuth() {
 
 // Config for the Flow engine's gateway client: live token on every call, one refresh + retry on 401.
 function getEngineGatewayConfig() {
-  const authedFetch = async (url, init = {}) => {
-    const response = await fetch(url, init);
-    const header = init.headers && init.headers.Authorization;
-    if (response.status !== 401 || !header) return response;
-    const token = await refreshGatewayAccessToken();
-    if (!token) return response;
-    return fetch(url, { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } });
-  };
+  const authedFetch = createAuthedFetch({
+    fetchFn: (url, init) => fetch(url, init),
+    refresh: refreshGatewayAccessToken,
+  });
   return {
     baseUrl: gatewayAuth.baseUrl,
     installationId: gatewayAuth.installationId,
@@ -693,11 +747,6 @@ function formatGatewayError(err) {
   return msg;
 }
 
-// Login errors use fixed friendly text. Server JSON and codes are never passed to the screen.
-function formatLoginError(err) {
-  return friendlyAuthError(err);
-}
-
 async function* streamFlowChatChunks(params) {
   const queue = [];
   let wake = null;
@@ -755,7 +804,7 @@ async function* streamFlowChatChunks(params) {
 }
 
 // Streams a generation through the AiMagic gateway to the renderer: chat:chunk / chat:done / chat:error.
-async function startChat({ prompt, systemInstruction, history, imageData, requestId }) {
+async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, requestId }) {
   const send = (channel, value) => sendWindowMessage(channel, { requestId, value });
   const reportActivity = (message) => send('chat:activity', { message });
   if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
@@ -767,16 +816,22 @@ async function startChat({ prompt, systemInstruction, history, imageData, reques
   const controller = new AbortController();
   chatAbort = controller;
 
-  const normalizedHistory = [];
+  // Stay inside the backend caps: last 40 turns and 256 KiB of history, 16 KiB system, 48 KiB text.
+  const prompt = clipUtf8(rawPrompt, CHAT_LIMITS.text);
+  const systemInstruction = rawSystemInstruction
+    ? clipUtf8(rawSystemInstruction, CHAT_LIMITS.systemInstruction)
+    : rawSystemInstruction;
+  const allTurns = [];
   if (Array.isArray(history)) {
     for (const item of history) {
       if (!item || !item.text) continue;
-      normalizedHistory.push({
+      allTurns.push({
         role: item.role === 'model' ? 'model' : 'user',
         text: String(item.text),
       });
     }
   }
+  const normalizedHistory = normalizeHistory(allTurns);
 
   const images = [];
   if (imageData) {
@@ -878,7 +933,7 @@ app.on('activate', () => showWindow());
 app.on('before-quit', () => { isQuitting = true; });
 
 app.whenReady().then(() => {
-  nativeTheme.themeSource = 'dark';
+  nativeTheme.themeSource = loadSavedTheme();
   loadGatewaySession();
   flowEngine = startFlowEngine({
     onStartupChanged: updateTrayMenu,
@@ -916,7 +971,10 @@ app.whenReady().then(() => {
 
   ipcMain.handle('auth:status', () => hasGatewayAuth());
   ipcMain.on('settings:theme', (_event, mode) => {
-    if (mode === 'dark' || mode === 'light' || mode === 'system') nativeTheme.themeSource = mode;
+    if (mode === 'dark' || mode === 'light' || mode === 'system') {
+      nativeTheme.themeSource = mode;
+      saveTheme(mode);
+    }
   });
   ipcMain.handle('gateway:status', checkGatewayStatus);
   ipcMain.handle('aimagic:key-test', checkGatewayStatus);
@@ -924,11 +982,12 @@ app.whenReady().then(() => {
 
   ipcMain.handle('auth:request-otp', async (_e, payload) => {
     try {
-      const gatewayUrl = normalizeGatewayUrl(payload?.baseUrl || gatewayAuth.baseUrl || DEFAULT_GATEWAY_URL);
+      // The renderer must not pick the server. Only the main-process base URL is used.
+      const gatewayUrl = normalizeGatewayUrl(gatewayAuth.baseUrl || DEFAULT_GATEWAY_URL);
       const res = await requestFlowOtp({ gatewayUrl, email: payload?.email });
       return { ok: true, email: res.email, baseUrl: res.gatewayUrl };
     } catch (err) {
-      return { ok: false, error: formatLoginError(err) };
+      return { ok: false, error: friendlyAuthError(err) };
     }
   });
 
@@ -938,7 +997,7 @@ app.whenReady().then(() => {
       return { ok: false, error: 'Secure storage is unavailable on this device, so the sign-in cannot be saved.' };
     }
     try {
-      const gatewayUrl = normalizeGatewayUrl(payload?.baseUrl || gatewayAuth.baseUrl || DEFAULT_GATEWAY_URL);
+      const gatewayUrl = normalizeGatewayUrl(gatewayAuth.baseUrl || DEFAULT_GATEWAY_URL);
       const res = await verifyFlowOtpAndLogin({
         gatewayUrl,
         email: payload?.email,
@@ -960,17 +1019,25 @@ app.whenReady().then(() => {
         await logoutFlowSession({ gatewayUrl: res.gatewayUrl, refreshToken: res.refreshToken, installationId: res.installationId }).catch(() => {});
         throw saveErr;
       }
+      sessionGuard.bump();
       gatewayAuth = next;
       authRestoring = false;
       scheduleGatewayRefresh(res.accessExpiresIn);
+      startWarmupLoop();
       notifySessionChanged();
       return { ok: true, session: getPublicSessionStatus() };
     } catch (err) {
-      return { ok: false, error: formatLoginError(err) };
+      return { ok: false, error: friendlyAuthError(err) };
     }
   });
 
   ipcMain.handle('auth:logout', async () => {
+    // Let a refresh that is already running finish first, so the logout uses the newest refresh token.
+    if (refreshInFlight) {
+      await Promise.race([refreshInFlight.catch(() => null), new Promise((resolve) => setTimeout(resolve, 8000))]);
+    }
+    // From here on, any refresh that is still running is stale and its result is dropped.
+    sessionGuard.bump();
     const { baseUrl, refreshToken, installationId } = gatewayAuth;
     let serverRevoked = false;
     let warning = '';
@@ -1173,6 +1240,9 @@ app.whenReady().then(() => {
   // Restore the stored session first. Without a valid one the sign-in screen is the only thing shown.
   void (async () => {
     let decision;
+    const startTokens = { accessToken: gatewayAuth.accessToken, refreshToken: gatewayAuth.refreshToken };
+    // Wake the backend first so the refresh call below does not meet a cold start.
+    if (startTokens.accessToken || startTokens.refreshToken) startWarmupLoop();
     try {
       decision = await resolveStartupAuth({
         session: gatewayAuth,
@@ -1185,7 +1255,10 @@ app.whenReady().then(() => {
     authRestoring = false;
     if (decision.screen === 'app' && decision.backgroundRefresh) void refreshGatewayAccessToken();
     if (decision.screen === 'login') {
-      if (gatewayAuth.accessToken || gatewayAuth.refreshToken) clearGatewayAuth();
+      // Clear only the session that startup judged. A sign-in made meanwhile must stay.
+      if ((gatewayAuth.accessToken || gatewayAuth.refreshToken) && tokensUnchanged(startTokens, gatewayAuth)) {
+        clearGatewayAuth();
+      }
       showWindow();
     }
     notifySessionChanged();

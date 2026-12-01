@@ -17,6 +17,23 @@ const DEFAULT_TEXT_MODEL = 'text_fast';
 const DEFAULT_LIVE_MODEL = 'live_stt';
 const DEFAULT_CONNECT_PATH = '/v1/ai/live/connect';
 
+// Connect and first-byte timeout for one HTTP attempt. Bodies and streams have no overall cap.
+const FIRST_BYTE_TIMEOUT_MS = 20_000;
+// Waits before retry 1 and retry 2. A cold Render start can fail the first calls with 502, 503 or 504.
+const RETRY_DELAYS_MS = Object.freeze([400, 1500]);
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+const HEALTH_TIMEOUT_MS = 5000;
+const UNAVAILABLE_MESSAGE = 'AiMagic is temporarily unavailable. Try again soon.';
+
+// Backend caps (bytes). Short operations are cleanup, ask, command and solve.
+const CHAT_LIMITS = Object.freeze({
+  historyTurns: 40,
+  historyBytes: 256 * 1024,
+  systemInstruction: 16 * 1024,
+  text: 48 * 1024,
+});
+const SHORT_LIMITS = Object.freeze({ systemInstruction: 8 * 1024, text: 16 * 1024 });
+
 class GatewayError extends Error {
   constructor(message, { status = 0, code = 'GATEWAY_ERROR', requestId = null, state = null, partialText = '' } = {}) {
     super(message);
@@ -131,6 +148,19 @@ function buildAuthHeaders({ accessToken, idempotencyKey, accept, contentType }) 
   return headers;
 }
 
+// Cuts a string to at most maxBytes of UTF-8 without splitting a character.
+function clipUtf8(value, maxBytes) {
+  const str = String(value ?? '');
+  if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
+  let end = Math.min(str.length, maxBytes);
+  while (end > 0 && Buffer.byteLength(str.slice(0, end), 'utf8') > maxBytes) end -= 1;
+  // Do not leave half of a surrogate pair at the cut.
+  const last = str.charCodeAt(end - 1);
+  if (end > 0 && last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return str.slice(0, end);
+}
+
+// Keeps the newest turns: at most 40 turns and 256 KiB. A single huge turn is clipped to fit.
 function normalizeHistory(history) {
   if (!Array.isArray(history)) return [];
   const out = [];
@@ -141,7 +171,23 @@ function normalizeHistory(history) {
       text: item.text,
     });
   }
-  return out;
+  const recent = out.slice(-CHAT_LIMITS.historyTurns);
+  const kept = [];
+  let bytes = 0;
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const room = CHAT_LIMITS.historyBytes - bytes;
+    if (room <= 0) break;
+    const turn = recent[i];
+    const size = Buffer.byteLength(turn.text, 'utf8');
+    if (size <= room) {
+      kept.unshift(turn);
+      bytes += size;
+    } else {
+      if (!kept.length) kept.unshift({ role: turn.role, text: clipUtf8(turn.text, room) });
+      break;
+    }
+  }
+  return kept;
 }
 
 function normalizeImages(images) {
@@ -166,12 +212,15 @@ async function readErrorResponse(response) {
   } catch {
     payload = null;
   }
-  const message = payload?.error || payload?.message || rawText || `Gateway returned HTTP ${response.status}.`;
+  // A non-JSON body (for example an HTML 502 page from the host) is never shown. Use fixed text.
+  const message = payload?.error || payload?.message || (
+    RETRYABLE_STATUSES.has(response.status) ? UNAVAILABLE_MESSAGE : `Gateway returned HTTP ${response.status}.`
+  );
   const code = payload?.code || (
     response.status === 401 ? 'UNAUTHORIZED'
       : response.status === 403 ? 'CAPABILITY_DENIED'
       : response.status === 429 ? 'QUOTA_EXCEEDED'
-      : response.status === 503 ? 'GATEWAY_UNAVAILABLE'
+      : RETRYABLE_STATUSES.has(response.status) ? 'GATEWAY_UNAVAILABLE'
       : 'GATEWAY_ERROR'
   );
   return new GatewayError(message, {
@@ -180,6 +229,73 @@ async function readErrorResponse(response) {
     requestId: payload?.request_id || null,
     state: payload?.state || null,
   });
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// fetch with a first-byte timeout and up to two retries on network errors and 502, 503, 504.
+// The caller builds the headers once, so every retry carries the SAME Idempotency-Key.
+async function fetchWithRetry(fetchImpl, url, init = {}, {
+  timeoutMs = FIRST_BYTE_TIMEOUT_MS,
+  delaysMs = RETRY_DELAYS_MS,
+} = {}) {
+  const outer = init.signal;
+  for (let attempt = 0; ; attempt += 1) {
+    const controller = new AbortController();
+    let timedOut = false;
+    const onOuterAbort = () => controller.abort();
+    if (outer?.aborted) controller.abort();
+    else outer?.addEventListener?.('abort', onOuterAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    let handedOver = false;
+    try {
+      const response = await fetchImpl(url, { ...init, signal: controller.signal });
+      if (RETRYABLE_STATUSES.has(response.status) && attempt < delaysMs.length) {
+        try { await response.body?.cancel?.(); } catch {}
+      } else {
+        // Keep the abort link: a later abort must still cancel the response body (streams).
+        handedOver = true;
+        return response;
+      }
+    } catch (err) {
+      if (outer?.aborted) throw err;
+      if (attempt >= delaysMs.length) {
+        if (timedOut) {
+          throw new GatewayError('The AiMagic server did not respond in time.', { code: 'TIMEOUT' });
+        }
+        throw err;
+      }
+    } finally {
+      clearTimeout(timer);
+      if (!handedOver) outer?.removeEventListener?.('abort', onOuterAbort);
+    }
+    await sleep(delaysMs[attempt]);
+    if (outer?.aborted) {
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+  }
+}
+
+// Wakes a sleeping host. Never throws, the result is only true or false.
+async function warmUpGateway({ gatewayUrl, fetchImpl = globalThis.fetch, timeoutMs = HEALTH_TIMEOUT_MS } = {}) {
+  try {
+    const baseUrl = normalizeGatewayUrl(gatewayUrl);
+    const response = await fetchImpl(`${baseUrl}/health`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    try { await response.body?.cancel?.(); } catch {}
+    return !!response.ok;
+  } catch {
+    return false;
+  }
 }
 
 function parseSseBlock(block) {
@@ -259,9 +375,9 @@ async function streamFlowChat({
   const key = createIdempotencyKey(idempotencyKey);
 
   const input = {
-    text: String(text ?? ''),
+    text: clipUtf8(text, CHAT_LIMITS.text),
   };
-  if (systemInstruction) input.systemInstruction = String(systemInstruction);
+  if (systemInstruction) input.systemInstruction = clipUtf8(systemInstruction, CHAT_LIMITS.systemInstruction);
   const normalizedHistory = normalizeHistory(history);
   if (normalizedHistory.length) input.history = normalizedHistory;
   const normalizedImages = normalizeImages(images);
@@ -278,7 +394,7 @@ async function streamFlowChat({
   const { response } = await fetchWithAuthRefresh({
     accessToken,
     onUnauthorizedRefresh,
-    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/stream`, {
+    makeRequest: (token) => fetchWithRetry(fetchImpl, `${baseUrl}/v1/ai/stream`, {
       method: 'POST',
       headers: buildAuthHeaders({
         accessToken: token,
@@ -416,10 +532,11 @@ async function generateFlow({
   const baseUrl = normalizeGatewayUrl(gatewayUrl);
   const key = createIdempotencyKey(idempotencyKey);
 
+  const limits = op === FLOW_OPERATIONS.CHAT ? CHAT_LIMITS : SHORT_LIMITS;
   const input = {
-    text: String(text ?? ''),
+    text: clipUtf8(text, limits.text),
   };
-  if (systemInstruction) input.systemInstruction = String(systemInstruction);
+  if (systemInstruction) input.systemInstruction = clipUtf8(systemInstruction, limits.systemInstruction);
   const normalizedImages = normalizeImages(images);
   if (normalizedImages.length) input.images = normalizedImages;
   if (typeof temperature === 'number') input.temperature = temperature;
@@ -434,7 +551,7 @@ async function generateFlow({
   const { response } = await fetchWithAuthRefresh({
     accessToken,
     onUnauthorizedRefresh,
-    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/generate`, {
+    makeRequest: (token) => fetchWithRetry(fetchImpl, `${baseUrl}/v1/ai/generate`, {
       method: 'POST',
       headers: buildAuthHeaders({
         accessToken: token,
@@ -554,7 +671,7 @@ async function createFlowLiveSession({
   const { response: sessionResponse, accessToken: activeAccessToken } = await fetchWithAuthRefresh({
     accessToken,
     onUnauthorizedRefresh,
-    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/live/sessions`, {
+    makeRequest: (token) => fetchWithRetry(fetchImpl, `${baseUrl}/v1/ai/live/sessions`, {
       method: 'POST',
       headers: buildAuthHeaders({
         accessToken: token,
@@ -1089,6 +1206,12 @@ module.exports = {
   GatewayError,
   normalizeGatewayUrl,
   toWsBaseUrl,
+  CHAT_LIMITS,
+  SHORT_LIMITS,
+  clipUtf8,
+  normalizeHistory,
+  fetchWithRetry,
+  warmUpGateway,
   streamFlowChat,
   generateFlow,
   checkFlowGatewayStatus,

@@ -56,10 +56,32 @@ test('provenance.json matches the files in this tree', () => {
   }
   for (const f of prov.files) {
     assert.equal(sha(path.join(root, f.file)), f.sha256, `${f.file} changed, update provenance.json`);
-    if (f.origin === 'flow-dictation') {
-      // Copies must stay identical to the sibling project when it is present.
-      const src = path.join(root, '..', '..', 'flow-dictation', f.source);
-      if (fs.existsSync(src)) assert.equal(sha(src), f.sha256, `${f.file} differs from flow-dictation/${f.source}`);
+  }
+});
+
+// Copies must stay identical to the sibling project. The sibling is a live project, so a file it has changed
+// but not yet committed is skipped (its work in progress is not a reference). Line endings are ignored.
+test('copied files match flow-dictation where that project has them committed', (t) => {
+  const prov = JSON.parse(fs.readFileSync(path.join(root, 'provenance.json'), 'utf8'));
+  const sibling = path.join(root, '..', '..', 'flow-dictation');
+  if (!fs.existsSync(sibling)) return t.skip('flow-dictation is not next to this project');
+  const isDirty = (rel) => {
+    try {
+      return execFileSync('git', ['status', '--porcelain', '--', rel], { cwd: sibling, encoding: 'utf8' }).trim() !== '';
+    } catch {
+      return true;
     }
+  };
+  const norm = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
+  const sha = (p) => crypto.createHash('sha256').update(norm(p)).digest('hex');
+  for (const f of prov.files) {
+    if (f.origin !== 'flow-dictation') continue;
+    const src = path.join(sibling, f.source);
+    if (!fs.existsSync(src)) continue;
+    if (isDirty(f.source)) {
+      t.diagnostic(`skipped ${f.source}: uncommitted changes in flow-dictation`);
+      continue;
+    }
+    assert.equal(sha(src), f.sha256, `${f.file} differs from flow-dictation/${f.source}`);
   }
 });

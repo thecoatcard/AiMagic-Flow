@@ -6,6 +6,24 @@ import { detectAsk } from "../core/ask";
 
 var MAX_ASK_SELECTION = 4e3;
 var SELECTION_PROBE_MS = 200;
+// Extra recording time after the key is released, so the last word is not cut off.
+var TAIL_WAIT_MS = 120;
+// Cleanup must never block the text. After this long, or on any error, the raw transcript is inserted.
+var CLEANUP_TIMEOUT_MS = 6e3;
+async function processWithFallback(process, transcript, timeoutMs = CLEANUP_TIMEOUT_MS) {
+  let timer;
+  const raw = { kind: "insert", text: String(transcript ?? "").trim() };
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(raw), timeoutMs);
+  });
+  try {
+    return await Promise.race([Promise.resolve().then(process), deadline]);
+  } catch {
+    return raw;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 var TERMINALS = /* @__PURE__ */ new Set([
   "windowsterminal",
   "cmd",
@@ -102,7 +120,7 @@ var Dictation = class {
     const stt = this.stt;
     try {
       await this.starting;
-      const tail = this.d.tailMs ?? 200;
+      const tail = this.d.tailMs ?? TAIL_WAIT_MS;
       if (tail > 0) await new Promise((r3) => setTimeout(r3, tail));
       await this.d.mic.stop();
       this.d.media?.end();
@@ -123,7 +141,8 @@ var Dictation = class {
       this.state = "cleaning";
       const t1 = this.d.now();
       const appId = await this.app;
-      const result = await this.d.process(r2.text, appId, await this.title);
+      const title = await this.title;
+      const result = await processWithFallback(() => this.d.process(r2.text, appId, title), r2.text, this.d.cleanupTimeoutMs ?? CLEANUP_TIMEOUT_MS);
       this.d.log("cleanup", { ms: this.d.now() - t1 });
       if (result.kind === "command") {
         if (result.command === "delete-last") {
@@ -246,4 +265,4 @@ var Dictation = class {
   }
 };
 
-export { MAX_ASK_SELECTION, SELECTION_PROBE_MS, TERMINALS, COMMAND_KEYS, Dictation };
+export { TAIL_WAIT_MS, CLEANUP_TIMEOUT_MS, processWithFallback, MAX_ASK_SELECTION, SELECTION_PROBE_MS, TERMINALS, COMMAND_KEYS, Dictation };

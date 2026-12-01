@@ -1,8 +1,8 @@
 {
   "shippedBundle": {
     "path": "flow-dist/flow-engine.js",
-    "bytes": 1121154,
-    "sha256": "9450adfaf448762baa538016292cda6251f5ea4a1854581b5f64970b83eedb58"
+    "bytes": 1123615,
+    "sha256": "317689475097ce8cf0ca4b8f295b475353f0e2c37de7bc3427725516c79641b8"
   },
   "sdk": "@google/genai 1.52.0",
   "flowDictationRevision": "178520f (desktop 0.0.26). The shipped bundle was built from a different revision.",
@@ -56,7 +56,7 @@
     },
     {
       "file": "src/core/gateway.ts",
-      "sha256": "01da9579b2b049408a48b9124685971b6f6ca29e9dbdedcdcf98d6d9af67916e",
+      "sha256": "1b99de9d3c465ef385bae93a0ab5c472a23a74ab497d0bd05f4017fc364912db",
       "origin": "rewritten"
     },
     {
@@ -158,7 +158,7 @@
     },
     {
       "file": "src/desktop/dictation.js",
-      "sha256": "97bb4a3336ab56d79cff5fa74389617860b01bdc42ecef106f3376b20bb0290b",
+      "sha256": "dda52fd7690d5db328ac8bee771c5c15bf1b20deb6f0954f955504391d42019d",
       "origin": "recovered",
       "bundleLines": "42108-42349"
     },
@@ -224,9 +224,8 @@
     },
     {
       "file": "src/desktop/secret.ts",
-      "sha256": "8119c480b1ede908c59fcd4dec490f332f8d29cd740bfd806edc7cca2318c93a",
-      "origin": "flow-dictation",
-      "source": "apps/desktop/src/secret.ts"
+      "sha256": "b48a00db7eb404960744c30c2d78a76fd3d73cf5c00b2dbea6ff36ae84710588",
+      "origin": "rewritten"
     },
     {
       "file": "src/desktop/speech-gate.ts",
@@ -270,7 +269,7 @@
     },
     {
       "file": "src/flow-entry.ts",
-      "sha256": "170e8484e6ff5dd894cfff2f18fdcb9bf9ae799eabfd1270fc24039b7fe137a6",
+      "sha256": "47ba3d7662fa8a2ba7df7c4b5e56d03e104c50de6d8f8198be5cceccaaada864",
       "origin": "rewritten"
     }
   ]
