@@ -1,9 +1,8 @@
 // The only place in the engine that touches the Gemini SDK.
 //
 // Every model call (cleanup, command, ask, style, key test, Live STT) goes through a GeminiTransport.
-// Today the only implementation is DirectGeminiTransport, which talks to Google with the user's own key
-// exactly like the shipped bundle did. A gateway transport can be added later and chosen with setTransport()
-// without touching cleanup, stt or the entry file.
+// The default transport is DisabledGeminiTransport (fail closed). The shipped engine reaches models only through
+// the AiMagic gateway, so DirectGeminiTransport is kept for tests and an explicit setTransport() call.
 import { FinishReason, GoogleGenAI, Modality, ThinkingLevel } from '@google/genai';
 
 export interface GenerateRequest {
@@ -132,7 +131,30 @@ export class DirectGeminiTransport implements GeminiTransport {
   }
 }
 
-let current: GeminiTransport = new DirectGeminiTransport();
+/**
+ * Default transport. Direct Google access with a local key is retired: every model call goes through the AiMagic
+ * gateway (src/core/gateway.ts). The engine entry no longer calls this transport, and if anything still does, it
+ * fails closed instead of reaching Google. DirectGeminiTransport stays only for tests and for a deliberate
+ * setTransport() call.
+ */
+export class DisabledGeminiTransport implements GeminiTransport {
+  readonly kind = 'disabled';
+  private fail(): never {
+    throw new Error('Direct Gemini access is disabled. Sign in to AiMagic to use the gateway.');
+  }
+  prepare(): void {
+    this.fail();
+  }
+  generate(): Promise<GenerateResult> {
+    return Promise.reject(new Error('Direct Gemini access is disabled. Sign in to AiMagic to use the gateway.'));
+  }
+  liveConnect(): Promise<LiveSocket> {
+    return Promise.reject(new Error('Direct Gemini access is disabled. Sign in to AiMagic to use the gateway.'));
+  }
+  reset(): void {}
+}
+
+let current: GeminiTransport = new DisabledGeminiTransport();
 
 export const getTransport = (): GeminiTransport => current;
 export const setTransport = (t: GeminiTransport): void => {

@@ -1,8 +1,10 @@
 // Rewritten entry for the Flow engine. The original `flow/apps/desktop/src/flow-entry.ts` is not in the workspace.
 // This file reproduces `startFlowEngine` from AiMagic-Flow/flow-dist/flow-engine.js (sha256 fa60fb52...c998e),
 // bundle lines 43494-44083, statement for statement. Differences from the shipped bundle:
-//   - Gemini access goes through src/gemini-transport.ts and src/key-exports.ts (the migration seam).
-//   - `clearKey` calls the transport reset instead of assigning the cleanup module's private cache variables.
+//   - Every model call goes through the AiMagic gateway (src/core/gateway.ts) with the signed-in session that
+//     main.js supplies in `opts.gateway`. There is no direct Gemini path and no local API key: without a signed-in
+//     session every AI entry point fails closed.
+//   - The key members stay on the returned object for main.js, but they now describe the sign-in state.
 // The returned object keeps the same members, in the same order, for main.js.
 import { randomUUID } from 'node:crypto';
 import { readFile, stat, writeFile } from 'node:fs/promises';
@@ -18,9 +20,16 @@ import { exportPersonalization, importPersonalization } from './core/portability
 import { summarizeStyle } from './core/style';
 import { learnTerms } from './core/learn';
 import { estimateCost } from './core/usage';
-import { CleanupOutputError, GeminiCleanupClient } from './core/cleanup';
+import { CleanupOutputError } from './core/cleanup';
+import type { CleanupClient } from './core/cleanup';
+import {
+  checkGatewayStatus,
+  createGatewayCleanupClient,
+  createGatewayLiveConnect,
+} from './core/gateway';
+import type { GatewayClientConfig, GatewayOperation } from './core/gateway';
 import { processTranscript } from './core/pipeline';
-import { SttSession, geminiLiveConnect } from './core/stt';
+import { SttSession } from './core/stt';
 import { activeAppId, activeWindowTitle } from './desktop/active-window';
 import { AnswerWindow } from './desktop/answer-window';
 import { MicCapture } from './desktop/capture';
@@ -34,12 +43,10 @@ import { MemoryStore } from './desktop/memory-store';
 import { Overlay } from './desktop/overlay-window';
 import { checkPermissions, openPermissionSettings } from './desktop/permissions';
 import { ReminderWatcher } from './desktop/reminder-watcher';
-import { KeyVault } from './desktop/secret';
 import { speak, stopSpeaking } from './desktop/speech';
 import { SpeechMeter } from './desktop/speech-gate';
 import { UsageStore } from './desktop/usage-store';
 import { isOutputMuted, setOutputMuted } from './desktop/win-audio';
-import { createKeyApi } from './key-exports';
 
 const APP_NAME = 'AiMagic Flow';
 const HOTKEYS = [
@@ -63,12 +70,33 @@ const chordFor = (id: string): any =>
     : (parseCombo(id, KEY_CODES)?.chord ?? { key: KEY_CODES[DEFAULT_HOTKEY] });
 const asset = (file: string) => path.join(__dirname, '..', 'assets', file);
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
+const SIGN_IN_MSG = 'Sign in to AiMagic first.';
+
+/** Maps a gateway failure to a message that names the real cause (signed out, quota, denied, outage). */
+function describeError(e: unknown): string {
+  const status = typeof e === 'object' && e !== null ? Number((e as { status?: unknown }).status) || 0 : 0;
+  const code = typeof e === 'object' && e !== null ? String((e as { code?: unknown }).code ?? '') : '';
+  if (status === 401 || code === 'UNAUTHORIZED') return 'Session expired. Sign in to AiMagic again.';
+  if (status === 403 || code === 'FORBIDDEN' || code === 'CAPABILITY_DENIED')
+    return 'This AI feature is not enabled for your account.';
+  if (status === 429 || code === 'QUOTA_EXCEEDED' || code === 'RATE_LIMITED')
+    return 'AiMagic usage limit reached. Try again later.';
+  if (status === 503 || code === 'GATEWAY_UNAVAILABLE') return 'AiMagic gateway is temporarily unavailable.';
+  return friendlyMessage(e);
+}
 
 export interface FlowEngineOptions {
   onOpenSettings?: () => void;
   onSettingsEvent?: (channel: string, payload: unknown) => void;
   onStartupChanged?: () => void;
   onKeyChanged?: (hasKey: boolean) => void;
+  /** Signed-in AiMagic session. `config()` is read on every call so rotated tokens are picked up. */
+  gateway?: {
+    isSignedIn: () => boolean;
+    config: () => GatewayClientConfig;
+    /** Renews the access token, for the live socket's `auth_expiring` frame. */
+    refresh?: () => Promise<string | null>;
+  };
   onChatVoiceStopping?: (...args: any[]) => void;
   onChatVoiceResult?: (...args: any[]) => void;
 }
@@ -79,18 +107,60 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   let endMedia: (() => void) | null = null;
   const dir = app.getPath('userData');
   const store = new ConfigStore(path.join(dir, 'flow-config.json'));
-  const vault = new KeyVault(path.join(dir, 'api-key.bin'));
   const mic = new MicCapture();
   const usage = new UsageStore(path.join(dir, 'usage.json'));
   const history = new HistoryStore(path.join(dir, 'history.json'));
   const memory = new MemoryStore(path.join(dir, 'memory.json'));
-  const keys = createKeyApi({
-    vault,
-    testModel: () => store.get().models.cleanup,
-    onKeyChanged: opts.onKeyChanged,
+  const signedIn = () => !!opts.gateway?.isSignedIn();
+  const gatewayConfig = (): GatewayClientConfig => {
+    if (!opts.gateway || !opts.gateway.isSignedIn()) {
+      throw Object.assign(new Error(SIGN_IN_MSG), { status: 401, code: 'UNAUTHORIZED' });
+    }
+    return opts.gateway.config();
+  };
+  // A new client per call keeps the operation and usage hook explicit. It reads the live session each time.
+  const cleanupClient = (
+    operation: GatewayOperation,
+    onUsage?: (u: { inputTokens: number; outputTokens: number }) => void,
+  ): CleanupClient => ({
+    // Resolved per call: a signed-out session rejects the request instead of throwing while the client is built.
+    generate: async (system, user, signal, reqOptions) =>
+      createGatewayCleanupClient(gatewayConfig(), { operation, onUsage }).generate(system, user, signal, reqOptions),
   });
+  const keys = {
+    hasKey: () => signedIn(),
+    getKey: () => '',
+    testKey: async () => {
+      if (!signedIn()) return { ok: false, message: SIGN_IN_MSG };
+      try {
+        const r = await checkGatewayStatus(gatewayConfig());
+        return r.status === 'available'
+          ? { ok: true, message: 'Connected to AiMagic.' }
+          : { ok: false, message: 'AiMagic gateway is unavailable.' };
+      } catch (e) {
+        return { ok: false, message: describeError(e) };
+      }
+    },
+    setKey: async (_key: unknown): Promise<{ ok: true } | { ok: false; error: string }> => ({
+      ok: false,
+      error: 'Sign in to AiMagic instead of adding an API key.',
+    }),
+    clearKey: (): void => opts.onKeyChanged?.(signedIn()),
+    saveKeyUnchecked: (_key: unknown): { ok: true } | { ok: false; error: string } => ({
+      ok: false,
+      error: 'Sign in to AiMagic instead of adding an API key.',
+    }),
+    clearKeyUnchecked: (): void => opts.onKeyChanged?.(signedIn()),
+  };
   const vocabulary = () => store.get().dictionary.slice(0, 100).map((d: any) => d.term);
-  const newStt = () => new SttSession(geminiLiveConnect(vault.get(), store.get().models.stt, vocabulary()));
+  const newStt = () =>
+    new SttSession(async (handlers) =>
+      // Resolved at connect time so a signed-out session becomes a rejected handshake, never a throw here.
+      createGatewayLiveConnect(gatewayConfig(), {
+        operation: 'flow_live',
+        onReauth: async () => (await opts.gateway?.refresh?.()) ?? null,
+      })(handlers),
+    );
   let chatVoice: any = null;
   let debugStt: any = null;
   const processVoice = (transcript: string, event: string, appId?: string, title?: string) =>
@@ -98,7 +168,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       config: store.get(),
       appId,
       context: { app: appId, title },
-      client: new GeminiCleanupClient(vault.get(), store.get().models.cleanup, (u) => usage.add(u)),
+      client: cleanupClient('flow_cleanup', (u) => usage.add(u)),
       onError: (error: any) =>
         debugLog(event, {
           kind: classifyError(error),
@@ -218,7 +288,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     command: (selection: string, instruction: string) =>
       editSelection(selection, instruction, {
         config: store.get(),
-        client: new GeminiCleanupClient(vault.get(), store.get().models.cleanup, (u) => usage.add(u)),
+        client: cleanupClient('flow_command', (u) => usage.add(u)),
         onError: (e: unknown) => debugLog('command-error', { kind: classifyError(e) }),
         onReject: (reason: any) => debugLog('command-reject', { reason }),
       }),
@@ -230,7 +300,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
         { now, notes: m.notes, reminders: m.reminders, useNotes: store.get().app.askUsesNotes },
         {
           config: store.get(),
-          client: new GeminiCleanupClient(vault.get(), store.get().models.cleanup, (u) => usage.add(u)),
+          client: cleanupClient('flow_ask', (u) => usage.add(u)),
           onError: (e: unknown) => debugLog('ask-error', { kind: classifyError(e) }),
         },
       );
@@ -258,7 +328,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     recordHistory: (e: any) => {
       if (store.get().app.keepHistory) history.add(e.text, e.app);
     },
-    describeError: friendlyMessage,
+    describeError: describeError,
   });
   memory.onChange(() => {
     watcher.check();
@@ -281,7 +351,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
 
   ipcMain.handle('debug:record', async (_e, seconds: number) => {
     if (dictation.state !== 'idle' || chatVoice || debugStt) return { ok: false, error: 'Busy' };
-    if (!vault.has()) return { ok: false, error: 'Add your API key first.' };
+    if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
     const stt = (debugStt = newStt());
     try {
       await mic.start((chunk: any) => stt.pushAudio(chunk), store.get().app.micDeviceId || void 0);
@@ -290,7 +360,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       const r = await stt.finish();
       return { ok: true, text: r.text, finalizeMs: r.finalizeMs, timedOut: r.timedOut };
     } catch (err) {
-      return { ok: false, error: friendlyMessage(err) };
+      return { ok: false, error: describeError(err) };
     } finally {
       stt.cancel();
       await mic.stop().catch(() => void 0);
@@ -340,8 +410,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       autostart: app.getLoginItemSettings().openAtLogin,
     },
     hotkeys: HOTKEYS,
-    hasKey: vault.has(),
-    secureStorage: vault.available,
+    hasKey: signedIn(),
+    secureStorage: true,
     packaged: app.isPackaged,
   });
   ipcMain.handle('settings:get', view);
@@ -396,14 +466,14 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     return personal();
   });
   ipcMain.handle('style:learn', async (_e, samples: unknown) => {
-    if (!vault.has()) return { ok: false, error: 'Add your API key first.' };
+    if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
     if (!Array.isArray(samples) || samples.some((s) => typeof s !== 'string'))
       return { ok: false, error: 'Add at least one writing sample.' };
     try {
-      const client = new GeminiCleanupClient(vault.get(), store.get().models.cleanup);
+      const client = cleanupClient('flow_cleanup');
       return { ok: true, style: await summarizeStyle(samples, client) };
     } catch (e) {
-      return { ok: false, error: classifyError(e) === 'other' ? errText(e) : friendlyMessage(e) };
+      return { ok: false, error: classifyError(e) === 'other' ? errText(e) : describeError(e) };
     }
   });
   ipcMain.handle('personal:export', async () => {
@@ -449,8 +519,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       keyUp: () => dictationHotkey.keyUp(),
       keyDown: async () => {
         if (chatVoice) return dictationHotkey.keyDown();
-        if (!vault.has()) {
-          overlay.show({ state: 'error', message: 'Add your API key in Settings' });
+        if (!signedIn()) {
+          overlay.show({ state: 'error', message: SIGN_IN_MSG });
           return openSettings();
         }
         return dictation.keyDown();
@@ -466,8 +536,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       },
       keyUp: () => dictation.keyUp(),
       keyDown: async () => {
-        if (!vault.has()) {
-          overlay.show({ state: 'error', message: 'Add your API key in Settings' });
+        if (!signedIn()) {
+          overlay.show({ state: 'error', message: SIGN_IN_MSG });
           return openSettings();
         }
         return dictation.keyDown('command');
@@ -485,8 +555,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       },
       keyUp: () => dictation.keyUp(),
       keyDown: async () => {
-        if (!vault.has()) {
-          overlay.show({ state: 'error', message: 'Add your API key in Settings' });
+        if (!signedIn()) {
+          overlay.show({ state: 'error', message: SIGN_IN_MSG });
           return openSettings();
         }
         return dictation.keyDown('ask');
@@ -525,7 +595,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     if (chatVoice || debugStt || dictation.state !== 'idle') {
       return { ok: false, error: 'Voice recording already in progress.' };
     }
-    if (!vault.has()) return { ok: false, error: 'Add your Gemini API key first.' };
+    if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
     const stt = newStt();
     const meter = new SpeechMeter();
     const starting = mic.start((chunk: any) => {
@@ -541,7 +611,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       stt.cancel();
       await mic.stop().catch(() => void 0);
       if (!active.stopping) chatVoice = null;
-      return { ok: false, error: friendlyMessage(e) };
+      return { ok: false, error: describeError(e) };
     }
   }
 
@@ -578,7 +648,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
         return { ok: true, text: outText };
       } catch (e) {
         await mic.stop().catch(() => void 0);
-        return { ok: false, error: friendlyMessage(e) };
+        return { ok: false, error: describeError(e) };
       } finally {
         active.stt.cancel();
         if (chatVoice === active) chatVoice = null;

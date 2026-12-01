@@ -1,0 +1,326 @@
+/* Full-screen sign-in gate. Tokens mirror the AiMagic web frontend (globals.css) verbatim. */
+
+.auth-gate {
+  --background: 220 25% 99%;
+  --card: 0 0% 100%;
+  --foreground: 222 47% 11%;
+  --primary: 221 83% 53%;
+  --primary-foreground: 0 0% 100%;
+  --primary-glow: 217 91% 60%;
+  --muted: 220 20% 96%;
+  --muted-foreground: 215 16% 47%;
+  --border: 214 32% 91%;
+  --input: 214 32% 91%;
+  --ring: 221 83% 53%;
+  --destructive: 0 84% 60%;
+  --success: 142 71% 45%;
+  --radius: 0.625rem;
+  --error-text: 0 72% 45%;
+  --font-heading: 'Outfit', system-ui, 'Segoe UI', sans-serif;
+  --font-body: 'Inter', system-ui, 'Segoe UI', sans-serif;
+}
+
+/* Dark: explicit app theme, or the system preference when the app theme is "system". */
+:root.theme-dark .auth-gate {
+  --background: 222 47% 4%;
+  --card: 222 47% 6%;
+  --foreground: 210 40% 98%;
+  --primary: 217 91% 60%;
+  --primary-foreground: 222 47% 5%;
+  --primary-glow: 221 83% 53%;
+  --muted: 217 19% 12%;
+  --muted-foreground: 215 20% 65%;
+  --border: 217 19% 18%;
+  --input: 217 19% 18%;
+  --ring: 224 76% 48%;
+  --destructive: 0 62% 30%;
+  --error-text: 0 84% 68%;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light):not(.theme-dark) .auth-gate {
+    --background: 222 47% 4%;
+    --card: 222 47% 6%;
+    --foreground: 210 40% 98%;
+    --primary: 217 91% 60%;
+    --primary-foreground: 222 47% 5%;
+    --primary-glow: 221 83% 53%;
+    --muted: 217 19% 12%;
+    --muted-foreground: 215 20% 65%;
+    --border: 217 19% 18%;
+    --input: 217 19% 18%;
+    --ring: 224 76% 48%;
+    --destructive: 0 62% 30%;
+    --error-text: 0 84% 68%;
+  }
+}
+
+.auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: auto;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.auth-gate *,
+.auth-gate *::before,
+.auth-gate *::after { box-sizing: border-box; }
+
+.auth-gate [hidden],
+.auth-gate[hidden] { display: none !important; }
+
+.auth-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 60% 50% at 50% 42%, hsl(var(--primary-glow) / 0.16), transparent 70%),
+    radial-gradient(ellipse 40% 30% at 50% 100%, hsl(var(--primary) / 0.07), transparent 70%);
+}
+
+.auth-topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 10px;
+  -webkit-app-region: drag;
+}
+
+.auth-topbar button { -webkit-app-region: no-drag; }
+
+.auth-close {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.auth-close:hover { background: hsl(var(--muted)); color: hsl(var(--foreground)); }
+
+.auth-card {
+  position: relative;
+  width: 100%;
+  max-width: 400px;
+  padding: 32px;
+  background: hsl(var(--card));
+  border: 1px solid hsl(var(--border));
+  border-radius: calc(var(--radius) + 6px);
+  box-shadow:
+    0 1px 2px hsl(var(--foreground) / 0.04),
+    0 12px 28px -10px hsl(var(--primary-glow) / 0.22),
+    0 24px 60px -24px hsl(var(--foreground) / 0.18);
+  animation: auth-rise 200ms ease-out both;
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 24px;
+}
+
+.auth-brand img { width: 28px; height: 28px; border-radius: 7px; }
+
+.auth-wordmark {
+  font-family: var(--font-heading);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.auth-title {
+  margin: 0 0 6px;
+  font-family: var(--font-heading);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+
+.auth-sub {
+  margin: 0 0 22px;
+  color: hsl(var(--muted-foreground));
+}
+
+.auth-sub strong { color: hsl(var(--foreground)); font-weight: 500; word-break: break-all; }
+
+.auth-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.auth-input {
+  display: block;
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid hsl(var(--input));
+  border-radius: var(--radius);
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font: inherit;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.auth-input::placeholder { color: hsl(var(--muted-foreground) / 0.7); }
+.auth-input:disabled { opacity: 0.6; cursor: not-allowed; }
+
+.auth-code {
+  height: 52px;
+  padding-left: 0.5em;
+  text-align: center;
+  font-family: var(--font-heading);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.5em;
+}
+
+.auth-helper {
+  margin: 8px 0 18px;
+  font-size: 12.5px;
+  color: hsl(var(--muted-foreground));
+}
+
+.auth-gate :focus { outline: none; }
+
+.auth-gate :focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+.auth-input:focus-visible {
+  outline: none;
+  border-color: hsl(var(--ring));
+  box-shadow: 0 0 0 3px hsl(var(--ring) / 0.25);
+}
+
+.auth-btn {
+  display: flex;
+  width: 100%;
+  height: 42px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: linear-gradient(135deg, hsl(var(--primary)), hsl(var(--primary-glow)));
+  color: hsl(var(--primary-foreground));
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 16px -6px hsl(var(--primary-glow) / 0.55);
+  transition: transform 150ms ease, box-shadow 200ms ease, opacity 150ms ease;
+}
+
+.auth-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px -8px hsl(var(--primary-glow) / 0.6);
+}
+
+.auth-btn:active:not(:disabled) { transform: translateY(0); }
+.auth-btn:disabled { opacity: 0.65; cursor: not-allowed; }
+
+.auth-link {
+  border: 0;
+  background: none;
+  padding: 4px 2px;
+  border-radius: 4px;
+  color: hsl(var(--primary));
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.auth-link:hover:not(:disabled) { text-decoration: underline; }
+.auth-link:disabled { color: hsl(var(--muted-foreground)); cursor: not-allowed; }
+
+.auth-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.auth-details { margin-top: 16px; }
+
+.auth-details summary {
+  width: fit-content;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  color: hsl(var(--muted-foreground));
+  transition: color 150ms ease;
+}
+
+.auth-details summary:hover { color: hsl(var(--foreground)); }
+.auth-details .auth-input { margin-top: 8px; }
+
+.auth-error {
+  margin: 14px 0 0;
+  font-size: 13px;
+  color: hsl(var(--error-text));
+}
+
+.auth-error:empty { display: none; }
+
+.auth-restore {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 0 6px;
+  color: hsl(var(--muted-foreground));
+}
+
+.auth-spinner {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: auth-spin 700ms linear infinite;
+}
+
+.auth-restore .auth-spinner { width: 24px; height: 24px; color: hsl(var(--primary)); }
+
+@keyframes auth-spin { to { transform: rotate(360deg); } }
+@keyframes auth-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-gate *,
+  .auth-gate *::before,
+  .auth-gate *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .auth-spinner { border-right-color: currentColor; opacity: 0.6; }
+  .auth-btn:hover:not(:disabled) { transform: none; }
+}

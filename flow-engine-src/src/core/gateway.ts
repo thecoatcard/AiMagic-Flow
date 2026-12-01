@@ -1,8 +1,16 @@
+// Rewritten for AiMagic Flow: adds the product "flow" operations (flow_cleanup, flow_ask, flow_command) to the
+// dictation set from flow-dictation. The installation product is "flow", so the dictation_* ids would be denied.
 import { randomUUID } from 'node:crypto';
 import type { CleanupClient } from './cleanup';
 import type { LiveConnect, LiveHandlers, LiveSessionLike } from './stt';
 
-export type GatewayOperation = 'dictation_cleanup' | 'dictation_ask' | 'dictation_command';
+export type GatewayOperation =
+  | 'dictation_cleanup'
+  | 'dictation_ask'
+  | 'dictation_command'
+  | 'flow_cleanup'
+  | 'flow_ask'
+  | 'flow_command';
 
 export interface GatewayErrorOptions {
   status?: number;
@@ -244,7 +252,7 @@ export function createGatewayCleanupClient(
     ): Promise<string> {
       const token = await resolveAccessToken(config);
       const tools =
-        operation === 'dictation_ask' && reqOptions?.search ? ['google_search'] : [];
+        (operation === 'dictation_ask' || operation === 'flow_ask') && reqOptions?.search ? ['google_search'] : [];
       const input: Record<string, unknown> = {
         text: user,
         temperature,

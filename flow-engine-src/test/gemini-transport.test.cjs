@@ -116,9 +116,12 @@ test('liveConnect sends the Live config and wraps onclose', async () => {
   assert.deepEqual(calls.connect[1].config.inputAudioTranscription, {});
 });
 
-test('the default transport is the direct one and can be swapped', () => {
+test('the default transport is disabled (fails closed) and can be swapped', async () => {
   const first = getTransport();
-  assert.equal(first.kind, 'direct');
+  assert.equal(first.kind, 'disabled');
+  assert.throws(() => first.prepare('k'), /disabled/);
+  await assert.rejects(first.generate('k', { model: 'm', system: '', user: '' }), /disabled/);
+  await assert.rejects(first.liveConnect('k', { model: 'm', vocabulary: [] }, {}), /disabled/);
   const other = { kind: 'other' };
   setTransport(other);
   assert.equal(getTransport(), other);

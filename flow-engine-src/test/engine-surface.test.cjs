@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const root = path.join(__dirname, '..');
 const shipped = fs.readFileSync(path.join(root, '..', 'flow-dist', 'flow-engine.js'), 'utf8');
-const entryStart = shipped.lastIndexOf('// flow/apps/desktop/src/flow-entry.ts');
+const entryStart = Math.max(shipped.lastIndexOf('// flow/apps/desktop/src/flow-entry.ts'), shipped.lastIndexOf('// src/flow-entry.ts'));
 const entry = shipped.slice(entryStart);
 
 test('the shipped bundle still has the entry marker this source tree reproduces', () => {

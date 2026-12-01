@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -15,7 +15,10 @@ const {
   logoutFlowSession,
   fetchFlowUsage,
   fetchFlowUsageEvents,
+  summarizeFlowUsage,
 } = require('./gateway-client');
+const { resolveStartupAuth, isAiAllowed, sessionPhase } = require('./startup-auth');
+const { friendlyAuthError } = require('./auth-messages');
 const { startFlowEngine } = require('./flow-dist/flow-engine');
 const { CaptureBridgeClient, CaptureManager } = require('./capture-manager');
 const { prepareAiImagePayload } = require('./image-validator');
@@ -69,7 +72,7 @@ const DEFAULT_MODELS = {
 let appModels = { ...DEFAULT_MODELS };
 const chatSearchCapabilities = new Map();
 
-const DEFAULT_GATEWAY_URL = (process.env.AIMAGIC_GATEWAY_URL || 'https://api.aimagic.app').trim();
+const DEFAULT_GATEWAY_URL = (process.env.AIMAGIC_GATEWAY_URL || 'https://aimagicbackend.onrender.com').trim();
 const SIGN_IN_REQUIRED_MSG = 'Please sign in to AiMagic first.';
 let gatewayAuth = {
   baseUrl: DEFAULT_GATEWAY_URL,
@@ -79,7 +82,10 @@ let gatewayAuth = {
   refreshToken: '',
   user: null,
 };
+// True from launch until the stored session is accepted or rejected. AI stays blocked meanwhile.
+let authRestoring = true;
 let refreshInFlight = null;
+let refreshTimer = null;
 
 const boundsFile = () => path.join(app.getPath('userData'), 'window-bounds.json');
 const shortcutsFile = () => path.join(app.getPath('userData'), 'aimagic-shortcuts.json');
@@ -97,12 +103,13 @@ function isSecureStorageAvailable() {
 }
 
 function hasGatewayAuth() {
-  return !!(gatewayAuth.baseUrl && gatewayAuth.accessToken);
+  return isAiAllowed({ restoring: authRestoring, baseUrl: gatewayAuth.baseUrl, accessToken: gatewayAuth.accessToken });
 }
 
 function getPublicSessionStatus() {
   return {
     authenticated: hasGatewayAuth(),
+    phase: sessionPhase({ restoring: authRestoring, authenticated: hasGatewayAuth() }),
     baseUrl: gatewayAuth.baseUrl || DEFAULT_GATEWAY_URL,
     email: gatewayAuth.email || gatewayAuth.user?.email || '',
     installationId: gatewayAuth.installationId || '',
@@ -169,6 +176,10 @@ function loadGatewaySession() {
 }
 
 function clearGatewayAuth({ keepBaseUrl = true } = {}) {
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
   gatewayAuth = {
     baseUrl: keepBaseUrl ? (gatewayAuth.baseUrl || DEFAULT_GATEWAY_URL) : DEFAULT_GATEWAY_URL,
     email: '',
@@ -180,12 +191,28 @@ function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   clearGatewaySessionFile();
 }
 
+// Refreshes ahead of expiry (80% of the access lifetime) so most calls never see a 401.
+function scheduleGatewayRefresh(expiresInSeconds, fallbackMs = 0) {
+  if (refreshTimer) clearTimeout(refreshTimer);
+  const seconds = Number(expiresInSeconds);
+  const delay = fallbackMs || (Number.isFinite(seconds) && seconds > 0 ? Math.max(30_000, seconds * 800) : 10 * 60_000);
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    void refreshGatewayAccessToken();
+  }, Math.min(delay, 2 ** 31 - 1));
+  refreshTimer.unref?.();
+}
+
+function revokeLocalSession() {
+  clearGatewayAuth();
+  sendWindowMessage('auth:revoked');
+  notifySessionChanged();
+}
+
 async function refreshGatewayAccessToken() {
   if (refreshInFlight) return refreshInFlight;
   if (!gatewayAuth.baseUrl || !gatewayAuth.refreshToken || !gatewayAuth.installationId) {
-    clearGatewayAuth();
-    sendWindowMessage('auth:revoked');
-    notifySessionChanged();
+    revokeLocalSession();
     return null;
   }
   refreshInFlight = (async () => {
@@ -205,12 +232,17 @@ async function refreshGatewayAccessToken() {
         email: refreshed.user?.email || gatewayAuth.email,
       };
       saveGatewaySession(gatewayAuth);
+      scheduleGatewayRefresh(refreshed.accessExpiresIn);
       notifySessionChanged();
       return gatewayAuth.accessToken;
-    } catch {
-      clearGatewayAuth();
-      sendWindowMessage('auth:revoked');
-      notifySessionChanged();
+    } catch (err) {
+      // Only a rejected refresh token ends the session. Network and server outages keep it and retry later.
+      const status = err?.status || 0;
+      if (status === 400 || status === 401 || status === 403) {
+        revokeLocalSession();
+      } else {
+        scheduleGatewayRefresh(0, 60_000);
+      }
       return null;
     } finally {
       refreshInFlight = null;
@@ -229,6 +261,24 @@ function getGatewayAuth() {
     installationId: gatewayAuth.installationId,
     user: gatewayAuth.user,
     onUnauthorizedRefresh: refreshGatewayAccessToken,
+  };
+}
+
+// Config for the Flow engine's gateway client: live token on every call, one refresh + retry on 401.
+function getEngineGatewayConfig() {
+  const authedFetch = async (url, init = {}) => {
+    const response = await fetch(url, init);
+    const header = init.headers && init.headers.Authorization;
+    if (response.status !== 401 || !header) return response;
+    const token = await refreshGatewayAccessToken();
+    if (!token) return response;
+    return fetch(url, { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } });
+  };
+  return {
+    baseUrl: gatewayAuth.baseUrl,
+    installationId: gatewayAuth.installationId,
+    getAccessToken: () => gatewayAuth.accessToken,
+    fetch: authedFetch,
   };
 }
 
@@ -604,7 +654,7 @@ async function captureScreen(opts = {}) {
 async function triggerAltZ() {
   if (!hasGatewayAuth()) {
     showWindow();
-    showToast('Sign in to AiMagic first.', 2500);
+    showToast(SIGN_IN_REQUIRED_MSG, 2500);
     return;
   }
   const res = await captureScreen();
@@ -620,6 +670,7 @@ async function triggerAltZ() {
   });
 }
 
+// Maps a failure to the real cause: signed out, denied, quota, outage, or no network.
 function formatGatewayError(err) {
   const code = err?.code || '';
   const status = err?.status || 0;
@@ -633,10 +684,18 @@ function formatGatewayError(err) {
   if (code === 'QUOTA_EXCEEDED' || code === 'RATE_LIMITED' || status === 429) {
     return 'Rate limit or quota exceeded. Please wait and try again.';
   }
-  if (code === 'GATEWAY_UNAVAILABLE' || status === 503) {
+  if (status === 503 || (!status && (code === 'GATEWAY_UNAVAILABLE' || code === 'UNAVAILABLE' || code === 'DB_UNAVAILABLE'))) {
     return 'AiMagic gateway is temporarily unavailable. Please try again.';
   }
+  if (!status && (err?.name === 'TypeError' || /fetch failed|ECONN|ENOTFOUND|ETIMEDOUT|network/i.test(`${msg} ${err?.cause?.code || ''}`))) {
+    return 'Cannot reach the AiMagic server. Check your connection and try again.';
+  }
   return msg;
+}
+
+// Login errors use fixed friendly text. Server JSON and codes are never passed to the screen.
+function formatLoginError(err) {
+  return friendlyAuthError(err);
 }
 
 async function* streamFlowChatChunks(params) {
@@ -699,7 +758,7 @@ async function* streamFlowChatChunks(params) {
 async function startChat({ prompt, systemInstruction, history, imageData, requestId }) {
   const send = (channel, value) => sendWindowMessage(channel, { requestId, value });
   const reportActivity = (message) => send('chat:activity', { message });
-  if (!hasGatewayAuth()) return send('chat:error', 'Sign in to AiMagic first.');
+  if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
 
   if (chatAbort) {
     chatAbort.abort();
@@ -728,7 +787,7 @@ async function startChat({ prompt, systemInstruction, history, imageData, reques
   }
 
   try {
-    const auth = getGatewayAuth();
+    const auth = requireSignedInGatewayAuth();
     const model = 'text_fast';
     let modelStarted = false;
     const response = await runChatWithWebSearch({
@@ -741,7 +800,8 @@ async function startChat({ prompt, systemInstruction, history, imageData, reques
       generateStream: ({ model: selectedModel, systemInstruction: system, signal, tools }) =>
         streamFlowChatChunks({
           gatewayUrl: auth.gatewayUrl,
-          accessToken: auth.accessToken,
+          accessToken: getGatewayAuth().accessToken,
+          onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
           model: selectedModel,
           text: prompt,
           systemInstruction: system,
@@ -818,6 +878,8 @@ app.on('activate', () => showWindow());
 app.on('before-quit', () => { isQuitting = true; });
 
 app.whenReady().then(() => {
+  nativeTheme.themeSource = 'dark';
+  loadGatewaySession();
   flowEngine = startFlowEngine({
     onStartupChanged: updateTrayMenu,
     onKeyChanged: (hasKey) => {
@@ -832,11 +894,9 @@ app.whenReady().then(() => {
     onChatVoiceStopping: () => sendWindowMessage('chat:voice-stopping'),
     onChatVoiceResult: (result) => sendWindowMessage('chat:voice-result', result),
     gateway: {
-      generateCleanup: (opts) => generateFlow({ ...getGatewayAuth(), operation: FLOW_OPERATIONS.CLEANUP, tools: [], ...opts }),
-      generateAsk: (opts) => generateFlow({ ...getGatewayAuth(), operation: FLOW_OPERATIONS.ASK, tools: ['google_search'], ...opts }),
-      generateCommand: (opts) => generateFlow({ ...getGatewayAuth(), operation: FLOW_OPERATIONS.COMMAND, tools: [], ...opts }),
-      createLiveSession: (opts) => createFlowLiveSession({ ...getGatewayAuth(), ...opts }),
-      checkStatus: (opts) => checkFlowGatewayStatus({ ...getGatewayAuth(), ...opts }),
+      isSignedIn: hasGatewayAuth,
+      config: getEngineGatewayConfig,
+      refresh: refreshGatewayAccessToken,
     },
   });
   createTray();
@@ -844,7 +904,7 @@ app.whenReady().then(() => {
 
   const checkGatewayStatus = async () => {
     if (!hasGatewayAuth()) {
-      return { ok: false, status: 'unavailable', capabilities: { http: false, live: false }, error: 'Sign in to AiMagic first.' };
+      return { ok: false, status: 'unavailable', capabilities: { http: false, live: false }, error: SIGN_IN_REQUIRED_MSG };
     }
     try {
       const res = await checkFlowGatewayStatus(getGatewayAuth());
@@ -855,12 +915,111 @@ app.whenReady().then(() => {
   };
 
   ipcMain.handle('auth:status', () => hasGatewayAuth());
+  ipcMain.on('settings:theme', (_event, mode) => {
+    if (mode === 'dark' || mode === 'light' || mode === 'system') nativeTheme.themeSource = mode;
+  });
   ipcMain.handle('gateway:status', checkGatewayStatus);
-  ipcMain.handle('aimagic:key-set', (_e, key) => flowEngine.setKey(key));
   ipcMain.handle('aimagic:key-test', checkGatewayStatus);
-  ipcMain.handle('auth:logout', () => {
+  ipcMain.handle('auth:session-status', () => getPublicSessionStatus());
+
+  ipcMain.handle('auth:request-otp', async (_e, payload) => {
+    try {
+      const gatewayUrl = normalizeGatewayUrl(payload?.baseUrl || gatewayAuth.baseUrl || DEFAULT_GATEWAY_URL);
+      const res = await requestFlowOtp({ gatewayUrl, email: payload?.email });
+      return { ok: true, email: res.email, baseUrl: res.gatewayUrl };
+    } catch (err) {
+      return { ok: false, error: formatLoginError(err) };
+    }
+  });
+
+  ipcMain.handle('auth:verify-otp', async (_e, payload) => {
+    // Checked first: a one-time code must not be spent when the session cannot be stored safely.
+    if (!isSecureStorageAvailable()) {
+      return { ok: false, error: 'Secure storage is unavailable on this device, so the sign-in cannot be saved.' };
+    }
+    try {
+      const gatewayUrl = normalizeGatewayUrl(payload?.baseUrl || gatewayAuth.baseUrl || DEFAULT_GATEWAY_URL);
+      const res = await verifyFlowOtpAndLogin({
+        gatewayUrl,
+        email: payload?.email,
+        otp: payload?.otp,
+        referralCode: payload?.referralCode,
+        version: app.getVersion(),
+      });
+      const next = {
+        baseUrl: res.gatewayUrl,
+        email: res.user.email,
+        installationId: res.installationId,
+        accessToken: res.accessToken,
+        refreshToken: res.refreshToken,
+        user: res.user,
+      };
+      try {
+        saveGatewaySession(next);
+      } catch (saveErr) {
+        await logoutFlowSession({ gatewayUrl: res.gatewayUrl, refreshToken: res.refreshToken, installationId: res.installationId }).catch(() => {});
+        throw saveErr;
+      }
+      gatewayAuth = next;
+      authRestoring = false;
+      scheduleGatewayRefresh(res.accessExpiresIn);
+      notifySessionChanged();
+      return { ok: true, session: getPublicSessionStatus() };
+    } catch (err) {
+      return { ok: false, error: formatLoginError(err) };
+    }
+  });
+
+  ipcMain.handle('auth:logout', async () => {
+    const { baseUrl, refreshToken, installationId } = gatewayAuth;
+    let serverRevoked = false;
+    let warning = '';
+    if (refreshToken && installationId) {
+      try {
+        await logoutFlowSession({ gatewayUrl: baseUrl, refreshToken, installationId, signal: AbortSignal.timeout(8000) });
+        serverRevoked = true;
+      } catch (err) {
+        warning = `Signed out on this device. The server could not confirm the logout: ${formatGatewayError(err)}`;
+      }
+    }
+    if (chatAbort) {
+      chatAbort.abort();
+      chatAbort = null;
+    }
     clearGatewayAuth();
-    return flowEngine.clearKey();
+    notifySessionChanged();
+    return { ok: true, serverRevoked, warning };
+  });
+
+  ipcMain.handle('usage:summary', async (_e, params) => {
+    try {
+      const auth = requireSignedInGatewayAuth();
+      const payload = await fetchFlowUsage({
+        gatewayUrl: auth.gatewayUrl,
+        accessToken: auth.accessToken,
+        from: params?.from,
+        to: params?.to,
+        onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
+      });
+      return { ok: true, usage: summarizeFlowUsage(payload) };
+    } catch (err) {
+      return { ok: false, error: formatGatewayError(err) };
+    }
+  });
+
+  ipcMain.handle('usage:events', async (_e, params) => {
+    try {
+      const auth = requireSignedInGatewayAuth();
+      const payload = await fetchFlowUsageEvents({
+        gatewayUrl: auth.gatewayUrl,
+        accessToken: auth.accessToken,
+        limit: params?.limit,
+        onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
+      });
+      return { ok: true, events: Array.isArray(payload.events) ? payload.events : [] };
+    } catch (err) {
+      return { ok: false, error: formatGatewayError(err) };
+    }
   });
   ipcMain.handle('account:stats', fetchAccountStats);
   ipcMain.on('flow:open-settings', () => flowEngine?.openSettings());
@@ -1010,6 +1169,27 @@ app.whenReady().then(() => {
   setImmediate(() => {
     try { fs.rmSync(path.join(app.getPath('userData'), 'typing-hook.exe'), { force: true }); } catch {}
   });
+
+  // Restore the stored session first. Without a valid one the sign-in screen is the only thing shown.
+  void (async () => {
+    let decision;
+    try {
+      decision = await resolveStartupAuth({
+        session: gatewayAuth,
+        refresh: refreshGatewayAccessToken,
+        hasSession: () => !!(gatewayAuth.baseUrl && gatewayAuth.accessToken),
+      });
+    } catch {
+      decision = { screen: 'login', reason: 'error' };
+    }
+    authRestoring = false;
+    if (decision.screen === 'app' && decision.backgroundRefresh) void refreshGatewayAccessToken();
+    if (decision.screen === 'login') {
+      if (gatewayAuth.accessToken || gatewayAuth.refreshToken) clearGatewayAuth();
+      showWindow();
+    }
+    notifySessionChanged();
+  })();
 });
 
 // ── Toast Overlay (non-focusable, click-through) ──────────────────────────────
@@ -1182,7 +1362,8 @@ let mcqInFlight = false;
 async function solveMcqFromScreen() {
   if (mcqInFlight) return;
   if (!hasGatewayAuth()) {
-    showToast('Sign in to AiMagic first.', 2500);
+    showWindow();
+    showToast(SIGN_IN_REQUIRED_MSG, 2500);
     return;
   }
 
@@ -1207,10 +1388,11 @@ async function solveMcqFromScreen() {
       '- Multiple MCQs: return one per line as "Q1: <OptionLetter>) <Exact Option Text>", "Q2: ...", etc.\n' +
       '- If no MCQ is visible, reply "No MCQ detected on screen."';
 
-    const auth = getGatewayAuth();
+    const auth = requireSignedInGatewayAuth();
     const res = await generateFlow({
       gatewayUrl: auth.gatewayUrl,
       accessToken: auth.accessToken,
+      onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
       operation: FLOW_OPERATIONS.SOLVE,
       model: 'text_fast',
       text: mcqPrompt,
@@ -1240,7 +1422,8 @@ let codingInFlight = false;
 async function solveCodingFromScreen() {
   if (codingInFlight) return;
   if (!hasGatewayAuth()) {
-    showToast('Sign in to AiMagic first.', 2500);
+    showWindow();
+    showToast(SIGN_IN_REQUIRED_MSG, 2500);
     return;
   }
 
@@ -1269,10 +1452,11 @@ async function solveCodingFromScreen() {
       '4. NO markdown code fences (```), NO language header, NO explanation, NO prose.\n' +
       '5. If no coding problem is visible, reply exactly: NO_CODING_PROBLEM';
 
-    const auth = getGatewayAuth();
+    const auth = requireSignedInGatewayAuth();
     const res = await generateFlow({
       gatewayUrl: auth.gatewayUrl,
       accessToken: auth.accessToken,
+      onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
       operation: FLOW_OPERATIONS.SOLVE,
       model: 'text_fast',
       text: codingPrompt,

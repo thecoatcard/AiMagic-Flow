@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('api', {
   onSessionChanged: (cb) => on('auth:session-changed', cb),
   setWindowOpacity: (pct) => ipcRenderer.send('settings:window-opacity', pct),
   setToastOpacity: (pct) => ipcRenderer.send('settings:toast-opacity', pct),
+  setTheme: (mode) => ipcRenderer.send('settings:theme', mode),
   capture: () => ipcRenderer.invoke('capture'),
   startChat: (req) => ipcRenderer.send('chat:start', { ...req, requestId: ++chatRequestId }),
   stopChat: () => ipcRenderer.send('chat:stop'),

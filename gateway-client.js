@@ -793,6 +793,7 @@ async function verifyFlowOtpAndLogin({
   gatewayUrl,
   email,
   otp,
+  referralCode,
   platform,
   version = '1.0.0',
   signal,
@@ -819,7 +820,11 @@ async function verifyFlowOtpAndLogin({
       'Content-Type': 'application/json',
       Accept: 'application/json',
     },
-    body: JSON.stringify({ email: normalizedEmail, otp: normalizedOtp }),
+    body: JSON.stringify({
+      email: normalizedEmail,
+      otp: normalizedOtp,
+      ...(String(referralCode || '').trim() ? { referralCode: String(referralCode).trim() } : {}),
+    }),
     signal,
   });
 
@@ -1053,6 +1058,30 @@ async function fetchFlowUsageEvents({
   return payload || { events: [] };
 }
 
+// Flattens the /v1/ai/usage payload into the numbers the app shows. Counters are summed across observed and
+// estimated usage; events with no usage data are reported separately as `missingRequests`.
+function summarizeFlowUsage(payload) {
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const observed = payload?.observed || {};
+  const estimated = payload?.estimated || {};
+  const counter = (name) => num(observed.counters?.[name]) + num(estimated.counters?.[name]);
+  const inputTokens = counter('input_tokens');
+  const outputTokens = counter('output_tokens');
+  const totalTokens = counter('total_tokens') || inputTokens + outputTokens;
+  const missingRequests = num(payload?.missing?.event_count);
+  return {
+    from: payload?.from || null,
+    to: payload?.to || null,
+    requests: num(observed.event_count) + num(estimated.event_count) + missingRequests,
+    observedRequests: num(observed.event_count),
+    estimatedRequests: num(estimated.event_count),
+    missingRequests,
+    inputTokens,
+    outputTokens,
+    totalTokens,
+  };
+}
+
 module.exports = {
   FLOW_OPERATIONS,
   FLOW_PRODUCT,
@@ -1070,4 +1099,5 @@ module.exports = {
   logoutFlowSession,
   fetchFlowUsage,
   fetchFlowUsageEvents,
+  summarizeFlowUsage,
 };

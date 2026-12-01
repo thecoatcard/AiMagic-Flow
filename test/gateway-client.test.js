@@ -513,3 +513,261 @@ test('gateway-client.js and main.js contain zero direct Google Gemini endpoints 
     assert.doesNotMatch(src, /AIza[0-9A-Za-z_-]{20,}/, `${file} must not contain raw Google API keys`);
   }
 });
+
+// ---- Sign-in, refresh, logout and usage ------------------------------------------------------------------------
+
+const {
+  requestFlowOtp,
+  verifyFlowOtpAndLogin,
+  refreshFlowSession,
+  logoutFlowSession,
+  fetchFlowUsage,
+  fetchFlowUsageEvents,
+  summarizeFlowUsage,
+} = require('../gateway-client');
+
+function jsonResponse(status, body) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+function recordingFetch(handler) {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), init, body: init.body ? JSON.parse(init.body) : null });
+    return handler(String(url), init, calls.length);
+  };
+  return { calls, fetchImpl };
+}
+
+test('OTP login registers a flow installation with the legacy token and returns the v2 session', async () => {
+  const { calls, fetchImpl } = recordingFetch((url) => {
+    if (url.endsWith('/auth/login')) return jsonResponse(200, { ok: true });
+    if (url.endsWith('/auth/verify')) return jsonResponse(200, { token: 'legacy-token', user: { email: 'a@b.com' } });
+    return jsonResponse(200, {
+      installation_id: 'inst-1',
+      product: 'flow',
+      access_token: 'acc-1',
+      access_expires_in: 900,
+      refresh_token: 'ref-1',
+      refresh_expires_at: '2099-01-01T00:00:00Z',
+      user: { email: 'a@b.com', role: 'user', plan: 'free' },
+    });
+  });
+
+  const otp = await requestFlowOtp({ gatewayUrl: 'https://api.example.com/', email: ' A@B.com ', fetchImpl });
+  assert.equal(otp.email, 'a@b.com');
+  assert.equal(calls[0].url, 'https://api.example.com/auth/login');
+  assert.deepEqual(calls[0].body, { email: 'a@b.com' });
+
+  const session = await verifyFlowOtpAndLogin({
+    gatewayUrl: 'https://api.example.com',
+    email: 'a@b.com',
+    otp: '123456',
+    platform: 'win32',
+    version: '2.0.0',
+    fetchImpl,
+  });
+  assert.deepEqual(calls[1].body, { email: 'a@b.com', otp: '123456' });
+  assert.equal(calls[2].url, 'https://api.example.com/auth/v2/installations/session');
+  assert.equal(calls[2].init.headers.Authorization, 'Bearer legacy-token');
+  assert.deepEqual(calls[2].body, { product: 'flow', platform: 'windows', version: '2.0.0' });
+  assert.equal(session.installationId, 'inst-1');
+  assert.equal(session.accessToken, 'acc-1');
+  assert.equal(session.refreshToken, 'ref-1');
+  assert.equal(session.accessExpiresIn, 900);
+});
+
+test('OTP login surfaces a wrong code as an error with the server message and status', async () => {
+  const { fetchImpl } = recordingFetch(() => jsonResponse(401, { code: 'OTP_INVALID', error: 'Invalid code' }));
+  await assert.rejects(
+    verifyFlowOtpAndLogin({ gatewayUrl: 'https://api.example.com', email: 'a@b.com', otp: '000000', fetchImpl }),
+    (err) => err instanceof GatewayError && err.status === 401 && err.code === 'OTP_INVALID' && err.message === 'Invalid code',
+  );
+});
+
+test('refreshFlowSession sends the refresh token and installation id and returns the rotated pair', async () => {
+  const { calls, fetchImpl } = recordingFetch(() =>
+    jsonResponse(200, { installation_id: 'inst-1', access_token: 'acc-2', refresh_token: 'ref-2', access_expires_in: 900 }));
+  const next = await refreshFlowSession({
+    gatewayUrl: 'https://api.example.com',
+    refreshToken: 'ref-1',
+    installationId: 'inst-1',
+    fetchImpl,
+  });
+  assert.equal(calls[0].url, 'https://api.example.com/auth/v2/installations/refresh');
+  assert.deepEqual(calls[0].body, { refresh_token: 'ref-1', installation_id: 'inst-1' });
+  assert.equal(next.accessToken, 'acc-2');
+  assert.equal(next.refreshToken, 'ref-2');
+  assert.notEqual(next.refreshToken, 'ref-1');
+});
+
+test('refreshFlowSession rejects a response without rotated tokens and an invalid refresh token', async () => {
+  const missing = recordingFetch(() => jsonResponse(200, { access_token: 'only-access' }));
+  await assert.rejects(
+    refreshFlowSession({ gatewayUrl: 'https://api.example.com', refreshToken: 'r', installationId: 'i', fetchImpl: missing.fetchImpl }),
+    (err) => err.code === 'GATEWAY_ERROR',
+  );
+  const denied = recordingFetch(() => jsonResponse(401, { error: 'Invalid refresh token' }));
+  await assert.rejects(
+    refreshFlowSession({ gatewayUrl: 'https://api.example.com', refreshToken: 'r', installationId: 'i', fetchImpl: denied.fetchImpl }),
+    (err) => err.status === 401 && err.code === 'UNAUTHORIZED',
+  );
+});
+
+test('logoutFlowSession revokes the installation on the server', async () => {
+  const { calls, fetchImpl } = recordingFetch(() => jsonResponse(200, { ok: true }));
+  const res = await logoutFlowSession({
+    gatewayUrl: 'https://api.example.com',
+    refreshToken: 'ref-1',
+    installationId: 'inst-1',
+    fetchImpl,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(calls[0].url, 'https://api.example.com/auth/v2/installations/logout');
+  assert.deepEqual(calls[0].body, { refresh_token: 'ref-1', installation_id: 'inst-1' });
+  await assert.rejects(
+    logoutFlowSession({ gatewayUrl: 'https://api.example.com', refreshToken: '', installationId: '', fetchImpl }),
+    (err) => err.code === 'INVALID_REQUEST',
+  );
+});
+
+test('a 401 on a usage call refreshes once and retries with the new access token', async () => {
+  const { calls, fetchImpl } = recordingFetch((_url, init) =>
+    init.headers.Authorization === 'Bearer old'
+      ? jsonResponse(401, { code: 'UNAUTHORIZED', error: 'expired' })
+      : jsonResponse(200, { observed: { event_count: 2, counters: { input_tokens: 10, output_tokens: 5 } } }));
+  let refreshes = 0;
+  const payload = await fetchFlowUsage({
+    gatewayUrl: 'https://api.example.com',
+    accessToken: 'old',
+    from: '2026-12-01T00:00:00.000Z',
+    onUnauthorizedRefresh: async () => {
+      refreshes += 1;
+      return 'new';
+    },
+    fetchImpl,
+  });
+  assert.equal(refreshes, 1);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].url, /\/v1\/ai\/usage\?from=2026-12-01/);
+  assert.equal(calls[1].init.headers.Authorization, 'Bearer new');
+  assert.equal(payload.observed.event_count, 2);
+});
+
+test('a failed refresh leaves the original 401 as an UNAUTHORIZED error', async () => {
+  const { calls, fetchImpl } = recordingFetch(() => jsonResponse(401, { error: 'expired' }));
+  await assert.rejects(
+    fetchFlowUsageEvents({
+      gatewayUrl: 'https://api.example.com',
+      accessToken: 'old',
+      limit: 5,
+      onUnauthorizedRefresh: async () => null,
+      fetchImpl,
+    }),
+    (err) => err.status === 401 && err.code === 'UNAUTHORIZED',
+  );
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /\/v1\/ai\/usage\/events\?limit=5$/);
+});
+
+test('usage calls refuse to run without an access token', async () => {
+  const { calls, fetchImpl } = recordingFetch(() => jsonResponse(200, {}));
+  await assert.rejects(
+    fetchFlowUsage({ gatewayUrl: 'https://api.example.com', accessToken: '', fetchImpl }),
+    (err) => err.status === 401,
+  );
+  assert.equal(calls.length, 0);
+});
+
+test('summarizeFlowUsage totals requests and tokens across observed and estimated usage', () => {
+  const s = summarizeFlowUsage({
+    from: 'a',
+    to: 'b',
+    observed: { event_count: 3, counters: { input_tokens: 100, output_tokens: 40, total_tokens: 140 } },
+    estimated: { event_count: 1, counters: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
+    missing: { event_count: 2 },
+  });
+  assert.equal(s.requests, 6);
+  assert.equal(s.inputTokens, 110);
+  assert.equal(s.outputTokens, 45);
+  assert.equal(s.totalTokens, 155);
+  assert.equal(s.estimatedRequests, 1);
+  assert.equal(s.missingRequests, 2);
+  const empty = summarizeFlowUsage({});
+  assert.equal(empty.requests, 0);
+  assert.equal(empty.totalTokens, 0);
+});
+
+// ---- main.js wiring (Electron is not loadable here, so the source is checked) ------------------------------------
+
+const mainSource = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r/g, '');
+
+function extractFunction(name) {
+  const start = mainSource.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `main.js defines ${name}`);
+  const open = mainSource.indexOf('{', mainSource.indexOf(')', start));
+  let depth = 0;
+  for (let i = open; i < mainSource.length; i += 1) {
+    if (mainSource[i] === '{') depth += 1;
+    if (mainSource[i] === '}' && --depth === 0) return mainSource.slice(start, i + 1);
+  }
+  throw new Error(`unterminated ${name}`);
+}
+
+test('formatGatewayError names the real cause instead of one generic outage message', () => {
+  const { friendlyAuthError } = require('../auth-messages');
+  const { formatGatewayError, formatLoginError } = new Function(
+    'friendlyAuthError',
+    `${extractFunction('formatGatewayError')}\n${extractFunction('formatLoginError')}\nreturn { formatGatewayError, formatLoginError };`,
+  )(friendlyAuthError);
+  const signedOut = formatGatewayError({ status: 401, code: 'UNAUTHORIZED', message: 'x' });
+  const quota = formatGatewayError({ status: 429, code: 'RATE_LIMITED', message: 'x' });
+  const denied = formatGatewayError({ status: 403, code: 'FORBIDDEN', message: 'x' });
+  const outage = formatGatewayError({ status: 503, code: 'GATEWAY_UNAVAILABLE', message: 'x' });
+  const offline = formatGatewayError(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
+  assert.match(signedOut, /sign in again/i);
+  assert.match(quota, /quota|rate limit/i);
+  assert.match(denied, /not enabled/i);
+  assert.match(outage, /temporarily unavailable/);
+  assert.match(offline, /Cannot reach/);
+  assert.equal(new Set([signedOut, quota, denied, outage, offline]).size, 5);
+  // A 401 or 429 carrying the outage code is still reported by status.
+  assert.match(formatGatewayError({ status: 401, code: 'GATEWAY_UNAVAILABLE', message: 'x' }), /sign in again/i);
+  assert.match(formatGatewayError({ status: 429, code: 'GATEWAY_UNAVAILABLE', message: 'x' }), /quota/i);
+  // Unknown failures keep their own message.
+  assert.equal(formatGatewayError({ status: 500, code: 'BOOM', message: 'Provider failed' }), 'Provider failed');
+  // Login shows fixed friendly text, never the server's raw words.
+  assert.match(formatLoginError({ status: 401, code: 'OTP_INVALID', message: 'invalid_otp' }), /not correct/);
+});
+
+test('every AI path in main.js is gated on a signed-in session', () => {
+  assert.match(extractFunction('requireSignedInGatewayAuth'), /SIGN_IN_REQUIRED_MSG/);
+  const chat = extractFunction('startChat');
+  assert.match(chat, /if \(!hasGatewayAuth\(\)\) return send\('chat:error', SIGN_IN_REQUIRED_MSG\)/);
+  assert.match(chat, /requireSignedInGatewayAuth\(\)/);
+  for (const name of ['solveMcqFromScreen', 'solveCodingFromScreen']) {
+    const fn = extractFunction(name);
+    assert.ok(fn.indexOf('hasGatewayAuth()') >= 0 && fn.indexOf('hasGatewayAuth()') < fn.indexOf('captureScreen()'), `${name} checks sign-in before it captures`);
+    assert.match(fn, /requireSignedInGatewayAuth\(\)/);
+    assert.match(fn, /onUnauthorizedRefresh/);
+  }
+  // Dictation, ask, command and live get the session through the engine gateway option only.
+  assert.match(mainSource, /isSignedIn: hasGatewayAuth/);
+  assert.match(mainSource, /config: getEngineGatewayConfig/);
+});
+
+test('main.js stores the session only through safeStorage and refreshes without clearing on network errors', () => {
+  const save = extractFunction('saveGatewaySession');
+  assert.match(save, /isSecureStorageAvailable\(\)/);
+  assert.match(save, /safeStorage\.encryptString/);
+  assert.ok(save.indexOf('isSecureStorageAvailable') < save.indexOf('writeFileSync'), 'fails closed before any write');
+  const refresh = extractFunction('refreshGatewayAccessToken');
+  assert.match(refresh, /status === 400 \|\| status === 401 \|\| status === 403/);
+  assert.match(refresh, /scheduleGatewayRefresh\(0, 60_000\)/);
+  const preload = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+  for (const channel of ['auth:request-otp', 'auth:verify-otp', 'auth:logout', 'auth:session-status', 'usage:summary', 'usage:events']) {
+    assert.ok(mainSource.includes(`ipcMain.handle('${channel}'`), `${channel} is handled`);
+    assert.ok(preload.includes(`'${channel}'`), `${channel} is exposed in preload`);
+  }
+  assert.doesNotMatch(mainSource, /console\.\w+\([^)]*(accessToken|refreshToken)/);
+});

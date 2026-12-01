@@ -12,9 +12,64 @@
   <link rel="stylesheet" href="flow-dist/settings.css" />
   <link rel="stylesheet" href="node_modules/katex/dist/katex.min.css" />
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="auth-gate.css" />
 </head>
 
 <body>
+  <div class="auth-gate" id="auth-gate" role="dialog" aria-modal="true" aria-labelledby="auth-wordmark">
+    <div class="auth-glow" aria-hidden="true"></div>
+    <div class="auth-topbar">
+      <button class="auth-close" id="auth-close" type="button" title="Hide window" aria-label="Hide window">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18" /><path d="M6 6l12 12" /></svg>
+      </button>
+    </div>
+    <main class="auth-card">
+      <div class="auth-brand">
+        <img src="assets/icon.png" alt="" />
+        <span class="auth-wordmark" id="auth-wordmark">AiMagic</span>
+      </div>
+
+      <div class="auth-restore" id="auth-restoring" role="status">
+        <span class="auth-spinner" aria-hidden="true"></span>
+        <span>Restoring your session</span>
+      </div>
+
+      <form id="auth-form-email" novalidate hidden>
+        <h1 class="auth-title">Welcome to AiMagic</h1>
+        <p class="auth-sub">Sign in with your email to start dictating, asking and solving.</p>
+        <label class="auth-label" for="auth-email">Email</label>
+        <input class="auth-input" id="auth-email" type="email" inputmode="email" autocomplete="email" spellcheck="false" placeholder="you@company.com" aria-label="Email address" />
+        <p class="auth-helper">New here? We create your account automatically.</p>
+        <button class="auth-btn" id="auth-email-btn" type="submit" data-idle="Continue with email">
+          <span class="auth-spinner" id="auth-email-btn-spin" aria-hidden="true" hidden></span>
+          <span id="auth-email-btn-label">Continue with email</span>
+        </button>
+      </form>
+
+      <form id="auth-form-code" novalidate hidden>
+        <h1 class="auth-title">Check your email</h1>
+        <p class="auth-sub">We sent a 6-digit code to <strong id="auth-email-shown"></strong>.</p>
+        <label class="auth-label" for="auth-code">Verification code</label>
+        <input class="auth-input auth-code" id="auth-code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" spellcheck="false" placeholder="000000" aria-label="6-digit verification code" />
+        <details class="auth-details" id="auth-details">
+          <summary>Have a referral code?</summary>
+          <input class="auth-input" id="auth-referral" type="text" autocomplete="off" spellcheck="false" placeholder="Referral code (optional)" aria-label="Referral code, optional" />
+        </details>
+        <div style="height: 18px"></div>
+        <button class="auth-btn" id="auth-verify-btn" type="submit" data-idle="Verify and continue">
+          <span class="auth-spinner" id="auth-verify-btn-spin" aria-hidden="true" hidden></span>
+          <span id="auth-verify-btn-label">Verify and continue</span>
+        </button>
+        <div class="auth-row">
+          <button class="auth-link" id="auth-resend" type="button">Resend code</button>
+          <button class="auth-link" id="auth-change" type="button">Use a different email</button>
+        </div>
+      </form>
+
+      <p class="auth-error" id="auth-error" role="alert"></p>
+    </main>
+  </div>
+
   <div class="aimagic-frame">
     <!-- Draggable Window Topbar -->
     <header class="aimagic-topbar">
@@ -108,8 +163,8 @@
         <section class="page aimagic-chat-page" id="page-chat">
           <h1 class="visually-hidden">Chat</h1>
           <div class="aimagic-key-banner" id="aimagic-key-banner" hidden>
-            <span>Add your Google Gemini API key to start chatting and dictating.</span>
-            <button class="btn primary" id="aimagic-goto-key" type="button">Add API Key</button>
+            <span>Sign in to AiMagic to start chatting and dictating.</span>
+            <button class="btn primary" id="aimagic-goto-key" type="button">Sign in</button>
           </div>
 
           <div id="aiMagic-chat-screenshot-preview" class="aimagic-screenshot-strip" style="display: none;">
@@ -130,7 +185,9 @@
 
           <div id="aiMagic-chat-messages" class="aimagic-chat-messages">
             <div class="aiMagic-chat-welcome">
-              <span>Ask anything, or press <kbd id="aimagic-welcome-kbd">Alt+Z</kbd> to capture screen.</span>
+              <div class="aiMagic-welcome-mark" aria-hidden="true"><img src="assets/icon.png" alt="" /></div>
+              <h2>What can I help with?</h2>
+              <p>Ask anything, or press <kbd id="aimagic-welcome-kbd">Alt+Z</kbd> to capture screen.</p>
             </div>
           </div>
 
@@ -196,6 +253,7 @@
           </header>
           <div class="settings-groups">
             <section><h2>General</h2><div class="settings-links">
+              <button data-settings-page="account"><strong>Account</strong><span>Sign in, sign out and see your AiMagic usage</span></button>
               <button data-settings-page="app"><strong>App preferences</strong><span>Appearance, behavior, models and app controls</span></button>
               <button data-settings-page="dictation"><strong>Dictation</strong><span>Microphone, dictation behavior and API connection</span></button>
             </div></section>
@@ -527,6 +585,54 @@
           <div class="msg" id="stylemsg" role="status"></div>
         </section>
 
+        <!-- ===== Account ===== -->
+        <section class="page" id="page-account" hidden>
+          <header class="ph">
+            <h1>Account</h1>
+            <p id="acct-sub">Sign in to use AiMagic AI features.</p>
+          </header>
+          <div id="acct-signedout">
+            <div class="rows">
+              <div class="row">
+                <div><div class="t">Backend URL</div><div class="d">Your AiMagic server address.</div></div>
+                <div class="ctl"><input id="acct-url" type="url" spellcheck="false" autocomplete="off" style="width: 240px" aria-label="Backend URL" /></div>
+              </div>
+              <div class="row">
+                <div><div class="t">Email</div><div class="d">We send a 6-digit code to this address.</div></div>
+                <div class="ctl"><input id="acct-email" type="email" autocomplete="email" style="width: 240px" aria-label="Email" /></div>
+              </div>
+              <div class="row" id="acct-otp-row" hidden>
+                <div><div class="t">Code</div><div class="d">Enter the 6-digit code from your email.</div></div>
+                <div class="ctl"><input id="acct-otp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" style="width: 120px" aria-label="6-digit code" /></div>
+              </div>
+            </div>
+            <div class="adder">
+              <button class="btn" id="acct-send" type="button">Send code</button>
+              <button class="btn primary" id="acct-verify" type="button" hidden>Sign in</button>
+            </div>
+          </div>
+          <div id="acct-signedin" hidden>
+            <div class="rows">
+              <div class="row">
+                <div><div class="t">Signed in as</div><div class="d" id="acct-email-shown"></div></div>
+                <div class="ctl"><button class="btn" id="acct-logout" type="button">Log out</button></div>
+              </div>
+            </div>
+            <h2>Usage this month</h2>
+            <div class="stats">
+              <div class="stat"><b id="acct-u-req">0</b><span>requests</span></div>
+              <div class="stat"><b id="acct-u-in">0</b><span>input tokens</span></div>
+              <div class="stat"><b id="acct-u-out">0</b><span>output tokens</span></div>
+              <div class="stat"><b id="acct-u-total">0</b><span>total tokens</span></div>
+            </div>
+            <p class="hint" id="acct-u-note"></p>
+            <div class="adder"><button class="btn quiet" id="acct-u-refresh" type="button">Refresh usage</button></div>
+            <h2>Recent requests</h2>
+            <ul class="list" id="acct-u-events"></ul>
+          </div>
+          <p class="msg" id="acct-msg" role="status"></p>
+        </section>
+
         <!-- ===== Usage ===== -->
         <section class="page" id="page-usage" hidden>
           <header class="ph">
@@ -635,7 +741,7 @@
               </div>
               <div class="ctl" style="min-width: 180px;">
                 <input type="range" id="sideUiOpacity" min="10" max="100" value="100"
-                  style="width: 160px; accent-color: var(--accent);" />
+                  style="width: 160px; accent-color: var(--accent-color);" />
               </div>
             </div>
             <div class="row">
@@ -646,7 +752,7 @@
               </div>
               <div class="ctl" style="min-width: 180px;">
                 <input type="range" id="sideToastOpacity" min="10" max="100" value="100"
-                  style="width: 160px; accent-color: var(--accent);" />
+                  style="width: 160px; accent-color: var(--accent-color);" />
               </div>
             </div>
             <div class="row">
@@ -827,6 +933,7 @@
 
   <script src="flow-dist/settings.js"></script>
   <script src="flow-dist/chat-markdown-renderer.js"></script>
+  <script src="auth-gate.js"></script>
   <script src="renderer.js"></script>
 </body>
 

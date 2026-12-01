@@ -5,6 +5,7 @@
 <title>AiMagic Flow notification</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
 <link rel="stylesheet" href="flow-dist/ui.css">
+<link rel="stylesheet" href="flow-dist/theme.css">
 <style>
   html, body {
     margin: 0;
@@ -46,7 +47,7 @@
     inset: 0;
     content: '';
     pointer-events: none;
-    background: linear-gradient(110deg, transparent 25%, rgb(255 255 255 / 11%) 48%, transparent 68%);
+    background: linear-gradient(110deg, transparent 25%, hsl(var(--primary) / 11%) 48%, transparent 68%);
     transform: translateX(-130%);
   }
   .aiMagic-toast.show {

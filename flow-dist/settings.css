@@ -21,7 +21,7 @@ textarea {
   color: inherit;
 }
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-color);
   outline-offset: 2px;
 }
 
@@ -75,12 +75,14 @@ nav button {
   border-radius: var(--flow-radius-control);
   color: var(--ink-2);
   cursor: pointer;
+  transition: color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-change);
 }
 nav button:hover {
-  color: var(--ink);
+  color: var(--accent-color);
+  transform: translateX(calc(2px * var(--motion-distance)));
 }
 nav button[aria-current='page'] {
-  color: var(--ink);
+  color: var(--accent-color);
   font-weight: 600;
 }
 nav[hidden] {
@@ -95,9 +97,9 @@ nav[hidden] {
   top: 0;
   height: var(--nav-row);
   border-radius: var(--flow-radius-control);
-  background: var(--panel);
-  border-inline-start: 2px solid var(--accent);
-  box-shadow: 0 0 0 1px var(--line);
+  background: var(--accent-soft);
+  border-inline-start: 2px solid var(--accent-color);
+  box-shadow: 0 0 0 1px hsl(var(--primary) / 0.2);
   transform: translateY(calc(var(--nav-index, 0) * (var(--nav-row) + var(--nav-gap))));
 }
 .rail-foot {
@@ -245,7 +247,7 @@ main > .page:not([hidden]),
 }
 .ph h1 {
   margin: 0;
-  font: 600 32px/1.2 var(--font-display);
+  font: 700 32px/1.2 var(--font-display);
   letter-spacing: -0.015em;
 }
 .ph p {
@@ -303,10 +305,13 @@ h2 {
   border: 1px solid var(--line);
   border-radius: var(--flow-radius-panel);
   cursor: pointer;
+  transition: transform var(--motion-base) var(--ease-enter), box-shadow var(--motion-base) ease, border-color var(--motion-fast) ease;
 }
 .settings-links button:hover,
 .settings-links button:focus-visible {
-  border-color: var(--accent);
+  border-color: var(--accent-color);
+  box-shadow: 0 8px 24px -12px hsl(var(--primary-glow) / 0.35);
+  transform: translateY(calc(-2px * var(--motion-distance)));
   outline: none;
 }
 .settings-links button span {
@@ -353,6 +358,7 @@ h2 + .hint {
   border: 1px solid var(--line);
   border-radius: var(--flow-radius-panel);
   background: var(--panel);
+  box-shadow: 0 1px 2px hsl(var(--foreground) / 0.05), 0 8px 24px -12px hsl(var(--foreground) / 0.14);
   padding: 0 14px;
 }
 .row {
@@ -390,7 +396,8 @@ h2 + .hint {
 
 /* ---------- controls ---------- */
 .btn {
-  transition: transform var(--motion-fast) var(--ease-change);
+  transition: transform var(--motion-fast) var(--ease-change), box-shadow var(--motion-base) ease,
+    background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
   min-height: 34px;
   padding: 0 14px;
   border: 1px solid var(--control-line);
@@ -400,23 +407,26 @@ h2 + .hint {
 }
 .btn:hover:not(:disabled) {
   border-color: var(--ink-2);
+  transform: translateY(calc(-1px * var(--motion-distance)));
 }
 .btn:active:not(:disabled) {
-  transform: translateY(calc(1px * var(--motion-distance)));
+  transform: translateY(0) scale(0.98);
 }
 .btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: linear-gradient(135deg, hsl(var(--primary)), hsl(var(--primary-glow)));
+  border-color: transparent;
   color: var(--accent-ink);
   font-weight: 600;
+  box-shadow: 0 6px 16px -6px hsl(var(--primary-glow) / 0.55);
 }
 .btn.primary:hover:not(:disabled) {
-  border-color: var(--accent);
+  border-color: transparent;
   filter: brightness(1.08);
+  box-shadow: 0 10px 22px -8px hsl(var(--primary-glow) / 0.65);
 }
 .btn.quiet {
   background: none;
@@ -542,7 +552,7 @@ textarea {
 input:focus,
 select:focus,
 textarea:focus {
-  border-color: var(--accent);
+  border-color: var(--accent-color);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 input.key {
@@ -616,7 +626,7 @@ select {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: var(--accent);
+  background: var(--accent-color);
   opacity: 0;
   transition: opacity var(--motion-fast) var(--ease-change);
 }
@@ -759,7 +769,7 @@ select {
 .result {
   margin: 12px 0 0;
   padding: 12px 14px;
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--accent-color);
   background: var(--rail);
   border-radius: 0 8px 8px 0;
   white-space: pre-wrap;
@@ -842,6 +852,7 @@ select {
   border: 1px solid var(--line);
   border-radius: var(--flow-radius-panel);
   background: var(--panel);
+  box-shadow: 0 1px 2px hsl(var(--foreground) / 0.05), 0 8px 24px -12px hsl(var(--foreground) / 0.14);
 }
 .usage-ready .stat b,
 .history-results {
@@ -855,7 +866,7 @@ select {
   background: var(--line);
 }
 .cost-chart i {
-  background: var(--accent);
+  background: var(--accent-color);
   transform-origin: left;
   animation: chart-in var(--motion-slow) var(--ease-enter);
 }
@@ -882,7 +893,7 @@ select {
   height: 8px;
   margin-right: 6px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--accent-color);
 }
 .cost-key span + span::before {
   background: var(--ok);

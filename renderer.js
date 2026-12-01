@@ -63,6 +63,7 @@ function applyTheme(mode) {
   $('aimagic-theme-btn').textContent = `Theme: ${label}`;
   $('aimagic-theme-btn').setAttribute('aria-label', `Theme: ${label}. Change theme`);
   localStorage.setItem(THEME_KEY, mode);
+  window.api.setTheme(mode);
 }
 
 $('aimagic-theme-btn').onclick = () => {
@@ -323,9 +324,146 @@ void updateModelFields(() => window.api.getModels(),
 // ── Key Banner ───────────────────────────────────────────────────────────────
 
 $('aimagic-goto-key').onclick = () => {
-  navigateToPage('dictation');
-  setTimeout(() => $('key')?.focus(), 80);
+  navigateToPage('account');
+  setTimeout(() => ($('acct-email')?.offsetParent ? $('acct-email') : $('acct-logout'))?.focus(), 80);
 };
+
+// ── Account: OTP sign-in, logout and server-tracked usage ────────────────────
+
+const acctNumber = (n) => Number(n || 0).toLocaleString();
+let acctSession = null;
+let acctOtpSent = false;
+
+function acctSay(text, isError = false) {
+  const el = $('acct-msg');
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('err', !!isError);
+}
+
+function acctRenderUsage(usage) {
+  $('acct-u-req').textContent = acctNumber(usage.requests);
+  $('acct-u-in').textContent = acctNumber(usage.inputTokens);
+  $('acct-u-out').textContent = acctNumber(usage.outputTokens);
+  $('acct-u-total').textContent = acctNumber(usage.totalTokens);
+  const notes = [];
+  if (usage.estimatedRequests) notes.push(`${acctNumber(usage.estimatedRequests)} requests use estimated token counts`);
+  if (usage.missingRequests) notes.push(`${acctNumber(usage.missingRequests)} requests have no token data`);
+  $('acct-u-note').textContent = notes.join('. ');
+}
+
+function acctRenderEvents(events) {
+  const list = $('acct-u-events');
+  list.innerHTML = '';
+  if (!events.length) {
+    const li = document.createElement('li');
+    li.textContent = 'No requests yet.';
+    list.appendChild(li);
+    return;
+  }
+  for (const ev of events) {
+    const li = document.createElement('li');
+    const tokens = ev.usage?.total_tokens ?? ((ev.usage?.input_tokens || 0) + (ev.usage?.output_tokens || 0));
+    const when = ev.occurred_at ? new Date(ev.occurred_at).toLocaleString() : '';
+    li.textContent = `${when}  ${ev.operation || ''}  ${ev.status || ''}${ev.usage ? `  ${acctNumber(tokens)} tokens` : ''}`;
+    list.appendChild(li);
+  }
+}
+
+async function acctLoadUsage() {
+  if (!acctSession?.authenticated) return;
+  const now = new Date();
+  const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+  const [summary, events] = await Promise.all([
+    window.api.getUsageSummary({ from, to: now.toISOString() }).catch(() => null),
+    window.api.getUsageEvents({ limit: 10 }).catch(() => null),
+  ]);
+  if (summary?.ok) {
+    acctRenderUsage(summary.usage);
+    acctSay('');
+  } else {
+    acctSay(summary?.error || 'Could not load usage.', true);
+  }
+  if (events?.ok) acctRenderEvents(events.events);
+}
+
+function acctApplySession(session) {
+  acctSession = session;
+  const signedIn = !!session?.authenticated;
+  $('acct-signedout').hidden = signedIn;
+  $('acct-signedin').hidden = !signedIn;
+  $('aimagic-key-banner').hidden = signedIn;
+  $('acct-sub').textContent = signedIn ? 'You are signed in.' : 'Sign in to use AiMagic AI features.';
+  if (signedIn) {
+    $('acct-email-shown').textContent = session.email || '';
+  } else if (session?.baseUrl && !$('acct-url').value) {
+    $('acct-url').value = session.baseUrl;
+  }
+}
+
+async function acctRefresh() {
+  const session = await window.api.getSessionStatus().catch(() => null);
+  if (!session) return;
+  acctApplySession(session);
+  if (session.authenticated) void acctLoadUsage();
+}
+
+$('acct-send').onclick = async () => {
+  const email = $('acct-email').value.trim();
+  if (!email) return acctSay('Enter your email first.', true);
+  $('acct-send').disabled = true;
+  acctSay('Sending code…');
+  const res = await window.api.requestOtp({ baseUrl: $('acct-url').value.trim(), email }).catch(() => null);
+  $('acct-send').disabled = false;
+  if (!res?.ok) return acctSay(res?.error || 'Could not send the code.', true);
+  acctOtpSent = true;
+  $('acct-otp-row').hidden = false;
+  $('acct-verify').hidden = false;
+  $('acct-send').textContent = 'Resend code';
+  $('acct-otp').focus();
+  acctSay('Code sent. Check your email.');
+};
+
+$('acct-verify').onclick = async () => {
+  const otp = $('acct-otp').value.trim();
+  if (!/^\d{6}$/.test(otp)) return acctSay('Enter the 6-digit code.', true);
+  $('acct-verify').disabled = true;
+  acctSay('Signing in…');
+  const res = await window.api.verifyOtp({
+    baseUrl: $('acct-url').value.trim(),
+    email: $('acct-email').value.trim(),
+    otp,
+  }).catch(() => null);
+  $('acct-verify').disabled = false;
+  if (!res?.ok) return acctSay(res?.error || 'Sign in failed.', true);
+  $('acct-otp').value = '';
+  $('acct-otp-row').hidden = true;
+  $('acct-verify').hidden = true;
+  $('acct-send').textContent = 'Send code';
+  acctOtpSent = false;
+  acctSay('');
+  acctApplySession(res.session);
+  void acctLoadUsage();
+};
+
+$('acct-logout').onclick = async () => {
+  $('acct-logout').disabled = true;
+  const res = await window.api.logout().catch(() => null);
+  $('acct-logout').disabled = false;
+  await acctRefresh();
+  acctSay(res?.warning || '', !!res?.warning);
+};
+
+$('acct-u-refresh').onclick = () => void acctLoadUsage();
+
+window.api.onSessionChanged((session) => {
+  acctApplySession(session);
+  if (session?.authenticated && !$('page-account').hidden) void acctLoadUsage();
+});
+document.addEventListener('flow-page-change', () => {
+  if (!$('page-account').hidden) void acctRefresh();
+});
+void acctRefresh();
 
 // ── Textarea Auto-Resize & Scroll ────────────────────────────────────────────
 
@@ -1040,7 +1178,10 @@ window.api.onSources((sources) => { chatStreamSources = Array.isArray(sources) ?
 window.api.onMarketQuote((quote) => { chatStreamQuote = quote; });
 window.api.onDone(chatStreamDone);
 window.api.onError(chatStreamError);
-window.api.onRevoked(() => { $('aimagic-key-banner').hidden = false; });
+window.api.onRevoked(() => {
+  $('aimagic-key-banner').hidden = false;
+  acctSay('Your session ended. Please sign in again.', true);
+});
 window.api.onScreenshot((payload) => {
   if (chatStreaming) return;
   navigateToPage('chat');
