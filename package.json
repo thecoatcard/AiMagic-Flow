@@ -1,6 +1,6 @@
 {
   "name": "aimagic-flow",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "AiMagic Flow desktop assistant",
   "main": "main.js",
   "scripts": {
@@ -29,7 +29,11 @@
     "appId": "com.aimagicflow.desktop",
     "productName": "AiMagic Flow",
     "artifactName": "AiMagic-Flow-Setup-${version}-${arch}.${ext}",
-    "publish": { "provider": "github", "owner": "thecoatcard", "repo": "aimagic-flow" },
+    "publish": {
+      "provider": "github",
+      "owner": "thecoatcard",
+      "repo": "aimagic-flow"
+    },
     "files": [
       "!test/**",
       "!dist/**",
