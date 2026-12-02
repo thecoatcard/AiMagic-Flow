@@ -65,10 +65,9 @@ const out = {
   exports: Object.keys(mod).filter((k) => k !== '__esModule'),
   members: Object.keys(engine),
   channels,
-  hasKey: engine.hasKey(),
-  model: engine.getModel(),
-  models: engine.getModels(),
+  signedIn: engine.isSignedIn(),
 };
 engine.stop();
+fs.rmSync(userData, { recursive: true, force: true });
 process.stdout.write(JSON.stringify(out));
 process.exit(0);

@@ -23,6 +23,9 @@ for (const dir of ['core', 'desktop']) {
     } else {
       entry.origin = 'flow-dictation';
       entry.source = (dir === 'core' ? 'packages/core/src/' : 'apps/desktop/src/') + f;
+      entry.revision = ['src/core/ask.ts', 'src/core/command.ts', 'src/core/index.ts'].includes(rel)
+        ? '122856ff04e1b3c9d34aab6b5f2a2e2ddb6b4d36'
+        : '178520f61323bb785f54918d0403be58a55c0f55';
     }
     files.push(entry);
   }

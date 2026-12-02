@@ -269,7 +269,7 @@ async function runChatWithWebSearch({
     return { ...response, sources: uniqueSources, quote, searchProvider: useNative ? 'Google' : searchProvider };
   } catch (error) {
     if (signal?.aborted) return { text: '', usage: null, sources: [], aborted: true };
-    if (error?.partialText) throw error;
+    if (error?.partialText || ['OUTCOME_UNKNOWN', 'REQUEST_PENDING', 'RESULT_NOT_REPLAYABLE'].includes(error?.code)) throw error;
     const unavailable = isNativeSearchUnavailable(error);
     const retryWithoutNativeSearch = useNative && needsFreshInfo && !error?.partialText && !/API_KEY_INVALID|API key not valid|401|403/i.test(`${error?.message || ''} ${error?.status || ''}`);
     if (unavailable) {

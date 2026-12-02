@@ -1,5 +1,4 @@
-// Recovered from AiMagic-Flow/flow-dist/flow-engine.js (sha256 fa60fb52...c998e), bundle lines 42468-42574.
-// The original source of this module is not in the workspace. De-bundled mechanically: only the import and export lines were added.
+// Rewritten for AiMagic Flow: supports Electron 45 async ClipboardItem API with fallback to legacy synchronous clipboard methods.
 // @ts-nocheck
 import * as import_electron3 from "electron";
 import * as import_uiohook_napi from "uiohook-napi";
@@ -8,33 +7,99 @@ var MOD = process.platform === "darwin" ? import_uiohook_napi.UiohookKey.Meta : 
 var RESTORE_DELAY_MS = 250;
 var UNDO_WINDOW_MS = 6e4;
 var sleep2 = (ms) => new Promise((r2) => setTimeout(r2, ms));
-function snapshot() {
-  return {
-    text: import_electron3.clipboard.readText(),
-    html: import_electron3.clipboard.readHTML(),
-    rtf: import_electron3.clipboard.readRTF(),
-    image: import_electron3.clipboard.readImage()
-  };
+var PRESERVED_MIME_TYPES = ["text/plain", "text/html", "image/png"];
+
+function isLegacyClipboard(cb) {
+  return typeof cb?.readHTML === "function";
 }
-function restore(s2) {
-  import_electron3.clipboard.clear();
-  import_electron3.clipboard.write({
-    ...s2.text && { text: s2.text },
-    ...s2.html && { html: s2.html },
-    ...s2.rtf && { rtf: s2.rtf },
-    ...!s2.image.isEmpty() && { image: s2.image }
-  });
+
+async function snapshot(cb = import_electron3.clipboard) {
+  if (isLegacyClipboard(cb)) {
+    return {
+      legacy: true,
+      text: cb.readText(),
+      html: cb.readHTML(),
+      rtf: cb.readRTF(),
+      image: cb.readImage()
+    };
+  }
+  const entries = [];
+  let text = "";
+  try {
+    if (typeof cb.read === "function") {
+      const items = await cb.read();
+      const first = Array.isArray(items) ? items[0] : null;
+      if (first && Array.isArray(first.types) && typeof first.getType === "function") {
+        for (const type of PRESERVED_MIME_TYPES) {
+          if (!first.types.includes(type)) continue;
+          try {
+            const blob = await first.getType(type);
+            if (blob) entries.push([type, await blob.arrayBuffer()]);
+          } catch {}
+        }
+      }
+    }
+  } catch {}
+  try {
+    text = String(await cb.readText() ?? "");
+  } catch {}
+  return { legacy: false, entries, text };
 }
+
+async function restore(s2, cb = import_electron3.clipboard, ClipboardItemCtor = import_electron3.ClipboardItem) {
+  if (!s2) return;
+  if (s2.legacy) {
+    cb.clear();
+    cb.write({
+      ...s2.text && { text: s2.text },
+      ...s2.html && { html: s2.html },
+      ...s2.rtf && { rtf: s2.rtf },
+      ...s2.image && !s2.image.isEmpty() && { image: s2.image }
+    });
+    return;
+  }
+  if (s2.entries?.length && typeof ClipboardItemCtor === "function" && typeof Blob === "function") {
+    const data = {};
+    for (const [type, buf] of s2.entries) {
+      data[type] = new Blob([buf], { type });
+    }
+    await cb.write([new ClipboardItemCtor(data)]);
+    return;
+  }
+  if (s2.text) {
+    await cb.writeText(s2.text);
+  } else {
+    await cb.clear();
+  }
+}
+
+async function writePayload(text, html, cb = import_electron3.clipboard, ClipboardItemCtor = import_electron3.ClipboardItem) {
+  if (html) {
+    if (isLegacyClipboard(cb)) {
+      cb.write({ text, html });
+      return;
+    }
+    if (typeof ClipboardItemCtor === "function" && typeof Blob === "function") {
+      const item = new ClipboardItemCtor({
+        "text/plain": new Blob([text], { type: "text/plain" }),
+        "text/html": new Blob([html], { type: "text/html" })
+      });
+      await cb.write([item]);
+      return;
+    }
+  }
+  await cb.writeText(text);
+}
+
 var Inserter = class {
   lastInsertAt = 0;
   /** The user's real clipboard, waiting to be put back after the last paste. */
   pending = null;
   async insert(text, html) {
-    const saved = this.pending?.saved ?? snapshot();
+    const saved = this.pending?.saved ?? await snapshot();
     if (this.pending) clearTimeout(this.pending.timer);
     this.pending = null;
-    if (html) import_electron3.clipboard.write({ text, html });
-    else import_electron3.clipboard.writeText(text);
+    await writePayload(text, html);
     try {
       import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.V, [MOD]);
     } catch (e2) {
@@ -43,7 +108,11 @@ var Inserter = class {
     this.lastInsertAt = Date.now();
     const timer = setTimeout(() => {
       this.pending = null;
-      if (import_electron3.clipboard.readText() === text) restore(saved);
+      void (async () => {
+        try {
+          if (await import_electron3.clipboard.readText() === text) await restore(saved);
+        } catch {}
+      })();
     }, RESTORE_DELAY_MS);
     this.pending = { saved, timer };
   }
@@ -65,18 +134,18 @@ var Inserter = class {
     ])
       import_uiohook_napi.uIOhook.keyToggle(key, "up");
     if (this.pending) clearTimeout(this.pending.timer);
-    const saved = this.pending?.saved ?? snapshot();
+    const saved = this.pending?.saved ?? await snapshot();
     this.pending = null;
     const marker = `flow-copy-${Date.now()}`;
-    import_electron3.clipboard.writeText(marker);
+    await import_electron3.clipboard.writeText(marker);
     import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.C, [MOD]);
     let text = "";
     for (let i2 = 0; i2 < Math.ceil(maxWaitMs / 40) && !text; i2++) {
       await sleep2(40);
-      const now = import_electron3.clipboard.readText();
+      const now = await import_electron3.clipboard.readText();
       if (now !== marker) text = now;
     }
-    restore(saved);
+    await restore(saved);
     return text;
   }
   /** Presses a key or shortcut in the focused app, for spoken commands like "press enter". */

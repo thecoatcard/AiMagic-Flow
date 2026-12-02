@@ -14,6 +14,8 @@ const {
   streamFlowChat,
   generateFlow,
   checkFlowGatewayStatus,
+  fetchFlowCapabilities,
+  fetchFlowRequestStatus,
   createFlowLiveSession,
 } = require('../gateway-client');
 
@@ -372,6 +374,40 @@ test('generateFlow handles flow_solve, flow_ask, flow_cleanup, and flow_command 
     assert.equal(res.requestId, `req-${tc.operation}`);
     assert.equal(res.modelUsed, 'text_fast');
   }
+});
+
+test('generateFlow does not turn a replayed state-only response into an empty answer', async () => {
+  await assert.rejects(
+    generateFlow({
+      gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok',
+      operation: FLOW_OPERATIONS.SOLVE, text: 'solve',
+      fetchImpl: async () => ({
+        ok: true, status: 202,
+        json: async () => ({ request_id: '11111111-1111-4111-8111-111111111111', state: 'DISPATCHING' }),
+      }),
+    }),
+    (err) => err.code === 'REQUEST_PENDING' && err.state === 'DISPATCHING' && !!err.requestId,
+  );
+});
+
+test('capability discovery and request status use the authenticated v2 endpoints', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/v1/ai/models')) {
+      return jsonResponse(200, { policy_version: 'v1', product: 'flow', operations: [{ operation: 'flow_chat' }] });
+    }
+    return jsonResponse(200, {
+      request_id: '11111111-1111-4111-8111-111111111111', state: 'SUCCEEDED', operation: 'flow_solve', usage: null,
+    });
+  };
+  const auth = { gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', fetchImpl };
+  const models = await fetchFlowCapabilities(auth);
+  const status = await fetchFlowRequestStatus({ ...auth, requestId: '11111111-1111-4111-8111-111111111111' });
+  assert.equal(models.product, 'flow');
+  assert.equal(status.state, 'SUCCEEDED');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer tok');
+  assert.match(calls[1].url, /\/v1\/ai\/requests\/11111111-1111-4111-8111-111111111111$/);
 });
 
 test('checkFlowGatewayStatus calls GET /v1/ai/status with Bearer auth', async () => {
@@ -769,4 +805,20 @@ test('main.js stores the session only through safeStorage and refreshes without 
     assert.ok(preload.includes(`'${channel}'`), `${channel} is exposed in preload`);
   }
   assert.doesNotMatch(mainSource, /console\.\w+\([^)]*(accessToken|refreshToken)/);
+});
+
+test('chat retains partial text and the durable id when the stream ends before completion', async () => {
+  const requestId = '11111111-1111-4111-8111-111111111111';
+  const frame = 'event: delta\ndata: ' + JSON.stringify({ request_id: requestId, text: 'part' }) + '\n\n';
+  await assert.rejects(streamFlowChat({
+    gatewayUrl: 'https://api.example.com', accessToken: 'tok', text: 'q',
+    fetchImpl: async () => new Response(makeSseStream([frame])),
+  }), (err) => err.code === 'OUTCOME_UNKNOWN' && err.partialText === 'part' && err.requestId === requestId);
+});
+
+test('a replay of a pending chat returns the durable id from the JSON response', async () => {
+  await assert.rejects(streamFlowChat({
+    gatewayUrl: 'https://api.example.com', accessToken: 'tok', text: 'q',
+    fetchImpl: async () => Response.json({ request_id: 'request', state: 'RESERVED' }, { status: 202 }),
+  }), (err) => err.code === 'REQUEST_PENDING' && err.requestId === 'request');
 });

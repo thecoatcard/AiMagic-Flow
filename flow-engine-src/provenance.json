@@ -1,8 +1,8 @@
 {
   "shippedBundle": {
     "path": "flow-dist/flow-engine.js",
-    "bytes": 1123615,
-    "sha256": "317689475097ce8cf0ca4b8f295b475353f0e2c37de7bc3427725516c79641b8"
+    "bytes": 1128263,
+    "sha256": "6dfcba2534a5d759c4a1409ecf407adbf80c2050c401cc266a630b67964e894b"
   },
   "sdk": "@google/genai 1.52.0",
   "flowDictationRevision": "178520f (desktop 0.0.26). The shipped bundle was built from a different revision.",
@@ -11,13 +11,15 @@
       "file": "src/core/ask.ts",
       "sha256": "22deca5d456642648d0c1d64fa515a7631ad7b841c2c609247c55007a30612a2",
       "origin": "flow-dictation",
-      "source": "packages/core/src/ask.ts"
+      "source": "packages/core/src/ask.ts",
+      "revision": "122856ff04e1b3c9d34aab6b5f2a2e2ddb6b4d36"
     },
     {
       "file": "src/core/backtrack.ts",
       "sha256": "4c5cd49c9d2e5b92404ea48033e46b30eb7a7d463ecf602b5e307d259ac09714",
       "origin": "flow-dictation",
-      "source": "packages/core/src/backtrack.ts"
+      "source": "packages/core/src/backtrack.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/core/cleanup.ts",
@@ -28,35 +30,38 @@
       "file": "src/core/command.ts",
       "sha256": "965c815b200d2f7526095c4da8520e3620834da1fa87fd97a280bb003666bf24",
       "origin": "flow-dictation",
-      "source": "packages/core/src/command.ts"
+      "source": "packages/core/src/command.ts",
+      "revision": "122856ff04e1b3c9d34aab6b5f2a2e2ddb6b4d36"
     },
     {
       "file": "src/core/config.ts",
       "sha256": "9dbea6d3923177f43e01dea27435e3e313b3404a624f4b637442f333824cae36",
       "origin": "flow-dictation",
-      "source": "packages/core/src/config.ts"
+      "source": "packages/core/src/config.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/core/errors.ts",
-      "sha256": "eb91c6ffb9235c9494d22979c5834d582383a196652a97b4003519cfb58f3579",
-      "origin": "flow-dictation",
-      "source": "packages/core/src/errors.ts"
+      "sha256": "550c80d4b8084a166e85d4848e9c777a089728a53a48f2b686c658b2362a5021",
+      "origin": "rewritten"
     },
     {
       "file": "src/core/fastpath.ts",
       "sha256": "dd744024a571262b27d5e43f81ee311898069bbb069916bc6f843c46a07e0a42",
       "origin": "flow-dictation",
-      "source": "packages/core/src/fastpath.ts"
+      "source": "packages/core/src/fastpath.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/core/format.ts",
       "sha256": "6edb7d1ed5b7e7352158bf1b64d67cf49af6b40ee7a7c04cca7bc4e3cb2ba792",
       "origin": "flow-dictation",
-      "source": "packages/core/src/format.ts"
+      "source": "packages/core/src/format.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/core/gateway.ts",
-      "sha256": "1b99de9d3c465ef385bae93a0ab5c472a23a74ab497d0bd05f4017fc364912db",
+      "sha256": "54120cf935d13b3b5515c87f8333c00fd9cfa5e745bb91fd5f5080741e2d628e",
       "origin": "rewritten"
     },
     {
@@ -69,19 +74,22 @@
       "file": "src/core/index.ts",
       "sha256": "2a4f2ccda82005f6417b823e5a764193bfe6bb95f88baae990e09358c26d54d0",
       "origin": "flow-dictation",
-      "source": "packages/core/src/index.ts"
+      "source": "packages/core/src/index.ts",
+      "revision": "122856ff04e1b3c9d34aab6b5f2a2e2ddb6b4d36"
     },
     {
       "file": "src/core/learn.ts",
       "sha256": "975333f7cd29a9aee67bfa358baf0b70ce455ae867f74c490d636ba4e88a00e2",
       "origin": "flow-dictation",
-      "source": "packages/core/src/learn.ts"
+      "source": "packages/core/src/learn.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/core/memory.ts",
       "sha256": "b8665bc08b1f68aaee4eea38adfe057b685d1cd2394fa75e9904660620191ca4",
       "origin": "flow-dictation",
-      "source": "packages/core/src/memory.ts"
+      "source": "packages/core/src/memory.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/core/pipeline.js",
@@ -93,7 +101,8 @@
       "file": "src/core/portability.ts",
       "sha256": "11d3ea41517f0294221021e976f13320632c7b539cd7ada478961bbf0cf6efb0",
       "origin": "flow-dictation",
-      "source": "packages/core/src/portability.ts"
+      "source": "packages/core/src/portability.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/core/prompt.js",
@@ -105,7 +114,8 @@
       "file": "src/core/segments.ts",
       "sha256": "861f4942b29d5b59b9a410aea055e92c6afc5cdaa52b0b0bf83a9a719c6a1318",
       "origin": "flow-dictation",
-      "source": "packages/core/src/segments.ts"
+      "source": "packages/core/src/segments.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/core/stt.js",
@@ -118,19 +128,22 @@
       "file": "src/core/style.ts",
       "sha256": "01d04e9314477c4188553dfb43a9fc946c0c20f703342188b86df01789666bc0",
       "origin": "flow-dictation",
-      "source": "packages/core/src/style.ts"
+      "source": "packages/core/src/style.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/core/usage.ts",
       "sha256": "0b62a1354ee05d61063f6d2beba042f96ba179ec9fef26455328041dddfd9138",
       "origin": "flow-dictation",
-      "source": "packages/core/src/usage.ts"
+      "source": "packages/core/src/usage.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/desktop/active-window.ts",
       "sha256": "7ba2c5f1e97ca10da1a00333334e6db9e55c2331b17476e8cefa5d28caf6c837",
       "origin": "flow-dictation",
-      "source": "apps/desktop/src/active-window.ts"
+      "source": "apps/desktop/src/active-window.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/desktop/answer-window.js",
@@ -154,13 +167,13 @@
       "file": "src/desktop/debug-log.ts",
       "sha256": "b4ea09219cdc6c94049ac032df91be3bb645b89f0cbda544942ffca0bd642c88",
       "origin": "flow-dictation",
-      "source": "apps/desktop/src/debug-log.ts"
+      "source": "apps/desktop/src/debug-log.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/desktop/dictation.js",
-      "sha256": "dda52fd7690d5db328ac8bee771c5c15bf1b20deb6f0954f955504391d42019d",
-      "origin": "recovered",
-      "bundleLines": "42108-42349"
+      "sha256": "8542e34149b2f941f675d451e4c9e8825f2b4c980edda3c03d197b1399802dd0",
+      "origin": "rewritten"
     },
     {
       "file": "src/desktop/history-store.js",
@@ -176,15 +189,15 @@
     },
     {
       "file": "src/desktop/inserter.js",
-      "sha256": "4ac2429656754787f7041f16bd2ad0a8eb127f2d9471bd1b260488753e735eb6",
-      "origin": "recovered",
-      "bundleLines": "42468-42574"
+      "sha256": "47365cccb9e96cc11b6f429e492afbdef601b3191d860fd95703e20e73f30da3",
+      "origin": "rewritten"
     },
     {
       "file": "src/desktop/level.ts",
       "sha256": "fe92edff80bb442209ca32f47c7970584523c4cea30607fe8b5d80ea03a768ef",
       "origin": "flow-dictation",
-      "source": "apps/desktop/src/level.ts"
+      "source": "apps/desktop/src/level.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/desktop/memory-store.js",
@@ -196,13 +209,15 @@
       "file": "src/desktop/overlay-position.ts",
       "sha256": "b0fac0bc24a312bc941fe6a4af99b31fd61efdc81556034d0673d58d21071888",
       "origin": "flow-dictation",
-      "source": "apps/desktop/src/overlay-position.ts"
+      "source": "apps/desktop/src/overlay-position.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/desktop/overlay-window.ts",
       "sha256": "96938d5b6a27aa3edb13ab8cfacf9653e1d8d17ee318546e0a6b8072fecf97fd",
       "origin": "flow-dictation",
-      "source": "apps/desktop/src/overlay-window.ts"
+      "source": "apps/desktop/src/overlay-window.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/desktop/permissions.js",
@@ -214,13 +229,15 @@
       "file": "src/desktop/pointer-gate.ts",
       "sha256": "ddfb1277e58f5e0c467c906af789a7f6e55b2a726dad00e30fd85c4bfab96537",
       "origin": "flow-dictation",
-      "source": "apps/desktop/src/pointer-gate.ts"
+      "source": "apps/desktop/src/pointer-gate.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/desktop/reminder-watcher.ts",
       "sha256": "664c531b417aa2d0f5c4402c66b911ca83add1cd2069518ea68ec934b995934c",
       "origin": "flow-dictation",
-      "source": "apps/desktop/src/reminder-watcher.ts"
+      "source": "apps/desktop/src/reminder-watcher.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/desktop/secret.ts",
@@ -231,31 +248,34 @@
       "file": "src/desktop/speech-gate.ts",
       "sha256": "c5e1c82ead5e314990864b63f0c43e4d2d4e86504d203654bbb688a82bcbea5b",
       "origin": "flow-dictation",
-      "source": "apps/desktop/src/speech-gate.ts"
+      "source": "apps/desktop/src/speech-gate.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/desktop/speech.ts",
       "sha256": "ce4a79d4b4b970a39093b8e75b1e961c857fc0cad108d7de6e1b594df217f73e",
       "origin": "flow-dictation",
-      "source": "apps/desktop/src/speech.ts"
+      "source": "apps/desktop/src/speech.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/desktop/usage-store.ts",
       "sha256": "d131d12f87ae585eabe00a7ec046f63226ba5c628e4e8230d141c52903e21dff",
       "origin": "flow-dictation",
-      "source": "apps/desktop/src/usage-store.ts"
+      "source": "apps/desktop/src/usage-store.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/desktop/win-audio.ts",
-      "sha256": "4b4109cb6c85dd13fc49a7a76ddb4d863760ca83e2cfe3d9d1e3862cbe8aa3c0",
-      "origin": "flow-dictation",
-      "source": "apps/desktop/src/win-audio.ts"
+      "sha256": "5ff8f3a9b636e9bb66278ab383647bc3cbadbb5875f8fb56370ecc8664fcca0b",
+      "origin": "rewritten"
     },
     {
       "file": "src/desktop/win-foreground.ts",
       "sha256": "507833eb8dd89ca13b46a24f1b65d89444e6f3d2412f238dfba9d703abf7ae38",
       "origin": "flow-dictation",
-      "source": "apps/desktop/src/win-foreground.ts"
+      "source": "apps/desktop/src/win-foreground.ts",
+      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
     },
     {
       "file": "src/gemini-transport.ts",
@@ -269,7 +289,7 @@
     },
     {
       "file": "src/flow-entry.ts",
-      "sha256": "47ba3d7662fa8a2ba7df7c4b5e56d03e104c50de6d8f8198be5cceccaaada864",
+      "sha256": "6284f70a1430ac4b0e533255699a36662eabb1234fae83579f7301a62e385064",
       "origin": "rewritten"
     }
   ]

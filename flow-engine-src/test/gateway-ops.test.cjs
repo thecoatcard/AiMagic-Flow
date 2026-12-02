@@ -49,3 +49,25 @@ test('an empty token or a 401 or 429 becomes a typed GatewayError, not a generic
     );
   }
 });
+
+test('state-only responses never become a successful cleanup', async () => {
+  const { cfg } = config(() => ok({ request_id: 'request', state: 'SUCCEEDED' }));
+  await assert.rejects(createGatewayCleanupClient(cfg).generate('', 'x'),
+    (error) => error.code === 'RESULT_NOT_REPLAYABLE' && error.requestId === 'request');
+});
+
+test('failed socket construction releases the issued live session once', async () => {
+  const { createGatewayLiveConnect } = load('src/core/gateway.ts');
+  const calls = [];
+  const connect = createGatewayLiveConnect({
+    baseUrl: 'https://api.example.com', installationId: 'installation', getAccessToken: () => 'tok',
+    createWebSocket: () => { throw new Error('socket failed'); },
+    fetch: async (url, init) => {
+      calls.push([url, init.method, init.headers.Authorization]);
+      return ok({ session_id: 'sess', ticket: 'ticket' });
+    },
+  });
+  await assert.rejects(connect({}), /socket failed/);
+  assert.deepEqual(calls.at(-1), ['https://api.example.com/v1/ai/live/sessions/sess', 'DELETE', 'Bearer tok']);
+  assert.equal(calls.length, 2);
+});

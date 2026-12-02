@@ -40,6 +40,7 @@ if (path.relative(path.join(here, '..', 'flow-dist'), outfile).split(path.sep)[0
 }
 
 const result = await build({
+  absWorkingDir: here,
   entryPoints: [path.join(here, 'src/flow-entry.ts')],
   outfile,
   bundle: true,

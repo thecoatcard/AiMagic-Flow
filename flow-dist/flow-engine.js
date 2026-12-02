@@ -1566,9 +1566,9 @@ var require_src = __commonJS({
   }
 });
 
-// ../node_modules/gaxios/node_modules/agent-base/dist/helpers.js
+// ../node_modules/agent-base/dist/helpers.js
 var require_helpers = __commonJS({
-  "../node_modules/gaxios/node_modules/agent-base/dist/helpers.js"(exports2) {
+  "../node_modules/agent-base/dist/helpers.js"(exports2) {
     "use strict";
     var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m2, k, k2) {
       if (k2 === void 0) k2 = k;
@@ -1636,9 +1636,9 @@ var require_helpers = __commonJS({
   }
 });
 
-// ../node_modules/gaxios/node_modules/agent-base/dist/index.js
+// ../node_modules/agent-base/dist/index.js
 var require_dist = __commonJS({
-  "../node_modules/gaxios/node_modules/agent-base/dist/index.js"(exports2) {
+  "../node_modules/agent-base/dist/index.js"(exports2) {
     "use strict";
     var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m2, k, k2) {
       if (k2 === void 0) k2 = k;
@@ -1792,9 +1792,9 @@ var require_dist = __commonJS({
   }
 });
 
-// ../node_modules/gaxios/node_modules/https-proxy-agent/dist/parse-proxy-response.js
+// ../node_modules/https-proxy-agent/dist/parse-proxy-response.js
 var require_parse_proxy_response = __commonJS({
-  "../node_modules/gaxios/node_modules/https-proxy-agent/dist/parse-proxy-response.js"(exports2) {
+  "../node_modules/https-proxy-agent/dist/parse-proxy-response.js"(exports2) {
     "use strict";
     var __importDefault = exports2 && exports2.__importDefault || function(mod) {
       return mod && mod.__esModule ? mod : { "default": mod };
@@ -1888,9 +1888,9 @@ var require_parse_proxy_response = __commonJS({
   }
 });
 
-// ../node_modules/gaxios/node_modules/https-proxy-agent/dist/index.js
+// ../node_modules/https-proxy-agent/dist/index.js
 var require_dist2 = __commonJS({
-  "../node_modules/gaxios/node_modules/https-proxy-agent/dist/index.js"(exports2) {
+  "../node_modules/https-proxy-agent/dist/index.js"(exports2) {
     "use strict";
     var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m2, k, k2) {
       if (k2 === void 0) k2 = k;
@@ -22489,7 +22489,7 @@ function classifyError(e2) {
   return "other";
 }
 var MESSAGES = {
-  "bad-key": "Invalid API key. Check it in Settings.",
+  "bad-key": "Check your AiMagic account access in Settings.",
   quota: "API quota exceeded. Try again later.",
   network: "No network connection.",
   other: "Dictation failed."
@@ -25652,31 +25652,17 @@ function createGatewayCleanupClient(config, options = {}) {
       if (!res.ok) throw httpErrorFromBody(res.status, body);
       const usage = extractUsage(body.usage);
       if (usage) options.onUsage?.(usage);
-      return typeof body.text === "string" ? body.text : "";
-    }
-  };
-}
-async function checkGatewayStatus(config, signal) {
-  const baseUrl = normalizeBaseUrl(config.baseUrl);
-  const fetchFn = config.fetch ?? globalThis.fetch;
-  const token = await resolveAccessToken(config);
-  const res = await fetchFn(`${baseUrl}/v1/ai/status`, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${token}`
-    },
-    signal
-  });
-  const body = await parseJsonSafe(res);
-  if (!res.ok) throw httpErrorFromBody(res.status, body);
-  const caps = typeof body.capabilities === "object" && body.capabilities !== null ? body.capabilities : {};
-  return {
-    status: body.status === "available" ? "available" : "unavailable",
-    ...typeof body.policy_version === "string" ? { policyVersion: body.policy_version } : {},
-    ...typeof body.product === "string" ? { product: body.product } : {},
-    capabilities: {
-      http: Boolean(caps.http),
-      live: Boolean(caps.live)
+      if (typeof body.text !== "string") {
+        throw new GatewayError(
+          typeof body.state === "string" ? `Request state: ${body.state}. No answer was returned.` : "Gateway response is missing text.",
+          {
+            status: res.status,
+            requestId: typeof body.request_id === "string" ? body.request_id : void 0,
+            code: body.state ? "RESULT_NOT_REPLAYABLE" : "INVALID_RESPONSE"
+          }
+        );
+      }
+      return body.text;
     }
   };
 }
@@ -25719,9 +25705,21 @@ function createGatewayLiveConnect(config, options = {}) {
         code: "INVALID_RESPONSE"
       });
     }
-    const wsUrl = toWebSocketUrl(baseUrl, connectPath);
-    const ws = createWs(wsUrl, [subprotocol2, `ticket.${ticket}`]);
-    ws.binaryType = "arraybuffer";
+    const release = () => {
+      void fetchFn(`${baseUrl}/v1/ai/live/sessions/${encodeURIComponent(sessionId)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(3e3)
+      }).catch(() => void 0);
+    };
+    let ws;
+    try {
+      ws = createWs(toWebSocketUrl(baseUrl, connectPath), [subprotocol2, `ticket.${ticket}`]);
+      ws.binaryType = "arraybuffer";
+    } catch (error) {
+      release();
+      throw error;
+    }
     let closedByClient = false;
     const adapter = {
       sendRealtimeInput(p) {
@@ -25737,6 +25735,7 @@ function createGatewayLiveConnect(config, options = {}) {
       close() {
         if (closedByClient) return;
         closedByClient = true;
+        release();
         try {
           if (ws.readyState === WS_OPEN) {
             ws.send(JSON.stringify({ type: "close" }));
@@ -25770,6 +25769,7 @@ function createGatewayLiveConnect(config, options = {}) {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        adapter.close();
         reject(err);
       };
       ws.onopen = () => {
@@ -27030,6 +27030,7 @@ var MAX_ASK_SELECTION = 4e3;
 var SELECTION_PROBE_MS = 200;
 var TAIL_WAIT_MS = 120;
 var CLEANUP_TIMEOUT_MS = 6e3;
+var SILENCE_WARN_MS = 2500;
 async function processWithFallback(process2, transcript, timeoutMs = CLEANUP_TIMEOUT_MS) {
   let timer;
   const raw = { kind: "insert", text: String(transcript ?? "").trim() };
@@ -27081,6 +27082,8 @@ var Dictation = class {
   starting = null;
   meter = new SpeechMeter();
   cued = false;
+  silenceTimer = null;
+  silenceWarned = false;
   // the start tone played, so the stop tone should too
   /** 'command': the speech is an instruction for the selected text, not text to insert. */
   kind = "dictate";
@@ -27089,14 +27092,36 @@ var Dictation = class {
   /** Ask: the selected text found when the key went down (empty when there is none), and whether it was taken. */
   probe = null;
   handled = false;
+  clearSilenceWatch() {
+    if (this.silenceTimer) clearTimeout(this.silenceTimer);
+    this.silenceTimer = null;
+    this.silenceWarned = false;
+  }
+  armSilenceWatch(meter) {
+    this.clearSilenceWatch();
+    const waitMs = this.d.silenceWarnMs ?? SILENCE_WARN_MS;
+    if (!(waitMs > 0)) return;
+    this.silenceTimer = setTimeout(() => {
+      this.silenceTimer = null;
+      if (this.state !== "recording" || this.meter !== meter || meter.voiced > 0) return;
+      this.silenceWarned = true;
+      const muted = this.d.isMicMuted?.() === true;
+      this.d.overlay({ state: "listening", message: muted ? "Mic is muted" : "No mic audio" });
+    }, waitMs);
+  }
   /** Hotkey pressed. Ignored unless idle, which also swallows key auto-repeat and double-presses. */
   async keyDown(kind = "dictate") {
     if (this.state !== "idle" || this.d.canStart?.() === false) return;
+    if (kind !== "ask" && this.d.isMicMuted?.() === true) {
+      this.d.log("error", { stage: "mic", type: "MicMuted", detail: "Windows default microphone is muted" });
+      return this.finish({ state: "error", message: "Microphone is muted" });
+    }
     this.kind = kind;
     this.state = "recording";
     this.handled = false;
     this.probe = null;
-    if (kind !== "ask") this.d.overlay({ state: "listening" });
+    this.clearSilenceWatch();
+    if (kind !== "ask") this.d.overlay({ state: "processing", message: "Starting mic\u2026" });
     const stt = this.d.newStt();
     this.stt = stt;
     const meter = this.meter = new SpeechMeter();
@@ -27104,6 +27129,10 @@ var Dictation = class {
     this.title = (this.d.activeTitle?.() ?? Promise.resolve(void 0)).catch(() => void 0);
     const starting = this.starting = this.d.mic.start((c) => {
       meter.push(c);
+      if (this.silenceWarned && meter.voiced > 0 && this.state === "recording" && this.meter === meter) {
+        this.silenceWarned = false;
+        this.d.overlay({ state: "listening" });
+      }
       stt.pushAudio(c);
     });
     if (kind === "ask") {
@@ -27111,12 +27140,17 @@ var Dictation = class {
       const probe = this.probe = this.lookForSelection();
       const selection = await probe;
       if (selection && this.state === "recording" && !this.handled) return this.askAbout(selection);
-      if (this.state === "recording") this.d.overlay({ state: "listening" });
+      if (this.state === "recording" && this.d.isMicMuted?.() === true) {
+        return await this.fail("mic", "Microphone is muted", new Error("Microphone is muted"));
+      }
+      if (this.state === "recording") this.d.overlay({ state: "processing", message: "Starting mic\u2026" });
     }
     try {
       await starting;
       if (this.state === "recording") {
         this.cued = true;
+        this.d.overlay({ state: "listening" });
+        this.armSilenceWatch(meter);
         this.d.cue?.("start");
         this.d.media?.begin();
       }
@@ -27132,6 +27166,7 @@ var Dictation = class {
       if (this.handled || this.state !== "recording") return;
       if (selection) return this.askAbout(selection);
     }
+    this.clearSilenceWatch();
     this.state = "transcribing";
     this.d.overlay(
       this.kind === "command" ? { state: "processing", message: "Editing\u2026" } : this.kind === "ask" ? { state: "processing", message: "Thinking\u2026" } : { state: "processing" }
@@ -27149,11 +27184,19 @@ var Dictation = class {
       const r2 = await stt.finish();
       this.d.recordUsage?.({ audioSeconds: r2.audioSeconds, dictations: 1 });
       this.d.log("stt", { ms: this.d.now() - t0, finalizeMs: r2.finalizeMs, audioSeconds: r2.audioSeconds, timedOut: r2.timedOut });
-      if (this.meter.rejects(r2.text)) {
-        this.d.log("gate", { peak: Math.round(this.meter.peak * 1e3), voiced: this.meter.voiced });
-        return this.finish({ state: "hidden" });
+      const muted = this.d.isMicMuted?.() === true;
+      if (this.meter.chunks === 0) {
+        this.d.log("gate", { peak: 0, voiced: 0, chunks: 0, muted });
+        return this.finish({ state: "error", message: muted ? "Microphone is muted" : "No audio from mic" });
       }
-      if (!r2.text.trim()) return this.finish({ state: "hidden" });
+      if (this.meter.rejects(r2.text)) {
+        this.d.log("gate", { peak: Math.round(this.meter.peak * 1e3), voiced: this.meter.voiced, chunks: this.meter.chunks, muted });
+        const msg = muted ? "Microphone is muted" : this.meter.voiced === 0 ? "No speech heard" : "No speech recognized";
+        return this.finish({ state: "error", message: msg });
+      }
+      if (!r2.text.trim()) {
+        return this.finish({ state: "error", message: muted ? "Microphone is muted" : "No speech recognized" });
+      }
       if (this.kind === "command") return await this.runCommand(r2.text, t0);
       if (this.kind === "ask") return await this.runAsk(r2.text);
       const spoken = this.kind === "dictate" ? detectAsk(r2.text) : null;
@@ -27215,6 +27258,7 @@ var Dictation = class {
   async askAbout(selection) {
     if (this.handled || this.state !== "recording") return;
     this.handled = true;
+    this.clearSilenceWatch();
     this.state = "transcribing";
     this.d.overlay({ state: "processing", message: "Thinking\u2026" });
     this.stt?.cancel();
@@ -27265,18 +27309,20 @@ var Dictation = class {
     this.finish({ state: "hidden" });
   }
   finish(o) {
+    this.clearSilenceWatch();
     this.stt = null;
     this.starting = null;
     this.state = "idle";
     this.d.overlay(o);
   }
   async fail(stage, message, e2) {
+    this.clearSilenceWatch();
     this.d.log("error", {
       stage,
       type: e2 instanceof Error ? e2.constructor.name : typeof e2,
       detail: e2 instanceof Error ? e2.message.slice(0, 300) : ""
     });
-    message = this.d.describeError?.(e2) ?? message;
+    message = this.d.describeError?.(e2, stage) ?? message;
     this.stt?.cancel();
     await this.d.mic.stop().catch(() => void 0);
     this.d.media?.end();
@@ -27468,33 +27514,97 @@ var MOD = process.platform === "darwin" ? import_uiohook_napi.UiohookKey.Meta : 
 var RESTORE_DELAY_MS = 250;
 var UNDO_WINDOW_MS = 6e4;
 var sleep2 = (ms) => new Promise((r2) => setTimeout(r2, ms));
-function snapshot() {
-  return {
-    text: import_electron32.clipboard.readText(),
-    html: import_electron32.clipboard.readHTML(),
-    rtf: import_electron32.clipboard.readRTF(),
-    image: import_electron32.clipboard.readImage()
-  };
+var PRESERVED_MIME_TYPES = ["text/plain", "text/html", "image/png"];
+function isLegacyClipboard(cb) {
+  return typeof cb?.readHTML === "function";
 }
-function restore(s2) {
-  import_electron32.clipboard.clear();
-  import_electron32.clipboard.write({
-    ...s2.text && { text: s2.text },
-    ...s2.html && { html: s2.html },
-    ...s2.rtf && { rtf: s2.rtf },
-    ...!s2.image.isEmpty() && { image: s2.image }
-  });
+async function snapshot(cb = import_electron32.clipboard) {
+  if (isLegacyClipboard(cb)) {
+    return {
+      legacy: true,
+      text: cb.readText(),
+      html: cb.readHTML(),
+      rtf: cb.readRTF(),
+      image: cb.readImage()
+    };
+  }
+  const entries = [];
+  let text = "";
+  try {
+    if (typeof cb.read === "function") {
+      const items = await cb.read();
+      const first = Array.isArray(items) ? items[0] : null;
+      if (first && Array.isArray(first.types) && typeof first.getType === "function") {
+        for (const type of PRESERVED_MIME_TYPES) {
+          if (!first.types.includes(type)) continue;
+          try {
+            const blob = await first.getType(type);
+            if (blob) entries.push([type, await blob.arrayBuffer()]);
+          } catch {
+          }
+        }
+      }
+    }
+  } catch {
+  }
+  try {
+    text = String(await cb.readText() ?? "");
+  } catch {
+  }
+  return { legacy: false, entries, text };
+}
+async function restore(s2, cb = import_electron32.clipboard, ClipboardItemCtor = import_electron32.ClipboardItem) {
+  if (!s2) return;
+  if (s2.legacy) {
+    cb.clear();
+    cb.write({
+      ...s2.text && { text: s2.text },
+      ...s2.html && { html: s2.html },
+      ...s2.rtf && { rtf: s2.rtf },
+      ...s2.image && !s2.image.isEmpty() && { image: s2.image }
+    });
+    return;
+  }
+  if (s2.entries?.length && typeof ClipboardItemCtor === "function" && typeof Blob === "function") {
+    const data = {};
+    for (const [type, buf] of s2.entries) {
+      data[type] = new Blob([buf], { type });
+    }
+    await cb.write([new ClipboardItemCtor(data)]);
+    return;
+  }
+  if (s2.text) {
+    await cb.writeText(s2.text);
+  } else {
+    await cb.clear();
+  }
+}
+async function writePayload(text, html, cb = import_electron32.clipboard, ClipboardItemCtor = import_electron32.ClipboardItem) {
+  if (html) {
+    if (isLegacyClipboard(cb)) {
+      cb.write({ text, html });
+      return;
+    }
+    if (typeof ClipboardItemCtor === "function" && typeof Blob === "function") {
+      const item = new ClipboardItemCtor({
+        "text/plain": new Blob([text], { type: "text/plain" }),
+        "text/html": new Blob([html], { type: "text/html" })
+      });
+      await cb.write([item]);
+      return;
+    }
+  }
+  await cb.writeText(text);
 }
 var Inserter = class {
   lastInsertAt = 0;
   /** The user's real clipboard, waiting to be put back after the last paste. */
   pending = null;
   async insert(text, html) {
-    const saved = this.pending?.saved ?? snapshot();
+    const saved = this.pending?.saved ?? await snapshot();
     if (this.pending) clearTimeout(this.pending.timer);
     this.pending = null;
-    if (html) import_electron32.clipboard.write({ text, html });
-    else import_electron32.clipboard.writeText(text);
+    await writePayload(text, html);
     try {
       import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.V, [MOD]);
     } catch (e2) {
@@ -27503,7 +27613,12 @@ var Inserter = class {
     this.lastInsertAt = Date.now();
     const timer = setTimeout(() => {
       this.pending = null;
-      if (import_electron32.clipboard.readText() === text) restore(saved);
+      void (async () => {
+        try {
+          if (await import_electron32.clipboard.readText() === text) await restore(saved);
+        } catch {
+        }
+      })();
     }, RESTORE_DELAY_MS);
     this.pending = { saved, timer };
   }
@@ -27525,18 +27640,18 @@ var Inserter = class {
     ])
       import_uiohook_napi.uIOhook.keyToggle(key, "up");
     if (this.pending) clearTimeout(this.pending.timer);
-    const saved = this.pending?.saved ?? snapshot();
+    const saved = this.pending?.saved ?? await snapshot();
     this.pending = null;
     const marker = `flow-copy-${Date.now()}`;
-    import_electron32.clipboard.writeText(marker);
+    await import_electron32.clipboard.writeText(marker);
     import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.C, [MOD]);
     let text = "";
     for (let i2 = 0; i2 < Math.ceil(maxWaitMs / 40) && !text; i2++) {
       await sleep2(40);
-      const now = import_electron32.clipboard.readText();
+      const now = await import_electron32.clipboard.readText();
       if (now !== marker) text = now;
     }
-    restore(saved);
+    await restore(saved);
     return text;
   }
   /** Presses a key or shortcut in the focused app, for spoken commands like "press enter". */
@@ -27949,7 +28064,7 @@ function load2() {
       return koffi.decode(fn, proto);
     };
     CoInitializeEx(null, 2);
-    const withVolume = (use) => {
+    const withVolume = (flow, role, use) => {
       const en = [null];
       const dev = [null];
       const vol = [null];
@@ -27963,8 +28078,8 @@ function load2() {
       );
       if (hr < 0 || !en[0]) throw new Error("no audio enumerator");
       try {
-        if (method(en[0], 4, GetDefaultAudioEndpoint)(en[0], 0, 1, dev) < 0 || !dev[0])
-          throw new Error("no output device");
+        if (method(en[0], 4, GetDefaultAudioEndpoint)(en[0], flow, role, dev) < 0 || !dev[0])
+          throw new Error(flow === 1 ? "no input device" : "no output device");
         try {
           const iid = guid("5CDF2C82-841E-4546-9722-0CF74078229A");
           if (method(dev[0], 3, Activate)(dev[0], iid, CLSCTX_ALL, null, vol) < 0 || !vol[0])
@@ -27982,12 +28097,17 @@ function load2() {
       }
     };
     return {
-      get: () => withVolume((v) => {
+      getOutput: () => withVolume(0, 1, (v) => {
         const out = [0];
         method(v, 15, GetMute)(v, out);
         return out[0] !== 0;
       }),
-      set: (muted) => withVolume((v) => method(v, 14, SetMute)(v, muted ? 1 : 0, null) >= 0)
+      setOutput: (muted) => withVolume(0, 1, (v) => method(v, 14, SetMute)(v, muted ? 1 : 0, null) >= 0),
+      getInput: () => withVolume(1, 0, (v) => {
+        const out = [0];
+        method(v, 15, GetMute)(v, out);
+        return out[0] !== 0;
+      })
     };
   } catch {
     return null;
@@ -27996,7 +28116,7 @@ function load2() {
 function isOutputMuted() {
   endpoint ??= load2();
   try {
-    return endpoint?.get();
+    return endpoint?.getOutput();
   } catch {
     return void 0;
   }
@@ -28004,9 +28124,17 @@ function isOutputMuted() {
 function setOutputMuted(muted) {
   endpoint ??= load2();
   try {
-    return endpoint?.set(muted) ?? false;
+    return endpoint?.setOutput(muted) ?? false;
   } catch {
     return false;
+  }
+}
+function isInputMuted() {
+  endpoint ??= load2();
+  try {
+    return endpoint?.getInput();
+  } catch {
+    return void 0;
   }
 }
 
@@ -28031,7 +28159,15 @@ var chordFor = (id) => isPreset(id) ? { key: KEY_CODES[id], ...id === "F23" ? { 
 var asset = (file) => path11.join(__dirname, "..", "assets", file);
 var errText = (e2) => e2 instanceof Error ? e2.message : "Something went wrong.";
 var SIGN_IN_MSG = "Sign in to AiMagic first.";
-function describeError(e2) {
+function describeError(e2, stage) {
+  const raw = e2 instanceof Error ? e2.message : String(e2 ?? "");
+  if (stage === "mic" || /NotAllowedError|NotFoundError|NotReadableError|Microphone is muted|Audio renderer unavailable|Microphone request timed out|Microphone stream ended/i.test(raw)) {
+    if (/Microphone is muted/i.test(raw)) return "Microphone is muted";
+    if (/NotAllowedError|PermissionDenied|permission/i.test(raw)) return "Mic permission denied";
+    if (/NotFoundError|DevicesNotFound|no input device/i.test(raw)) return "No microphone found";
+    if (/NotReadableError/i.test(raw)) return "Microphone is in use";
+    return "Microphone unavailable";
+  }
   const status = typeof e2 === "object" && e2 !== null ? Number(e2.status) || 0 : 0;
   const code = typeof e2 === "object" && e2 !== null ? String(e2.code ?? "") : "";
   if (status === 401 || code === "UNAUTHORIZED") return "Session expired. Sign in to AiMagic again.";
@@ -28063,29 +28199,6 @@ function startFlowEngine(opts = {}) {
     // Resolved per call: a signed-out session rejects the request instead of throwing while the client is built.
     generate: async (system, user, signal, reqOptions) => createGatewayCleanupClient(gatewayConfig(), { operation, onUsage }).generate(system, user, signal, reqOptions)
   });
-  const keys = {
-    hasKey: () => signedIn(),
-    getKey: () => "",
-    testKey: async () => {
-      if (!signedIn()) return { ok: false, message: SIGN_IN_MSG };
-      try {
-        const r2 = await checkGatewayStatus(gatewayConfig());
-        return r2.status === "available" ? { ok: true, message: "Connected to AiMagic." } : { ok: false, message: "AiMagic gateway is unavailable." };
-      } catch (e2) {
-        return { ok: false, message: describeError(e2) };
-      }
-    },
-    setKey: async (_key) => ({
-      ok: false,
-      error: "Sign in to AiMagic instead of adding an API key."
-    }),
-    clearKey: () => opts.onKeyChanged?.(signedIn()),
-    saveKeyUnchecked: (_key) => ({
-      ok: false,
-      error: "Sign in to AiMagic instead of adding an API key."
-    }),
-    clearKeyUnchecked: () => opts.onKeyChanged?.(signedIn())
-  };
   const vocabulary = () => store.get().dictionary.slice(0, 100).map((d) => d.term);
   const newStt = () => new SttSession(
     async (handlers) => (
@@ -28094,7 +28207,9 @@ function startFlowEngine(opts = {}) {
         operation: "flow_live",
         onReauth: async () => await opts.gateway?.refresh?.() ?? null
       })(handlers)
-    )
+    ),
+    // Covers HTTP ticket admission + WebSocket upgrade + upstream ready (especially across cold starts).
+    { connectTimeoutMs: 15e3 }
   );
   let chatVoice = null;
   let debugStt = null;
@@ -28200,9 +28315,11 @@ function startFlowEngine(opts = {}) {
     done: (id) => memory.set(clearReminder(memory.get(), id, /* @__PURE__ */ new Date())),
     snooze: (id) => memory.set(snoozeReminder(memory.get(), id, /* @__PURE__ */ new Date(), 10))
   });
+  const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
   const inserter = new Inserter();
   const dictation = new Dictation({
     canStart: () => !chatVoice && !debugStt,
+    isMicMuted,
     mic: {
       start: (onChunk) => mic.start(onChunk, store.get().app.micDeviceId || void 0),
       stop: () => mic.stop()
@@ -28278,6 +28395,7 @@ function startFlowEngine(opts = {}) {
   import_electron6.ipcMain.handle("debug:record", async (_e, seconds) => {
     if (dictation.state !== "idle" || chatVoice || debugStt) return { ok: false, error: "Busy" };
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
+    if (isMicMuted()) return { ok: false, error: "Microphone is muted. Unmute it in Windows settings." };
     const stt = debugStt = newStt();
     try {
       await mic.start((chunk) => stt.pushAudio(chunk), store.get().app.micDeviceId || void 0);
@@ -28286,7 +28404,7 @@ function startFlowEngine(opts = {}) {
       const r2 = await stt.finish();
       return { ok: true, text: r2.text, finalizeMs: r2.finalizeMs, timedOut: r2.timedOut };
     } catch (err) {
-      return { ok: false, error: describeError(err) };
+      return { ok: false, error: describeError(err, "mic") };
     } finally {
       stt.cancel();
       await mic.stop().catch(() => void 0);
@@ -28306,9 +28424,9 @@ function startFlowEngine(opts = {}) {
     "history:list",
     (_e, query) => history.list(typeof query === "string" ? query : "")
   );
-  import_electron6.ipcMain.handle("history:copy", (_e, id) => {
+  import_electron6.ipcMain.handle("history:copy", async (_e, id) => {
     const e2 = typeof id === "string" ? history.get(id) : void 0;
-    if (e2) import_electron6.clipboard.writeText(e2.text);
+    if (e2) await import_electron6.clipboard.writeText(e2.text);
     return !!e2;
   });
   import_electron6.ipcMain.handle("history:remove", (_e, id) => {
@@ -28337,8 +28455,7 @@ function startFlowEngine(opts = {}) {
       autostart: import_electron6.app.getLoginItemSettings().openAtLogin
     },
     hotkeys: HOTKEYS,
-    hasKey: signedIn(),
-    secureStorage: true,
+    signedIn: signedIn(),
     packaged: import_electron6.app.isPackaged
   });
   import_electron6.ipcMain.handle("settings:get", view);
@@ -28358,9 +28475,6 @@ function startFlowEngine(opts = {}) {
     if ("overlay" in patch || "overlayPos" in patch) overlay.refresh();
     return view();
   });
-  import_electron6.ipcMain.handle("key:set", (_e, key) => keys.saveKeyUnchecked(key));
-  import_electron6.ipcMain.handle("key:clear", () => keys.clearKeyUnchecked());
-  import_electron6.ipcMain.handle("key:test", () => keys.testKey());
   import_electron6.ipcMain.handle("mics:list", () => mic.listDevices());
   const personal = () => {
     const c = store.get();
@@ -28521,6 +28635,10 @@ function startFlowEngine(opts = {}) {
       return { ok: false, error: "Voice recording already in progress." };
     }
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
+    if (isMicMuted()) {
+      debugLog("chat-voice-error", { stage: "mic", type: "MicMuted" });
+      return { ok: false, error: "Microphone is muted. Unmute it in Windows settings." };
+    }
     const stt = newStt();
     const meter = new SpeechMeter();
     const starting = mic.start((chunk) => {
@@ -28536,7 +28654,7 @@ function startFlowEngine(opts = {}) {
       stt.cancel();
       await mic.stop().catch(() => void 0);
       if (!active.stopping) chatVoice = null;
-      return { ok: false, error: describeError(e2) };
+      return { ok: false, error: describeError(e2, "mic") };
     }
   }
   async function stopChatVoice() {
@@ -28559,8 +28677,20 @@ function startFlowEngine(opts = {}) {
           audioSeconds: r2.audioSeconds,
           timedOut: r2.timedOut
         });
-        if (active.meter.rejects(r2.text) || !r2.text.trim()) {
-          return { ok: true, text: "" };
+        const muted = isMicMuted();
+        if (active.meter.chunks === 0) {
+          debugLog("chat-voice-gate", { peak: 0, voiced: 0, chunks: 0, muted });
+          return { ok: false, error: muted ? "Microphone is muted. Unmute it in Windows settings." : "No audio received from microphone." };
+        }
+        if (active.meter.rejects(r2.text)) {
+          debugLog("chat-voice-gate", { peak: Math.round(active.meter.peak * 1e3), voiced: active.meter.voiced, chunks: active.meter.chunks, muted });
+          return {
+            ok: false,
+            error: muted ? "Microphone is muted. Unmute it in Windows settings." : active.meter.voiced === 0 ? "No speech heard. Check that your microphone is unmuted." : "No speech recognized. Try again."
+          };
+        }
+        if (!r2.text.trim()) {
+          return { ok: false, error: muted ? "Microphone is muted. Unmute it in Windows settings." : "No speech recognized. Try again." };
         }
         const cleanupAt = Date.now();
         const processed = await processWithFallback(
@@ -28585,20 +28715,7 @@ function startFlowEngine(opts = {}) {
   }
   return {
     openSettings,
-    hasKey: () => keys.hasKey(),
-    getKey: () => keys.getKey(),
-    setKey: (key) => keys.setKey(key),
-    clearKey: () => keys.clearKey(),
-    testKey: () => keys.testKey(),
-    getModel: () => store.get().models.cleanup || "gemini-2.5-flash",
-    getModels: () => ({ ...store.get().models }),
-    setModels: (patch) => {
-      store.update((c) => {
-        if (typeof patch?.stt === "string" && patch.stt.trim()) c.models.stt = patch.stt.trim();
-        if (typeof patch?.cleanup === "string" && patch.cleanup.trim()) c.models.cleanup = patch.cleanup.trim();
-      });
-      return { ...store.get().models };
-    },
+    isSignedIn: signedIn,
     recordUsage: (u) => usage.add(u),
     getUsageSummary: () => {
       const { month, totals } = usage.current();
@@ -28613,7 +28730,7 @@ function startFlowEngine(opts = {}) {
     },
     reviewCard: () => answers.review(),
     copyLastDictation: () => {
-      if (dictation.lastText) import_electron6.clipboard.writeText(dictation.lastText);
+      if (dictation.lastText) void Promise.resolve(import_electron6.clipboard.writeText(dictation.lastText)).catch(() => void 0);
     },
     startChatVoice,
     stopChatVoice,

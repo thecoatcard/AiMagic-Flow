@@ -266,60 +266,6 @@ window.api.getShortcuts().then((res) => {
   if (res?.shortcuts) renderAppShortcuts(res.shortcuts, res.failed);
 }).catch(() => setShortcutMsg('Could not load shortcuts.', true));
 
-// ── Configurable AI Models ───────────────────────────────────────────────────
-
-function setModelMsg(text, isError = false) {
-  const el = $('model-msg');
-  if (!el) return;
-  el.textContent = text || '';
-  el.style.color = isError ? 'var(--danger)' : 'var(--ok)';
-}
-
-function renderModels(models) {
-  if (!models) return;
-  if ($('model-chat') && models.chat) $('model-chat').value = models.chat;
-  if ($('model-stt') && models.stt) $('model-stt').value = models.stt;
-  if ($('model-cleanup') && models.cleanup) $('model-cleanup').value = models.cleanup;
-}
-
-async function updateModelFields(action, pending, success, failure) {
-  const controls = ['model-chat', 'model-stt', 'model-cleanup', 'model-save', 'model-reset'].map($);
-  controls.forEach((control) => { control.disabled = true; });
-  setModelMsg(pending);
-  try {
-    const res = await action();
-    if (!res?.models || res.ok === false) {
-      setModelMsg(res?.error || failure, true);
-      return;
-    }
-    renderModels(res.models);
-    setModelMsg(success);
-  } catch {
-    setModelMsg(failure, true);
-  } finally {
-    controls.forEach((control) => { control.disabled = false; });
-  }
-}
-
-$('model-save')?.addEventListener('click', () => {
-  const chat = $('model-chat')?.value.trim();
-  const stt = $('model-stt')?.value.trim();
-  const cleanup = $('model-cleanup')?.value.trim();
-  if (!chat || !stt || !cleanup) {
-    setModelMsg('All three model fields are required.', true);
-    return;
-  }
-  void updateModelFields(() => window.api.setModels({ chat, stt, cleanup }),
-    'Saving models…', 'Models saved.', 'Failed to save models.');
-});
-
-$('model-reset')?.addEventListener('click', () => {
-  void updateModelFields(() => window.api.resetModels(),
-    'Restoring defaults…', 'Models restored to defaults.', 'Failed to restore model defaults.');
-});
-
-void updateModelFields(() => window.api.getModels(),
-  'Loading models…', '', 'Could not load model settings.');
 
 // ── Key Banner ───────────────────────────────────────────────────────────────
 
@@ -1017,21 +963,50 @@ $('aiMagic-chat-messages').addEventListener('click', async (event) => {
     if (btn.isConnected) label.textContent = 'Copy';
   }, 1200);
 });
+let chatVoiceSilenceTimer = 0;
+let chatVoiceHeardAudio = false;
+
+function clearChatVoiceSilenceWatch() {
+  if (chatVoiceSilenceTimer) {
+    clearTimeout(chatVoiceSilenceTimer);
+    chatVoiceSilenceTimer = 0;
+  }
+  chatVoiceHeardAudio = false;
+}
+
 function setVoiceUi(state) {
   chatVoiceState = state;
   const btn = $('aiMagic-chat-mic-btn');
   const status = $('aiMagic-chat-mic-status');
   if (!btn || !status) return;
-  status.classList.remove('err');
+  if (state !== 'recording') {
+    clearChatVoiceSilenceWatch();
+    btn.style.removeProperty('--mic-level');
+  }
+  status.classList.remove('err', 'warn', 'active');
+  btn.classList.toggle('starting', state === 'starting');
   btn.classList.toggle('recording', state === 'recording');
   btn.classList.toggle('transcribing', state === 'transcribing');
-  btn.disabled = state === 'transcribing';
-  if (state === 'recording') {
-    status.textContent = 'Listening';
+  btn.disabled = state === 'starting' || state === 'transcribing';
+  if (state === 'starting') {
+    status.classList.add('active');
+    status.textContent = 'Starting microphone…';
+    btn.title = 'Starting microphone';
+  } else if (state === 'recording') {
+    status.classList.add('active');
+    status.textContent = 'Listening…';
     btn.title = 'Stop recording and transcribe';
+    chatVoiceHeardAudio = false;
+    chatVoiceSilenceTimer = setTimeout(() => {
+      chatVoiceSilenceTimer = 0;
+      if (chatVoiceState !== 'recording' || chatVoiceHeardAudio) return;
+      status.classList.add('warn');
+      status.textContent = 'Listening (no mic audio detected)';
+    }, 2500);
   } else if (state === 'transcribing') {
-    status.textContent = 'Transcribing audio';
-    btn.title = 'Transcribing audio';
+    status.classList.add('active');
+    status.textContent = 'Processing audio…';
+    btn.title = 'Processing audio';
   } else {
     status.textContent = '';
     btn.title = 'Start voice to text';
@@ -1041,8 +1016,27 @@ function setVoiceUi(state) {
 
 function showComposerError(message) {
   const status = $('aiMagic-chat-mic-status');
+  if (!status) return;
+  status.classList.remove('warn', 'active');
   status.classList.add('err');
   status.textContent = message;
+}
+
+if (window.flowApi?.settings?.onLevel) {
+  window.flowApi.settings.onLevel((v) => {
+    if (chatVoiceState !== 'recording') return;
+    const btn = $('aiMagic-chat-mic-btn');
+    const status = $('aiMagic-chat-mic-status');
+    const clamped = Math.max(0, Math.min(1, Number(v) || 0));
+    if (btn) btn.style.setProperty('--mic-level', clamped.toFixed(2));
+    if (clamped > 0.03) {
+      chatVoiceHeardAudio = true;
+      if (status && status.classList.contains('warn')) {
+        status.classList.remove('warn');
+        status.textContent = 'Listening…';
+      }
+    }
+  });
 }
 
 function insertTranscriptIntoInput(text) {
@@ -1063,16 +1057,20 @@ function insertTranscriptIntoInput(text) {
 }
 
 $('aiMagic-chat-mic-btn').onclick = async () => {
-  if (chatVoiceState === 'transcribing') return;
+  if (chatVoiceState === 'starting' || chatVoiceState === 'transcribing') return;
   if (chatVoiceState === 'idle') {
     voiceComposerRevision = composerRevision;
-    setVoiceUi('recording');
+    setVoiceUi('starting');
     const res = await window.api.startChatVoice().catch(() => null);
     if (!res?.ok) {
-      if (chatVoiceState === 'recording') {
+      if (chatVoiceState === 'starting') {
         setVoiceUi('idle');
         showComposerError(res?.error || 'Could not start microphone.');
       }
+      return;
+    }
+    if (chatVoiceState === 'starting') {
+      setVoiceUi('recording');
     }
     return;
   }
@@ -1092,11 +1090,11 @@ function finishComposerVoice(res) {
   setVoiceUi('idle');
   if (voiceComposerRevision !== composerRevision) return;
   if (res?.ok && res.text) insertTranscriptIntoInput(res.text);
-  else if (!res?.ok) showComposerError(res?.error || 'Voice transcription failed.');
+  else showComposerError(res?.error || 'No speech recognized. Check your microphone.');
 }
 
 window.api.onChatVoiceStopping(() => {
-  if (chatVoiceState === 'recording') setVoiceUi('transcribing');
+  if (chatVoiceState === 'starting' || chatVoiceState === 'recording') setVoiceUi('transcribing');
 });
 window.api.onChatVoiceResult(finishComposerVoice);
 

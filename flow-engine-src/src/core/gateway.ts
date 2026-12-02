@@ -334,7 +334,14 @@ export function createGatewayCleanupClient(
       if (!res.ok) throw httpErrorFromBody(res.status, body);
       const usage = extractUsage(body.usage);
       if (usage) options.onUsage?.(usage);
-      return typeof body.text === 'string' ? body.text : '';
+      if (typeof body.text !== 'string') {
+        throw new GatewayError(
+          typeof body.state === 'string' ? `Request state: ${body.state}. No answer was returned.` : 'Gateway response is missing text.',
+          { status: res.status, requestId: typeof body.request_id === 'string' ? body.request_id : undefined,
+            code: body.state ? 'RESULT_NOT_REPLAYABLE' : 'INVALID_RESPONSE' },
+        );
+      }
+      return body.text;
     },
   };
 }
@@ -432,9 +439,19 @@ export function createGatewayLiveConnect(
       });
     }
 
-    const wsUrl = toWebSocketUrl(baseUrl, connectPath);
-    const ws = createWs(wsUrl, [subprotocol, `ticket.${ticket}`]);
-    ws.binaryType = 'arraybuffer';
+    const release = () => {
+      void fetchFn(`${baseUrl}/v1/ai/live/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000),
+      }).catch(() => undefined);
+    };
+    let ws: GatewayWebSocketLike;
+    try {
+      ws = createWs(toWebSocketUrl(baseUrl, connectPath), [subprotocol, `ticket.${ticket}`]);
+      ws.binaryType = 'arraybuffer';
+    } catch (error) {
+      release();
+      throw error;
+    }
 
     let closedByClient = false;
 
@@ -452,6 +469,7 @@ export function createGatewayLiveConnect(
       close() {
         if (closedByClient) return;
         closedByClient = true;
+        release();
         try {
           if (ws.readyState === WS_OPEN) {
             ws.send(JSON.stringify({ type: 'close' }));
@@ -489,6 +507,7 @@ export function createGatewayLiveConnect(
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        adapter.close();
         reject(err);
       };
 

@@ -254,3 +254,13 @@ test('does not retry after partial streamed output', async () => {
   }), /stream interrupted/);
   assert.equal(calls, 1);
 });
+
+test('preserves an unknown outcome before a first token without retrying search', async () => {
+  let calls = 0;
+  const error = Object.assign(new Error('Unconfirmed'), { code: 'OUTCOME_UNKNOWN' });
+  await assert.rejects(runChatWithWebSearch({
+    model: 'model', prompt: 'latest news', contents: [], capabilities: new Map(),
+    generateStream: async () => { calls++; throw error; },
+  }), (actual) => actual === error);
+  assert.equal(calls, 1);
+});

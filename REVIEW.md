@@ -1,6 +1,6 @@
 # Review findings
 
-Single living doc. Older audit and plan docs were deleted on 2026-12-01.
+Historical review notes and the December 2 client integration audit.
 
 ## 1. AiMagic-Flow, commit c6eb4b9 (OTP sign-in, session restore, usage)
 
@@ -53,3 +53,35 @@ Facts checked on 2026-12-01:
 
 - Render env var names and a failing request id are needed to confirm 1, 2 and 3.
 - `capabilityPolicy.js` comments still point to `docs/gateway-plan/15-approved-policy-table.md`, which was deleted.
+
+## 3. AiMagic-Flow gateway integration audit, 2026-12-02
+
+Verdict: repaired and re-audited.
+
+### API inventory
+
+| Backend contract | Flow integration | Result |
+|---|---|---|
+| `POST /auth/login`, `POST /auth/verify` | OTP sign-in | Integrated |
+| Installation session, refresh and logout | Secure stored session with rotation and race guards | Integrated |
+| `GET /health` | Best-effort cold-start warm-up | Integrated |
+| `GET /v1/ai/status` | Account and key-test availability | Integrated |
+| `GET /v1/ai/models` | Status check returns policy version and allowed operations | Integrated in this audit |
+| `POST /v1/ai/generate` | Solve, ask, cleanup and command | Integrated |
+| `POST /v1/ai/stream` | Chat, SSE parsing, cancellation and partial-error preservation | Integrated |
+| Live session create, WebSocket protocol and delete | Dictation and voice paths | Integrated |
+| `GET /v1/ai/requests/:requestId` | Authenticated request-state client for support and reconciliation | Integrated in this audit |
+| Usage summary and events | Account usage page | Integrated |
+
+Legacy admin, key-pool, ticket, queue, referral and web-only APIs are intentionally not desktop user features.
+Direct provider access remains disabled in the normal runtime. Test-only transport code and explicit local engine fixtures are preserved.
+
+### Defects repaired
+
+- A successful HTTP response containing only `request_id` and `state` was returned as an empty AI answer. The client now raises typed `REQUEST_PENDING` or `RESULT_NOT_REPLAYABLE` errors with the durable request id and state.
+- Capability discovery was absent. Gateway status now verifies both availability and the server policy for the signed-in Flow installation.
+- The backend request-status contract had no Flow client. A scoped, authenticated client is now available and validates UUID request ids before network access.
+
+### Verification
+
+The full suite passed 128 tests, including provenance verification against the pinned upstream commits. The renderer and engine builds, isolated Electron sign-in and interrupted-chat workflow, native module load, and Windows installer build passed. See [the audit](docs/CLIENT_AUDIT.md), [issue tracker](docs/BUG_TRACKER.md), [coverage](docs/TEST_COVERAGE.md) and [release assessment](docs/FINAL_REPORT.md).

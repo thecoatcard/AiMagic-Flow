@@ -1,3 +1,4 @@
+// Rewritten for AiMagic Flow: tailored bad-key error message for AiMagic account access.
 export type ErrorKind = 'bad-key' | 'quota' | 'network' | 'other';
 
 /** Sort an API/transport failure into something the user can act on. */
@@ -20,7 +21,7 @@ export function classifyError(e: unknown): ErrorKind {
 }
 
 const MESSAGES: Record<ErrorKind, string> = {
-  'bad-key': 'Invalid API key. Check it in Settings.',
+  'bad-key': 'Check your AiMagic account access in Settings.',
   quota: 'API quota exceeded. Try again later.',
   network: 'No network connection.',
   other: 'Dictation failed.',

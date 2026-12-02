@@ -173,7 +173,7 @@ test('chat and short operations trim system and text to their caps before sendin
     history: Array.from({ length: 60 }, () => ({ role: 'user', text: 'h' })),
     fetchImpl: async (_u, init) => {
       chatBody = JSON.parse(init.body);
-      return { ok: true, status: 200, body: null };
+      return new Response('event: completed\ndata: {"state":"SUCCEEDED"}\n\n');
     },
   });
   assert.equal(chatBody.input.text.length, CHAT_LIMITS.text);

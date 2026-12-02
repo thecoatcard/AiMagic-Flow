@@ -4,8 +4,6 @@
 //   - Every model call goes through the AiMagic gateway (src/core/gateway.ts) with the signed-in session that
 //     main.js supplies in `opts.gateway`. There is no direct Gemini path and no local API key: without a signed-in
 //     session every AI entry point fails closed.
-//   - The key members stay on the returned object for main.js, but they now describe the sign-in state.
-// The returned object keeps the same members, in the same order, for main.js.
 import { randomUUID } from 'node:crypto';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
@@ -23,7 +21,6 @@ import { estimateCost } from './core/usage';
 import { CleanupOutputError } from './core/cleanup';
 import type { CleanupClient } from './core/cleanup';
 import {
-  checkGatewayStatus,
   createGatewayCleanupClient,
   createGatewayLiveConnect,
 } from './core/gateway';
@@ -46,7 +43,7 @@ import { ReminderWatcher } from './desktop/reminder-watcher';
 import { speak, stopSpeaking } from './desktop/speech';
 import { SpeechMeter } from './desktop/speech-gate';
 import { UsageStore } from './desktop/usage-store';
-import { isOutputMuted, setOutputMuted } from './desktop/win-audio';
+import { isInputMuted, isOutputMuted, setOutputMuted } from './desktop/win-audio';
 
 const APP_NAME = 'AiMagic Flow';
 const HOTKEYS = [
@@ -72,8 +69,16 @@ const asset = (file: string) => path.join(__dirname, '..', 'assets', file);
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
 const SIGN_IN_MSG = 'Sign in to AiMagic first.';
 
-/** Maps a gateway failure to a message that names the real cause (signed out, quota, denied, outage). */
-function describeError(e: unknown): string {
+/** Maps a gateway or microphone failure to a message that names the real cause. */
+function describeError(e: unknown, stage?: string): string {
+  const raw = e instanceof Error ? e.message : String(e ?? '');
+  if (stage === 'mic' || /NotAllowedError|NotFoundError|NotReadableError|Microphone is muted|Audio renderer unavailable|Microphone request timed out|Microphone stream ended/i.test(raw)) {
+    if (/Microphone is muted/i.test(raw)) return 'Microphone is muted';
+    if (/NotAllowedError|PermissionDenied|permission/i.test(raw)) return 'Mic permission denied';
+    if (/NotFoundError|DevicesNotFound|no input device/i.test(raw)) return 'No microphone found';
+    if (/NotReadableError/i.test(raw)) return 'Microphone is in use';
+    return 'Microphone unavailable';
+  }
   const status = typeof e === 'object' && e !== null ? Number((e as { status?: unknown }).status) || 0 : 0;
   const code = typeof e === 'object' && e !== null ? String((e as { code?: unknown }).code ?? '') : '';
   if (status === 401 || code === 'UNAUTHORIZED') return 'Session expired. Sign in to AiMagic again.';
@@ -89,7 +94,6 @@ export interface FlowEngineOptions {
   onOpenSettings?: () => void;
   onSettingsEvent?: (channel: string, payload: unknown) => void;
   onStartupChanged?: () => void;
-  onKeyChanged?: (hasKey: boolean) => void;
   /** Signed-in AiMagic session. `config()` is read on every call so rotated tokens are picked up. */
   gateway?: {
     isSignedIn: () => boolean;
@@ -127,39 +131,17 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     generate: async (system, user, signal, reqOptions) =>
       createGatewayCleanupClient(gatewayConfig(), { operation, onUsage }).generate(system, user, signal, reqOptions),
   });
-  const keys = {
-    hasKey: () => signedIn(),
-    getKey: () => '',
-    testKey: async () => {
-      if (!signedIn()) return { ok: false, message: SIGN_IN_MSG };
-      try {
-        const r = await checkGatewayStatus(gatewayConfig());
-        return r.status === 'available'
-          ? { ok: true, message: 'Connected to AiMagic.' }
-          : { ok: false, message: 'AiMagic gateway is unavailable.' };
-      } catch (e) {
-        return { ok: false, message: describeError(e) };
-      }
-    },
-    setKey: async (_key: unknown): Promise<{ ok: true } | { ok: false; error: string }> => ({
-      ok: false,
-      error: 'Sign in to AiMagic instead of adding an API key.',
-    }),
-    clearKey: (): void => opts.onKeyChanged?.(signedIn()),
-    saveKeyUnchecked: (_key: unknown): { ok: true } | { ok: false; error: string } => ({
-      ok: false,
-      error: 'Sign in to AiMagic instead of adding an API key.',
-    }),
-    clearKeyUnchecked: (): void => opts.onKeyChanged?.(signedIn()),
-  };
   const vocabulary = () => store.get().dictionary.slice(0, 100).map((d: any) => d.term);
   const newStt = () =>
-    new SttSession(async (handlers) =>
-      // Resolved at connect time so a signed-out session becomes a rejected handshake, never a throw here.
-      createGatewayLiveConnect(gatewayConfig(), {
-        operation: 'flow_live',
-        onReauth: async () => (await opts.gateway?.refresh?.()) ?? null,
-      })(handlers),
+    new SttSession(
+      async (handlers) =>
+        // Resolved at connect time so a signed-out session becomes a rejected handshake, never a throw here.
+        createGatewayLiveConnect(gatewayConfig(), {
+          operation: 'flow_live',
+          onReauth: async () => (await opts.gateway?.refresh?.()) ?? null,
+        })(handlers),
+      // Covers HTTP ticket admission + WebSocket upgrade + upstream ready (especially across cold starts).
+      { connectTimeoutMs: 15_000 },
     );
   let chatVoice: any = null;
   let debugStt: any = null;
@@ -271,9 +253,11 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     done: (id: string) => memory.set(clearReminder(memory.get(), id, new Date())),
     snooze: (id: string) => memory.set(snoozeReminder(memory.get(), id, new Date(), 10)),
   });
+  const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
   const inserter = new Inserter();
   const dictation: any = new Dictation({
     canStart: () => !chatVoice && !debugStt,
+    isMicMuted,
     mic: {
       start: (onChunk: (c: any) => void) => mic.start(onChunk, store.get().app.micDeviceId || void 0),
       stop: () => mic.stop(),
@@ -352,6 +336,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   ipcMain.handle('debug:record', async (_e, seconds: number) => {
     if (dictation.state !== 'idle' || chatVoice || debugStt) return { ok: false, error: 'Busy' };
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
+    if (isMicMuted()) return { ok: false, error: 'Microphone is muted. Unmute it in Windows settings.' };
     const stt = (debugStt = newStt());
     try {
       await mic.start((chunk: any) => stt.pushAudio(chunk), store.get().app.micDeviceId || void 0);
@@ -360,7 +345,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       const r = await stt.finish();
       return { ok: true, text: r.text, finalizeMs: r.finalizeMs, timedOut: r.timedOut };
     } catch (err) {
-      return { ok: false, error: describeError(err) };
+      return { ok: false, error: describeError(err, 'mic') };
     } finally {
       stt.cancel();
       await mic.stop().catch(() => void 0);
@@ -379,9 +364,9 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   ipcMain.handle('history:list', (_e, query: unknown) =>
     history.list(typeof query === 'string' ? query : ''),
   );
-  ipcMain.handle('history:copy', (_e, id: unknown) => {
+  ipcMain.handle('history:copy', async (_e, id: unknown) => {
     const e = typeof id === 'string' ? history.get(id) : void 0;
-    if (e) clipboard.writeText(e.text);
+    if (e) await clipboard.writeText(e.text);
     return !!e;
   });
   ipcMain.handle('history:remove', (_e, id: unknown) => {
@@ -410,8 +395,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       autostart: app.getLoginItemSettings().openAtLogin,
     },
     hotkeys: HOTKEYS,
-    hasKey: signedIn(),
-    secureStorage: true,
+    signedIn: signedIn(),
     packaged: app.isPackaged,
   });
   ipcMain.handle('settings:get', view);
@@ -431,9 +415,6 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     if ('overlay' in patch || 'overlayPos' in patch) overlay.refresh();
     return view();
   });
-  ipcMain.handle('key:set', (_e, key: unknown) => keys.saveKeyUnchecked(key));
-  ipcMain.handle('key:clear', () => keys.clearKeyUnchecked());
-  ipcMain.handle('key:test', () => keys.testKey());
   ipcMain.handle('mics:list', () => mic.listDevices());
   const personal = () => {
     const c = store.get();
@@ -596,6 +577,10 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       return { ok: false, error: 'Voice recording already in progress.' };
     }
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
+    if (isMicMuted()) {
+      debugLog('chat-voice-error', { stage: 'mic', type: 'MicMuted' });
+      return { ok: false, error: 'Microphone is muted. Unmute it in Windows settings.' };
+    }
     const stt = newStt();
     const meter = new SpeechMeter();
     const starting = mic.start((chunk: any) => {
@@ -611,7 +596,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       stt.cancel();
       await mic.stop().catch(() => void 0);
       if (!active.stopping) chatVoice = null;
-      return { ok: false, error: describeError(e) };
+      return { ok: false, error: describeError(e, 'mic') };
     }
   }
 
@@ -635,8 +620,24 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
           audioSeconds: r.audioSeconds,
           timedOut: r.timedOut,
         });
-        if (active.meter.rejects(r.text) || !r.text.trim()) {
-          return { ok: true, text: '' };
+        const muted = isMicMuted();
+        if (active.meter.chunks === 0) {
+          debugLog('chat-voice-gate', { peak: 0, voiced: 0, chunks: 0, muted });
+          return { ok: false, error: muted ? 'Microphone is muted. Unmute it in Windows settings.' : 'No audio received from microphone.' };
+        }
+        if (active.meter.rejects(r.text)) {
+          debugLog('chat-voice-gate', { peak: Math.round(active.meter.peak * 1e3), voiced: active.meter.voiced, chunks: active.meter.chunks, muted });
+          return {
+            ok: false,
+            error: muted
+              ? 'Microphone is muted. Unmute it in Windows settings.'
+              : active.meter.voiced === 0
+                ? 'No speech heard. Check that your microphone is unmuted.'
+                : 'No speech recognized. Try again.',
+          };
+        }
+        if (!r.text.trim()) {
+          return { ok: false, error: muted ? 'Microphone is muted. Unmute it in Windows settings.' : 'No speech recognized. Try again.' };
         }
         const cleanupAt = Date.now();
         const processed: any = await processWithFallback(
@@ -662,20 +663,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
 
   return {
     openSettings,
-    hasKey: () => keys.hasKey(),
-    getKey: () => keys.getKey(),
-    setKey: (key: unknown) => keys.setKey(key),
-    clearKey: () => keys.clearKey(),
-    testKey: () => keys.testKey(),
-    getModel: () => store.get().models.cleanup || 'gemini-2.5-flash',
-    getModels: () => ({ ...store.get().models }),
-    setModels: (patch: { stt?: unknown; cleanup?: unknown } | undefined) => {
-      store.update((c: any) => {
-        if (typeof patch?.stt === 'string' && patch.stt.trim()) c.models.stt = patch.stt.trim();
-        if (typeof patch?.cleanup === 'string' && patch.cleanup.trim()) c.models.cleanup = patch.cleanup.trim();
-      });
-      return { ...store.get().models };
-    },
+    isSignedIn: signedIn,
     recordUsage: (u: any) => usage.add(u),
     getUsageSummary: () => {
       const { month, totals } = usage.current();
@@ -690,7 +678,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     },
     reviewCard: () => answers.review(),
     copyLastDictation: () => {
-      if (dictation.lastText) clipboard.writeText(dictation.lastText);
+      if (dictation.lastText) void Promise.resolve(clipboard.writeText(dictation.lastText)).catch(() => void 0);
     },
     startChatVoice,
     stopChatVoice,

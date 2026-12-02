@@ -29,10 +29,12 @@
     // --- status ---
     const recent = bars.map(() => 0); // trailing loudness, newest last: the bars read as a waveform
     const paint = () => bars.forEach((b, i) => (b.style.transform = `scaleY(${(0.2 + 0.8 * recent[i]).toFixed(2)})`));
+    const clearBarTransforms = () => bars.forEach((bar) => bar.style.removeProperty('transform'));
     const resetWaveform = () => {
         recent.fill(0);
+        icon.classList.remove('has-audio', 'mic-silent');
         icon.style.removeProperty('--level');
-        bars.forEach((bar) => bar.style.removeProperty('transform'));
+        clearBarTransforms();
     };
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const motion = getComputedStyle(document.documentElement);
@@ -83,6 +85,10 @@
             status.textContent = announcement;
         if (previous === 'listening' && state !== 'listening')
             resetWaveform();
+        if (state === 'listening') {
+            const silent = s.message === 'No mic audio' || s.message === 'Mic is muted';
+            icon.classList.toggle('mic-silent', silent);
+        }
         scheduleFade();
     });
     flowApi.overlay.onWake(() => {
@@ -94,7 +100,15 @@
             return;
         recent.shift();
         recent.push(v);
-        paint();
+        const hasAudio = recent.some((x) => x > 0.03);
+        icon.classList.toggle('has-audio', hasAudio);
+        if (hasAudio) {
+            icon.classList.remove('mic-silent');
+            paint();
+        }
+        else {
+            clearBarTransforms();
+        }
         icon.style.setProperty('--level', v.toFixed(2)); // the ring around the pill swells with the voice
     });
     reduced.addEventListener('change', () => {

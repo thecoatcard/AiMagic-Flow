@@ -333,13 +333,15 @@ async function* iterateBodyChunks(body) {
   if (!body) return;
   if (typeof body.getReader === 'function') {
     const reader = body.getReader();
+    let drained = false;
     try {
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) { drained = true; break; }
         if (value) yield value;
       }
     } finally {
+      if (!drained) void reader.cancel().catch(() => {});
       try { reader.releaseLock(); } catch {}
     }
     return;
@@ -349,6 +351,15 @@ async function* iterateBodyChunks(body) {
       if (chunk) yield chunk;
     }
   }
+}
+
+function stateOnlyError(payload, status) {
+  const pending = ['ADMITTED', 'RESERVED', 'DISPATCHING'].includes(payload?.state);
+  return new GatewayError(
+    pending ? 'The AI request is still being processed.' : 'The AI request has no replayable response.',
+    { status, code: pending ? 'REQUEST_PENDING' : 'RESULT_NOT_REPLAYABLE',
+      requestId: payload?.request_id || null, state: payload?.state || null },
+  );
 }
 
 async function streamFlowChat({
@@ -411,6 +422,10 @@ async function streamFlowChat({
     throw await readErrorResponse(response);
   }
 
+  if (response.headers?.get?.('content-type')?.includes('application/json')) {
+    throw stateOnlyError(await response.json(), response.status);
+  }
+  let completed = false;
   let accumulated = '';
   let requestId = null;
   let modelUsed = null;
@@ -436,6 +451,7 @@ async function streamFlowChat({
       return;
     }
     if (event === 'completed') {
+      completed = true;
       if (data?.model_used) modelUsed = data.model_used;
       if (data?.usage) usage = data.usage;
       if (data?.state) state = data.state;
@@ -471,10 +487,12 @@ async function streamFlowChat({
         const block = buffer.slice(0, match.index);
         buffer = buffer.slice(match.index + match[0].length);
         handleParsed(parseSseBlock(block));
+        if (completed) break;
       }
+      if (completed) break;
     }
 
-    if (!signal?.aborted) {
+    if (!completed && !signal?.aborted) {
       buffer += decoder.decode();
       if (buffer.trim()) {
         handleParsed(parseSseBlock(buffer));
@@ -492,7 +510,15 @@ async function streamFlowChat({
         idempotencyKey: key,
       };
     }
-    throw err;
+    if (err instanceof GatewayError) throw err;
+    throw new GatewayError('The stream was interrupted before the final response.', {
+      code: 'OUTCOME_UNKNOWN', requestId, partialText: accumulated,
+    });
+  }
+  if (!completed && !signal?.aborted) {
+    throw new GatewayError('The stream ended before the final response.', {
+      code: 'OUTCOME_UNKNOWN', requestId, partialText: accumulated,
+    });
   }
 
   return {
@@ -569,14 +595,58 @@ async function generateFlow({
   }
 
   const payload = await response.json();
+  if (payload?.state && typeof payload?.text !== 'string') {
+    throw stateOnlyError(payload, response.status);
+  }
+  if (typeof payload?.text !== 'string') {
+    throw new GatewayError('Gateway response is missing text.', { code: 'INVALID_RESPONSE' });
+  }
   return {
     requestId: payload?.request_id || null,
     modelUsed: payload?.model_used || null,
-    text: typeof payload?.text === 'string' ? payload.text : '',
+    text: payload.text,
     usage: payload?.usage || null,
     idempotencyKey: key,
     raw: payload,
   };
+}
+
+async function fetchFlowCapabilities({
+  gatewayUrl, accessToken, signal, onUnauthorizedRefresh, fetchImpl = globalThis.fetch,
+}) {
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const { response } = await fetchWithAuthRefresh({
+    accessToken,
+    onUnauthorizedRefresh,
+    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/models`, {
+      method: 'GET',
+      headers: buildAuthHeaders({ accessToken: token, accept: 'application/json' }),
+      signal,
+    }),
+  });
+  if (!response.ok) throw await readErrorResponse(response);
+  return response.json();
+}
+
+async function fetchFlowRequestStatus({
+  gatewayUrl, accessToken, requestId, signal, onUnauthorizedRefresh, fetchImpl = globalThis.fetch,
+}) {
+  const id = String(requestId || '').trim();
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+    throw new GatewayError('A valid request id is required.', { code: 'INVALID_REQUEST' });
+  }
+  const baseUrl = normalizeGatewayUrl(gatewayUrl);
+  const { response } = await fetchWithAuthRefresh({
+    accessToken,
+    onUnauthorizedRefresh,
+    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/requests/${encodeURIComponent(id.toLowerCase())}`, {
+      method: 'GET',
+      headers: buildAuthHeaders({ accessToken: token, accept: 'application/json' }),
+      signal,
+    }),
+  });
+  if (!response.ok) throw await readErrorResponse(response);
+  return response.json();
 }
 
 async function checkFlowGatewayStatus({
@@ -1215,6 +1285,8 @@ module.exports = {
   streamFlowChat,
   generateFlow,
   checkFlowGatewayStatus,
+  fetchFlowCapabilities,
+  fetchFlowRequestStatus,
   createFlowLiveSession,
   requestFlowOtp,
   verifyFlowOtpAndLogin,

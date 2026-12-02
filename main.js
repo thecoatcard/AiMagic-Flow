@@ -8,6 +8,8 @@ const {
   streamFlowChat,
   generateFlow,
   checkFlowGatewayStatus,
+  fetchFlowCapabilities,
+  fetchFlowRequestStatus,
   createFlowLiveSession,
   requestFlowOtp,
   verifyFlowOtpAndLogin,
@@ -75,12 +77,6 @@ const DEFAULT_SHORTCUTS = {
 };
 let appShortcuts = { ...DEFAULT_SHORTCUTS };
 
-const DEFAULT_MODELS = {
-  chat: 'gemini-3.5-flash-lite',
-  stt: 'gemini-3.5-transcribe-live',
-  cleanup: 'gemini-3.5-flash-lite',
-};
-let appModels = { ...DEFAULT_MODELS };
 const chatSearchCapabilities = new Map();
 
 const DEFAULT_GATEWAY_URL = (process.env.AIMAGIC_GATEWAY_URL || 'https://aimagicbackend.onrender.com').trim();
@@ -106,7 +102,6 @@ let warmupTimer = null;
 const boundsFile = () => path.join(app.getPath('userData'), 'window-bounds.json');
 const themeFile = () => path.join(app.getPath('userData'), 'aimagic-theme.json');
 const shortcutsFile = () => path.join(app.getPath('userData'), 'aimagic-shortcuts.json');
-const modelsFile = () => path.join(app.getPath('userData'), 'aimagic-models.json');
 const gatewaySessionFile = () => path.join(app.getPath('userData'), 'aimagic-gateway-session.enc');
 const captureBridgeExeFile = () => path.join(app.getPath('userData'), 'capture-bridge.exe');
 const runtimeSourceFile = (name) => path.join(app.isPackaged ? process.resourcesPath : __dirname, app.isPackaged ? 'app.asar.unpacked' : '', name);
@@ -350,37 +345,6 @@ function normalizeUsage(usage) {
   return { inputTokens, outputTokens };
 }
 
-function loadAppModels() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(modelsFile(), 'utf8'));
-    if (raw && typeof raw === 'object') {
-      if (typeof raw.chat === 'string' && raw.chat.trim()) appModels.chat = raw.chat.trim();
-      if (typeof raw.stt === 'string' && raw.stt.trim()) appModels.stt = raw.stt.trim();
-      if (typeof raw.cleanup === 'string' && raw.cleanup.trim()) appModels.cleanup = raw.cleanup.trim();
-    }
-  } catch {}
-  if (flowEngine?.setModels) {
-    flowEngine.setModels({ stt: appModels.stt, cleanup: appModels.cleanup });
-  }
-}
-
-function writeModelPreferences(models) {
-  const file = modelsFile();
-  fs.writeFileSync(file + '.tmp', JSON.stringify(models, null, 2));
-  fs.renameSync(file + '.tmp', file);
-}
-
-function saveAppModels(next) {
-  writeModelPreferences(next);
-  try {
-    flowEngine?.setModels?.({ stt: next.stt, cleanup: next.cleanup });
-  } catch (error) {
-    writeModelPreferences(appModels);
-    throw error;
-  }
-  appModels = next;
-  return { ok: true, models: { ...appModels } };
-}
 
 let captureBridge = null;
 let captureManager = null;
@@ -747,6 +711,21 @@ function formatGatewayError(err) {
   return msg;
 }
 
+async function describeInferenceError(err) {
+  let state = err?.state;
+  if (err?.requestId && ['OUTCOME_UNKNOWN', 'REQUEST_PENDING'].includes(err.code)) {
+    try {
+      const result = await fetchFlowRequestStatus({
+        ...requireSignedInGatewayAuth(), requestId: err.requestId, signal: AbortSignal.timeout(3000),
+      });
+      state = result.state || state;
+    } catch {
+      // Keep the inference error when the installation cannot read its request status.
+    }
+  }
+  return state ? `${formatGatewayError(err)} Request state: ${state}.` : formatGatewayError(err);
+}
+
 async function* streamFlowChatChunks(params) {
   const queue = [];
   let wake = null;
@@ -915,7 +894,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     if (e && e.name === 'AbortError') {
       send('chat:done', null);
     } else {
-      send('chat:error', formatGatewayError(e));
+      send('chat:error', await describeInferenceError(e));
     }
   } finally {
     if (chatAbort === controller) chatAbort = null;
@@ -937,9 +916,6 @@ app.whenReady().then(() => {
   loadGatewaySession();
   flowEngine = startFlowEngine({
     onStartupChanged: updateTrayMenu,
-    onKeyChanged: (hasKey) => {
-      if (!hasKey) sendWindowMessage('auth:revoked');
-    },
     onOpenSettings: () => {
       openSettingsPage('dictation');
     },
@@ -962,8 +938,18 @@ app.whenReady().then(() => {
       return { ok: false, status: 'unavailable', capabilities: { http: false, live: false }, error: SIGN_IN_REQUIRED_MSG };
     }
     try {
-      const res = await checkFlowGatewayStatus(getGatewayAuth());
-      return { ok: res.status === 'available', status: res.status, capabilities: res.capabilities };
+      const auth = getGatewayAuth();
+      const [res, discovery] = await Promise.all([
+        checkFlowGatewayStatus(auth),
+        fetchFlowCapabilities(auth),
+      ]);
+      return {
+        ok: res.status === 'available',
+        status: res.status,
+        capabilities: res.capabilities,
+        policyVersion: discovery?.policy_version || null,
+        operations: Array.isArray(discovery?.operations) ? discovery.operations : [],
+      };
     } catch (err) {
       return { ok: false, status: 'unavailable', capabilities: { http: false, live: false }, error: formatGatewayError(err), code: err?.code || 'GATEWAY_ERROR' };
     }
@@ -1110,8 +1096,8 @@ app.whenReady().then(() => {
     updateTrayMenu();
     return app.getLoginItemSettings().openAtLogin;
   });
-  ipcMain.handle('clipboard:write', (_e, text) => {
-    clipboard.writeText(String(text ?? ''));
+  ipcMain.handle('clipboard:write', async (_e, text) => {
+    await clipboard.writeText(String(text ?? ''));
     return true;
   });
   ipcMain.handle('links:open-external', async (event, value) => {
@@ -1213,21 +1199,6 @@ app.whenReady().then(() => {
     return lastShortcutReg;
   });
 
-  ipcMain.handle('models:get', () => ({
-    models: { ...appModels, ...(flowEngine?.getModels?.() || {}) },
-    defaults: { ...DEFAULT_MODELS },
-  }));
-  ipcMain.handle('models:set', (_e, patch) => {
-    if (!patch || typeof patch !== 'object') return { ok: false, error: 'Invalid model settings.' };
-    const next = { ...appModels };
-    for (const key of Object.keys(DEFAULT_MODELS)) {
-      if (typeof patch[key] === 'string' && patch[key].trim()) next[key] = patch[key].trim();
-    }
-    return saveAppModels(next);
-  });
-  ipcMain.handle('models:reset', () => saveAppModels({ ...DEFAULT_MODELS }));
-
-  loadAppModels();
   loadAppShortcuts();
   updateTrayMenu();
   lastShortcutReg = registerAppShortcuts();
@@ -1303,7 +1274,7 @@ async function fetchAccountStats() {
   if (!flowEngine) return { ok: false, error: 'Flow engine not initialized.' };
   return {
     ok: true,
-    hasKey: hasGatewayAuth(),
+    signedIn: hasGatewayAuth(),
     summary: flowEngine.getUsageSummary(),
   };
 }
@@ -1361,14 +1332,14 @@ function stopTypingMode() {
   }
 }
 
-function toggleTypingMode() {
+async function toggleTypingMode() {
   if (typingProc) {
     stopTypingMode();
     showToast('Typing Mode: OFF', 2000);
     return;
   }
 
-  const raw = clipboard.readText() || '';
+  const raw = String((await clipboard.readText()) ?? '');
   const text = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   if (!text) {
     showToast('Clipboard empty.', 2000);
@@ -1482,7 +1453,7 @@ async function solveMcqFromScreen() {
     const answer = (res.text || '').trim();
     showToast(answer || 'No answer returned.', 8000);
   } catch (err) {
-    showToast(formatGatewayError(err), 4000);
+    showToast(await describeInferenceError(err), 4000);
   } finally {
     mcqInFlight = false;
   }
@@ -1556,10 +1527,10 @@ async function solveCodingFromScreen() {
       code = code.replace(/^```[\w+-]*\r?\n?/, '').replace(/```\s*$/, '').trim();
     }
 
-    clipboard.writeText(code);
+    await clipboard.writeText(code);
     showToast(`Code copied (${appShortcuts.typingMode} to type)`, 3500);
   } catch (err) {
-    showToast(formatGatewayError(err), 4000);
+    showToast(await describeInferenceError(err), 4000);
   } finally {
     codingInFlight = false;
   }

@@ -188,7 +188,7 @@
         $('keephistory').setAttribute('aria-checked', String(s.app.keepHistory));
         $('askusesnotes').setAttribute('aria-checked', String(s.app.askUsesNotes));
         latest = s;
-        $('aimagic-key-banner').hidden = s.hasKey;
+        $('aimagic-key-banner').hidden = s.signedIn;
         renderGuide();
         $('usecontext').setAttribute('aria-checked', String(s.app.useWindowContext));
         $('cmdkey').textContent = s.app.commandHotkey || 'Off';
@@ -206,16 +206,11 @@
             : 'Works in the built app only, not in development runs.';
         selectMic(s.app.micDeviceId);
         $('rate').value = String(s.app.sttUsdPerHour);
-        $('keychip').className = `chip ${s.hasKey ? 'ok' : 'warn'}`;
-        $('keychiptext').textContent = s.hasKey ? 'Key saved' : 'No key yet';
-        keyPending(keyActionPending);
-        if (!s.secureStorage)
-            say($('keymsg'), 'Secure storage is not available on this PC, so a key cannot be saved.', true);
         const label = s.hotkeys.find((h) => h.id === s.app.hotkey)?.label ?? s.app.hotkey ?? 'your hotkey';
-        $('raildot').className = `dot ${s.hasKey ? 'ok' : 'warn'}`;
-        $('railtext').textContent = s.hasKey
+        $('raildot').className = `dot ${s.signedIn ? 'ok' : 'warn'}`;
+        $('railtext').textContent = s.signedIn
             ? `${s.app.hotkey === 'F23' ? 'Tap' : s.app.mode === 'hold' ? 'Hold' : 'Press'} ${label} to dictate`
-            : 'Add your API key to start';
+            : 'Sign in to AiMagic to dictate';
     }
     hotkey.addEventListener('change', () => save({ hotkey: hotkey.value }, 'Hotkey saved'));
     // Test my key: some keys (a laptop Copilot key) report press and release together and cannot be held.
@@ -361,58 +356,6 @@
         })
             .catch(failure('Could not find microphones. Try again.'))
             .finally(() => busy(btn, false));
-    });
-    // ---------- API key ----------
-    const keyInput = $('key');
-    on('showkey', 'click', () => {
-        const show = keyInput.type === 'password';
-        keyInput.type = show ? 'text' : 'password';
-        $('showkey').textContent = show ? 'Hide' : 'Show';
-        $('showkey').setAttribute('aria-pressed', String(show));
-    });
-    let keyActionPending = false;
-    function keyPending(pending) {
-        keyActionPending = pending;
-        for (const id of ['savekey', 'clearkey', 'testkey'])
-            $(id).disabled = pending || (id === 'savekey' && !latest?.secureStorage);
-    }
-    on('savekey', 'click', () => {
-        keyPending(true);
-        void api.setKey(keyInput.value).then(async (r) => {
-            if (!r.ok)
-                return say($('keymsg'), r.error ?? 'Could not save the key.', true);
-            keyInput.value = '';
-            say($('keymsg'), '');
-            apply(await api.get());
-            toast('Key saved');
-        }).catch(() => say($('keymsg'), 'Could not save the key. Try again.', true))
-          .finally(() => keyPending(false));
-    });
-    on('testkey', 'click', () => {
-        keyPending(true);
-        const btn = $('testkey');
-        busy(btn, true);
-        say($('keymsg'), '');
-        void api
-            .testKey()
-            .then((r) => {
-            $('keychip').className = `chip ${r.ok ? 'ok' : 'bad'}`;
-            $('keychiptext').textContent = r.ok ? 'Key works' : 'Key rejected';
-            say($('keymsg'), r.ok ? 'Key works.' : r.message, !r.ok);
-            if (r.ok)
-                return api.set({ keyTested: true }).then(apply);
-        })
-            .catch(() => say($('keymsg'), 'Could not test the key. Try again.', true))
-            .finally(() => { busy(btn, false); keyPending(false); });
-    });
-    on('clearkey', 'click', () => {
-        keyPending(true);
-        void api.clearKey().then(async () => {
-            apply(await api.get());
-            say($('keymsg'), '');
-            toast('Key removed');
-        }).catch(() => say($('keymsg'), 'Could not remove the key. Try again.', true))
-          .finally(() => keyPending(false));
     });
     // ---------- microphone check: a live trace of the real mic level ----------
     const BARS = 64;
@@ -897,22 +840,10 @@
         const key = s.hotkeys.find((h) => h.id === s.app.hotkey)?.label ?? s.app.hotkey;
         const steps = [
             {
-                title: 'Add your Google API key',
-                desc: 'Flow talks straight to Google with your own key. Paste it in the box below and press Save key.',
-                done: s.hasKey,
-                action: {
-                    label: 'Go to the key box',
-                    run: () => {
-                        $('key').scrollIntoView({ block: 'center' });
-                        $('key').focus();
-                    },
-                },
-            },
-            {
-                title: 'Test the key',
-                desc: 'Make sure Google accepts it.',
-                done: s.app.keyTested,
-                action: { label: 'Test key', disabled: !s.hasKey, run: () => $('testkey').click() },
+                title: 'Sign in to AiMagic',
+                desc: 'Use your AiMagic account for dictation.',
+                done: s.signedIn,
+                action: { label: 'Account', run: () => go('account', true) },
             },
             {
                 title: 'Check your microphone',

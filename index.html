@@ -297,27 +297,6 @@
             <ol id="guidesteps"></ol>
           </section>
 
-          <h2>Google connection</h2>
-          <div class="rows">
-            <div class="row stack">
-              <div>
-                <div class="t">Google API key</div>
-                <div class="d">Encrypted on this PC. Used for Chat, Screen Solve, and Dictation.</div>
-              </div>
-              <div class="ctl">
-                <input id="key" class="key" type="password" autocomplete="off" spellcheck="false"
-                  placeholder="Paste a key to replace it" aria-label="Google API key" />
-                <button class="btn quiet" id="showkey" type="button" aria-pressed="false">Show</button>
-                <button class="btn primary" id="savekey" type="button">Save key</button>
-              </div>
-              <div class="ctl">
-                <span class="chip" id="keychip"><span class="dot"></span><span id="keychiptext">Checking…</span></span>
-                <button class="btn" id="testkey" type="button">Test key</button>
-                <button class="btn quiet" id="clearkey" type="button">Remove</button>
-              </div>
-              <div class="msg" id="keymsg" role="status"></div>
-            </div>
-          </div>
 
           <h2>Check your microphone</h2>
           <p class="hint">
@@ -823,49 +802,6 @@
           </div>
           <div class="msg" id="sc-msg" role="status"></div>
 
-          <h2>AI Models</h2>
-          <p class="hint">View or change the Gemini model IDs used for Chat, Voice-to-Text, and Dictation cleanup.</p>
-          <div class="rows">
-            <div class="row">
-              <div>
-                <div class="t">Chat &amp; Screen Solve</div>
-                <div class="d">Used for Chat, Quick MCQs, and Quick Coding</div>
-              </div>
-              <div class="ctl"><input id="model-chat" type="text" list="chat-model-list" style="width: 240px;"
-                  aria-label="Chat model" /></div>
-            </div>
-            <div class="row">
-              <div>
-                <div class="t">Voice to Text (Live STT)</div>
-                <div class="d">Used for Chat Voice and Push-to-Talk dictation</div>
-              </div>
-              <div class="ctl"><input id="model-stt" type="text" list="stt-model-list" style="width: 240px;"
-                  aria-label="Voice to text model" /></div>
-            </div>
-            <div class="row">
-              <div>
-                <div class="t">Dictation Cleanup</div>
-                <div class="d">Used for transcript formatting, Command Mode, and Ask</div>
-              </div>
-              <div class="ctl"><input id="model-cleanup" type="text" list="chat-model-list" style="width: 240px;"
-                  aria-label="Cleanup model" /></div>
-            </div>
-          </div>
-          <datalist id="chat-model-list">
-            <option value="gemini-3.5-flash-lite"></option>
-            <option value="gemini-2.5-flash"></option>
-            <option value="gemini-2.5-flash-lite"></option>
-            <option value="gemini-2.5-pro"></option>
-          </datalist>
-          <datalist id="stt-model-list">
-            <option value="gemini-3.5-transcribe-live"></option>
-            <option value="gemini-2.5-flash-native-audio-preview-09-2025"></option>
-          </datalist>
-          <div class="adder">
-            <button class="btn primary" id="model-save" type="button">Save models</button>
-            <button class="btn quiet" id="model-reset" type="button">Reset defaults</button>
-          </div>
-          <div class="msg" id="model-msg" role="status"></div>
         </section>
 
         <section class="page" id="page-updates" hidden>

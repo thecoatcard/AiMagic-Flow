@@ -22,8 +22,13 @@
                 throw e;
             stream = await navigator.mediaDevices.getUserMedia({ audio: audio() });
         }
+        const track = stream.getAudioTracks?.()[0];
+        if (track && track.readyState === 'ended')
+            throw new Error('Microphone stream ended');
         // A 16 kHz context makes the browser resample the mic for us.
         ctx = new AudioContext({ sampleRate: 16000 });
+        if (ctx.state === 'suspended' && typeof ctx.resume === 'function')
+            await ctx.resume();
         await ctx.audioWorklet.addModule('audio-worklet.js');
         node = new AudioWorkletNode(ctx, 'pcm16-chunker');
         node.port.onmessage = ({ data }) => {

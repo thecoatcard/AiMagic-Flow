@@ -1,5 +1,4 @@
-// Recovered from AiMagic-Flow/flow-dist/flow-engine.js (sha256 fa60fb52...c998e), bundle lines 42108-42349.
-// The original source of this module is not in the workspace. De-bundled mechanically: only the import and export lines were added.
+// Rewritten for AiMagic Flow: adapted from recovered dictation.js with synchronized mic start, OS mute detection, silence warning, and explicit failure states.
 // @ts-nocheck
 import { SpeechMeter } from "./speech-gate";
 import { detectAsk } from "../core/ask";
@@ -10,6 +9,8 @@ var SELECTION_PROBE_MS = 200;
 var TAIL_WAIT_MS = 120;
 // Cleanup must never block the text. After this long, or on any error, the raw transcript is inserted.
 var CLEANUP_TIMEOUT_MS = 6e3;
+// If the mic stays silent this long while actively listening, warn the user in the overlay.
+var SILENCE_WARN_MS = 2500;
 async function processWithFallback(process, transcript, timeoutMs = CLEANUP_TIMEOUT_MS) {
   let timer;
   const raw = { kind: "insert", text: String(transcript ?? "").trim() };
@@ -61,6 +62,8 @@ var Dictation = class {
   starting = null;
   meter = new SpeechMeter();
   cued = false;
+  silenceTimer = null;
+  silenceWarned = false;
   // the start tone played, so the stop tone should too
   /** 'command': the speech is an instruction for the selected text, not text to insert. */
   kind = "dictate";
@@ -69,14 +72,36 @@ var Dictation = class {
   /** Ask: the selected text found when the key went down (empty when there is none), and whether it was taken. */
   probe = null;
   handled = false;
+  clearSilenceWatch() {
+    if (this.silenceTimer) clearTimeout(this.silenceTimer);
+    this.silenceTimer = null;
+    this.silenceWarned = false;
+  }
+  armSilenceWatch(meter) {
+    this.clearSilenceWatch();
+    const waitMs = this.d.silenceWarnMs ?? SILENCE_WARN_MS;
+    if (!(waitMs > 0)) return;
+    this.silenceTimer = setTimeout(() => {
+      this.silenceTimer = null;
+      if (this.state !== "recording" || this.meter !== meter || meter.voiced > 0) return;
+      this.silenceWarned = true;
+      const muted = this.d.isMicMuted?.() === true;
+      this.d.overlay({ state: "listening", message: muted ? "Mic is muted" : "No mic audio" });
+    }, waitMs);
+  }
   /** Hotkey pressed. Ignored unless idle, which also swallows key auto-repeat and double-presses. */
   async keyDown(kind = "dictate") {
     if (this.state !== "idle" || this.d.canStart?.() === false) return;
+    if (kind !== "ask" && this.d.isMicMuted?.() === true) {
+      this.d.log("error", { stage: "mic", type: "MicMuted", detail: "Windows default microphone is muted" });
+      return this.finish({ state: "error", message: "Microphone is muted" });
+    }
     this.kind = kind;
     this.state = "recording";
     this.handled = false;
     this.probe = null;
-    if (kind !== "ask") this.d.overlay({ state: "listening" });
+    this.clearSilenceWatch();
+    if (kind !== "ask") this.d.overlay({ state: "processing", message: "Starting mic\u2026" });
     const stt = this.d.newStt();
     this.stt = stt;
     const meter = this.meter = new SpeechMeter();
@@ -84,6 +109,10 @@ var Dictation = class {
     this.title = (this.d.activeTitle?.() ?? Promise.resolve(void 0)).catch(() => void 0);
     const starting = this.starting = this.d.mic.start((c) => {
       meter.push(c);
+      if (this.silenceWarned && meter.voiced > 0 && this.state === "recording" && this.meter === meter) {
+        this.silenceWarned = false;
+        this.d.overlay({ state: "listening" });
+      }
       stt.pushAudio(c);
     });
     if (kind === "ask") {
@@ -91,12 +120,17 @@ var Dictation = class {
       const probe = this.probe = this.lookForSelection();
       const selection = await probe;
       if (selection && this.state === "recording" && !this.handled) return this.askAbout(selection);
-      if (this.state === "recording") this.d.overlay({ state: "listening" });
+      if (this.state === "recording" && this.d.isMicMuted?.() === true) {
+        return await this.fail("mic", "Microphone is muted", new Error("Microphone is muted"));
+      }
+      if (this.state === "recording") this.d.overlay({ state: "processing", message: "Starting mic\u2026" });
     }
     try {
       await starting;
       if (this.state === "recording") {
         this.cued = true;
+        this.d.overlay({ state: "listening" });
+        this.armSilenceWatch(meter);
         this.d.cue?.("start");
         this.d.media?.begin();
       }
@@ -112,6 +146,7 @@ var Dictation = class {
       if (this.handled || this.state !== "recording") return;
       if (selection) return this.askAbout(selection);
     }
+    this.clearSilenceWatch();
     this.state = "transcribing";
     this.d.overlay(
       this.kind === "command" ? { state: "processing", message: "Editing\u2026" } : this.kind === "ask" ? { state: "processing", message: "Thinking\u2026" } : { state: "processing" }
@@ -129,11 +164,19 @@ var Dictation = class {
       const r2 = await stt.finish();
       this.d.recordUsage?.({ audioSeconds: r2.audioSeconds, dictations: 1 });
       this.d.log("stt", { ms: this.d.now() - t0, finalizeMs: r2.finalizeMs, audioSeconds: r2.audioSeconds, timedOut: r2.timedOut });
-      if (this.meter.rejects(r2.text)) {
-        this.d.log("gate", { peak: Math.round(this.meter.peak * 1e3), voiced: this.meter.voiced });
-        return this.finish({ state: "hidden" });
+      const muted = this.d.isMicMuted?.() === true;
+      if (this.meter.chunks === 0) {
+        this.d.log("gate", { peak: 0, voiced: 0, chunks: 0, muted });
+        return this.finish({ state: "error", message: muted ? "Microphone is muted" : "No audio from mic" });
       }
-      if (!r2.text.trim()) return this.finish({ state: "hidden" });
+      if (this.meter.rejects(r2.text)) {
+        this.d.log("gate", { peak: Math.round(this.meter.peak * 1e3), voiced: this.meter.voiced, chunks: this.meter.chunks, muted });
+        const msg = muted ? "Microphone is muted" : this.meter.voiced === 0 ? "No speech heard" : "No speech recognized";
+        return this.finish({ state: "error", message: msg });
+      }
+      if (!r2.text.trim()) {
+        return this.finish({ state: "error", message: muted ? "Microphone is muted" : "No speech recognized" });
+      }
       if (this.kind === "command") return await this.runCommand(r2.text, t0);
       if (this.kind === "ask") return await this.runAsk(r2.text);
       const spoken = this.kind === "dictate" ? detectAsk(r2.text) : null;
@@ -195,6 +238,7 @@ var Dictation = class {
   async askAbout(selection) {
     if (this.handled || this.state !== "recording") return;
     this.handled = true;
+    this.clearSilenceWatch();
     this.state = "transcribing";
     this.d.overlay({ state: "processing", message: "Thinking\u2026" });
     this.stt?.cancel();
@@ -245,18 +289,20 @@ var Dictation = class {
     this.finish({ state: "hidden" });
   }
   finish(o) {
+    this.clearSilenceWatch();
     this.stt = null;
     this.starting = null;
     this.state = "idle";
     this.d.overlay(o);
   }
   async fail(stage, message, e2) {
+    this.clearSilenceWatch();
     this.d.log("error", {
       stage,
       type: e2 instanceof Error ? e2.constructor.name : typeof e2,
       detail: e2 instanceof Error ? e2.message.slice(0, 300) : ""
     });
-    message = this.d.describeError?.(e2) ?? message;
+    message = this.d.describeError?.(e2, stage) ?? message;
     this.stt?.cancel();
     await this.d.mic.stop().catch(() => void 0);
     this.d.media?.end();
@@ -265,4 +311,4 @@ var Dictation = class {
   }
 };
 
-export { TAIL_WAIT_MS, CLEANUP_TIMEOUT_MS, processWithFallback, MAX_ASK_SELECTION, SELECTION_PROBE_MS, TERMINALS, COMMAND_KEYS, Dictation };
+export { TAIL_WAIT_MS, CLEANUP_TIMEOUT_MS, SILENCE_WARN_MS, processWithFallback, MAX_ASK_SELECTION, SELECTION_PROBE_MS, TERMINALS, COMMAND_KEYS, Dictation };

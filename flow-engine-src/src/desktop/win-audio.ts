@@ -1,11 +1,13 @@
+// Rewritten for AiMagic Flow: adds Windows capture endpoint mute detection (isInputMuted) alongside output ducking.
 /**
- * Mutes and unmutes the default Windows output device through Core Audio (IAudioEndpointVolume),
+ * Reads and toggles mute on the default Windows output/input devices through Core Audio (IAudioEndpointVolume),
  * called via koffi like win-foreground.ts. Windows only; everywhere else, and on any failure, these
  * report "unknown" and do nothing, so dictation never depends on it.
  */
 interface Endpoint {
-  get(): boolean;
-  set(muted: boolean): boolean;
+  getOutput(): boolean;
+  setOutput(muted: boolean): boolean;
+  getInput(): boolean;
 }
 
 let endpoint: Endpoint | null | undefined; // undefined = not tried yet, null = unavailable
@@ -50,8 +52,8 @@ function load(): Endpoint | null {
     };
     CoInitializeEx(null, 0x2); // may report it was already initialized, which is fine
 
-    /** Runs `use` with the default output's IAudioEndpointVolume, then releases everything. */
-    const withVolume = <T>(use: (vol: unknown) => T): T => {
+    /** Runs `use` with the default device's IAudioEndpointVolume (flow: 0=eRender, 1=eCapture), then releases everything. */
+    const withVolume = <T>(flow: number, role: number, use: (vol: unknown) => T): T => {
       const en: unknown[] = [null];
       const dev: unknown[] = [null];
       const vol: unknown[] = [null];
@@ -65,8 +67,8 @@ function load(): Endpoint | null {
       );
       if (hr < 0 || !en[0]) throw new Error('no audio enumerator');
       try {
-        if (method(en[0], 4, GetDefaultAudioEndpoint)(en[0], 0, 1, dev) < 0 || !dev[0])
-          throw new Error('no output device');
+        if (method(en[0], 4, GetDefaultAudioEndpoint)(en[0], flow, role, dev) < 0 || !dev[0])
+          throw new Error(flow === 1 ? 'no input device' : 'no output device');
         try {
           const iid = guid('5CDF2C82-841E-4546-9722-0CF74078229A');
           if (method(dev[0], 3, Activate)(dev[0], iid, CLSCTX_ALL, null, vol) < 0 || !vol[0])
@@ -84,13 +86,19 @@ function load(): Endpoint | null {
       }
     };
     return {
-      get: () =>
-        withVolume((v) => {
+      getOutput: () =>
+        withVolume(0, 1, (v) => {
           const out = [0];
           method(v, 15, GetMute)(v, out);
           return out[0] !== 0;
         }),
-      set: (muted) => withVolume((v) => method(v, 14, SetMute)(v, muted ? 1 : 0, null) >= 0),
+      setOutput: (muted) => withVolume(0, 1, (v) => method(v, 14, SetMute)(v, muted ? 1 : 0, null) >= 0),
+      getInput: () =>
+        withVolume(1, 0, (v) => {
+          const out = [0];
+          method(v, 15, GetMute)(v, out);
+          return out[0] !== 0;
+        }),
     };
   } catch {
     return null;
@@ -101,7 +109,7 @@ function load(): Endpoint | null {
 export function isOutputMuted(): boolean | undefined {
   endpoint ??= load();
   try {
-    return endpoint?.get();
+    return endpoint?.getOutput();
   } catch {
     return undefined;
   }
@@ -110,8 +118,18 @@ export function isOutputMuted(): boolean | undefined {
 export function setOutputMuted(muted: boolean): boolean {
   endpoint ??= load();
   try {
-    return endpoint?.set(muted) ?? false;
+    return endpoint?.setOutput(muted) ?? false;
   } catch {
     return false;
+  }
+}
+
+/** True/false when the default Windows microphone mute state is known; undefined otherwise. */
+export function isInputMuted(): boolean | undefined {
+  endpoint ??= load();
+  try {
+    return endpoint?.getInput();
+  } catch {
+    return undefined;
   }
 }

@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
-    "active-win": "^9.0.0",
+    "active-win": "npm:get-windows@^10.0.0",
     "electron-updater": "^6.8.11",
     "highlight.js": "^11.12.0",
     "katex": "^0.18.10",
@@ -21,8 +21,8 @@
     "uiohook-napi": "^1.5.5"
   },
   "devDependencies": {
-    "electron": "^33.0.0",
-    "electron-builder": "^26.0.12",
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2"
   },
   "build": {
@@ -52,7 +52,6 @@
       "en-US"
     ],
     "npmRebuild": false,
-    "electronDist": "node_modules/electron/dist",
     "asarUnpack": [
       "**/*.cs"
     ],
@@ -66,5 +65,10 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
     }
+  },
+  "overrides": {
+    "tar@^7": "^8.0.2",
+    "minimatch@^9": "^11.0.8",
+    "minimatch@^10": "^11.0.8"
   }
 }
