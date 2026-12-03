@@ -353,10 +353,17 @@ async function* iterateBodyChunks(body) {
   }
 }
 
+// The server answers a repeated Idempotency-Key with only the stored state. FAILED and CANCELLED mean the first
+// attempt ended with no answer and nothing to replay (for example a timed-out attempt that the retry then hit).
+const isDeadReplay = (payload) => payload?.state === 'FAILED' || payload?.state === 'CANCELLED';
+
 function stateOnlyError(payload, status) {
   const pending = ['ADMITTED', 'RESERVED', 'DISPATCHING'].includes(payload?.state);
+  const failed = payload?.state === 'FAILED';
   return new GatewayError(
-    pending ? 'The AI request is still being processed.' : 'The AI request has no replayable response.',
+    pending ? 'The AI request is still being processed.'
+      : failed ? 'The AI request failed on the server. Please try again.'
+        : 'The AI request has no replayable response.',
     { status, code: pending ? 'REQUEST_PENDING' : 'RESULT_NOT_REPLAYABLE',
       requestId: payload?.request_id || null, state: payload?.state || null },
   );
@@ -378,6 +385,7 @@ async function streamFlowChat({
   onEvent,
   onUnauthorizedRefresh,
   fetchImpl = globalThis.fetch,
+  freshRetry = false,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -423,7 +431,15 @@ async function streamFlowChat({
   }
 
   if (response.headers?.get?.('content-type')?.includes('application/json')) {
-    throw stateOnlyError(await response.json(), response.status);
+    const payload = await response.json();
+    // A dead earlier attempt used our key. Send the request once more under a new key instead of failing.
+    if (isDeadReplay(payload) && !idempotencyKey && !freshRetry && !signal?.aborted) {
+      return streamFlowChat({
+        gatewayUrl, accessToken, text, systemInstruction, history, images, temperature, model, tools,
+        signal, onChunk, onEvent, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
+      });
+    }
+    throw stateOnlyError(payload, response.status);
   }
   let completed = false;
   let accumulated = '';
@@ -546,6 +562,7 @@ async function generateFlow({
   signal,
   onUnauthorizedRefresh,
   fetchImpl = globalThis.fetch,
+  freshRetry = false,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -596,6 +613,12 @@ async function generateFlow({
 
   const payload = await response.json();
   if (payload?.state && typeof payload?.text !== 'string') {
+    if (isDeadReplay(payload) && !idempotencyKey && !freshRetry && !signal?.aborted) {
+      return generateFlow({
+        gatewayUrl, accessToken, operation, text, systemInstruction, images, temperature, model, tools,
+        signal, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
+      });
+    }
     throw stateOnlyError(payload, response.status);
   }
   if (typeof payload?.text !== 'string') {

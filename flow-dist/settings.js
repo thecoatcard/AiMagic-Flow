@@ -1280,7 +1280,21 @@
             .catch(failure('Could not clear history.'));
     }));
     // ---------- updates ----------
+    const fmtBytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+    const fmtWhen = (ms) => {
+        if (!ms)
+            return 'Not yet';
+        const mins = Math.round((Date.now() - ms) / 60000);
+        if (mins < 1)
+            return 'Just now';
+        if (mins < 60)
+            return `${mins} min ago`;
+        return new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    };
+    const releaseUrl = (u) => `https://github.com/thecoatcard/AiMagic-Flow/releases/tag/v${u.state === 'ready' || u.state === 'downloading' ? (u.latest ?? u.version) : u.version}`;
+    let lastUpdate = null;
     const paintUpdate = (u) => {
+        lastUpdate = u;
         $('upd-version').textContent = u.version;
         const check = $('upd-check');
         const install = $('upd-install');
@@ -1288,18 +1302,46 @@
         check.style.display = u.state === 'ready' ? 'none' : '';
         busy(check, u.state === 'checking' || u.state === 'downloading');
         check.disabled = check.disabled || u.state === 'unavailable';
-        const detail = {
-            idle: 'Installed version. Updates are checked at startup and once a day.',
-            checking: 'Checking GitHub for a newer version…',
-            downloading: `Downloading version ${u.latest ?? ''}${u.percent === undefined ? '' : ` (${u.percent}%)`}…`,
-            ready: `Version ${u.latest ?? ''} is ready. It installs when you quit Flow, or restart now.`,
-            uptodate: 'You have the latest version.',
-            error: 'Installed version.',
-            unavailable: 'Installed version.',
+        const downloading = u.state === 'downloading';
+        const sized = downloading && u.total ? ` (${fmtBytes(u.transferred ?? 0)} of ${fmtBytes(u.total)})` : '';
+        const title = {
+            idle: 'Flow is installed',
+            checking: 'Checking for updates...',
+            downloading: `Downloading version ${u.latest ?? ''}`,
+            ready: `Version ${u.latest ?? ''} is ready`,
+            uptodate: 'You are up to date',
+            error: 'Could not check for updates',
+            unavailable: 'Updates are off here',
         };
+        const detail = {
+            idle: `You have version ${u.version}.`,
+            checking: 'Looking for a newer version.',
+            downloading: `${u.percent === undefined ? '' : `${u.percent}% done`}${sized}`,
+            ready: 'It installs when you quit Flow, or restart now.',
+            uptodate: `You have the latest version, ${u.version}.`,
+            error: 'Check your connection and try again.',
+            unavailable: 'Updates work in the installed Windows app.',
+        };
+        $('upd-title').textContent = title[u.state];
         $('upd-detail').textContent = detail[u.state];
+        $('upd-hero').dataset.state = u.state;
+        $('upd-bar').hidden = !downloading;
+        $('upd-bar-fill').style.width = `${u.percent ?? 0}%`;
+        $('upd-latest').textContent = u.latest ?? '-';
+        $('upd-checked').textContent = fmtWhen(u.checkedAt);
+        $('upd-date-row').hidden = !u.releaseDate;
+        if (u.releaseDate)
+            $('upd-date').textContent = new Date(u.releaseDate).toLocaleDateString(undefined, { dateStyle: 'medium' });
+        $('upd-size-row').hidden = !u.size;
+        if (u.size)
+            $('upd-size').textContent = fmtBytes(u.size);
+        const hasNotes = !!u.notes;
+        $('upd-notes-title').textContent = u.latest && u.latest !== u.version ? `What is new in ${u.latest}` : 'What changed';
+        $('upd-notes').textContent = hasNotes ? u.notes : 'Release notes are on the release page.';
+        $('upd-notes').classList.toggle('empty', !hasNotes);
         say($('upd-msg'), u.state === 'error' || u.state === 'unavailable' ? (u.message ?? '') : '', u.state === 'error');
     };
+    on('upd-release-link', 'click', () => lastUpdate && void window.api.openExternal(releaseUrl(lastUpdate)));
     on('upd-check', 'click', () => void api.checkUpdate().catch(failure('Could not check for updates.')));
     on('upd-install', 'click', () => void api.installUpdate());
     api.onUpdate(paintUpdate);

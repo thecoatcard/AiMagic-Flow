@@ -585,17 +585,46 @@ function appendChatQuote(container, quote) {
 
 function appendAiCopyAction(row, text) {
   if (!row || !text) return;
-  const existing = row.querySelector('.aiMagic-msg-actions');
-  if (existing) existing.remove();
-  const actions = document.createElement('div');
-  actions.className = 'aiMagic-msg-actions';
+  let actions = row.querySelector('.aiMagic-msg-actions');
+  const placed = !!actions;
+  if (actions) actions.replaceChildren();
+  else {
+    actions = document.createElement('div');
+    actions.className = 'aiMagic-msg-actions';
+  }
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
   copyBtn.className = 'aiMagic-msg-action-btn';
   copyBtn.dataset.copyMessage = text;
   copyBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>Copy</span>';
   actions.append(copyBtn);
-  row.append(actions);
+  if (!placed) row.append(actions);
+}
+
+const TYPING_HTML = '<div class="aiMagic-typing" role="status" aria-label="AiMagic is thinking"><span class="aiMagic-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="aiMagic-skeleton" aria-hidden="true"><i></i><i></i></span></div>';
+
+// Assistant rows carry a small header: the name on the left, hover actions on the right.
+function chatTurnHead() {
+  const head = document.createElement('div');
+  head.className = 'aiMagic-turn-head';
+  const name = document.createElement('span');
+  name.className = 'aiMagic-agent-name';
+  name.textContent = 'AiMagic';
+  const actions = document.createElement('div');
+  actions.className = 'aiMagic-msg-actions';
+  head.append(name, actions);
+  return head;
+}
+
+function chatSecs(startedAt) {
+  const s = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
+function paintActivityTitle() {
+  const st = chatActivityState;
+  if (!st) return;
+  st.title.textContent = `Working on it${st.current ? ` · ${st.current}` : ''} · ${chatSecs(st.startedAt)}`;
 }
 
 function chatAppendBubble(role, text, streaming = false, sources = [], quote = null) {
@@ -613,12 +642,15 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
     details.className = 'aiMagic-chat-thinking is-active';
     details.open = true;
     const summary = document.createElement('summary');
-    const heading = document.createElement('span');
-    heading.textContent = 'Thinking & activity';
-    const state = document.createElement('span');
-    state.className = 'aiMagic-chat-thinking-state';
-    state.textContent = 'Starting';
-    summary.append(heading, state);
+    const chev = document.createElement('span');
+    chev.className = 'wl-chev';
+    chev.setAttribute('aria-hidden', 'true');
+    const title = document.createElement('span');
+    title.className = 'wl-title';
+    const spin = document.createElement('span');
+    spin.className = 'wl-spin';
+    spin.setAttribute('aria-hidden', 'true');
+    summary.append(chev, title, spin);
     const list = document.createElement('ol');
     list.className = 'aiMagic-chat-activity-list';
     list.setAttribute('aria-live', 'polite');
@@ -626,9 +658,13 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
     details.append(summary, list);
     const answer = document.createElement('div');
     answer.className = 'aiMagic-stream-answer';
+    answer.innerHTML = TYPING_HTML;
     bubble.append(details, answer);
     chatActivityList = list;
-    chatActivityState = { details, state, current: '' };
+    chatActivityState = { details, title, current: '', steps: 0, startedAt: Date.now(), timer: 0 };
+    const live = chatActivityState;
+    // Stop ticking if the row was removed (new chat, cleared history) before the answer finished.
+    live.timer = setInterval(() => (live.details.isConnected ? paintActivityTitle() : clearInterval(live.timer)), 1000);
     chatActivity('Preparing your request');
     chatStreamEl = answer;
   } else if (role === 'user') {
@@ -640,6 +676,7 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
     appendChatSources(bubble, sources);
   }
 
+  if (role !== 'user') row.appendChild(chatTurnHead());
   row.appendChild(bubble);
   if (!streaming && role !== 'user' && text) appendAiCopyAction(row, text);
   msgsEl.appendChild(row);
@@ -864,18 +901,24 @@ function chatActivity(message) {
   chatActivityList.append(item);
   while (chatActivityList.children.length > 8) chatActivityList.firstElementChild.remove();
   chatActivityState.current = message;
-  chatActivityState.state.textContent = message;
+  chatActivityState.steps += 1;
+  paintActivityTitle();
   const messages = $('aiMagic-chat-messages');
   if (messages) messages.scrollTop = messages.scrollHeight;
 }
 
 function finishChatActivity(label = 'Complete') {
-  if (!chatActivityState) return;
+  const st = chatActivityState;
+  if (!st) return;
+  clearInterval(st.timer);
   const previous = chatActivityList?.lastElementChild;
   if (previous) previous.classList.remove('active');
-  chatActivityState.details.classList.remove('is-active');
-  chatActivityState.state.textContent = label;
-  chatActivityState.details.open = false;
+  st.details.classList.remove('is-active');
+  const secs = chatSecs(st.startedAt);
+  st.title.textContent = label === 'Stopped'
+    ? `Stopped after ${secs}`
+    : `Worked for ${secs} · ${st.steps} ${st.steps === 1 ? 'step' : 'steps'}`;
+  st.details.open = false;
   chatActivityList = null;
   chatActivityState = null;
 }

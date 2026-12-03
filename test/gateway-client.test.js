@@ -822,3 +822,42 @@ test('a replay of a pending chat returns the durable id from the JSON response',
     fetchImpl: async () => Response.json({ request_id: 'request', state: 'RESERVED' }, { status: 202 }),
   }), (err) => err.code === 'REQUEST_PENDING' && err.requestId === 'request');
 });
+
+test('a FAILED replay is sent again once under a new Idempotency-Key', async () => {
+  const keys = [];
+  const fetchImpl = async (_url, init) => {
+    keys.push(init.headers['Idempotency-Key']);
+    if (keys.length === 1) {
+      return {
+        ok: true, status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ request_id: 'r1', state: 'FAILED' }),
+      };
+    }
+    return {
+      ok: true, status: 200,
+      headers: { get: () => 'text/event-stream' },
+      body: makeSseStream([
+        'event: delta\ndata: {"text":"hello"}\n\n',
+        'event: completed\ndata: {"state":"SUCCEEDED","model_used":"m"}\n\n',
+      ]),
+    };
+  };
+  const res = await streamFlowChat({ gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi', fetchImpl });
+  assert.equal(res.text, 'hello');
+  assert.equal(keys.length, 2);
+  assert.notEqual(keys[0], keys[1]);
+});
+
+test('a FAILED replay under a caller-chosen key is reported, not resent', async () => {
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ state: 'FAILED' }) };
+  };
+  await assert.rejects(
+    streamFlowChat({ gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi', idempotencyKey: 'mine', fetchImpl }),
+    (err) => err.code === 'RESULT_NOT_REPLAYABLE' && /failed on the server/.test(err.message),
+  );
+  assert.equal(calls, 1);
+});

@@ -892,13 +892,32 @@
         </section>
 
         <section class="page" id="page-updates" hidden>
-          <header class="ph"><h1>Updates</h1><p>Installed version <span id="upd-version"></span></p></header>
-          <p id="upd-detail" role="status"></p>
-          <div class="adder">
-            <button class="btn" id="upd-check" type="button">Check for updates</button>
-            <button class="btn primary" id="upd-install" type="button" style="display:none">Restart and install</button>
+          <header class="ph"><h1>Updates</h1><p>Keep AiMagic Flow current. Updates download in the background.</p></header>
+          <div class="upd-hero" id="upd-hero" data-state="idle">
+            <span class="upd-dot" aria-hidden="true"></span>
+            <div class="upd-copy">
+              <strong id="upd-title">Checking...</strong>
+              <span id="upd-detail" role="status"></span>
+            </div>
+            <div class="upd-actions">
+              <button class="btn" id="upd-check" type="button">Check for updates</button>
+              <button class="btn primary" id="upd-install" type="button" style="display:none">Restart and install</button>
+            </div>
+            <div class="upd-bar" id="upd-bar" hidden><i id="upd-bar-fill"></i></div>
           </div>
           <div class="msg" id="upd-msg" role="status"></div>
+          <h2>Details</h2>
+          <div class="rows upd-facts">
+            <div class="row"><div class="t">Installed version</div><div class="ctl"><span id="upd-version"></span></div></div>
+            <div class="row"><div class="t">Latest version</div><div class="ctl"><span id="upd-latest">-</span></div></div>
+            <div class="row"><div class="t">Last checked</div><div class="ctl"><span id="upd-checked">Not yet</span></div></div>
+            <div class="row" id="upd-date-row" hidden><div class="t">Released</div><div class="ctl"><span id="upd-date"></span></div></div>
+            <div class="row" id="upd-size-row" hidden><div class="t">Download size</div><div class="ctl"><span id="upd-size"></span></div></div>
+            <div class="row"><div><div class="t">How updates work</div><div class="d">Flow checks at startup and once a day, downloads quietly, and installs when you quit. You can also restart to install right away.</div></div></div>
+          </div>
+          <h2 id="upd-notes-title">What changed</h2>
+          <div class="upd-notes" id="upd-notes" tabindex="0"></div>
+          <div class="adder"><button class="btn quiet" id="upd-release-link" type="button">View release notes online</button></div>
         </section>
 
         <!-- ===== Permissions ===== -->
