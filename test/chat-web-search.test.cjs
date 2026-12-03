@@ -264,3 +264,19 @@ test('preserves an unknown outcome before a first token without retrying search'
   }), (actual) => actual === error);
   assert.equal(calls, 1);
 });
+
+test('DuckDuckGo bot challenge is reported as a block, not as "no results"', async () => {
+  const challenge = '<div class="anomaly-modal__mask">Unfortunately, bots use DuckDuckGo too.</div>';
+  await assert.rejects(
+    searchDuckDuckGo('latest node release', { fetchImpl: async () => new Response(challenge, { status: 202 }) }),
+    /limiting automated searches/,
+  );
+  await assert.rejects(
+    searchDuckDuckGo('latest node release', { fetchImpl: async () => new Response(challenge, { status: 200 }) }),
+    /limiting automated searches/,
+  );
+  const ok = await searchDuckDuckGo('x', {
+    fetchImpl: async () => new Response('<div class="result"><a class="result__a" href="https://a.example/">A</a></div>', { status: 200 }),
+  });
+  assert.equal(ok.length, 1);
+});

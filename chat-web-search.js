@@ -133,6 +133,12 @@ function parseDuckDuckGoHtml(html, limit = 5) {
   return results;
 }
 
+// DuckDuckGo answers searches it does not trust with a challenge page (HTTP 202, "select all squares"). It holds no
+// results, so it must be reported as a block and not read as "no results".
+function isDuckDuckGoChallenge(status, html) {
+  return status === 202 || /anomaly-modal|anomaly.js|bots use DuckDuckGo/i.test(String(html || ''));
+}
+
 async function searchDuckDuckGo(query, { fetchImpl = globalThis.fetch, signal, timeoutMs = 5000 } = {}) {
   if (typeof fetchImpl !== 'function') throw new Error('Fetch is unavailable.');
   const text = String(query || '').trim().slice(0, 300);
@@ -148,8 +154,9 @@ async function searchDuckDuckGo(query, { fetchImpl = globalThis.fetch, signal, t
       signal: controller.signal,
       headers: { 'user-agent': 'AiMagicFlow/1.0 (web search fallback)', accept: 'text/html' },
     });
-    if (!response.ok) throw new Error(`DuckDuckGo search returned HTTP ${response.status}.`);
+    if (!response.ok && response.status !== 202) throw new Error(`DuckDuckGo search returned HTTP ${response.status}.`);
     const html = await response.text();
+    if (isDuckDuckGoChallenge(response.status, html)) throw new Error('DuckDuckGo is limiting automated searches right now.');
     return parseDuckDuckGoHtml(html.slice(0, 1_000_000));
   } finally {
     clearTimeout(timeout);
@@ -303,6 +310,7 @@ module.exports = {
   extractStockTicker,
   fetchYahooStockQuote,
   parseDuckDuckGoHtml,
+  isDuckDuckGoChallenge,
   searchDuckDuckGo,
   isNativeSearchUnavailable,
   groundingSources,
