@@ -213,37 +213,18 @@ nav .sidebar-chat-delete {
 
 /* ---------- Welcome Empty State ---------- */
 .aiMagic-chat-welcome {
-  width: min(100%, 460px);
+  width: min(100%, 520px);
   margin: auto;
   padding: 24px 16px;
-  text-align: center;
   color: var(--ink-2);
   animation: fade-up var(--motion-slow) var(--ease-enter) both;
 }
 
-.aiMagic-welcome-mark {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  margin: 0 auto 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--panel);
-  box-shadow: var(--shadow-sm);
-}
-
-.aiMagic-welcome-mark img {
-  width: 24px;
-  height: 24px;
-}
-
 .aiMagic-chat-welcome h2 {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
   color: var(--ink);
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: -0.025em;
+  font: 600 24px/1.2 var(--font-display);
+  letter-spacing: -0.03em;
 }
 
 .aiMagic-chat-welcome p {
@@ -253,47 +234,62 @@ nav .sidebar-chat-delete {
   color: var(--ink-2);
 }
 
-.aiMagic-welcome-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
+.welcome-list {
   margin-top: 20px;
+  border-top: 1px solid var(--line);
 }
 
-.aimagic-chip-btn {
-  display: inline-flex;
+.welcome-list button {
+  display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 7px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: var(--panel);
+  gap: 14px;
+  width: 100%;
+  padding: 13px 4px;
+  text-align: left;
   color: var(--ink);
-  font-size: 12.5px;
-  font-weight: 500;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
   cursor: pointer;
-  box-shadow: var(--shadow-xs);
-  transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-change);
+  transition: background-color var(--motion-fast) ease, padding var(--motion-fast) var(--ease-change);
 }
 
-.aimagic-chip-btn svg {
+.welcome-list button:hover,
+.welcome-list button:focus-visible {
+  padding-inline: 10px;
+  background: var(--panel);
+}
+
+.welcome-list svg {
+  flex: 0 0 18px;
   color: var(--ink-2);
-  transition: color var(--motion-fast) ease;
 }
 
-.aimagic-chip-btn:hover {
-  background: var(--panel-hover);
-  border-color: var(--line-strong);
-  transform: translateY(calc(-1px * var(--motion-distance)));
-}
-
-.aimagic-chip-btn:hover svg {
+.welcome-list button:hover svg {
   color: var(--brand);
 }
 
-.aimagic-chip-btn:active {
-  transform: scale(0.98);
+.welcome-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.welcome-copy strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.welcome-copy span {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.welcome-go {
+  font-size: 12px;
+  color: var(--ink-2);
 }
 
 .aiMagic-chat-welcome kbd,

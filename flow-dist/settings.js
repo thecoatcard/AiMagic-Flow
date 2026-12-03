@@ -77,13 +77,32 @@
         finishExit = finish;
         void fade.finished.then(finish, finish);
     }
+    const shell = document.querySelector('.shell');
+    const subnav = $('settings-subnav');
+    const subnavItems = Array.from(subnav.querySelectorAll('[data-nav-item]'));
+    let lastSettingsPage = 'account';
     function go(page, focusContent = false, anchor) {
+        // The old settings hub is gone: "settings" opens the last section used.
+        if (page === 'settings')
+            page = lastSettingsPage;
         const section = $('page-' + page);
         if (!section)
             return;
         stopRecordingShortcut?.();
         document.dispatchEvent(new Event('flow-page-change'));
         const navPage = primaryPages.has(page) ? page : 'settings';
+        const inSettings = navPage === 'settings';
+        if (inSettings)
+            lastSettingsPage = page;
+        shell.classList.toggle('in-settings', inSettings);
+        subnav.hidden = !inSettings;
+        subnavItems.forEach((item) => {
+            const here = inSettings && item.dataset.settingsPage === page && (anchor ? item.dataset.settingsAnchor === anchor : !item.dataset.settingsAnchor);
+            if (here)
+                item.setAttribute('aria-current', 'page');
+            else
+                item.removeAttribute('aria-current');
+        });
         const primaryNavButtons = navButtons.filter((button) => button.dataset.page !== 'settings');
         navButtons.forEach((button) => {
             if (button.dataset.page === navPage) {
@@ -109,17 +128,20 @@
     window.navigateFlowPage = go;
     navButtons.forEach((b) => b.addEventListener('click', (e) => go(b.dataset.page, e.detail === 0)));
     document.querySelectorAll('[data-settings-page]').forEach((button) => button.addEventListener('click', () => go(button.dataset.settingsPage, true, button.dataset.settingsAnchor)));
-    for (const section of document.querySelectorAll('main > section.page:not(#page-chat):not(#page-chat-history):not(#page-settings)')) {
-        const header = section.querySelector('.ph');
-        if (!header)
-            continue;
-        const back = document.createElement('button');
-        back.type = 'button';
-        back.className = 'btn quiet settings-back';
-        back.innerHTML = '<svg aria-hidden="true" viewBox="0 0 20 20"><path d="M16 10H4m6-6-6 6 6 6"/></svg>Settings';
-        back.addEventListener('click', () => go('settings', true));
-        header.prepend(back);
-    }
+    on('subnav-back', 'click', () => go('chat', true));
+    // Filter the sidebar as the user types, hiding groups that end up empty.
+    on('subnav-search', 'input', () => {
+        const q = $('subnav-search').value.trim().toLowerCase();
+        let shown = 0;
+        subnavItems.forEach((item) => {
+            const hit = !q || `${item.textContent} ${item.title}`.toLowerCase().includes(q);
+            item.hidden = !hit;
+            if (hit)
+                shown++;
+        });
+        subnav.querySelectorAll('.subnav-group').forEach((g) => { g.hidden = !g.querySelector('[data-nav-item]:not([hidden])'); });
+        subnav.querySelector('.subnav-empty').hidden = shown > 0;
+    });
     // ---------- segmented controls ----------
     function seg(id, pick) {
         const el = $(id);

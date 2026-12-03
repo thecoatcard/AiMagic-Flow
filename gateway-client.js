@@ -1245,6 +1245,46 @@ async function fetchFlowUsageEvents({
   return payload || { events: [] };
 }
 
+// One authenticated call to a plain account route (announcements, referrals, tickets). `body` is a JSON object
+// or a FormData. Returns the parsed JSON, or {} when the response has none.
+async function requestFlowApi({
+  gatewayUrl,
+  accessToken,
+  path,
+  method = 'GET',
+  body,
+  signal,
+  onUnauthorizedRefresh,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== 'function') {
+    throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
+  }
+  if (typeof path !== 'string' || !path.startsWith('/')) {
+    throw new GatewayError('Invalid request path.', { code: 'INVALID_CONFIG' });
+  }
+  const url = `${normalizeGatewayUrl(gatewayUrl)}${path}`;
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+  const { response } = await fetchWithAuthRefresh({
+    accessToken,
+    onUnauthorizedRefresh,
+    makeRequest: (token) => fetchImpl(url, {
+      method,
+      headers: buildAuthHeaders({
+        accessToken: token,
+        accept: 'application/json',
+        contentType: body && !isForm ? 'application/json' : undefined,
+      }),
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
+      signal,
+    }),
+  });
+  if (!response.ok) {
+    throw await readErrorResponse(response);
+  }
+  return (await readJsonSafe(response)) || {};
+}
+
 // Flattens the /v1/ai/usage payload into the numbers the app shows. Counters are summed across observed and
 // estimated usage; events with no usage data are reported separately as `missingRequests`.
 function summarizeFlowUsage(payload) {
@@ -1294,5 +1334,6 @@ module.exports = {
   logoutFlowSession,
   fetchFlowUsage,
   fetchFlowUsageEvents,
+  requestFlowApi,
   summarizeFlowUsage,
 };

@@ -268,6 +268,7 @@ main,
   background: var(--bg);
 }
 .page {
+  container-type: inline-size;
   max-width: 760px;
   margin-inline: auto;
   padding: 28px clamp(18px, 3vw, 32px) 44px;
@@ -310,17 +311,6 @@ h2 {
 .ph + h2 {
   margin-top: 0;
 }
-.settings-back.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 28px;
-  padding: 0 8px 0 4px;
-  margin: 0 0 12px -4px;
-  font-size: 12.5px;
-  font-weight: 500;
-}
-.settings-back svg,
 .guide .tick svg {
   width: 15px;
   height: 15px;
@@ -329,95 +319,6 @@ h2 {
   stroke-width: 1.85;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-/* ---------- settings hub ---------- */
-.settings-groups {
-  display: grid;
-  gap: 24px;
-  padding-bottom: 24px;
-}
-.settings-groups h2 {
-  margin: 0 0 10px;
-  font-family: var(--font-body);
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--ink-2);
-}
-.settings-links {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
-  gap: 10px;
-}
-.settings-links button {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 14px;
-  text-align: left;
-  color: var(--ink);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-xs);
-  cursor: pointer;
-  transition: transform var(--motion-fast) var(--ease-enter), box-shadow var(--motion-fast) ease, border-color var(--motion-fast) ease, background-color var(--motion-fast) ease;
-}
-.settings-links button:hover,
-.settings-links button:focus-visible {
-  border-color: var(--line-strong);
-  box-shadow: var(--shadow-sm);
-  transform: translateY(calc(-1px * var(--motion-distance)));
-  outline: none;
-}
-.settings-links button:focus-visible {
-  border-color: var(--accent-color);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-.settings-links button:active {
-  transform: translateY(0) scale(0.99);
-}
-.settings-card-icon {
-  flex: 0 0 32px;
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-md);
-  background: hsl(var(--muted));
-  color: var(--ink-2);
-  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
-}
-.settings-links button:hover .settings-card-icon {
-  background: var(--accent-soft);
-  color: var(--accent-color);
-}
-.settings-card-icon svg {
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.settings-card-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-.settings-card-copy strong {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ink);
-}
-.settings-card-copy span {
-  color: var(--ink-2);
-  font-size: 12px;
-  line-height: 1.45;
 }
 
 .chat-history-toolbar input {
@@ -505,6 +406,11 @@ h2 + .hint {
 }
 .row.stack .ctl {
   justify-content: flex-start;
+}
+.row.stack .ctl > :is(input, textarea).field-md {
+  flex: 1;
+  width: 100%;
+  max-width: 100%;
 }
 
 /* ---------- field width utilities ---------- */
@@ -1313,6 +1219,8 @@ select {
   .shell {
     grid-template-columns: 204px minmax(0, 1fr);
   }
+}
+@container (max-width: 600px) {
   .row {
     grid-template-columns: 1fr;
     gap: 8px;
@@ -1340,4 +1248,124 @@ select {
 }
 #settings-main:focus-visible {
   outline-offset: -3px;
+}
+
+/* ---------- settings sidebar ---------- */
+/* While settings are open, this sidebar replaces the chat rail in the same column. */
+.subnav {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 12px 10px 10px;
+  overflow-y: auto;
+  background: var(--rail);
+  border-right: 1px solid var(--line);
+}
+.subnav[hidden],
+.in-settings .rail {
+  display: none;
+}
+.rail-collapsed .subnav {
+  visibility: hidden;
+}
+.subnav-back {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 10px;
+  font-size: 13.5px;
+  color: var(--ink-2);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.subnav-back:hover {
+  color: var(--ink);
+  background: hsl(var(--muted));
+}
+.subnav-back svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.subnav-title {
+  margin: 10px 10px 0;
+  font: 600 18px/1.2 var(--font-display);
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.subnav input[type='search'] {
+  width: 100%;
+  box-sizing: border-box;
+}
+.subnav nav {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  padding-top: 4px;
+}
+.subnav-group {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+}
+.subnav-group[hidden],
+.subnav-empty[hidden],
+.subnav [data-nav-item][hidden] {
+  display: none;
+}
+.subnav-group h3 {
+  margin: 0 8px 4px;
+  font: 600 11px/1.3 var(--font-body);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.subnav [data-nav-item] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 10px;
+  font-size: 13.5px;
+  text-align: left;
+  color: var(--ink-2);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.subnav [data-nav-item] svg {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.subnav [data-nav-item]:hover {
+  color: var(--ink);
+  background: hsl(var(--muted));
+}
+.subnav [data-nav-item][aria-current='page'] {
+  color: var(--accent-color);
+  font-weight: 600;
+  background: var(--accent-soft);
+}
+.subnav-empty {
+  margin: 0 8px;
+  color: var(--ink-2);
+  font-size: 12.5px;
 }

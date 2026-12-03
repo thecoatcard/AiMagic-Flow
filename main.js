@@ -17,6 +17,7 @@ const {
   logoutFlowSession,
   fetchFlowUsage,
   fetchFlowUsageEvents,
+  requestFlowApi,
   summarizeFlowUsage,
   warmUpGateway,
   clipUtf8,
@@ -1087,6 +1088,52 @@ app.whenReady().then(() => {
     } catch (err) {
       return { ok: false, error: formatGatewayError(err) };
     }
+  });
+  // Account routes the backend already has: announcements, referrals and support tickets.
+  const accountApi = async (path, { method, body, pick } = {}) => {
+    try {
+      const auth = requireSignedInGatewayAuth();
+      const payload = await requestFlowApi({
+        gatewayUrl: auth.gatewayUrl,
+        accessToken: auth.accessToken,
+        path,
+        method,
+        body,
+        onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
+      });
+      return { ok: true, ...(pick ? pick(payload) : { data: payload }) };
+    } catch (err) {
+      return { ok: false, error: formatGatewayError(err) };
+    }
+  };
+  const cleanText = (v, max) => String(v ?? '').trim().slice(0, max);
+
+  ipcMain.handle('announcements:list', () => accountApi('/v1/announcements', {
+    pick: (p) => ({ items: Array.isArray(p) ? p : Array.isArray(p?.announcements) ? p.announcements : [] }),
+  }));
+  ipcMain.handle('referrals:get', async () => {
+    const [me, list] = await Promise.all([accountApi('/referrals/me'), accountApi('/referrals/list')]);
+    if (!me.ok) return me;
+    return { ok: true, me: me.data, referrals: list.ok ? list.data.referrals || [] : [] };
+  });
+  ipcMain.handle('referrals:gift', (_e, params) => {
+    const email = cleanText(params?.email, 254).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, error: 'Enter a valid email address.' };
+    return accountApi('/referrals/gift', { method: 'POST', body: { email } });
+  });
+  ipcMain.handle('feedback:list', () => accountApi('/v1/tickets', {
+    pick: (p) => ({ tickets: Array.isArray(p) ? p : Array.isArray(p?.tickets) ? p.tickets : [] }),
+  }));
+  ipcMain.handle('feedback:send', (_e, params) => {
+    const subject = cleanText(params?.subject, 120);
+    const description = cleanText(params?.description, 4000);
+    if (subject.length < 3) return { ok: false, error: 'Subject needs at least 3 characters.' };
+    if (description.length < 10) return { ok: false, error: 'Please describe it in at least 10 characters.' };
+    const form = new FormData();
+    form.append('subject', subject);
+    form.append('description', description);
+    form.append('priority', 'medium');
+    return accountApi('/v1/tickets', { method: 'POST', body: form });
   });
   ipcMain.handle('account:stats', fetchAccountStats);
   ipcMain.on('flow:open-settings', () => flowEngine?.openSettings());

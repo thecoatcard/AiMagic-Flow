@@ -393,11 +393,7 @@ function acctApplySession(session) {
   $('acct-signedin').hidden = !signedIn;
   $('aimagic-key-banner').hidden = signedIn;
   $('acct-sub').textContent = signedIn ? 'You are signed in.' : 'Sign in to use AiMagic AI features.';
-  if (signedIn) {
-    $('acct-email-shown').textContent = session.email || '';
-  } else if (session?.baseUrl && !$('acct-url').value) {
-    $('acct-url').value = session.baseUrl;
-  }
+  if (signedIn) $('acct-email-shown').textContent = session.email || '';
 }
 
 async function acctRefresh() {
@@ -412,7 +408,7 @@ $('acct-send').onclick = async () => {
   if (!email) return acctSay('Enter your email first.', true);
   $('acct-send').disabled = true;
   acctSay('Sending code…');
-  const res = await window.api.requestOtp({ baseUrl: $('acct-url').value.trim(), email }).catch(() => null);
+  const res = await window.api.requestOtp({ email }).catch(() => null);
   $('acct-send').disabled = false;
   if (!res?.ok) return acctSay(res?.error || 'Could not send the code.', true);
   acctOtpSent = true;
@@ -429,7 +425,6 @@ $('acct-verify').onclick = async () => {
   $('acct-verify').disabled = true;
   acctSay('Signing in…');
   const res = await window.api.verifyOtp({
-    baseUrl: $('acct-url').value.trim(),
     email: $('acct-email').value.trim(),
     otp,
   }).catch(() => null);
@@ -1327,3 +1322,123 @@ try {
 } catch {
   $('chat-history-status').textContent = 'Could not load saved conversations.';
 }
+
+// ── Help and community: announcements, feedback, referrals ───────────────────
+
+function helpSay(id, text, isError = false) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('err', !!isError);
+}
+
+function helpItem(list, title, detail, meta) {
+  const li = document.createElement('li');
+  const box = document.createElement('div');
+  const name = document.createElement('div');
+  name.className = 'name';
+  name.textContent = title;
+  box.appendChild(name);
+  if (detail) {
+    const d = document.createElement('div');
+    d.className = 'hint';
+    d.style.whiteSpace = 'pre-wrap';
+    d.textContent = detail;
+    box.appendChild(d);
+  }
+  if (meta) {
+    const m = document.createElement('div');
+    m.className = 'hint';
+    m.textContent = meta;
+    box.appendChild(m);
+  }
+  li.appendChild(box);
+  list.appendChild(li);
+}
+
+function helpDate(value) {
+  const t = Date.parse(value);
+  return Number.isFinite(t) ? new Date(t).toLocaleDateString() : '';
+}
+
+function helpEmpty(list, text) {
+  list.replaceChildren();
+  const li = document.createElement('li');
+  li.className = 'empty';
+  li.textContent = text;
+  list.appendChild(li);
+}
+
+async function loadAnnouncements() {
+  helpSay('news-msg', 'Loading...');
+  const res = await window.api.getAnnouncements().catch(() => null);
+  const list = $('news-list');
+  list.replaceChildren();
+  if (!res?.ok) return helpSay('news-msg', res?.error || 'Could not load announcements.', true);
+  helpSay('news-msg', '');
+  if (!res.items.length) return helpEmpty(list, 'Nothing new right now.');
+  for (const a of res.items) helpItem(list, String(a.title || 'Announcement'), String(a.content || ''), helpDate(a.created_at));
+}
+
+async function loadFeedback() {
+  const res = await window.api.listFeedback().catch(() => null);
+  const list = $('fb-list');
+  list.replaceChildren();
+  if (!res?.ok) return helpSay('fb-msg', res?.error || 'Could not load your requests.', true);
+  if (!res.tickets.length) return helpEmpty(list, 'No requests yet.');
+  for (const t of res.tickets) helpItem(list, String(t.subject || 'Request'), '', `${String(t.status || 'open')} ${helpDate(t.created_at || t.createdAt)}`.trim());
+}
+
+async function sendFeedback() {
+  const btn = $('fb-send');
+  btn.disabled = true;
+  helpSay('fb-msg', 'Sending...');
+  const res = await window.api.sendFeedback({ subject: $('fb-subject').value, description: $('fb-body').value }).catch(() => null);
+  btn.disabled = false;
+  if (!res?.ok) return helpSay('fb-msg', res?.error || 'Could not send. Try again.', true);
+  $('fb-subject').value = '';
+  $('fb-body').value = '';
+  helpSay('fb-msg', 'Sent. We will reply by email.');
+  void loadFeedback();
+}
+
+async function loadReferrals() {
+  helpSay('ref-msg', 'Loading...');
+  const res = await window.api.getReferrals().catch(() => null);
+  if (!res?.ok) {
+    $('ref-body').hidden = true;
+    return helpSay('ref-msg', res?.error || 'Could not load referrals.', true);
+  }
+  helpSay('ref-msg', '');
+  $('ref-body').hidden = false;
+  $('ref-code').textContent = res.me.referral_code || '-';
+  $('ref-count').textContent = String(res.me.referral_count || 0);
+  $('ref-premium').textContent = String(res.me.premium_referrals_count || 0);
+  const list = $('ref-list');
+  list.replaceChildren();
+  if (!res.referrals.length) return helpEmpty(list, 'No one yet.');
+  for (const r of res.referrals) helpItem(list, String(r.email_masked || ''), '', `${String(r.plan || 'free')} ${helpDate(r.created_at)}`.trim());
+}
+
+async function giftReferral() {
+  const btn = $('ref-gift');
+  btn.disabled = true;
+  const res = await window.api.giftReferral({ email: $('ref-gift-email').value }).catch(() => null);
+  btn.disabled = false;
+  if (!res?.ok) return helpSay('ref-msg', res?.error || 'Could not send the gift.', true);
+  $('ref-gift-email').value = '';
+  helpSay('ref-msg', res.data?.message || 'Gift sent.');
+  void loadReferrals();
+}
+
+const helpLoaders = { news: loadAnnouncements, feedback: loadFeedback, referrals: loadReferrals };
+document.querySelectorAll('[data-settings-page]').forEach((button) => {
+  const load = helpLoaders[button.dataset.settingsPage];
+  if (load) button.addEventListener('click', () => void load());
+});
+$('fb-send').onclick = () => void sendFeedback();
+$('ref-gift').onclick = () => void giftReferral();
+$('ref-copy').onclick = () => {
+  const code = $('ref-code').textContent;
+  if (code && code !== '-') void window.api.copyText(code).then(() => helpSay('ref-msg', 'Code copied.'));
+};
