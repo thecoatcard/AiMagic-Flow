@@ -1,22 +1,22 @@
-/* Shared desktop presentation tokens. Settings maps these onto its system theme. */
+/* Shared desktop presentation fallback tokens. theme.css overrides these with the active light/dark palette. */
 :root {
-  --flow-glass: #1b1e23;
-  --flow-ink: #eef0f3;
-  --flow-muted: #b2bbc6;
-  --flow-accent: #8e9cff;
-  --flow-ok: #5fd0a2;
-  --flow-warn: #ffb454;
-  --flow-red: #ff6b5a;
-  --flow-font: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --flow-glass: #15181e;
+  --flow-ink: #f1f4f8;
+  --flow-muted: #9aa4b2;
+  --flow-accent: #4c82fb;
+  --flow-ok: #34c77b;
+  --flow-warn: #f0a83a;
+  --flow-red: #ef5b5b;
+  --flow-font: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   --flow-radius-control: 8px;
-  --flow-radius-panel: 16px;
-  --flow-radius-float: 20px;
-  --flow-ring: inset 0 0 0 1px rgb(255 255 255 / 11%);
-  --flow-shadow: 0 6px 18px rgb(0 0 0 / 35%);
-  --motion-fast: 120ms;
+  --flow-radius-panel: 12px;
+  --flow-radius-float: 16px;
+  --flow-ring: inset 0 0 0 1px rgb(255 255 255 / 10%);
+  --flow-shadow: 0 8px 24px rgb(0 0 0 / 32%), 0 1px 2px rgb(0 0 0 / 24%);
+  --motion-fast: 140ms;
   --motion-base: 200ms;
-  --motion-slow: 320ms;
-  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-slow: 260ms;
+  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-change: cubic-bezier(0.2, 0.7, 0.25, 1);
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
   --motion-distance: 1;

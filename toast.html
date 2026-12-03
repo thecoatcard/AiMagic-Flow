@@ -6,6 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
 <link rel="stylesheet" href="flow-dist/ui.css">
 <link rel="stylesheet" href="flow-dist/theme.css">
+<script src="flow-dist/palette-boot.js"></script>
 <style>
   html, body {
     margin: 0;
@@ -26,7 +27,7 @@
     overflow: hidden;
     background: var(--flow-glass);
     color: var(--flow-ink);
-    padding: 9px 16px;
+    padding: 9px 15px;
     border-radius: var(--flow-radius-panel);
     font-family: var(--flow-font);
     font-size: 13px;
@@ -38,27 +39,13 @@
     word-break: break-word;
     text-align: center;
     opacity: 0;
-    transform: translateY(12px) scale(0.94);
+    transform: translateY(10px) scale(0.97);
     transition: opacity var(--motion-base) var(--ease-enter), transform var(--motion-base) var(--ease-enter);
     will-change: opacity, transform;
-  }
-  .aiMagic-toast::after {
-    position: absolute;
-    inset: 0;
-    content: '';
-    pointer-events: none;
-    background: linear-gradient(110deg, transparent 25%, hsl(var(--primary) / 11%) 48%, transparent 68%);
-    transform: translateX(-130%);
   }
   .aiMagic-toast.show {
     opacity: 1;
     transform: translateY(0) scale(1);
-  }
-  .aiMagic-toast.show::after {
-    animation: toast-sheen 680ms var(--ease-enter) 1 both;
-  }
-  @keyframes toast-sheen {
-    to { transform: translateX(130%); }
   }
   @media (prefers-reduced-motion: reduce) {
     .aiMagic-toast,
@@ -67,7 +54,6 @@
       transform: none;
       will-change: auto;
     }
-    .aiMagic-toast.show::after { animation: none; }
   }
 </style>
 </head>

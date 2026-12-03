@@ -38,7 +38,7 @@
     };
     // ---------- navigation ----------
     const nav = $('nav');
-    const navButtons = Array.from(nav.querySelectorAll('button'));
+    const navButtons = Array.from(nav.querySelectorAll('button[data-page]'));
     const indicator = nav.querySelector('.nav-ind');
     const pageHooks = {};
     const main = $('settings-main');
@@ -379,7 +379,7 @@
         g.setTransform(dpr, 0, 0, dpr, 0, 0);
         g.clearRect(0, 0, w, h);
         const css = getComputedStyle(document.documentElement);
-        g.fillStyle = css.getPropertyValue(recording ? '--rec' : '--accent').trim();
+        g.fillStyle = css.getPropertyValue(recording ? '--rec' : '--accent-color').trim() || '#3b82f6';
         const step = w / BARS;
         const slide = reducedMotion.matches ? 0 : Math.min(1, (performance.now() - lastPush) / 100); // glide between 100 ms samples
         for (let i = 0; i < BARS; i++) {

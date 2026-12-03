@@ -207,10 +207,24 @@ function startWarmupLoop() {
   warmupTimer.unref?.();
 }
 
+// Theme ids the renderer may save, mapped to the native theme source they need (Coatcard palettes pick light or dark chrome).
+const THEME_NATIVE_SOURCE = {
+  dark: 'dark',
+  light: 'light',
+  system: 'system',
+  'coatcard-dark': 'dark',
+  'coatcard-light': 'light',
+  'dark-modern-like': 'dark',
+  'solarized-dark-like': 'dark',
+  'monokai-like': 'dark',
+  'high-contrast': 'dark',
+};
+const isThemeId = (mode) => typeof mode === 'string' && Object.hasOwn(THEME_NATIVE_SOURCE, mode);
+
 function loadSavedTheme() {
   try {
     const mode = JSON.parse(fs.readFileSync(themeFile(), 'utf8'))?.mode;
-    if (mode === 'dark' || mode === 'light' || mode === 'system') return mode;
+    if (isThemeId(mode)) return mode;
   } catch {}
   return 'dark';
 }
@@ -912,7 +926,7 @@ app.on('activate', () => showWindow());
 app.on('before-quit', () => { isQuitting = true; });
 
 app.whenReady().then(() => {
-  nativeTheme.themeSource = loadSavedTheme();
+  nativeTheme.themeSource = THEME_NATIVE_SOURCE[loadSavedTheme()];
   loadGatewaySession();
   flowEngine = startFlowEngine({
     onStartupChanged: updateTrayMenu,
@@ -957,8 +971,8 @@ app.whenReady().then(() => {
 
   ipcMain.handle('auth:status', () => hasGatewayAuth());
   ipcMain.on('settings:theme', (_event, mode) => {
-    if (mode === 'dark' || mode === 'light' || mode === 'system') {
-      nativeTheme.themeSource = mode;
+    if (isThemeId(mode)) {
+      nativeTheme.themeSource = THEME_NATIVE_SOURCE[mode];
       saveTheme(mode);
     }
   });

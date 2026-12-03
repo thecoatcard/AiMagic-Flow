@@ -151,10 +151,15 @@
           </button>
           <div class="sidebar-history-heading">Recent</div>
           <div class="sidebar-chat-list" id="sidebar-chat-list" aria-label="Recent conversations"></div>
-          <div class="rail-foot">
-            <span class="dot" id="raildot"></span><span id="railtext">Checking…</span>
+          <div class="rail-footer">
+            <div class="rail-foot">
+              <span class="dot" id="raildot"></span><span id="railtext">Checking…</span>
+            </div>
+            <button class="rail-settings" data-page="settings" id="settings-nav-button">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></svg>
+              <span>Settings</span>
+            </button>
           </div>
-          <button class="rail-settings" data-page="settings" id="settings-nav-button">Settings</button>
         </nav>
       </aside>
 
@@ -167,68 +172,83 @@
             <button class="btn primary" id="aimagic-goto-key" type="button">Sign in</button>
           </div>
 
-          <div id="aiMagic-chat-screenshot-preview" class="aimagic-screenshot-strip" style="display: none;">
-            <img id="aiMagic-chat-preview-img" alt="Screenshot" />
-            <div class="aimagic-preview-meta">
-              <span class="aiMagic-chat-preview-label">Screenshot attached</span>
-              <span class="aimagic-preview-hint">Ready to send with prompt</span>
-            </div>
-            <button class="aimagic-icon-btn" id="aiMagic-chat-preview-remove" title="Remove screenshot"
-              aria-label="Remove screenshot">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                stroke-linecap="round" stroke-linejoin="round">
-                <path d="M18 6L6 18" />
-                <path d="M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-
           <div id="aiMagic-chat-messages" class="aimagic-chat-messages">
             <div class="aiMagic-chat-welcome">
               <div class="aiMagic-welcome-mark" aria-hidden="true"><img src="assets/icon.png" alt="" /></div>
               <h2>What can I help with?</h2>
-              <p>Ask anything, or press <kbd id="aimagic-welcome-kbd">Alt+Z</kbd> to capture screen.</p>
+              <p>Ask a question, dictate by voice, or press <kbd id="aimagic-welcome-kbd">Alt+Z</kbd> to capture your screen.</p>
+              <div class="aiMagic-welcome-actions">
+                <button class="aimagic-chip-btn" type="button" data-welcome-action="capture">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" /><circle cx="12" cy="13" r="3" /></svg>
+                  <span>Capture screen</span>
+                </button>
+                <button class="aimagic-chip-btn" type="button" data-welcome-action="voice">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /></svg>
+                  <span>Voice input</span>
+                </button>
+                <button class="aimagic-chip-btn" type="button" data-welcome-action="dictation">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h3l2-6 4 12 3-8 2 2h6" /></svg>
+                  <span>Dictation setup</span>
+                </button>
+              </div>
             </div>
           </div>
 
           <div class="aimagic-composer-wrap">
-            <div class="aimagic-composer">
-              <button class="aimagic-tool-btn" id="aiMagic-chat-camera-btn" type="button" title="Capture screenshot"
-                aria-label="Capture screenshot">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path
-                    d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
-                  <circle cx="12" cy="13" r="3" />
-                </svg>
-              </button>
-              <textarea id="aiMagic-chat-input" class="aimagic-chat-input"
-                placeholder="Ask anything… (Shift+Enter for new line)" aria-label="Chat message" rows="1"></textarea>
-              <button class="aimagic-tool-btn aimagic-mic-btn" id="aiMagic-chat-mic-btn" type="button"
-                title="Start voice to text" aria-label="Start voice to text">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                  <line x1="12" y1="19" x2="12" y2="22" />
-                </svg>
-              </button>
-              <button class="btn primary aimagic-send-btn" id="aiMagic-chat-send-btn" type="button" title="Send (Enter)"
-                aria-label="Send message" disabled>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 19V5" />
-                  <path d="m5 12 7-7 7 7" />
-                </svg>
-              </button>
-              <button class="btn danger aimagic-stop-btn" id="aiMagic-chat-stop-btn" type="button"
-                title="Stop generating" aria-label="Stop generating" hidden>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <rect x="6" y="6" width="12" height="12" rx="2.5" />
-                </svg>
-              </button>
+            <div class="aimagic-composer-inner">
+              <div id="aiMagic-chat-screenshot-preview" class="aimagic-screenshot-strip" style="display: none;">
+                <img id="aiMagic-chat-preview-img" alt="Screenshot" />
+                <div class="aimagic-preview-meta">
+                  <span class="aiMagic-chat-preview-label">Screenshot attached</span>
+                  <span class="aimagic-preview-hint">Ready to send with prompt</span>
+                </div>
+                <button class="aimagic-icon-btn" id="aiMagic-chat-preview-remove" title="Remove screenshot"
+                  aria-label="Remove screenshot">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M18 6L6 18" />
+                    <path d="M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+              <div class="aimagic-composer">
+                <button class="aimagic-tool-btn" id="aiMagic-chat-camera-btn" type="button" title="Capture screenshot"
+                  aria-label="Capture screenshot">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path
+                      d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                    <circle cx="12" cy="13" r="3" />
+                  </svg>
+                </button>
+                <textarea id="aiMagic-chat-input" class="aimagic-chat-input"
+                  placeholder="Ask anything… (Shift+Enter for new line)" aria-label="Chat message" rows="1"></textarea>
+                <button class="aimagic-tool-btn aimagic-mic-btn" id="aiMagic-chat-mic-btn" type="button"
+                  title="Start voice to text" aria-label="Start voice to text">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" y1="19" x2="12" y2="22" />
+                  </svg>
+                </button>
+                <button class="btn primary aimagic-send-btn" id="aiMagic-chat-send-btn" type="button" title="Send (Enter)"
+                  aria-label="Send message" disabled>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 19V5" />
+                    <path d="m5 12 7-7 7 7" />
+                  </svg>
+                </button>
+                <button class="btn danger aimagic-stop-btn" id="aiMagic-chat-stop-btn" type="button"
+                  title="Stop generating" aria-label="Stop generating" hidden>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="6" y="6" width="12" height="12" rx="2.5" />
+                  </svg>
+                </button>
+              </div>
+              <span id="aiMagic-chat-mic-status" class="aimagic-mic-status" role="status"></span>
             </div>
-            <span id="aiMagic-chat-mic-status" class="aimagic-mic-status" role="status"></span>
           </div>
         </section>
 
@@ -253,28 +273,64 @@
           </header>
           <div class="settings-groups">
             <section><h2>General</h2><div class="settings-links">
-              <button data-settings-page="account"><strong>Account</strong><span>Sign in, sign out and see your AiMagic usage</span></button>
-              <button data-settings-page="app"><strong>App preferences</strong><span>Appearance, behavior, models and app controls</span></button>
-              <button data-settings-page="dictation"><strong>Dictation</strong><span>Microphone, dictation behavior and API connection</span></button>
+              <button data-settings-page="account">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4" /><path d="M4 20a8 8 0 0 1 16 0" /></svg></span>
+                <span class="settings-card-copy"><strong>Account</strong><span>Sign in, sign out and see your AiMagic usage</span></span>
+              </button>
+              <button data-settings-page="app">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18" /></svg></span>
+                <span class="settings-card-copy"><strong>App preferences</strong><span>Appearance, opacity, shortcuts and window controls</span></span>
+              </button>
+              <button data-settings-page="dictation">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /></svg></span>
+                <span class="settings-card-copy"><strong>Dictation</strong><span>Microphone check, hotkeys and listening mode</span></span>
+              </button>
             </div></section>
             <section><h2>Dictation and writing</h2><div class="settings-links">
-              <button data-settings-page="words"><strong>Words and tone</strong><span>Personal dictionary, terminology and tone preferences</span></button>
-              <button data-settings-page="style"><strong>Writing style</strong><span>Set and refine your default writing style</span></button>
+              <button data-settings-page="words">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" /></svg></span>
+                <span class="settings-card-copy"><strong>Words and tone</strong><span>Personal dictionary, snippets and tone by app</span></span>
+              </button>
+              <button data-settings-page="style">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg></span>
+                <span class="settings-card-copy"><strong>Writing style</strong><span>Auto cleanup, language and custom voice style</span></span>
+              </button>
             </div></section>
             <section><h2>History and data</h2><div class="settings-links">
-              <button data-settings-page="usage"><strong>Usage</strong><span>Review usage and estimated costs</span></button>
-              <button data-settings-page="history"><strong>Dictation history</strong><span>Search, correct and manage dictations</span></button>
+              <button data-settings-page="usage">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 3v18h18" /><path d="m7 14 4-4 3 3 5-6" /></svg></span>
+                <span class="settings-card-copy"><strong>Usage</strong><span>Review dictation volume and estimated costs</span></span>
+              </button>
+              <button data-settings-page="history">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" /></svg></span>
+                <span class="settings-card-copy"><strong>Dictation history</strong><span>Search, copy and correct past dictations</span></span>
+              </button>
             </div></section>
             <section><h2>Notes and reminders</h2><div class="settings-links">
-              <button data-settings-page="memory"><strong>Saved notes and reminders</strong><span>Review or delete items saved by Flow</span></button>
+              <button data-settings-page="memory">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></svg></span>
+                <span class="settings-card-copy"><strong>Saved notes and reminders</strong><span>Review or delete items saved by Flow</span></span>
+              </button>
             </div></section>
             <section><h2>Shortcuts and access</h2><div class="settings-links">
-              <button data-settings-page="app" data-settings-anchor="app-shortcuts-title"><strong>Keyboard shortcuts</strong><span>View and customize supported shortcuts</span></button>
-              <button data-settings-page="access"><strong>Permissions</strong><span>Check microphone and system access</span></button>
+              <button data-settings-page="app" data-settings-anchor="app-shortcuts-title">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h8" /></svg></span>
+                <span class="settings-card-copy"><strong>Keyboard shortcuts</strong><span>View and customize global app shortcuts</span></span>
+              </button>
+              <button data-settings-page="access">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" /></svg></span>
+                <span class="settings-card-copy"><strong>Permissions</strong><span>Check microphone and system access</span></span>
+              </button>
             </div></section>
             <section><h2>Backup and restore</h2><div class="settings-links">
-              <button data-settings-page="backup"><strong>Backup</strong><span>Export or restore your writing preferences</span></button>
-              <button data-settings-page="updates"><strong>Updates</strong><span>Check the installed version and restart to update</span></button>
+              <button data-settings-page="backup">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg></span>
+                <span class="settings-card-copy"><strong>Backup</strong><span>Export or restore your writing preferences</span></span>
+              </button>
+              <button data-settings-page="updates">
+                <span class="settings-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><polyline points="21 3 21 9 15 9" /></svg></span>
+                <span class="settings-card-copy"><strong>Updates</strong><span>Check the installed version and restart to update</span></span>
+              </button>
             </div></section>
           </div>
         </section>
@@ -574,15 +630,15 @@
             <div class="rows">
               <div class="row">
                 <div><div class="t">Backend URL</div><div class="d">Your AiMagic server address.</div></div>
-                <div class="ctl"><input id="acct-url" type="url" spellcheck="false" autocomplete="off" style="width: 240px" aria-label="Backend URL" /></div>
+                <div class="ctl"><input id="acct-url" class="field-md" type="url" spellcheck="false" autocomplete="off" aria-label="Backend URL" /></div>
               </div>
               <div class="row">
                 <div><div class="t">Email</div><div class="d">We send a 6-digit code to this address.</div></div>
-                <div class="ctl"><input id="acct-email" type="email" autocomplete="email" style="width: 240px" aria-label="Email" /></div>
+                <div class="ctl"><input id="acct-email" class="field-md" type="email" autocomplete="email" aria-label="Email" /></div>
               </div>
               <div class="row" id="acct-otp-row" hidden>
                 <div><div class="t">Code</div><div class="d">Enter the 6-digit code from your email.</div></div>
-                <div class="ctl"><input id="acct-otp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" style="width: 120px" aria-label="6-digit code" /></div>
+                <div class="ctl"><input id="acct-otp" class="field-sm" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" aria-label="6-digit code" /></div>
               </div>
             </div>
             <div class="adder">
@@ -638,7 +694,7 @@
                 <div class="d">Check ai.google.dev/pricing and enter the live transcription rate.</div>
               </div>
               <div class="ctl">
-                <input id="rate" type="number" min="0" step="0.01" style="width: 90px"
+                <input id="rate" class="field-xs" type="number" min="0" step="0.01"
                   aria-label="Speech price in US dollars per hour" />
                 <button class="btn" id="saverate" type="button">Save price</button>
               </div>
@@ -709,29 +765,43 @@
           <h2>Appearance</h2>
           <div class="rows">
             <div class="row">
-              <div><div class="t">Theme</div><div class="d">Choose dark, light or system appearance.</div></div>
-              <div class="ctl" id="theme-setting-location"></div>
+              <div><div class="t">Theme</div><div class="d">Choose system, dark, light or a Coatcard theme.</div></div>
+              <div class="ctl" id="theme-setting-location">
+                <select id="theme-select" aria-label="Theme">
+                  <optgroup label="Appearance">
+                    <option value="system">System</option>
+                    <option value="dark">Dark</option>
+                    <option value="light">Light</option>
+                  </optgroup>
+                  <optgroup label="Coatcard themes">
+                    <option value="coatcard-dark">Coatcard Dark</option>
+                    <option value="coatcard-light">Coatcard Light</option>
+                    <option value="dark-modern-like">Dark Modern-like</option>
+                    <option value="solarized-dark-like">Solarized Dark-like</option>
+                    <option value="monokai-like">Monokai-like</option>
+                    <option value="high-contrast">High Contrast</option>
+                  </optgroup>
+                </select>
+              </div>
             </div>
             <div class="row">
               <div>
                 <label class="t" for="sideUiOpacity">Window Opacity</label>
-                <div class="d">Adjust transparency of the AiMagic Flow window (<span id="sideUiOpacityVal">100%</span>).
-                </div>
+                <div class="d">Adjust transparency of the AiMagic Flow window.</div>
               </div>
-              <div class="ctl" style="min-width: 180px;">
-                <input type="range" id="sideUiOpacity" min="10" max="100" value="100"
-                  style="width: 160px; accent-color: var(--accent-color);" />
+              <div class="ctl ctl-range">
+                <span class="range-val" id="sideUiOpacityVal">100%</span>
+                <input type="range" class="aimagic-range" id="sideUiOpacity" min="10" max="100" value="100" />
               </div>
             </div>
             <div class="row">
               <div>
                 <label class="t" for="sideToastOpacity">Toast Opacity</label>
-                <div class="d">Adjust transparency of quick MCQ &amp; coding popups (<span
-                    id="sideToastOpacityVal">100%</span>).</div>
+                <div class="d">Adjust transparency of quick MCQ &amp; coding popups.</div>
               </div>
-              <div class="ctl" style="min-width: 180px;">
-                <input type="range" id="sideToastOpacity" min="10" max="100" value="100"
-                  style="width: 160px; accent-color: var(--accent-color);" />
+              <div class="ctl ctl-range">
+                <span class="range-val" id="sideToastOpacityVal">100%</span>
+                <input type="range" class="aimagic-range" id="sideToastOpacity" min="10" max="100" value="100" />
               </div>
             </div>
             <div class="row">

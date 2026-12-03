@@ -51,27 +51,53 @@ function navigateToPage(page) {
 
 // ── Theme & Opacity ──────────────────────────────────────────────────────────
 
-const THEME_MODES = ['dark', 'light', 'system'];
+// Plain modes follow the native theme. Palette ids are the Coatcard themes (see the :root[data-palette] blocks in flow-dist/theme.css).
+const THEME_PALETTES = {
+  'coatcard-dark': { name: 'Coatcard Dark', type: 'dark' },
+  'coatcard-light': { name: 'Coatcard Light', type: 'light' },
+  'dark-modern-like': { name: 'Dark Modern-like', type: 'dark' },
+  'solarized-dark-like': { name: 'Solarized Dark-like', type: 'dark' },
+  'monokai-like': { name: 'Monokai-like', type: 'dark' },
+  'high-contrast': { name: 'High Contrast', type: 'hc' },
+};
+const THEME_MODES = ['dark', 'light', 'system', ...Object.keys(THEME_PALETTES)];
+const THEME_ICONS = {
+  dark: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+  light: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+  system: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>',
+  palette: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.75 1.5-1.5 0-.4-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.48-9-10-9z"/></svg>',
+};
+
+const themeSelectEl = $('theme-select');
 
 function applyTheme(mode) {
+  const safeMode = THEME_MODES.includes(mode) ? mode : 'dark';
+  const palette = THEME_PALETTES[safeMode];
   const root = document.documentElement;
   root.classList.remove('theme-dark', 'theme-light');
-  if (mode === 'dark') root.classList.add('theme-dark');
-  else if (mode === 'light') root.classList.add('theme-light');
-  const label = mode.charAt(0).toUpperCase() + mode.slice(1);
-  $('aimagic-theme-btn').title = `Theme: ${label}`;
-  $('aimagic-theme-btn').textContent = `Theme: ${label}`;
-  $('aimagic-theme-btn').setAttribute('aria-label', `Theme: ${label}. Change theme`);
-  localStorage.setItem(THEME_KEY, mode);
-  window.api.setTheme(mode);
+  delete root.dataset.palette;
+  if (palette) {
+    root.dataset.palette = safeMode;
+    root.classList.add(palette.type === 'light' ? 'theme-light' : 'theme-dark');
+  } else if (safeMode === 'dark') root.classList.add('theme-dark');
+  else if (safeMode === 'light') root.classList.add('theme-light');
+  const label = palette ? palette.name : safeMode.charAt(0).toUpperCase() + safeMode.slice(1);
+  const btn = $('aimagic-theme-btn');
+  if (btn) {
+    btn.title = `Theme: ${label}`;
+    btn.setAttribute('aria-label', `Theme: ${label}. Switch theme`);
+    btn.innerHTML = THEME_ICONS[palette ? 'palette' : safeMode];
+  }
+  if (themeSelectEl) themeSelectEl.value = safeMode;
+  localStorage.setItem(THEME_KEY, safeMode);
+  window.api.setTheme(safeMode);
 }
 
 $('aimagic-theme-btn').onclick = () => {
   const cur = localStorage.getItem(THEME_KEY) || 'dark';
   applyTheme(THEME_MODES[(THEME_MODES.indexOf(cur) + 1) % THEME_MODES.length]);
 };
-$('aimagic-theme-btn').className = 'btn';
-$('theme-setting-location').append($('aimagic-theme-btn'));
+if (themeSelectEl) themeSelectEl.addEventListener('change', () => applyTheme(themeSelectEl.value));
 applyTheme(localStorage.getItem(THEME_KEY) || 'dark');
 
 function applyUiOpacity(pct) {
@@ -303,15 +329,42 @@ function acctRenderEvents(events) {
   list.innerHTML = '';
   if (!events.length) {
     const li = document.createElement('li');
+    li.className = 'empty';
     li.textContent = 'No requests yet.';
     list.appendChild(li);
     return;
   }
   for (const ev of events) {
     const li = document.createElement('li');
+    const row = document.createElement('div');
+    row.className = 'acct-event-row';
+    const main = document.createElement('span');
+    main.className = 'acct-event-main';
+    const dot = document.createElement('span');
+    dot.className = `dot ${ev.status === 'ok' || ev.status === 'completed' ? 'ok' : 'warn'}`;
+    const op = document.createElement('span');
+    op.className = 'acct-event-op';
+    op.textContent = ev.operation || 'request';
+    const status = document.createElement('span');
+    status.textContent = ev.status || '';
+    main.append(dot, op, status);
+
+    const meta = document.createElement('span');
+    meta.className = 'acct-event-meta';
     const tokens = ev.usage?.total_tokens ?? ((ev.usage?.input_tokens || 0) + (ev.usage?.output_tokens || 0));
-    const when = ev.occurred_at ? new Date(ev.occurred_at).toLocaleString() : '';
-    li.textContent = `${when}  ${ev.operation || ''}  ${ev.status || ''}${ev.usage ? `  ${acctNumber(tokens)} tokens` : ''}`;
+    if (ev.usage) {
+      const tokSpan = document.createElement('span');
+      tokSpan.textContent = `${acctNumber(tokens)} tokens`;
+      meta.append(tokSpan);
+    }
+    const when = ev.occurred_at ? new Date(ev.occurred_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    if (when) {
+      const timeSpan = document.createElement('span');
+      timeSpan.textContent = when;
+      meta.append(timeSpan);
+    }
+    row.append(main, meta);
+    li.appendChild(row);
     list.appendChild(li);
   }
 }
@@ -535,6 +588,21 @@ function appendChatQuote(container, quote) {
   container.prepend(card);
 }
 
+function appendAiCopyAction(row, text) {
+  if (!row || !text) return;
+  const existing = row.querySelector('.aiMagic-msg-actions');
+  if (existing) existing.remove();
+  const actions = document.createElement('div');
+  actions.className = 'aiMagic-msg-actions';
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'aiMagic-msg-action-btn';
+  copyBtn.dataset.copyMessage = text;
+  copyBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>Copy</span>';
+  actions.append(copyBtn);
+  row.append(actions);
+}
+
 function chatAppendBubble(role, text, streaming = false, sources = [], quote = null) {
   const msgsEl = $('aiMagic-chat-messages');
   const welcome = msgsEl.querySelector('.aiMagic-chat-welcome');
@@ -578,6 +646,7 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
   }
 
   row.appendChild(bubble);
+  if (!streaming && role !== 'user' && text) appendAiCopyAction(row, text);
   msgsEl.appendChild(row);
   scrollChatToBottom();
   return streaming ? chatStreamEl : bubble;
@@ -858,10 +927,12 @@ function chatStreamDone(fullText) {
   }
   finishChatActivity('Complete');
   if (chatStreamEl) {
+    const row = chatStreamEl.closest('.aiMagic-chat-message');
     chatStreamEl.innerHTML = chatRenderMarkdown(finalText);
     enhanceRenderedContent(chatStreamEl);
     appendChatQuote(chatStreamEl, chatStreamQuote);
     appendChatSources(chatStreamEl, chatStreamSources);
+    appendAiCopyAction(row, finalText);
     chatStreamEl = null;
   }
   chatHistory.push({ role: 'model', text: finalText, sources: chatStreamSources, quote: chatStreamQuote });
@@ -935,6 +1006,30 @@ function enhanceRenderedContent(container) {
 }
 
 $('aiMagic-chat-messages').addEventListener('click', async (event) => {
+  const welcomeAction = event.target.closest('[data-welcome-action]');
+  if (welcomeAction) {
+    const action = welcomeAction.dataset.welcomeAction;
+    if (action === 'capture') $('aiMagic-chat-camera-btn')?.click();
+    else if (action === 'voice') $('aiMagic-chat-mic-btn')?.click();
+    else if (action === 'dictation') navigateToPage('dictation');
+    return;
+  }
+  const msgCopyBtn = event.target.closest('.aiMagic-msg-action-btn[data-copy-message]');
+  if (msgCopyBtn && !msgCopyBtn.dataset.copying) {
+    msgCopyBtn.dataset.copying = '1';
+    const label = msgCopyBtn.querySelector('span');
+    const copied = await window.AiMagicMessageRenderer.copyCode(
+      msgCopyBtn.dataset.copyMessage,
+      (value) => window.api.copyText(value),
+      (value) => navigator.clipboard.writeText(value),
+    );
+    label.textContent = copied ? 'Copied' : 'Copy failed';
+    setTimeout(() => {
+      delete msgCopyBtn.dataset.copying;
+      if (msgCopyBtn.isConnected) label.textContent = 'Copy';
+    }, 1200);
+    return;
+  }
   const link = event.target.closest('a[data-external-link="true"]');
   if (link) {
     event.preventDefault();
