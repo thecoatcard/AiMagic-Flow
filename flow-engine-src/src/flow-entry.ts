@@ -25,7 +25,7 @@ import {
   createGatewayLiveConnect,
 } from './core/gateway';
 import type { GatewayClientConfig, GatewayOperation } from './core/gateway';
-import { processTranscript } from './core/pipeline';
+import { processTranscript, cleanupSystemFor } from './core/pipeline';
 import { SttSession } from './core/stt';
 import { activeAppId, activeWindowTitle } from './desktop/active-window';
 import { AnswerWindow } from './desktop/answer-window';
@@ -145,11 +145,14 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     );
   let chatVoice: any = null;
   let debugStt: any = null;
-  const processVoice = (transcript: string, event: string, appId?: string, title?: string) =>
+  const processVoice = (transcript: string, event: string, appId?: string, title?: string, serverCleaned?: any) =>
     processTranscript(transcript, {
       config: store.get(),
       appId,
       context: { app: appId, title },
+      serverCleaned,
+      onGatewayUsage: (u: { input_tokens?: number; output_tokens?: number }) =>
+        usage.add({ inputTokens: u.input_tokens ?? 0, outputTokens: u.output_tokens ?? 0 }),
       client: cleanupClient('flow_cleanup', (u) => usage.add(u)),
       onError: (error: any) =>
         debugLog(event, {
@@ -253,6 +256,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     done: (id: string) => memory.set(clearReminder(memory.get(), id, new Date())),
     snooze: (id: string) => memory.set(snoozeReminder(memory.get(), id, new Date(), 10)),
   });
+  // Load the answer card while the app is idle, so the first answer shows at once.
+  setTimeout(() => answers.warm(), 2000).unref?.();
   const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
   const inserter = new Inserter();
   const dictation: any = new Dictation({
@@ -298,8 +303,10 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     speak: (text: string) => speak(text),
     lastSaved: () => history.list()[0]?.text,
     activeTitle: async () => (store.get().app.useWindowContext ? activeWindowTitle() : void 0),
-    process: (transcript: string, appId?: string, title?: string) =>
-      processVoice(transcript, 'cleanup-error', appId, title),
+    process: (transcript: string, appId?: string, title?: string, serverCleaned?: any) =>
+      processVoice(transcript, 'cleanup-error', appId, title, serverCleaned),
+    cleanupSystem: (appId?: string, title?: string) =>
+      cleanupSystemFor(store.get(), appId, { app: appId, title }),
     inserter,
     overlay: (s: any) => overlay.show(s),
     log: debugLog,

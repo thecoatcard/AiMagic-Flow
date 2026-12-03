@@ -5,6 +5,8 @@
 import { getTransport } from "../gemini-transport";
 
 var STT_MIME = "audio/pcm;rate=16000";
+// How long to wait for the gateway's cleaned text once it has said it started. Past this the caller cleans it itself.
+var CLEANED_WAIT_MS = 3e3;
 var SttError = class extends Error {
 };
 function describe(e2) {
@@ -43,11 +45,20 @@ var SttSession = class {
   done = null;
   onProgress = null;
   finalAfterEnd = false;
+  /** The gateway began cleaning the final transcript, and the result (or its failure) when it arrives. */
+  cleanupStarted = false;
+  cleaned = null;
+  onCleaned = null;
   handlers() {
     return {
       onmessage: (m2) => {
         const c = m2.serverContent;
         if (!c) return;
+        if (c.cleanupStarted) this.cleanupStarted = true;
+        if (c.cleaned) {
+          this.cleaned = c.cleaned;
+          this.onCleaned?.();
+        }
         if (c.inputTranscription?.text) {
           const t2 = c.inputTranscription.text;
           this.finals = this.finals && t2.startsWith(this.finals) ? t2 : this.finals + t2;
@@ -163,7 +174,8 @@ var SttSession = class {
     if (f3 && i2 && (i2.startsWith(f3) || f3.trimEnd().endsWith(i2.trim()))) return (i2.startsWith(f3) ? i2 : f3).trim();
     return (f3 + i2).trim();
   }
-  async finish() {
+  async finish(options = {}) {
+    const cleanup = options.cleanup;
     let quietTimer;
     let deadline;
     try {
@@ -181,14 +193,32 @@ var SttSession = class {
           };
           this.onProgress();
           deadline = setTimeout(() => resolve2("timeout"), this.opts.finalizeTimeoutMs ?? 1800);
-          this.session.sendRealtimeInput({ audioStreamEnd: true });
+          this.session.sendRealtimeInput({ audioStreamEnd: true, ...(cleanup && this.session.supportsCleanup ? { cleanup } : {}) });
         });
       }
       if (this.released) throw new SttError("transcription cancelled");
+      const waitStart = performance.now();
+      // The gateway cleans the transcript while we wait here, instead of the caller sending it back in a second request.
+      if (cleanup && this.cleanupStarted && !this.cleaned && !this.closed && !this.error) {
+        await new Promise((resolve2) => {
+          const timer = setTimeout(resolve2, this.opts.cleanedWaitMs ?? CLEANED_WAIT_MS);
+          const release = () => {
+            clearTimeout(timer);
+            resolve2();
+          };
+          this.onCleaned = release;
+          // Only a closed, failed or cancelled session ends the wait early. More transcript events do not.
+          this.done = (reason) => {
+            if (reason === "closed" || reason === "error" || reason === "cancelled") release();
+          };
+        });
+        this.onCleaned = null;
+      }
+      const cleanedMs = this.cleaned ? Math.round(performance.now() - waitStart) : void 0;
       const text = this.text;
       if (!text && this.error) throw new SttError(`transcription failed: ${describe(this.error)}`);
       if (!text && this.closed && this.closeInfo.trim()) throw new SttError(`connection closed: ${this.closeInfo}`);
-      return { text, finalizeMs: Math.round(performance.now() - start), timedOut: outcome === "timeout", audioSeconds: this.bytes / 32e3 };
+      return { text, finalizeMs: Math.round(performance.now() - start), timedOut: outcome === "timeout", audioSeconds: this.bytes / 32e3, cleaned: this.cleaned, cleanedMs };
     } finally {
       clearTimeout(quietTimer);
       clearTimeout(deadline);
@@ -199,4 +229,4 @@ var SttSession = class {
   }
 };
 
-export { STT_MIME, SttError, describe, geminiLiveConnect, SttSession };
+export { CLEANED_WAIT_MS, STT_MIME, SttError, describe, geminiLiveConnect, SttSession };

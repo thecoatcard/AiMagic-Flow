@@ -14,7 +14,25 @@ var DEVANAGARI2 = /[ऀ-ॿ]/;
 function cleanupTimeoutMs(text, translating = false) {
   return (translating ? 8e3 : 6e3) + Math.min(1e4, text.length * 4);
 }
+// The instruction the cleanup model gets, or null when cleanup is off. Shared by the gateway-side cleanup
+// (sent with the end of the audio) and the fallback request, so both give the same result.
+function cleanupSystemFor(config, appId, context) {
+  const effective = config.cleanupLevel === "none" && config.outputLanguage ? { ...config, cleanupLevel: "light" } : config;
+  if (effective.cleanupLevel === "none") return null;
+  return buildSystemPrompt(effective, resolveTone(effective, appId), context);
+}
 async function cleanOne(text, system, o) {
+  // The gateway may already have cleaned this exact text with this exact instruction while it transcribed.
+  const fromGateway = o.serverCleaned;
+  if (fromGateway && typeof fromGateway.text === "string" && fromGateway.system === system && String(fromGateway.source).trim() === text.trim()) {
+    try {
+      const guarded = guardOutput(text, fromGateway.text);
+      if (fromGateway.usage) o.onGatewayUsage?.(fromGateway.usage);
+      return guarded;
+    } catch {
+      // The output failed the checks: fall through to a normal request.
+    }
+  }
   const ctl = new AbortController();
   let timer;
   const deadline = new Promise((_resolve, reject) => {
@@ -88,4 +106,4 @@ async function processTranscript(transcript, o) {
   return inserted(plain, html);
 }
 
-export { DEVANAGARI2, cleanupTimeoutMs, cleanOne, processTranscript };
+export { DEVANAGARI2, cleanupTimeoutMs, cleanupSystemFor, cleanOne, processTranscript };

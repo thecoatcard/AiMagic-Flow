@@ -6,6 +6,8 @@ import * as import_uiohook_napi from "uiohook-napi";
 var MOD = process.platform === "darwin" ? import_uiohook_napi.UiohookKey.Meta : import_uiohook_napi.UiohookKey.Ctrl;
 var RESTORE_DELAY_MS = 250;
 var UNDO_WINDOW_MS = 6e4;
+// A clipboard snapshot taken ahead of the paste is used only if it is this fresh.
+var PREPARED_MAX_AGE_MS = 15e3;
 var sleep2 = (ms) => new Promise((r2) => setTimeout(r2, ms));
 var PRESERVED_MIME_TYPES = ["text/plain", "text/html", "image/png"];
 
@@ -95,8 +97,23 @@ var Inserter = class {
   lastInsertAt = 0;
   /** The user's real clipboard, waiting to be put back after the last paste. */
   pending = null;
+  /** A clipboard snapshot taken while the model is still working, so the paste does not wait for it. */
+  prepared = null;
+  /** Starts the clipboard snapshot early. Never throws, and a failure just means insert() takes it later. */
+  prepare() {
+    if (this.pending) return;
+    const taken = snapshot().then((saved) => ({ saved, at: Date.now() }), () => null);
+    this.prepared = taken;
+  }
+  async takeSnapshot() {
+    const prepared = this.prepared;
+    this.prepared = null;
+    const ready = prepared ? await prepared : null;
+    if (ready && Date.now() - ready.at <= PREPARED_MAX_AGE_MS) return ready.saved;
+    return snapshot();
+  }
   async insert(text, html) {
-    const saved = this.pending?.saved ?? await snapshot();
+    const saved = this.pending?.saved ?? await this.takeSnapshot();
     if (this.pending) clearTimeout(this.pending.timer);
     this.pending = null;
     await writePayload(text, html);
@@ -178,4 +195,4 @@ var Inserter = class {
   }
 };
 
-export { MOD, RESTORE_DELAY_MS, UNDO_WINDOW_MS, sleep2, sleep2 as sleep, snapshot, restore, Inserter };
+export { MOD, RESTORE_DELAY_MS, UNDO_WINDOW_MS, PREPARED_MAX_AGE_MS, sleep2, sleep2 as sleep, snapshot, restore, Inserter };

@@ -203,6 +203,10 @@ var AnswerWindow = class {
       this.scheduleHide();
     }
   }
+  /** Builds the hidden window ahead of time, so the first answer does not wait for it to load. */
+  warm() {
+    if (!this.win || this.win.isDestroyed()) this.create();
+  }
   send(payload) {
     const win = this.win && !this.win.isDestroyed() ? this.win : this.create();
     if (!this.moved) this.placeCard();

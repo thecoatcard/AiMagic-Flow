@@ -1,8 +1,8 @@
 {
   "shippedBundle": {
     "path": "flow-dist/flow-engine.js",
-    "bytes": 1128263,
-    "sha256": "6dfcba2534a5d759c4a1409ecf407adbf80c2050c401cc266a630b67964e894b"
+    "bytes": 1132624,
+    "sha256": "1926e237c7a36e0bac20a0a8734eb34d7cfdf952f0e58e42d33fcbecc009d3d3"
   },
   "sdk": "@google/genai 1.52.0",
   "flowDictationRevision": "178520f (desktop 0.0.26). The shipped bundle was built from a different revision.",
@@ -61,7 +61,7 @@
     },
     {
       "file": "src/core/gateway.ts",
-      "sha256": "54120cf935d13b3b5515c87f8333c00fd9cfa5e745bb91fd5f5080741e2d628e",
+      "sha256": "65e3eb9b32c7d495ad8b0399ed8523056adb1cc8f0cad3e716a30584a84ad2b9",
       "origin": "rewritten"
     },
     {
@@ -93,7 +93,7 @@
     },
     {
       "file": "src/core/pipeline.js",
-      "sha256": "265b1220e24864feb5bc46e8d85ab4ba1a15c5ae378b96f01a2c90d6e7bbafa2",
+      "sha256": "8ac522de5d7581bef737611bda096e4d6723572c07c05ecb6677e74c71d5eaae",
       "origin": "recovered",
       "bundleLines": "41029-41106"
     },
@@ -119,7 +119,7 @@
     },
     {
       "file": "src/core/stt.js",
-      "sha256": "481b10ed3b0484b99463673c8db8383e1f14919338a7dce396aa12436776b91d",
+      "sha256": "26a6e117018ba214dd3fc4dba2f62affc479d68492410d40c7d4814310441571",
       "origin": "recovered",
       "bundleLines": "41108-41309",
       "seamEdit": "geminiLiveConnect goes through GeminiTransport"
@@ -147,7 +147,7 @@
     },
     {
       "file": "src/desktop/answer-window.js",
-      "sha256": "3969d0155b84e880b34bfe567c61de0caab618f5cebf4f7e4966cae4bc49d3a0",
+      "sha256": "4906d84b998ef37b21c22f0d79a492d5705d20396bfd818c39826e5c5438e98a",
       "origin": "recovered",
       "bundleLines": "42576-42578, 42672-42955"
     },
@@ -172,7 +172,7 @@
     },
     {
       "file": "src/desktop/dictation.js",
-      "sha256": "8542e34149b2f941f675d451e4c9e8825f2b4c980edda3c03d197b1399802dd0",
+      "sha256": "b2a387bd3e39a2acf2a2d27f54aefcee6b4f10c718e22a2ca539e2ac1f17eea0",
       "origin": "rewritten"
     },
     {
@@ -189,7 +189,7 @@
     },
     {
       "file": "src/desktop/inserter.js",
-      "sha256": "47365cccb9e96cc11b6f429e492afbdef601b3191d860fd95703e20e73f30da3",
+      "sha256": "7ba3bbb04d93f5c674cd6ce9361a9a9e0faae40c764144b6538cad467bd76319",
       "origin": "rewritten"
     },
     {
@@ -289,7 +289,7 @@
     },
     {
       "file": "src/flow-entry.ts",
-      "sha256": "6284f70a1430ac4b0e533255699a36662eabb1234fae83579f7301a62e385064",
+      "sha256": "a2768ebd88683974d6e373fc519705042ee3e2234213e0524e36a18aa325c607",
       "origin": "rewritten"
     }
   ]

@@ -25721,7 +25721,11 @@ function createGatewayLiveConnect(config, options = {}) {
       throw error;
     }
     let closedByClient = false;
+    let cleanupSupported = false;
     const adapter = {
+      get supportsCleanup() {
+        return cleanupSupported;
+      },
       sendRealtimeInput(p) {
         if (ws.readyState !== WS_OPEN) return;
         if (p.audio?.data) {
@@ -25729,7 +25733,8 @@ function createGatewayLiveConnect(config, options = {}) {
           ws.send(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
         }
         if (p.audioStreamEnd) {
-          ws.send(JSON.stringify({ type: "audio_end" }));
+          const system = cleanupSupported ? p.cleanup?.system : void 0;
+          ws.send(JSON.stringify({ type: "audio_end", ...system ? { cleanup: { system } } : {} }));
         }
       },
       close() {
@@ -25797,8 +25802,22 @@ function createGatewayLiveConnect(config, options = {}) {
         }
         switch (frame.type) {
           case "ready":
+            cleanupSupported = Array.isArray(frame.features) && frame.features.includes("cleanup");
             finishResolve();
             return;
+          case "cleanup_started":
+            handlers.onmessage({ serverContent: { cleanupStarted: true } });
+            return;
+          case "cleaned": {
+            if (typeof frame.source !== "string") return;
+            const usage = extractUsage(frame.usage);
+            handlers.onmessage({
+              serverContent: {
+                cleaned: { source: frame.source, text: typeof frame.text === "string" ? frame.text : null, ...usage ? { usage } : {} }
+              }
+            });
+            return;
+          }
           case "transcript": {
             if (frame.role !== "input" || typeof frame.text !== "string") return;
             if (frame.final) {
@@ -26083,7 +26102,21 @@ var DEVANAGARI2 = /[ऀ-ॿ]/;
 function cleanupTimeoutMs(text, translating = false) {
   return (translating ? 8e3 : 6e3) + Math.min(1e4, text.length * 4);
 }
+function cleanupSystemFor(config, appId, context) {
+  const effective = config.cleanupLevel === "none" && config.outputLanguage ? { ...config, cleanupLevel: "light" } : config;
+  if (effective.cleanupLevel === "none") return null;
+  return buildSystemPrompt(effective, resolveTone(effective, appId), context);
+}
 async function cleanOne(text, system, o) {
+  const fromGateway = o.serverCleaned;
+  if (fromGateway && typeof fromGateway.text === "string" && fromGateway.system === system && String(fromGateway.source).trim() === text.trim()) {
+    try {
+      const guarded = guardOutput(text, fromGateway.text);
+      if (fromGateway.usage) o.onGatewayUsage?.(fromGateway.usage);
+      return guarded;
+    } catch {
+    }
+  }
   const ctl = new AbortController();
   let timer;
   const deadline = new Promise((_resolve, reject) => {
@@ -26159,6 +26192,7 @@ async function processTranscript(transcript, o) {
 
 // src/core/stt.js
 var STT_MIME = "audio/pcm;rate=16000";
+var CLEANED_WAIT_MS = 3e3;
 var SttError = class extends Error {
 };
 function describe(e2) {
@@ -26193,11 +26227,20 @@ var SttSession = class {
   done = null;
   onProgress = null;
   finalAfterEnd = false;
+  /** The gateway began cleaning the final transcript, and the result (or its failure) when it arrives. */
+  cleanupStarted = false;
+  cleaned = null;
+  onCleaned = null;
   handlers() {
     return {
       onmessage: (m2) => {
         const c = m2.serverContent;
         if (!c) return;
+        if (c.cleanupStarted) this.cleanupStarted = true;
+        if (c.cleaned) {
+          this.cleaned = c.cleaned;
+          this.onCleaned?.();
+        }
         if (c.inputTranscription?.text) {
           const t2 = c.inputTranscription.text;
           this.finals = this.finals && t2.startsWith(this.finals) ? t2 : this.finals + t2;
@@ -26311,7 +26354,8 @@ var SttSession = class {
     if (f3 && i2 && (i2.startsWith(f3) || f3.trimEnd().endsWith(i2.trim()))) return (i2.startsWith(f3) ? i2 : f3).trim();
     return (f3 + i2).trim();
   }
-  async finish() {
+  async finish(options = {}) {
+    const cleanup = options.cleanup;
     let quietTimer;
     let deadline;
     try {
@@ -26329,14 +26373,30 @@ var SttSession = class {
           };
           this.onProgress();
           deadline = setTimeout(() => resolve2("timeout"), this.opts.finalizeTimeoutMs ?? 1800);
-          this.session.sendRealtimeInput({ audioStreamEnd: true });
+          this.session.sendRealtimeInput({ audioStreamEnd: true, ...cleanup && this.session.supportsCleanup ? { cleanup } : {} });
         });
       }
       if (this.released) throw new SttError("transcription cancelled");
+      const waitStart = performance.now();
+      if (cleanup && this.cleanupStarted && !this.cleaned && !this.closed && !this.error) {
+        await new Promise((resolve2) => {
+          const timer = setTimeout(resolve2, this.opts.cleanedWaitMs ?? CLEANED_WAIT_MS);
+          const release = () => {
+            clearTimeout(timer);
+            resolve2();
+          };
+          this.onCleaned = release;
+          this.done = (reason) => {
+            if (reason === "closed" || reason === "error" || reason === "cancelled") release();
+          };
+        });
+        this.onCleaned = null;
+      }
+      const cleanedMs = this.cleaned ? Math.round(performance.now() - waitStart) : void 0;
       const text = this.text;
       if (!text && this.error) throw new SttError(`transcription failed: ${describe(this.error)}`);
       if (!text && this.closed && this.closeInfo.trim()) throw new SttError(`connection closed: ${this.closeInfo}`);
-      return { text, finalizeMs: Math.round(performance.now() - start), timedOut: outcome === "timeout", audioSeconds: this.bytes / 32e3 };
+      return { text, finalizeMs: Math.round(performance.now() - start), timedOut: outcome === "timeout", audioSeconds: this.bytes / 32e3, cleaned: this.cleaned, cleanedMs };
     } finally {
       clearTimeout(quietTimer);
       clearTimeout(deadline);
@@ -26732,6 +26792,10 @@ var AnswerWindow = class {
     } else {
       this.scheduleHide();
     }
+  }
+  /** Builds the hidden window ahead of time, so the first answer does not wait for it to load. */
+  warm() {
+    if (!this.win || this.win.isDestroyed()) this.create();
   }
   send(payload) {
     const win = this.win && !this.win.isDestroyed() ? this.win : this.create();
@@ -27168,6 +27232,7 @@ var Dictation = class {
     }
     this.clearSilenceWatch();
     this.state = "transcribing";
+    if (this.kind === "dictate") this.d.inserter.prepare?.();
     this.d.overlay(
       this.kind === "command" ? { state: "processing", message: "Editing\u2026" } : this.kind === "ask" ? { state: "processing", message: "Thinking\u2026" } : { state: "processing" }
     );
@@ -27181,9 +27246,17 @@ var Dictation = class {
       this.d.media?.end();
       if (this.cued) this.d.cue?.("stop");
       this.cued = false;
-      const r2 = await stt.finish();
+      let system = null;
+      if (this.kind === "dictate") {
+        try {
+          system = await this.d.cleanupSystem?.(await this.app, await this.title) ?? null;
+        } catch {
+          system = null;
+        }
+      }
+      const r2 = await stt.finish(system ? { cleanup: { system } } : {});
       this.d.recordUsage?.({ audioSeconds: r2.audioSeconds, dictations: 1 });
-      this.d.log("stt", { ms: this.d.now() - t0, finalizeMs: r2.finalizeMs, audioSeconds: r2.audioSeconds, timedOut: r2.timedOut });
+      this.d.log("stt", { ms: this.d.now() - t0, finalizeMs: r2.finalizeMs, audioSeconds: r2.audioSeconds, timedOut: r2.timedOut, ...r2.cleanedMs !== void 0 && { cleanedMs: r2.cleanedMs } });
       const muted = this.d.isMicMuted?.() === true;
       if (this.meter.chunks === 0) {
         this.d.log("gate", { peak: 0, voiced: 0, chunks: 0, muted });
@@ -27205,7 +27278,7 @@ var Dictation = class {
       const t1 = this.d.now();
       const appId = await this.app;
       const title = await this.title;
-      const result = await processWithFallback(() => this.d.process(r2.text, appId, title), r2.text, this.d.cleanupTimeoutMs ?? CLEANUP_TIMEOUT_MS);
+      const result = await processWithFallback(() => this.d.process(r2.text, appId, title, r2.cleaned && system ? { ...r2.cleaned, system } : void 0), r2.text, this.d.cleanupTimeoutMs ?? CLEANUP_TIMEOUT_MS);
       this.d.log("cleanup", { ms: this.d.now() - t1 });
       if (result.kind === "command") {
         if (result.command === "delete-last") {
@@ -27513,6 +27586,7 @@ var import_uiohook_napi = __toESM(require("uiohook-napi"));
 var MOD = process.platform === "darwin" ? import_uiohook_napi.UiohookKey.Meta : import_uiohook_napi.UiohookKey.Ctrl;
 var RESTORE_DELAY_MS = 250;
 var UNDO_WINDOW_MS = 6e4;
+var PREPARED_MAX_AGE_MS = 15e3;
 var sleep2 = (ms) => new Promise((r2) => setTimeout(r2, ms));
 var PRESERVED_MIME_TYPES = ["text/plain", "text/html", "image/png"];
 function isLegacyClipboard(cb) {
@@ -27600,8 +27674,23 @@ var Inserter = class {
   lastInsertAt = 0;
   /** The user's real clipboard, waiting to be put back after the last paste. */
   pending = null;
+  /** A clipboard snapshot taken while the model is still working, so the paste does not wait for it. */
+  prepared = null;
+  /** Starts the clipboard snapshot early. Never throws, and a failure just means insert() takes it later. */
+  prepare() {
+    if (this.pending) return;
+    const taken = snapshot().then((saved) => ({ saved, at: Date.now() }), () => null);
+    this.prepared = taken;
+  }
+  async takeSnapshot() {
+    const prepared = this.prepared;
+    this.prepared = null;
+    const ready = prepared ? await prepared : null;
+    if (ready && Date.now() - ready.at <= PREPARED_MAX_AGE_MS) return ready.saved;
+    return snapshot();
+  }
   async insert(text, html) {
-    const saved = this.pending?.saved ?? await snapshot();
+    const saved = this.pending?.saved ?? await this.takeSnapshot();
     if (this.pending) clearTimeout(this.pending.timer);
     this.pending = null;
     await writePayload(text, html);
@@ -28213,10 +28302,12 @@ function startFlowEngine(opts = {}) {
   );
   let chatVoice = null;
   let debugStt = null;
-  const processVoice = (transcript, event, appId, title) => processTranscript(transcript, {
+  const processVoice = (transcript, event, appId, title, serverCleaned) => processTranscript(transcript, {
     config: store.get(),
     appId,
     context: { app: appId, title },
+    serverCleaned,
+    onGatewayUsage: (u) => usage.add({ inputTokens: u.input_tokens ?? 0, outputTokens: u.output_tokens ?? 0 }),
     client: cleanupClient("flow_cleanup", (u) => usage.add(u)),
     onError: (error) => debugLog(event, {
       kind: classifyError(error),
@@ -28315,6 +28406,7 @@ function startFlowEngine(opts = {}) {
     done: (id) => memory.set(clearReminder(memory.get(), id, /* @__PURE__ */ new Date())),
     snooze: (id) => memory.set(snoozeReminder(memory.get(), id, /* @__PURE__ */ new Date(), 10))
   });
+  setTimeout(() => answers.warm(), 2e3).unref?.();
   const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
   const inserter = new Inserter();
   const dictation = new Dictation({
@@ -28359,7 +28451,8 @@ function startFlowEngine(opts = {}) {
     speak: (text) => speak(text),
     lastSaved: () => history.list()[0]?.text,
     activeTitle: async () => store.get().app.useWindowContext ? activeWindowTitle() : void 0,
-    process: (transcript, appId, title) => processVoice(transcript, "cleanup-error", appId, title),
+    process: (transcript, appId, title, serverCleaned) => processVoice(transcript, "cleanup-error", appId, title, serverCleaned),
+    cleanupSystem: (appId, title) => cleanupSystemFor(store.get(), appId, { app: appId, title }),
     inserter,
     overlay: (s2) => overlay.show(s2),
     log: debugLog,

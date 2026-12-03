@@ -148,6 +148,7 @@ var Dictation = class {
     }
     this.clearSilenceWatch();
     this.state = "transcribing";
+    if (this.kind === "dictate") this.d.inserter.prepare?.();
     this.d.overlay(
       this.kind === "command" ? { state: "processing", message: "Editing\u2026" } : this.kind === "ask" ? { state: "processing", message: "Thinking\u2026" } : { state: "processing" }
     );
@@ -161,9 +162,18 @@ var Dictation = class {
       this.d.media?.end();
       if (this.cued) this.d.cue?.("stop");
       this.cued = false;
-      const r2 = await stt.finish();
+      // The cleanup instruction goes with the end of the audio, so the gateway cleans the transcript as it finishes.
+      let system = null;
+      if (this.kind === "dictate") {
+        try {
+          system = await this.d.cleanupSystem?.(await this.app, await this.title) ?? null;
+        } catch {
+          system = null;
+        }
+      }
+      const r2 = await stt.finish(system ? { cleanup: { system } } : {});
       this.d.recordUsage?.({ audioSeconds: r2.audioSeconds, dictations: 1 });
-      this.d.log("stt", { ms: this.d.now() - t0, finalizeMs: r2.finalizeMs, audioSeconds: r2.audioSeconds, timedOut: r2.timedOut });
+      this.d.log("stt", { ms: this.d.now() - t0, finalizeMs: r2.finalizeMs, audioSeconds: r2.audioSeconds, timedOut: r2.timedOut, ...r2.cleanedMs !== void 0 && { cleanedMs: r2.cleanedMs } });
       const muted = this.d.isMicMuted?.() === true;
       if (this.meter.chunks === 0) {
         this.d.log("gate", { peak: 0, voiced: 0, chunks: 0, muted });
@@ -185,7 +195,7 @@ var Dictation = class {
       const t1 = this.d.now();
       const appId = await this.app;
       const title = await this.title;
-      const result = await processWithFallback(() => this.d.process(r2.text, appId, title), r2.text, this.d.cleanupTimeoutMs ?? CLEANUP_TIMEOUT_MS);
+      const result = await processWithFallback(() => this.d.process(r2.text, appId, title, r2.cleaned && system ? { ...r2.cleaned, system } : void 0), r2.text, this.d.cleanupTimeoutMs ?? CLEANUP_TIMEOUT_MS);
       this.d.log("cleanup", { ms: this.d.now() - t1 });
       if (result.kind === "command") {
         if (result.command === "delete-last") {
