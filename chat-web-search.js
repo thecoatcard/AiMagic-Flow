@@ -193,7 +193,8 @@ async function runChatWithWebSearch({
   sendText = () => {},
   onActivity = () => {},
 }) {
-  const useNative = capabilities.get(model) !== false;
+  // DuckDuckGo is the default search. Google Search grounding only runs when a model is explicitly marked true.
+  const useNative = capabilities.get(model) === true;
   const needsFreshInfo = isStockPriceIntent(prompt) || /\b(current|currently|latest|today|right now|live|recent|news|weather|forecast|price|release|version)\b/i.test(String(prompt || ''));
 
   const run = async (nativeSearch, system = systemInstruction) => {

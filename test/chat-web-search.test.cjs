@@ -93,8 +93,8 @@ test('DuckDuckGo search uses the bounded query and supports injected fetch', asy
   assert.equal(results[0].title, 'Forecast');
 });
 
-test('uses native Google Search when accepted and returns grounding citations', async () => {
-  const capabilities = new Map();
+test('uses native Google Search only when a model is explicitly marked for it', async () => {
+  const capabilities = new Map([['gemini-test', true]]);
   const sent = [];
   const activity = [];
   const result = await runChatWithWebSearch({
@@ -110,12 +110,12 @@ test('uses native Google Search when accepted and returns grounding citations', 
   });
   assert.equal(result.text, 'Plants convert light.');
   assert.deepEqual(result.sources, [{ title: 'Source', url: 'https://example.com' }]);
-  assert.equal(capabilities.get('gemini-test'), undefined);
+  assert.equal(capabilities.get('gemini-test'), true);
   assert.deepEqual(sent, ['Plants convert light.']);
   assert.match(activity.join(' | '), /Google Search returned 1 result/);
 });
 
-test('uses DuckDuckGo eagerly when a search-intent request uses a model without native search', async () => {
+test('uses DuckDuckGo by default and never asks Google Search', async () => {
   const capabilities = new Map();
   let nativeCalls = 0;
   let fallbackCalls = 0;
@@ -125,7 +125,7 @@ test('uses DuckDuckGo eagerly when a search-intent request uses a model without 
     model: 'custom-model', prompt: 'What is the latest release?', contents: [], systemInstruction: 'Answer helpfully.', capabilities,
     generateStream: async (request) => {
       nativeCalls++;
-      if (request.tools) throw new Error('Google Search tool is not supported for this model.');
+      assert.equal(request.tools, undefined);
       fallbackCalls++;
       assert.match(request.systemInstruction, /Fresh web search results/);
       return (async function* () { yield { text: 'Version 4 is current.' }; })();
@@ -139,18 +139,19 @@ test('uses DuckDuckGo eagerly when a search-intent request uses a model without 
     },
     onActivity: (message) => activity.push(message),
   });
-  assert.equal(nativeCalls, 2);
+  assert.equal(nativeCalls, 1);
   assert.equal(fallbackCalls, 1);
   assert.equal(toolExecutions, 1);
-  assert.equal(capabilities.get('custom-model'), false);
+  assert.equal(capabilities.get('custom-model'), undefined);
   assert.equal(result.searchProvider, 'DuckDuckGo');
   assert.equal(result.text, 'Version 4 is current.');
   assert.equal(result.sources[0].title, 'Release notes');
   assert.match(activity.join(' | '), /Searching DuckDuckGo/);
+  assert.doesNotMatch(activity.join(' | '), /Google/);
 });
 
 test('falls back to DuckDuckGo when native Google Search is throttled before answer text', async () => {
-  const capabilities = new Map();
+  const capabilities = new Map([['gemini-test', true]]);
   const activity = [];
   let modelCalls = 0;
   const result = await runChatWithWebSearch({
@@ -171,14 +172,14 @@ test('falls back to DuckDuckGo when native Google Search is throttled before ans
   assert.equal(result.text, 'Version 4 is current.');
   assert.equal(result.searchProvider, 'DuckDuckGo');
   assert.equal(result.sources[0].url, 'https://release.example');
-  assert.equal(capabilities.get('gemini-test'), undefined);
+  assert.equal(capabilities.get('gemini-test'), true);
   assert.match(activity.join(' | '), /retrying with DuckDuckGo/);
 });
 
 test('keeps the Gemini quota error when the model is rate limited with or without native search', async () => {
   let calls = 0;
   await assert.rejects(runChatWithWebSearch({
-    model: 'gemini-test', prompt: 'What is the latest release?', contents: [], capabilities: new Map(),
+    model: 'gemini-test', prompt: 'What is the latest release?', contents: [], capabilities: new Map([['gemini-test', true]]),
     generateStream: async () => {
       calls++;
       throw new Error('429 RESOURCE_EXHAUSTED');
@@ -227,7 +228,7 @@ test('fetches a structured stock quote before answering a stock-price request', 
   const result = await runChatWithWebSearch({
     model: 'gemini-test', prompt: 'What is EPAM current stock price?', contents: [], capabilities: new Map(),
     generateStream: async (request) => {
-      assert.deepEqual(request.tools, [{ googleSearch: {} }]);
+      assert.equal(request.tools, undefined);
       assert.match(request.systemInstruction, /163.83/);
       return (async function* () { yield { text: 'EPAM is $163.83 at the latest close.' }; })();
     },
@@ -279,4 +280,18 @@ test('DuckDuckGo bot challenge is reported as a block, not as "no results"', asy
     fetchImpl: async () => new Response('<div class="result"><a class="result__a" href="https://a.example/">A</a></div>', { status: 200 }),
   });
   assert.equal(ok.length, 1);
+});
+
+test('a failed server request on the default path never involved Google Search', async () => {
+  const tools = [];
+  const result = await runChatWithWebSearch({
+    model: 'gemini-test', prompt: "today's news", contents: [], capabilities: new Map(),
+    generateStream: async (request) => {
+      tools.push(request.tools);
+      return (async function* () { yield { text: 'Here is the news.' }; })();
+    },
+    callTool: async () => ({ results: [{ title: 'News', url: 'https://news.example', snippet: 'Today' }], sources: [{ title: 'News', url: 'https://news.example' }] }),
+  });
+  assert.deepEqual(tools, [undefined]);
+  assert.equal(result.searchProvider, 'DuckDuckGo');
 });
