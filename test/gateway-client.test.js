@@ -861,3 +861,42 @@ test('a FAILED replay under a caller-chosen key is reported, not resent', async 
   );
   assert.equal(calls, 1);
 });
+
+test('an OUTCOME_UNKNOWN replay (409) is sent again once under a new Idempotency-Key', async () => {
+  const keys = [];
+  const fetchImpl = async (_url, init) => {
+    keys.push(init.headers['Idempotency-Key']);
+    if (keys.length === 1) {
+      return new Response(JSON.stringify({ code: 'OUTCOME_UNKNOWN', error: 'The original request outcome is unknown', state: 'UNRESOLVED' }), {
+        status: 409, headers: { 'content-type': 'application/json' },
+      });
+    }
+    return {
+      ok: true, status: 200,
+      headers: { get: () => 'text/event-stream' },
+      body: makeSseStream([
+        'event: delta\ndata: {"text":"hello"}\n\n',
+        'event: completed\ndata: {"state":"SUCCEEDED","model_used":"m"}\n\n',
+      ]),
+    };
+  };
+  const res = await streamFlowChat({ gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi', fetchImpl });
+  assert.equal(res.text, 'hello');
+  assert.equal(keys.length, 2);
+  assert.notEqual(keys[0], keys[1]);
+});
+
+test('an OUTCOME_UNKNOWN replay under a caller-chosen key is reported, not resent', async () => {
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ code: 'OUTCOME_UNKNOWN', error: 'unknown', state: 'UNRESOLVED' }), {
+      status: 409, headers: { 'content-type': 'application/json' },
+    });
+  };
+  await assert.rejects(
+    streamFlowChat({ gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi', idempotencyKey: 'mine', fetchImpl }),
+    (err) => err.code === 'OUTCOME_UNKNOWN',
+  );
+  assert.equal(calls, 1);
+});

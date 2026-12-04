@@ -29,6 +29,7 @@ let activeConversationId = null;
 let chatAttachedImage = null;
 let chatStreaming = false;
 let chatStreamBuffer = '';
+let chatLastPrompt = '';
 let chatStreamEl = null;
 let chatStreamRaf = 0;
 let chatScrollRaf = 0;
@@ -503,6 +504,7 @@ function chatSend() {
   if (!rawPrompt && !chatAttachedImage) return;
 
   const displayText = rawPrompt || '(Solve this)';
+  chatLastPrompt = rawPrompt;
   chatAppendBubble('user', displayText);
   inputEl.value = '';
   resizeChatInput();
@@ -1010,6 +1012,13 @@ function chatStreamError(message) {
     chatHistory.pop();
   }
   saveChatHistory();
+  // The message goes back in the box, so one Enter sends it again.
+  const inputEl = $('aiMagic-chat-input');
+  if (inputEl && chatLastPrompt && !inputEl.value.trim()) {
+    inputEl.value = chatLastPrompt;
+    resizeChatInput();
+    message = `${message} Your message is back in the box, press Enter to try again.`;
+  }
   if (chatStreamEl) {
     const partial = chatStreamBuffer ? chatRenderMarkdown(chatStreamBuffer) : '';
     chatStreamEl.innerHTML = `${partial}<div class="aiMagic-error">${escapeHtml(message)}</div>`;

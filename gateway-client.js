@@ -355,7 +355,11 @@ async function* iterateBodyChunks(body) {
 
 // The server answers a repeated Idempotency-Key with only the stored state. FAILED and CANCELLED mean the first
 // attempt ended with no answer and nothing to replay (for example a timed-out attempt that the retry then hit).
-const isDeadReplay = (payload) => payload?.state === 'FAILED' || payload?.state === 'CANCELLED';
+// UNRESOLVED is the same: the first attempt left no answer, and sending it again under a new key is the only way out.
+const isDeadReplay = (payload) => ['FAILED', 'CANCELLED', 'UNRESOLVED'].includes(payload?.state);
+
+// The server refuses a repeated key whose first attempt has no known outcome with HTTP 409 OUTCOME_UNKNOWN.
+const isUnknownReplay = (error) => error?.status === 409 && (error.code === 'OUTCOME_UNKNOWN' || error.state === 'UNRESOLVED');
 
 function stateOnlyError(payload, status) {
   const pending = ['ADMITTED', 'RESERVED', 'DISPATCHING'].includes(payload?.state);
@@ -427,7 +431,14 @@ async function streamFlowChat({
   });
 
   if (!response.ok) {
-    throw await readErrorResponse(response);
+    const error = await readErrorResponse(response);
+    if (isUnknownReplay(error) && !idempotencyKey && !freshRetry && !signal?.aborted) {
+      return streamFlowChat({
+        gatewayUrl, accessToken, text, systemInstruction, history, images, temperature, model, tools,
+        signal, onChunk, onEvent, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
+      });
+    }
+    throw error;
   }
 
   if (response.headers?.get?.('content-type')?.includes('application/json')) {
@@ -608,7 +619,14 @@ async function generateFlow({
   });
 
   if (!response.ok) {
-    throw await readErrorResponse(response);
+    const error = await readErrorResponse(response);
+    if (isUnknownReplay(error) && !idempotencyKey && !freshRetry && !signal?.aborted) {
+      return generateFlow({
+        gatewayUrl, accessToken, operation, text, systemInstruction, images, temperature, model, tools,
+        signal, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
+      });
+    }
+    throw error;
   }
 
   const payload = await response.json();
