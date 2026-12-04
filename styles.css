@@ -12,8 +12,7 @@ body {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--bg);
-  border: 1px solid var(--line);
+  border: 1px solid var(--depth-rim);
   border-radius: var(--radius-lg);
   overflow: hidden;
 }
@@ -22,8 +21,8 @@ body {
 .aimagic-topbar {
   height: 42px;
   padding: 0 10px 0 12px;
-  background: var(--rail);
-  border-bottom: 1px solid var(--line);
+  background: var(--glass-2);
+  border-bottom: 1px solid var(--depth-rim);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -112,22 +111,39 @@ body {
   flex: 1;
   min-height: 0;
   height: auto;
-  transition: grid-template-columns var(--motion-base) var(--ease-enter);
+  padding: var(--space-panel);
+  column-gap: var(--space-panel);
+  transition: grid-template-columns var(--motion-base) var(--ease-enter), column-gap var(--motion-base) var(--ease-enter);
 }
 
 .aimagic-shell .rail {
   padding-top: 10px;
   overflow-x: hidden;
-  background: var(--rail);
+  background: var(--glass-1);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--depth-rim);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--elev-1), inset 0 1px 0 var(--depth-edge);
   transition: opacity var(--motion-fast) ease, padding var(--motion-base) ease, border-color var(--motion-base) ease;
 }
 
-.aimagic-shell main {
-  background: var(--bg);
+.aimagic-shell main,
+.aimagic-shell .page-exit {
+  background: var(--glass-1);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--depth-rim);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--elev-1), inset 0 1px 0 var(--depth-edge);
+}
+.aimagic-shell .page-exit {
+  background: hsl(var(--card));
 }
 
 .aimagic-shell.rail-collapsed {
   grid-template-columns: 0px minmax(0, 1fr);
+  column-gap: 0;
 }
 
 .aimagic-shell.rail-collapsed .rail {
@@ -794,7 +810,7 @@ nav .sidebar-chat-delete {
 /* ---------- Floating Composer & Screenshot Strip ---------- */
 .aimagic-composer-wrap {
   padding: 8px clamp(16px, 4vw, 32px) 18px;
-  background: var(--bg);
+  background: transparent;
   flex-shrink: 0;
 }
 
@@ -848,16 +864,16 @@ nav .sidebar-chat-delete {
   align-items: flex-end;
   background: var(--panel);
   border: 1px solid var(--control-line);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   padding: 7px 8px;
   gap: 6px;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--elev-2), inset 0 1px 0 var(--depth-edge);
   transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
 }
 
 .aimagic-composer:focus-within {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-sm);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--elev-2);
 }
 
 .aimagic-chat-input {

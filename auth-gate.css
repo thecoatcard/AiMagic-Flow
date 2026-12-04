@@ -9,7 +9,11 @@
   justify-content: center;
   padding: 24px;
   overflow: auto;
-  background: var(--bg);
+  background:
+    radial-gradient(42rem 28rem at 6% -8%, var(--orb-a), transparent 60%),
+    radial-gradient(36rem 26rem at 100% 8%, var(--orb-b), transparent 60%),
+    radial-gradient(34rem 24rem at 60% 110%, var(--orb-c), transparent 60%),
+    var(--bg);
   color: var(--ink);
   font-family: var(--font-body);
   font-size: 13.5px;
@@ -67,10 +71,12 @@
   width: 100%;
   max-width: 392px;
   padding: 32px;
-  background: var(--panel);
-  border: 1px solid var(--line);
+  background: var(--glass-2);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--depth-rim);
   border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-lg), inset 0 1px 0 var(--depth-edge);
   animation: scale-in var(--motion-base) var(--ease-enter) both;
 }
 

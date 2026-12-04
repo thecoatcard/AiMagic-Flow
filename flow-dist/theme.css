@@ -693,3 +693,66 @@ h6 {
   --flow-shadow: 0 12px 32px -6px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.35);
 }
 /* <<< coatcard palettes <<< */
+
+/* =========================================================================
+   Spatial depth tokens (single source of truth for layering and light).
+   Layers: 0 canvas, 1 panel (rail, main, cards), 2 raised (composer, menus), 3 overlay (dialogs, floating windows).
+   Light comes from the top: soft ambient shadow pairs plus a top inner highlight.
+   light-dark() follows each theme's color-scheme, so palettes need no extra values.
+   Placed last with :root:root so it wins over the per-theme shadow values above.
+   ========================================================================= */
+:root:root {
+  --depth-ink-a: light-dark(hsl(222 40% 20% / 0.07), hsl(225 60% 2% / 0.45));
+  --depth-ink-b: light-dark(hsl(222 40% 20% / 0.14), hsl(225 60% 2% / 0.6));
+  --depth-ink-c: light-dark(hsl(222 40% 20% / 0.26), hsl(225 60% 2% / 0.75));
+  --depth-edge: light-dark(hsl(0 0% 100% / 0.7), hsl(0 0% 100% / 0.07));
+  --depth-rim: light-dark(hsl(220 30% 55% / 0.2), hsl(215 40% 85% / 0.12));
+  --orb-a: light-dark(hsl(221 83% 60% / 0.14), hsl(221 83% 55% / 0.2));
+  --orb-b: light-dark(hsl(199 89% 55% / 0.1), hsl(199 89% 48% / 0.12));
+  --orb-c: light-dark(hsl(262 70% 65% / 0.08), hsl(262 70% 60% / 0.14));
+
+  --elev-1: 0 1px 2px var(--depth-ink-a), 0 8px 22px -12px var(--depth-ink-b);
+  --elev-2: 0 2px 4px var(--depth-ink-a), 0 16px 34px -14px var(--depth-ink-b);
+  --elev-3: 0 4px 8px var(--depth-ink-a), 0 30px 60px -20px var(--depth-ink-c);
+
+  --glass-1: color-mix(in srgb, hsl(var(--card)) 78%, transparent);
+  --glass-2: color-mix(in srgb, hsl(var(--card)) 90%, transparent);
+  --glass-blur: blur(16px) saturate(1.4);
+
+  --radius-panel: 16px;
+  --space-panel: 10px;
+
+  --shadow-xs: 0 1px 2px var(--depth-ink-a);
+  --shadow-sm: var(--elev-1);
+  --shadow-md: var(--elev-2);
+  --shadow-lg: var(--elev-3);
+  --flow-shadow: var(--elev-3), inset 0 1px 0 var(--depth-edge);
+  --flow-ring: inset 0 0 0 1px var(--depth-rim);
+}
+
+/* Ambient canvas behind the floating panels, so translucent surfaces have light to pick up. */
+.canvas-ambient {
+  background:
+    radial-gradient(42rem 28rem at 6% -8%, var(--orb-a), transparent 60%),
+    radial-gradient(36rem 26rem at 100% 8%, var(--orb-b), transparent 60%),
+    radial-gradient(34rem 24rem at 60% 110%, var(--orb-c), transparent 60%),
+    var(--bg);
+}
+
+/* Floating glass panel: use on any layer-1 surface. */
+.surface-panel {
+  background: var(--glass-1);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--depth-rim);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--elev-1), inset 0 1px 0 var(--depth-edge);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root:root {
+    --glass-1: hsl(var(--card));
+    --glass-2: hsl(var(--card));
+    --glass-blur: none;
+  }
+}
