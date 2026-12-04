@@ -1,0 +1,100 @@
+<!doctype html>
+<html class="theme-dark" lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rich blocks playground</title>
+<link rel="stylesheet" href="../flow-dist/ui.css">
+<link rel="stylesheet" href="../flow-dist/theme.css">
+<link rel="stylesheet" href="../node_modules/katex/dist/katex.min.css">
+<link rel="stylesheet" href="../styles.css">
+<style>
+  body { margin: 0; padding: 20px; background: var(--bg); color: var(--ink); }
+  main { max-width: 860px; margin: auto; }
+</style>
+</head>
+<body>
+<main><div class="aiMagic-chat-message ai"><div class="aiMagic-chat-message-content" id="out"></div></div></main>
+<script src="../flow-dist/chat-markdown-renderer.js"></script>
+<script type="text/markdown" id="sample">
+## Charts
+
+```chart
+{"type":"bar","title":"Yearly Revenue Comparison","subtitle":"Comparison of annual revenue values.","unit":"units","labels":["2021","2022","2023","2024","2025"],"series":[{"name":"Revenue","data":[20,35,30,55,75]}]}
+```
+
+```chart
+{"type":"donut","title":"Revenue Contribution by Year","subtitle":"Each year's share of total revenue (215 units).","labels":["2021","2022","2023","2024","2025"],"series":[{"data":[20,35,30,55,75]}]}
+```
+
+```chart
+{"type":"line","title":"Mathematical Functions","subtitle":"Three functions sampled from x = -3 to 3.","labels":["-3","-2","-1","0","1","2","3"],"series":[{"name":"y = x^2","data":[9,4,1,0,1,4,9]},{"name":"y = 2x + 3","data":[-3,-1,1,3,5,7,9]},{"name":"y = sin(x)","data":[-0.1,-0.9,-0.8,0,0.8,0.9,0.1]}]}
+```
+
+```chart
+{"type":"scatter","title":"Year vs Revenue","series":[{"name":"Revenue","data":[[2021,20],[2022,35],[2023,30],[2024,55],[2025,75]]}]}
+```
+
+```chart
+{"type":"bar","series":[{"data":["bad"]}]}
+```
+
+## Diagrams
+
+```mermaid
+flowchart TD
+  A[Start] --> B[Enter username and password]
+  B --> C{Are credentials correct?}
+  C -->|Yes| D[Open dashboard]
+  C -->|No| E[Display error message]
+  E --> B
+  D --> F[End]
+```
+
+```mermaid
+sequenceDiagram
+  User->>Frontend: Enter login credentials
+  Frontend->>Backend: Send authentication request
+  Backend->>Database: Query user record
+  Database-->>Backend: Return user information
+```
+
+```mermaid
+this is not valid mermaid ((
+```
+
+## Widgets
+
+```widget
+<div style="border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--panel)">
+  <b>Interactive button test</b>
+  <p style="color:var(--ink-2);margin:4px 0 8px">Click the button to increase the counter.</p>
+  <button id="b" style="padding:8px 16px;border-radius:999px;border:0;background:#eee;color:#111">+ Click me</button>
+  <span id="n" style="font-weight:700;margin-left:10px">0</span>
+  <div style="margin-top:12px"><span style="background:#052e16;color:#22c55e;padding:3px 10px;border-radius:999px;font-size:12px">13 tests included</span>
+  <span style="background:#1e1b4b;color:#a78bfa;padding:3px 10px;border-radius:999px;font-size:12px">Math</span></div>
+  <input id="s" type="range" min="0" max="100" value="72" style="width:100%;margin-top:12px">
+  <div style="height:8px;border-radius:99px;background:#222"><div id="bar" style="height:8px;width:72%;border-radius:99px;background:#16a34a"></div></div>
+  <div id="probe" style="margin-top:8px;font-size:12px;color:var(--ink-2)">probe</div>
+</div>
+<script>
+  var c=0;document.getElementById('b').onclick=function(){c++;document.getElementById('n').textContent=c};
+  document.getElementById('s').oninput=function(e){document.getElementById('bar').style.width=e.target.value+'%'};
+  var probe=document.getElementById('probe');
+  try{window.parent.document.title='pwned';probe.textContent='parent reachable'}catch(e){probe.textContent='parent blocked'}
+  fetch('https://example.com').then(function(){probe.textContent+=', network OPEN'}).catch(function(){probe.textContent+=', network blocked'});
+</script>
+```
+
+| A | B | C |
+|---|---|---|
+| 1 | 2 | 3 |
+</script>
+<script>
+  window.AiMagicWidgetFrameUrl = '../flow-dist/widget-frame.html';
+  window.AiMagicMermaidUrl = '../flow-dist/chat-mermaid.js';
+  const out = document.getElementById('out');
+  out.innerHTML = window.AiMagicMessageRenderer.render(document.getElementById('sample').textContent);
+  window.AiMagicMessageRenderer.hydrate(out);
+</script>
+</body>
+</html>

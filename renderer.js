@@ -6,7 +6,14 @@ const CHAT_SYSTEM_INSTRUCTION =
   'STRICT RULE — CODE BLOCKS: Never write comments inside code blocks under any circumstance. ' +
   'No //, no /*, no #, no --, no <!-- --> style comments. Zero exceptions. ' +
   'If explanation is needed, write it as plain text OUTSIDE the code block, never inside. ' +
-  'Code blocks must contain only executable code with zero comments.';
+  'Code blocks must contain only executable code with zero comments. ' +
+  'VISUALS: the chat draws three special fenced blocks. Use one only when a visual is clearly better than text, and keep text answers as text. ' +
+  '(1) ```chart holds one JSON object: {"type":"bar|line|scatter|pie|donut","title":"","subtitle":"","unit":"","labels":["A","B"],"series":[{"name":"S","data":[1,2]}]}. ' +
+  'For scatter, labels are omitted and data is [[x,y],...]. For pie and donut, use one series. Numbers only, at most 8 series and 200 points. ' +
+  '(2) ```mermaid holds Mermaid diagram code (flowchart, sequenceDiagram, classDiagram, stateDiagram, erDiagram, gantt, pie). ' +
+  '(3) ```widget holds a small HTML fragment with inline CSS and optional inline script for cards, badges, progress bars, counters or sliders. ' +
+  'It runs in an isolated frame with no network, no external files and no images from the web. Use colors like var(--ink), var(--panel), var(--line) and var(--brand) so it fits both themes. ' +
+  'Put one block per visual, and never wrap these three blocks in another code fence.';
 
 const CHAT_DEFAULT_PROMPT =
   'Analyze the visible content and provide the answer. ' +
@@ -1060,6 +1067,7 @@ function attachScreenshot(payload) {
 const chatRenderMarkdown = (text) => window.AiMagicMessageRenderer.render(text);
 
 function enhanceRenderedContent(container) {
+  window.AiMagicMessageRenderer.hydrate?.(container);
   container.querySelectorAll('img').forEach((img) => {
     img.addEventListener('load', () => {
       img.classList.remove('is-loading');

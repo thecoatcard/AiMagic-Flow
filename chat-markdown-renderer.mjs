@@ -27,6 +27,7 @@ import swift from 'highlight.js/lib/languages/swift';
 import graphql from 'highlight.js/lib/languages/graphql';
 import dockerfile from 'highlight.js/lib/languages/dockerfile';
 import markdown from 'highlight.js/lib/languages/markdown';
+import { parseChartSpec, renderChartHtml, attachChartTooltip, mountWidget, loadMermaid } from './chat-rich.mjs';
 
 const languages = {
   javascript, js: javascript, jsx: javascript,
@@ -76,10 +77,23 @@ function decodeCode(encoded) {
   return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
 }
 
-function renderCode({ text, lang = '' }) {
+const RICH_KINDS = new Set(['chart', 'widget', 'mermaid']);
+const RICH_LABEL = { chart: 'Chart', widget: 'Interactive content', mermaid: 'Diagram' };
+
+const PLAIN_LANGUAGE = { chart: 'json', widget: 'html' };
+
+function renderPlainCode(text, kind) {
+  return renderCode({ text, lang: PLAIN_LANGUAGE[kind] || '', label: kind });
+}
+
+function renderCode({ text, lang = '', label: forcedLabel }) {
   const language = normalizedLanguage(lang);
+  if (RICH_KINDS.has(language)) {
+    // Drawn after the answer is complete (see hydrate). While it streams, only a placeholder shows.
+    return `<div class="aiMagic-rich" data-kind="${language}" data-src="${encodeCode(text)}"><div class="aiMagic-rich-pending">${RICH_LABEL[language]}…</div></div>`;
+  }
   const knownLanguage = hljs.getLanguage(language) ? language : '';
-  const label = knownLanguage || (language ? language : 'text');
+  const label = forcedLabel || knownLanguage || (language ? language : 'text');
   let highlighted;
   try {
     highlighted = knownLanguage
@@ -204,6 +218,35 @@ function renderChatMarkdown(source, { streaming = false } = {}) {
   }
 }
 
+const FRAME_URL = 'flow-dist/widget-frame.html';
+const MERMAID_URL = 'flow-dist/chat-mermaid.js';
+
+// Replaces the placeholders in a finished answer with charts, widgets and diagrams. A block that cannot be drawn stays as code.
+function hydrate(container) {
+  for (const host of container.querySelectorAll('.aiMagic-rich[data-kind]')) {
+    if (host.dataset.ready) continue;
+    host.dataset.ready = '1';
+    const kind = host.dataset.kind;
+    let code;
+    try { code = decodeCode(host.dataset.src); } catch { continue; }
+    const fallback = () => { host.outerHTML = renderPlainCode(code, kind); };
+    if (kind === 'chart') {
+      const html = renderChartHtml(parseChartSpec(code));
+      if (!html) { fallback(); continue; }
+      host.innerHTML = html;
+      attachChartTooltip(host.firstElementChild);
+    } else if (kind === 'widget') {
+      mountWidget(host, code, window.AiMagicWidgetFrameUrl || FRAME_URL);
+    } else if (kind === 'mermaid') {
+      const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+      loadMermaid(window.AiMagicMermaidUrl || MERMAID_URL)
+        .then((mermaid) => mermaid.render(code, dark))
+        .then((svg) => { if (host.isConnected) host.innerHTML = `<div class="aiMagic-mermaid">${svg}</div>`; })
+        .catch(() => { if (host.isConnected) fallback(); });
+    }
+  }
+}
+
 async function copyCode(text, primaryWriter, fallbackWriter) {
   try {
     await primaryWriter(text);
@@ -219,7 +262,7 @@ async function copyCode(text, primaryWriter, fallbackWriter) {
 }
 
 if (typeof window !== 'undefined') {
-  window.AiMagicMessageRenderer = { render: renderChatMarkdown, decodeCode, copyCode };
+  window.AiMagicMessageRenderer = { render: renderChatMarkdown, decodeCode, copyCode, hydrate };
 }
 
 export { renderChatMarkdown, decodeCode, copyCode, safeHref };

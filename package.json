@@ -6,7 +6,7 @@
   "scripts": {
     "start": "npm run build:renderer && electron .",
     "test": "node --test",
-    "build:renderer": "esbuild ./chat-markdown-renderer.mjs --bundle --format=iife --platform=browser --global-name=ChatMarkdownRendererBundle --outfile=flow-dist/chat-markdown-renderer.js",
+    "build:renderer": "esbuild ./chat-markdown-renderer.mjs --bundle --format=iife --platform=browser --global-name=ChatMarkdownRendererBundle --outfile=flow-dist/chat-markdown-renderer.js && esbuild ./chat-mermaid.mjs --bundle --minify --format=iife --platform=browser --outfile=flow-dist/chat-mermaid.js",
     "build:win": "npm run build:renderer && electron-builder --win nsis"
   },
   "dependencies": {
@@ -23,7 +23,8 @@
   "devDependencies": {
     "electron": "^45.6.0",
     "electron-builder": "^26.18.0",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "mermaid": "^12.4.1"
   },
   "build": {
     "appId": "com.aimagicflow.desktop",
@@ -43,6 +44,8 @@
       "!.env*",
       "!**/*.{pfx,p12}",
       "!chat-markdown-renderer.mjs",
+      "!chat-rich.mjs",
+      "!chat-mermaid.mjs",
       "!**/.cache/**",
       "!**/*.map",
       "!project.zip",

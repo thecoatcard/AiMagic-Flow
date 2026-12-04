@@ -86,3 +86,43 @@ test('copy falls back cleanly and reports failure when both clipboard paths fail
   assert.deepEqual(calls, ['exact\r\n🧪']);
   assert.equal(await copyCode('x', async () => { throw new Error('denied'); }, async () => { throw new Error('unavailable'); }), false);
 });
+
+import { parseChartSpec, renderChartHtml } from '../chat-rich.mjs';
+
+test('chart, widget and mermaid blocks become placeholders that carry their source', () => {
+  for (const kind of ['chart', 'widget', 'mermaid']) {
+    const html = renderChatMarkdown(`\`\`\`${kind}\n{"a":"<b>"}\n\`\`\``);
+    assert.match(html, new RegExp(`class="aiMagic-rich" data-kind="${kind}" data-src="`));
+    assert.doesNotMatch(html, /<b>/);
+    const src = html.match(/data-src="([^"]+)"/)[1];
+    assert.equal(decodeCode(src), '{"a":"<b>"}');
+  }
+});
+
+test('a chart spec is checked before it is drawn', () => {
+  assert.equal(parseChartSpec('not json'), null);
+  assert.equal(parseChartSpec('{"type":"radar","series":[{"data":[1]}]}'), null);
+  assert.equal(parseChartSpec('{"type":"bar","series":[{"data":["x"]}]}'), null);
+  assert.equal(parseChartSpec('{"type":"pie","labels":["a"],"series":[{"data":[-1]}]}'), null);
+  assert.equal(parseChartSpec('{"type":"scatter","series":[{"data":[[1]]}]}'), null);
+  const spec = parseChartSpec('{"type":"bar","labels":["a"],"series":[{"name":"s","data":[1,2]}]}');
+  assert.deepEqual(spec.labels, ['a', '2']);
+});
+
+test('each chart type draws SVG, escapes text and adds tooltips', () => {
+  const labels = ['2021', '2022', '<img onerror=x>'];
+  const series = [{ name: 'A', data: [20, 35, 30] }, { name: 'B', data: [5, 10, 15] }];
+  for (const type of ['bar', 'line']) {
+    const html = renderChartHtml(parseChartSpec(JSON.stringify({ type, title: 'T <b>', labels, series })));
+    assert.match(html, /<svg viewBox/);
+    assert.match(html, /data-tip="/);
+    assert.doesNotMatch(html, /<img onerror|<b>/);
+    assert.match(html, /aiMagic-chart-legend/);
+  }
+  const scatter = renderChartHtml(parseChartSpec('{"type":"scatter","series":[{"name":"p","data":[[2021,20],[2022,35]]}]}'));
+  assert.equal((scatter.match(/<circle/g) || []).length, 2);
+  const donut = renderChartHtml(parseChartSpec('{"type":"donut","labels":["a","b"],"series":[{"data":[1,3]}]}'));
+  assert.equal((donut.match(/<path/g) || []).length, 2);
+  assert.match(donut, /75\.0%/);
+  assert.equal(renderChartHtml(parseChartSpec('{"type":"pie","labels":["a"],"series":[{"data":[0]}]}')), null);
+});

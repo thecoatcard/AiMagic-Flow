@@ -121,8 +121,8 @@ var ChatMarkdownRendererBundle = (() => {
          * Adds texts to the output stream
          *
          * @param {string} text */
-        addText(text5) {
-          this.buffer += escapeHTML(text5);
+        addText(text6) {
+          this.buffer += escapeHTML(text6);
         }
         /**
          * Adds a node open to the output stream (if needed)
@@ -244,11 +244,11 @@ var ChatMarkdownRendererBundle = (() => {
         /**
          * @param {string} text
          */
-        addText(text5) {
-          if (text5 === "") {
+        addText(text6) {
+          if (text6 === "") {
             return;
           }
-          this.add(text5);
+          this.add(text6);
         }
         /** @param {string} scope */
         startScope(scope) {
@@ -1090,11 +1090,11 @@ var ChatMarkdownRendererBundle = (() => {
                 continue;
               }
               const klass = language.classNameAliases[scope[i2]] || scope[i2];
-              const text5 = match[i2];
+              const text6 = match[i2];
               if (klass) {
-                emitKeyword(text5, klass);
+                emitKeyword(text6, klass);
               } else {
-                modeBuffer = text5;
+                modeBuffer = text6;
                 processKeywords();
                 modeBuffer = "";
               }
@@ -1407,8 +1407,8 @@ var ChatMarkdownRendererBundle = (() => {
             }
           }
           node = element;
-          const text5 = node.textContent;
-          const result = language ? highlight2(text5, { language, ignoreIllegals: true }) : highlightAuto(text5);
+          const text6 = node.textContent;
+          const result = language ? highlight2(text6, { language, ignoreIllegals: true }) : highlightAuto(text6);
           element.innerHTML = result.value;
           element.dataset.highlighted = "yes";
           updateClassName(element, language, result.language);
@@ -1424,7 +1424,7 @@ var ChatMarkdownRendererBundle = (() => {
               relevance: result.secondBest.relevance
             };
           }
-          fire("after:highlightElement", { el: element, result, text: text5 });
+          fire("after:highlightElement", { el: element, result, text: text6 });
         }
         function configure(userOptions) {
           options = inherit(options, userOptions);
@@ -3202,7 +3202,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     "'": "&#x27;"
   };
   var ESCAPE_REGEX = /[&><"']/g;
-  var escape = (text5) => String(text5).replace(ESCAPE_REGEX, (match) => ESCAPE_LOOKUP[match]);
+  var escape = (text6) => String(text6).replace(ESCAPE_REGEX, (match) => ESCAPE_LOOKUP[match]);
   var getBaseElem = (group) => {
     if (group.type === "ordgroup") {
       if (group.body.length === 1) {
@@ -3269,7 +3269,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       default: "#cc0000",
       cli: "-c, --error-color <color>",
       cliDescription: "A color string given in the format 'rgb' or 'rrggbb' (no #). This option determines the color of errors rendered by the -t option.",
-      cliProcessor: (color) => "#" + color
+      cliProcessor: (color3) => "#" + color3
     },
     macros: {
       type: "object",
@@ -3933,9 +3933,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       if (options.style.isTight()) {
         this.classes.push("mtight");
       }
-      var color = options.getColor();
-      if (color) {
-        this.style.color = color;
+      var color3 = options.getColor();
+      if (color3) {
+        this.style.color = color3;
       }
     }
   };
@@ -3943,8 +3943,8 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     var node = document.createElement(tagName);
     node.className = createClass(this.classes);
     Object.assign(node.style, this.style);
-    for (var attr of Object.keys(this.attributes)) {
-      node.setAttribute(attr, this.attributes[attr]);
+    for (var attr2 of Object.keys(this.attributes)) {
+      node.setAttribute(attr2, this.attributes[attr2]);
     }
     for (var i2 = 0; i2 < this.children.length; i2++) {
       node.appendChild(this.children[i2].toNode());
@@ -3961,11 +3961,11 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     if (styles2) {
       markup += ' style="' + escape(styles2) + '"';
     }
-    for (var attr of Object.keys(this.attributes)) {
-      if (invalidAttributeNameRegex.test(attr)) {
-        throw new ParseError("Invalid attribute name '" + attr + "'");
+    for (var attr2 of Object.keys(this.attributes)) {
+      if (invalidAttributeNameRegex.test(attr2)) {
+        throw new ParseError("Invalid attribute name '" + attr2 + "'");
       }
-      markup += " " + attr + '="' + escape(this.attributes[attr]) + '"';
+      markup += " " + attr2 + '="' + escape(this.attributes[attr2]) + '"';
     }
     markup += ">";
     for (var i2 = 0; i2 < this.children.length; i2++) {
@@ -4078,7 +4078,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     "\xEC": "\u0131\u0300"
   };
   var SymbolNode = class {
-    constructor(text5, height, depth, italic2, skew, width, classes, style) {
+    constructor(text6, height, depth, italic2, skew, width, classes, style) {
       this.text = void 0;
       this.height = void 0;
       this.depth = void 0;
@@ -4088,7 +4088,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       this.maxFontSize = void 0;
       this.classes = void 0;
       this.style = void 0;
-      this.text = text5;
+      this.text = text6;
       this.height = height || 0;
       this.depth = depth || 0;
       this.italic = italic2 || 0;
@@ -4176,8 +4176,8 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     toNode() {
       var svgNS = "http://www.w3.org/2000/svg";
       var node = document.createElementNS(svgNS, "svg");
-      for (var attr of Object.keys(this.attributes)) {
-        node.setAttribute(attr, this.attributes[attr]);
+      for (var attr2 of Object.keys(this.attributes)) {
+        node.setAttribute(attr2, this.attributes[attr2]);
       }
       for (var i2 = 0; i2 < this.children.length; i2++) {
         node.appendChild(this.children[i2].toNode());
@@ -4186,8 +4186,8 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     }
     toMarkup() {
       var markup = '<svg xmlns="http://www.w3.org/2000/svg"';
-      for (var attr of Object.keys(this.attributes)) {
-        markup += " " + attr + '="' + escape(this.attributes[attr]) + '"';
+      for (var attr2 of Object.keys(this.attributes)) {
+        markup += " " + attr2 + '="' + escape(this.attributes[attr2]) + '"';
       }
       markup += ">";
       for (var i2 = 0; i2 < this.children.length; i2++) {
@@ -4230,15 +4230,15 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     toNode() {
       var svgNS = "http://www.w3.org/2000/svg";
       var node = document.createElementNS(svgNS, "line");
-      for (var attr of Object.keys(this.attributes)) {
-        node.setAttribute(attr, this.attributes[attr]);
+      for (var attr2 of Object.keys(this.attributes)) {
+        node.setAttribute(attr2, this.attributes[attr2]);
       }
       return node;
     }
     toMarkup() {
       var markup = "<line";
-      for (var attr of Object.keys(this.attributes)) {
-        markup += " " + attr + '="' + escape(this.attributes[attr]) + '"';
+      for (var attr2 of Object.keys(this.attributes)) {
+        markup += " " + attr2 + '="' + escape(this.attributes[attr2]) + '"';
       }
       markup += "/>";
       return markup;
@@ -7392,9 +7392,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     // 0-9
   ];
   var wideCharacterFont = (wideChar2) => {
-    var H2 = wideChar2.charCodeAt(0);
+    var H3 = wideChar2.charCodeAt(0);
     var L = wideChar2.charCodeAt(1);
-    var codePoint = (H2 - 55296) * 1024 + (L - 56320) + 65536;
+    var codePoint = (H3 - 55296) * 1024 + (L - 56320) + 65536;
     if (119808 <= codePoint && codePoint < 120484) {
       var i2 = Math.floor((codePoint - 119808) / 26);
       return wideLatinLetterData[i2];
@@ -7441,9 +7441,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       if (options.style.isTight()) {
         symbolNode.classes.push("mtight");
       }
-      var color = options.getColor();
-      if (color) {
-        symbolNode.style.color = color;
+      var color3 = options.getColor();
+      if (color3) {
+        symbolNode.style.color = color3;
       }
     }
     return symbolNode;
@@ -7476,25 +7476,25 @@ Please report this to https://github.com/markedjs/marked.`, e) {
   var makeOrd = function makeOrd2(group, options) {
     var type = group.type === "mathord" ? "mathord" : "textord";
     var mode = group.mode;
-    var text5 = group.text;
+    var text6 = group.text;
     var classes = ["mord"];
     var font = options.font, fontFamily = options.fontFamily, fontWeight = options.fontWeight, fontShape = options.fontShape;
     var useFont = mode === "math" || mode === "text" && !!font;
     var fontOrFamily = useFont ? font : fontFamily;
     var wideFontName = "";
     var wideFontClass = "";
-    if (text5.charCodeAt(0) === 55349) {
-      var wideCharData = wideCharacterFont(text5);
+    if (text6.charCodeAt(0) === 55349) {
+      var wideCharData = wideCharacterFont(text6);
       wideFontName = wideCharData.font;
       wideFontClass = wideCharData[mode + "Class"];
     }
     if (wideFontName) {
-      return makeSymbol(text5, wideFontName, mode, options, classes.concat(wideFontClass));
+      return makeSymbol(text6, wideFontName, mode, options, classes.concat(wideFontClass));
     } else if (fontOrFamily) {
       var fontName;
       var fontClasses;
       if (fontOrFamily === "boldsymbol") {
-        var fontData = boldSymbol(text5, mode, type);
+        var fontData = boldSymbol(text6, mode, type);
         fontName = fontData.fontName;
         fontClasses = [fontData.fontClass];
       } else if (useFont) {
@@ -7504,29 +7504,29 @@ Please report this to https://github.com/markedjs/marked.`, e) {
         fontName = retrieveTextFontName(fontFamily, fontWeight, fontShape);
         fontClasses = [fontFamily, fontWeight, fontShape];
       }
-      if (lookupSymbol(text5, fontName, mode).metrics) {
-        return makeSymbol(text5, fontName, mode, options, classes.concat(fontClasses));
-      } else if (Object.prototype.hasOwnProperty.call(ligatures, text5) && fontName.slice(0, 10) === "Typewriter") {
+      if (lookupSymbol(text6, fontName, mode).metrics) {
+        return makeSymbol(text6, fontName, mode, options, classes.concat(fontClasses));
+      } else if (Object.prototype.hasOwnProperty.call(ligatures, text6) && fontName.slice(0, 10) === "Typewriter") {
         var parts = [];
-        for (var i2 = 0; i2 < text5.length; i2++) {
-          parts.push(makeSymbol(text5[i2], fontName, mode, options, classes.concat(fontClasses)));
+        for (var i2 = 0; i2 < text6.length; i2++) {
+          parts.push(makeSymbol(text6[i2], fontName, mode, options, classes.concat(fontClasses)));
         }
         return makeFragment(parts);
       }
     }
     if (type === "mathord") {
-      return makeSymbol(text5, "Math-Italic", mode, options, classes.concat(["mathnormal"]));
+      return makeSymbol(text6, "Math-Italic", mode, options, classes.concat(["mathnormal"]));
     } else if (type === "textord") {
-      var _font = symbols[mode][text5] && symbols[mode][text5].font;
+      var _font = symbols[mode][text6] && symbols[mode][text6].font;
       if (_font === "ams") {
         var _fontName = retrieveTextFontName("amsrm", fontWeight, fontShape);
-        return makeSymbol(text5, _fontName, mode, options, classes.concat("amsrm", fontWeight, fontShape));
+        return makeSymbol(text6, _fontName, mode, options, classes.concat("amsrm", fontWeight, fontShape));
       } else if (_font === "main" || !_font) {
         var _fontName2 = retrieveTextFontName("textrm", fontWeight, fontShape);
-        return makeSymbol(text5, _fontName2, mode, options, classes.concat(fontWeight, fontShape));
+        return makeSymbol(text6, _fontName2, mode, options, classes.concat(fontWeight, fontShape));
       } else {
         var _fontName3 = retrieveTextFontName(_font, fontWeight, fontShape);
-        return makeSymbol(text5, _fontName3, mode, options, classes.concat(_fontName3, fontWeight, fontShape));
+        return makeSymbol(text6, _fontName3, mode, options, classes.concat(_fontName3, fontWeight, fontShape));
       }
     } else {
       throw new Error("unexpected type: " + type + " in makeOrd");
@@ -8221,20 +8221,20 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     toNode() {
       var node = document.createElementNS("http://www.w3.org/1998/Math/MathML", this.type);
       for (var _ref2 of Object.entries(this.attributes)) {
-        var attr = _ref2[0];
+        var attr2 = _ref2[0];
         var value = _ref2[1];
-        node.setAttribute(attr, value);
+        node.setAttribute(attr2, value);
       }
       if (this.classes.length > 0) {
         node.className = createClass(this.classes);
       }
       for (var i2 = 0; i2 < this.children.length; i2++) {
         if (this.children[i2] instanceof TextNode && this.children[i2 + 1] instanceof TextNode) {
-          var text5 = this.children[i2].toText() + this.children[++i2].toText();
+          var text6 = this.children[i2].toText() + this.children[++i2].toText();
           while (this.children[i2 + 1] instanceof TextNode) {
-            text5 += this.children[++i2].toText();
+            text6 += this.children[++i2].toText();
           }
-          node.appendChild(new TextNode(text5).toNode());
+          node.appendChild(new TextNode(text6).toNode());
         } else {
           node.appendChild(this.children[i2].toNode());
         }
@@ -8247,9 +8247,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     toMarkup() {
       var markup = "<" + this.type;
       for (var _ref4 of Object.entries(this.attributes)) {
-        var attr = _ref4[0];
+        var attr2 = _ref4[0];
         var value = _ref4[1];
-        markup += " " + attr + '="';
+        markup += " " + attr2 + '="';
         markup += escape(value);
         markup += '"';
       }
@@ -8271,9 +8271,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     }
   };
   var TextNode = class {
-    constructor(text5) {
+    constructor(text6) {
       this.text = void 0;
-      this.text = text5;
+      this.text = text6;
     }
     /**
      * Converts the text node into a DOM text node.
@@ -8359,12 +8359,12 @@ Please report this to https://github.com/markedjs/marked.`, e) {
   };
   var noVariantSymbols = /* @__PURE__ */ new Set(["\\imath", "\\jmath"]);
   var rowLikeTypes = /* @__PURE__ */ new Set(["mrow", "mtable"]);
-  var makeText = function makeText2(text5, mode, options) {
+  var makeText = function makeText2(text6, mode, options) {
     var _options$fontFamily, _options$font;
-    if (symbols[mode][text5] && symbols[mode][text5].replace && text5.charCodeAt(0) !== 55349 && !(Object.prototype.hasOwnProperty.call(ligatures, text5) && ((options == null || (_options$fontFamily = options.fontFamily) == null ? void 0 : _options$fontFamily.slice(4, 6)) === "tt" || (options == null || (_options$font = options.font) == null ? void 0 : _options$font.slice(4, 6)) === "tt"))) {
-      text5 = symbols[mode][text5].replace;
+    if (symbols[mode][text6] && symbols[mode][text6].replace && text6.charCodeAt(0) !== 55349 && !(Object.prototype.hasOwnProperty.call(ligatures, text6) && ((options == null || (_options$fontFamily = options.fontFamily) == null ? void 0 : _options$fontFamily.slice(4, 6)) === "tt" || (options == null || (_options$font = options.font) == null ? void 0 : _options$font.slice(4, 6)) === "tt"))) {
+      text6 = symbols[mode][text6].replace;
     }
-    return new TextNode(text5);
+    return new TextNode(text6);
   };
   var makeRow = function makeRow2(body) {
     if (body.length === 1) {
@@ -8416,18 +8416,18 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     if (mathVariant) {
       return typeof mathVariant === "function" ? mathVariant(group) : mathVariant;
     }
-    var text5 = group.text;
-    if (noVariantSymbols.has(text5)) {
+    var text6 = group.text;
+    if (noVariantSymbols.has(text6)) {
       return null;
     }
-    if (symbols[mode][text5]) {
-      var replacement = symbols[mode][text5].replace;
+    if (symbols[mode][text6]) {
+      var replacement = symbols[mode][text6].replace;
       if (replacement) {
-        text5 = replacement;
+        text6 = replacement;
       }
     }
     var fontName = fontMap[font].fontName;
-    if (getCharacterMetrics(text5, fontName, mode)) {
+    if (getCharacterMetrics(text6, fontName, mode)) {
       return fontMap[font].variant;
     }
     return null;
@@ -8699,9 +8699,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     /**
      * Create a new options object with the given color.
      */
-    withColor(color) {
+    withColor(color3) {
       return this.extend({
-        color
+        color: color3
       });
     }
     /**
@@ -9050,9 +9050,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     if (/fbox|color|angl/.test(label)) {
       img = makeSpan(["katex-stretchy", label], [], options);
       if (label === "fbox") {
-        var color = options.color && options.getColor();
-        if (color) {
-          img.style.borderColor = color;
+        var color3 = options.color && options.getColor();
+        if (color3) {
+          img.style.borderColor = color3;
         }
       }
     } else {
@@ -9112,17 +9112,17 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     return null;
   }
   function assertCharacterGroup(group, errorMessage, allowSpaces) {
-    var text5 = "";
+    var text6 = "";
     for (var node of group.body) {
       if (node.type === "textord") {
-        text5 += node.text;
+        text6 += node.text;
       } else if (allowSpaces && node.type === "spacing" && node.text === " ") {
-        text5 += " ";
+        text6 += " ";
       } else {
         throw new ParseError(errorMessage, group);
       }
     }
-    return text5;
+    return text6;
   }
   var getBaseSymbol = (group) => {
     if (group instanceof SymbolNode) {
@@ -9842,21 +9842,21 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       var arg = assertNodeType(args[0], "ordgroup");
       var number2 = assertCharacterGroup(arg, "\\@char has non-numeric argument");
       var code = parseInt(number2);
-      var text5;
+      var text6;
       if (isNaN(code)) {
         throw new ParseError("\\@char has non-numeric argument " + number2);
       } else if (code < 0 || code > 1114111) {
         throw new ParseError("\\@char with invalid code point " + number2);
       } else if (code <= 65535) {
-        text5 = String.fromCharCode(code);
+        text6 = String.fromCharCode(code);
       } else {
         code -= 65536;
-        text5 = String.fromCharCode((code >> 10) + 55296, (code & 1023) + 56320);
+        text6 = String.fromCharCode((code >> 10) + 55296, (code & 1023) + 56320);
       }
       return {
         type: "textord",
         mode: parser.mode,
-        text: text5
+        text: text6
       };
     }
   });
@@ -9878,12 +9878,12 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     argTypes: ["color", "original"],
     handler(_ref, args) {
       var parser = _ref.parser;
-      var color = assertNodeType(args[0], "color-token").color;
+      var color3 = assertNodeType(args[0], "color-token").color;
       var body = args[1];
       return {
         type: "color",
         mode: parser.mode,
-        color,
+        color: color3,
         body: ordargument(body)
       };
     },
@@ -9898,13 +9898,13 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     argTypes: ["color"],
     handler(_ref2, args) {
       var parser = _ref2.parser, breakOnTokenText = _ref2.breakOnTokenText;
-      var color = assertNodeType(args[0], "color-token").color;
-      parser.gullet.macros.set("\\current@color", color);
+      var color3 = assertNodeType(args[0], "color-token").color;
+      parser.gullet.macros.set("\\current@color", color3);
       var body = parser.parseExpression(true, breakOnTokenText);
       return {
         type: "color",
         mode: parser.mode,
-        color,
+        color: color3,
         body
       };
     }
@@ -10143,8 +10143,8 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     span.depth += shift;
   };
   var makeSmallDelim = function makeSmallDelim2(delim, style, center, options, mode, classes) {
-    var text5 = makeSymbol(delim, "Main-Regular", mode, options);
-    var span = styleWrap(text5, style, options, classes);
+    var text6 = makeSymbol(delim, "Main-Regular", mode, options);
+    var span = styleWrap(text6, style, options, classes);
     if (center) {
       centerSpan(span, options, style);
     }
@@ -10730,15 +10730,15 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     numArgs: 1,
     primitive: true,
     handler: (context, args) => {
-      var color = context.parser.gullet.macros.get("\\current@color");
-      if (color && typeof color !== "string") {
+      var color3 = context.parser.gullet.macros.get("\\current@color");
+      if (color3 && typeof color3 !== "string") {
         throw new ParseError("\\current@color set to non-string in \\right");
       }
       return {
         type: "leftright-right",
         mode: context.parser.mode,
         delim: checkDelimiter(args[0], context).text,
-        color
+        color: color3
         // undefined if not set via \color
       };
     }
@@ -11048,13 +11048,13 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     argTypes: ["color", "hbox"],
     handler(_ref, args, optArgs) {
       var parser = _ref.parser, funcName = _ref.funcName;
-      var color = assertNodeType(args[0], "color-token").color;
+      var color3 = assertNodeType(args[0], "color-token").color;
       var body = args[1];
       return {
         type: "enclose",
         mode: parser.mode,
         label: funcName,
-        backgroundColor: color,
+        backgroundColor: color3,
         body
       };
     },
@@ -11202,20 +11202,20 @@ Please report this to https://github.com/markedjs/marked.`, e) {
   };
   var Token = class _Token {
     // used in \noexpand
-    constructor(text5, loc) {
+    constructor(text6, loc) {
       this.text = void 0;
       this.loc = void 0;
       this.noexpand = void 0;
       this.treatAsRelax = void 0;
-      this.text = text5;
+      this.text = text6;
       this.loc = loc;
     }
     /**
      * Given a pair of tokens (this and endToken), compute a `Token` encompassing
      * the whole input range enclosed by these two.
      */
-    range(endToken, text5) {
-      return new _Token(text5, SourceLocation.range(this, endToken));
+    range(endToken, text6) {
+      return new _Token(text6, SourceLocation.range(this, endToken));
     }
   };
   function getHLines(parser) {
@@ -12860,10 +12860,10 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       }
       var span = makeSpan(classes, elements, options);
       for (var _ref3 of Object.entries(group.attributes)) {
-        var attr = _ref3[0];
+        var attr2 = _ref3[0];
         var value = _ref3[1];
-        if (attr !== "class") {
-          span.setAttribute(attr, value);
+        if (attr2 !== "class") {
+          span.setAttribute(attr2, value);
         }
       }
       return span;
@@ -13834,9 +13834,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       var width = calculateSize(group.width, options);
       var height = calculateSize(group.height, options);
       var shift = group.shift ? calculateSize(group.shift, options) : 0;
-      var color = options.color && options.getColor() || "black";
+      var color3 = options.color && options.getColor() || "black";
       var rule = new MathNode("mspace");
-      rule.setAttribute("mathbackground", color);
+      rule.setAttribute("mathbackground", color3);
       rule.setAttribute("width", makeEm(width));
       rule.setAttribute("height", makeEm(height));
       var wrapper = new MathNode("mpadded", [rule]);
@@ -14108,9 +14108,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
         "script": ["1", "false"],
         "scriptscript": ["2", "false"]
       };
-      var attr = styleAttributes[group.style];
-      node.setAttribute("scriptlevel", attr[0]);
-      node.setAttribute("displaystyle", attr[1]);
+      var attr2 = styleAttributes[group.style];
+      node.setAttribute("scriptlevel", attr2[0]);
+      node.setAttribute("displaystyle", attr2[1]);
       return node;
     }
   });
@@ -14340,17 +14340,17 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       return makeOrd(group, options);
     },
     mathmlBuilder(group, options) {
-      var text5 = makeText(group.text, group.mode, options);
+      var text6 = makeText(group.text, group.mode, options);
       var variant = getVariant(group, options) || "normal";
       var node;
       if (group.mode === "text") {
-        node = new MathNode("mtext", [text5]);
+        node = new MathNode("mtext", [text6]);
       } else if (/[0-9]/.test(group.text)) {
-        node = new MathNode("mn", [text5]);
+        node = new MathNode("mn", [text6]);
       } else if (group.text === "\\prime") {
-        node = new MathNode("mo", [text5]);
+        node = new MathNode("mo", [text6]);
       } else {
-        node = new MathNode("mi", [text5]);
+        node = new MathNode("mi", [text6]);
       }
       if (variant !== defaultVariant[node.type]) {
         node.setAttribute("mathvariant", variant);
@@ -14564,11 +14564,11 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       throw new ParseError("\\verb ended by end of line instead of matching delimiter");
     },
     htmlBuilder(group, options) {
-      var text5 = makeVerb(group);
+      var text6 = makeVerb(group);
       var body = [];
       var newOptions = options.havingStyle(options.style.text());
-      for (var i2 = 0; i2 < text5.length; i2++) {
-        var c2 = text5[i2];
+      for (var i2 = 0; i2 < text6.length; i2++) {
+        var c2 = text6[i2];
         if (c2 === "~") {
           c2 = "\\textasciitilde";
         }
@@ -14577,8 +14577,8 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       return makeSpan(["mord", "text"].concat(newOptions.sizingClasses(options)), tryCombineChars(body), newOptions);
     },
     mathmlBuilder(group, options) {
-      var text5 = new TextNode(makeVerb(group));
-      var node = new MathNode("mtext", [text5]);
+      var text6 = new TextNode(makeVerb(group));
+      var node = new MathNode("mtext", [text6]);
       node.setAttribute("mathvariant", "monospace");
       return node;
     }
@@ -14633,8 +14633,8 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       if (match === null || match.index !== pos) {
         throw new ParseError("Unexpected character: '" + input[pos] + "'", new Token(input[pos], new SourceLocation(this, pos, pos + 1)));
       }
-      var text5 = match[6] || match[3] || (match[2] ? "\\ " : " ");
-      if (this.catcodes[text5] === 14) {
+      var text6 = match[6] || match[3] || (match[2] ? "\\ " : " ");
+      if (this.catcodes[text6] === 14) {
         var nlIndex = input.indexOf("\n", this.tokenRegex.lastIndex);
         if (nlIndex === -1) {
           this.tokenRegex.lastIndex = input.length;
@@ -14644,7 +14644,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
         }
         return this.lex();
       }
-      return new Token(text5, new SourceLocation(this, pos, this.tokenRegex.lastIndex));
+      return new Token(text6, new SourceLocation(this, pos, this.tokenRegex.lastIndex));
     }
   };
   var Namespace = class {
@@ -16326,12 +16326,12 @@ Please report this to https://github.com/markedjs/marked.`, e) {
      * Checks a result to make sure it has the right type, and throws an
      * appropriate error otherwise.
      */
-    expect(text5, consume) {
+    expect(text6, consume) {
       if (consume === void 0) {
         consume = true;
       }
-      if (this.fetch().text !== text5) {
-        throw new ParseError("Expected '" + text5 + "', got '" + this.fetch().text + "'", this.fetch());
+      if (this.fetch().text !== text6) {
+        throw new ParseError("Expected '" + text6 + "', got '" + this.fetch().text + "'", this.fetch());
       }
       if (consume) {
         this.consume();
@@ -16512,13 +16512,13 @@ Please report this to https://github.com/markedjs/marked.`, e) {
      * Converts the textual input of an unsupported command into a text node
      * contained within a color node whose color is determined by errorColor
      */
-    formatUnsupportedCmd(text5) {
+    formatUnsupportedCmd(text6) {
       var textordArray = [];
-      for (var i2 = 0; i2 < text5.length; i2++) {
+      for (var i2 = 0; i2 < text6.length; i2++) {
         textordArray.push({
           type: "textord",
           mode: "text",
-          text: text5[i2]
+          text: text6[i2]
         });
       }
       var textNode = {
@@ -16839,14 +16839,14 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       if (!match) {
         throw new ParseError("Invalid color: '" + res.text + "'", res);
       }
-      var color = match[0];
-      if (/^[0-9a-f]{6}$/i.test(color)) {
-        color = "#" + color;
+      var color3 = match[0];
+      if (/^[0-9a-f]{6}$/i.test(color3)) {
+        color3 = "#" + color3;
       }
       return {
         type: "color-token",
         mode: this.mode,
-        color
+        color: color3
       };
     }
     /**
@@ -16942,11 +16942,11 @@ Please report this to https://github.com/markedjs/marked.`, e) {
      */
     parseGroup(name, breakOnTokenText) {
       var firstToken = this.fetch();
-      var text5 = firstToken.text;
+      var text6 = firstToken.text;
       var result;
-      if (text5 === "{" || text5 === "\\begingroup") {
+      if (text6 === "{" || text6 === "\\begingroup") {
         this.consume();
-        var groupEnd = text5 === "{" ? "}" : "\\endgroup";
+        var groupEnd = text6 === "{" ? "}" : "\\endgroup";
         this.gullet.beginGroup();
         var expression = this.parseExpression(false, groupEnd);
         var lastToken = this.fetch();
@@ -16961,15 +16961,15 @@ Please report this to https://github.com/markedjs/marked.`, e) {
           // which doesn't affect spacing in math mode, i.e., is transparent.
           // https://tex.stackexchange.com/questions/1930/when-should-one-
           // use-begingroup-instead-of-bgroup
-          semisimple: text5 === "\\begingroup" || void 0
+          semisimple: text6 === "\\begingroup" || void 0
         };
       } else {
         result = this.parseFunction(breakOnTokenText, name) || this.parseSymbol();
-        if (result == null && text5[0] === "\\" && !Object.prototype.hasOwnProperty.call(implicitCommands, text5)) {
+        if (result == null && text6[0] === "\\" && !Object.prototype.hasOwnProperty.call(implicitCommands, text6)) {
           if (this.settings.throwOnError) {
-            throw new ParseError("Undefined control sequence: " + text5, firstToken);
+            throw new ParseError("Undefined control sequence: " + text6, firstToken);
           }
-          result = this.formatUnsupportedCmd(text5);
+          result = this.formatUnsupportedCmd(text6);
           this.consume();
         }
       }
@@ -17032,10 +17032,10 @@ Please report this to https://github.com/markedjs/marked.`, e) {
      */
     parseSymbol() {
       var nucleus = this.fetch();
-      var text5 = nucleus.text;
-      if (/^\\verb[^a-zA-Z]/.test(text5)) {
+      var text6 = nucleus.text;
+      if (/^\\verb[^a-zA-Z]/.test(text6)) {
         this.consume();
-        var arg = text5.slice(5);
+        var arg = text6.slice(5);
         var star = arg.charAt(0) === "*";
         if (star) {
           arg = arg.slice(1);
@@ -17051,27 +17051,27 @@ Please report this to https://github.com/markedjs/marked.`, e) {
           star
         };
       }
-      if (Object.prototype.hasOwnProperty.call(unicodeSymbols, text5[0]) && !symbols[this.mode][text5[0]]) {
+      if (Object.prototype.hasOwnProperty.call(unicodeSymbols, text6[0]) && !symbols[this.mode][text6[0]]) {
         if (this.settings.strict && this.mode === "math") {
-          this.settings.reportNonstrict("unicodeTextInMathMode", 'Accented Unicode text character "' + text5[0] + '" used in math mode', nucleus);
+          this.settings.reportNonstrict("unicodeTextInMathMode", 'Accented Unicode text character "' + text6[0] + '" used in math mode', nucleus);
         }
-        text5 = unicodeSymbols[text5[0]] + text5.slice(1);
+        text6 = unicodeSymbols[text6[0]] + text6.slice(1);
       }
-      var match = combiningDiacriticalMarksEndRegex.exec(text5);
+      var match = combiningDiacriticalMarksEndRegex.exec(text6);
       if (match) {
-        text5 = text5.substring(0, match.index);
-        if (text5 === "i") {
-          text5 = "\u0131";
-        } else if (text5 === "j") {
-          text5 = "\u0237";
+        text6 = text6.substring(0, match.index);
+        if (text6 === "i") {
+          text6 = "\u0131";
+        } else if (text6 === "j") {
+          text6 = "\u0237";
         }
       }
       var symbol;
-      if (symbols[this.mode][text5]) {
-        if (this.settings.strict && this.mode === "math" && extraLatin.includes(text5)) {
-          this.settings.reportNonstrict("unicodeTextInMathMode", 'Latin-1/Unicode text character "' + text5[0] + '" used in math mode', nucleus);
+      if (symbols[this.mode][text6]) {
+        if (this.settings.strict && this.mode === "math" && extraLatin.includes(text6)) {
+          this.settings.reportNonstrict("unicodeTextInMathMode", 'Latin-1/Unicode text character "' + text6[0] + '" used in math mode', nucleus);
         }
-        var group = symbols[this.mode][text5].group;
+        var group = symbols[this.mode][text6].group;
         var loc = SourceLocation.range(nucleus);
         var s;
         if (isAtom(group)) {
@@ -17080,30 +17080,30 @@ Please report this to https://github.com/markedjs/marked.`, e) {
             mode: this.mode,
             family: group,
             loc,
-            text: text5
+            text: text6
           };
         } else {
           s = {
             type: group,
             mode: this.mode,
             loc,
-            text: text5
+            text: text6
           };
         }
         symbol = s;
-      } else if (text5.charCodeAt(0) >= 128) {
+      } else if (text6.charCodeAt(0) >= 128) {
         if (this.settings.strict) {
-          if (!supportedCodepoint(text5.charCodeAt(0))) {
-            this.settings.reportNonstrict("unknownSymbol", 'Unrecognized Unicode character "' + text5[0] + '"' + (" (" + text5.charCodeAt(0) + ")"), nucleus);
+          if (!supportedCodepoint(text6.charCodeAt(0))) {
+            this.settings.reportNonstrict("unknownSymbol", 'Unrecognized Unicode character "' + text6[0] + '"' + (" (" + text6.charCodeAt(0) + ")"), nucleus);
           } else if (this.mode === "math") {
-            this.settings.reportNonstrict("unicodeTextInMathMode", 'Unicode text character "' + text5[0] + '" used in math mode', nucleus);
+            this.settings.reportNonstrict("unicodeTextInMathMode", 'Unicode text character "' + text6[0] + '" used in math mode', nucleus);
           }
         }
         symbol = {
           type: "textord",
           mode: "text",
           loc: SourceLocation.range(nucleus),
-          text: text5
+          text: text6
         };
       } else {
         return null;
@@ -30187,6 +30187,249 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     };
   }
 
+  // chat-rich.mjs
+  var PALETTE = ["#3b82f6", "#22c55e", "#f97316", "#eab308", "#a855f7", "#14b8a6", "#ec4899", "#94a3b8"];
+  var CHART_TYPES = /* @__PURE__ */ new Set(["bar", "line", "scatter", "pie", "donut"]);
+  var MAX_SERIES = 8;
+  var MAX_POINTS = 200;
+  var W2 = 640;
+  var H2 = 320;
+  var PAD = { left: 56, right: 18, top: 14, bottom: 34 };
+  var escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[char]);
+  var isNum = (value) => typeof value === "number" && Number.isFinite(value);
+  var text5 = (value, max = 120) => typeof value === "string" ? value.slice(0, max) : "";
+  function parseChartSpec(source2) {
+    let raw;
+    try {
+      raw = JSON.parse(source2);
+    } catch {
+      return null;
+    }
+    if (!raw || typeof raw !== "object" || !CHART_TYPES.has(raw.type)) return null;
+    const list = Array.isArray(raw.series) ? raw.series : [];
+    if (!list.length || list.length > MAX_SERIES) return null;
+    const scatter = raw.type === "scatter";
+    const series = [];
+    for (const item of list) {
+      if (!item || !Array.isArray(item.data) || !item.data.length || item.data.length > MAX_POINTS) return null;
+      const data = scatter ? item.data.map((pair) => Array.isArray(pair) && isNum(pair[0]) && isNum(pair[1]) ? [pair[0], pair[1]] : null) : item.data.map((value) => isNum(value) ? value : null);
+      if (data.some((value) => value === null)) return null;
+      series.push({ name: text5(item.name, 60), data });
+    }
+    let labels = [];
+    if (!scatter) {
+      labels = (Array.isArray(raw.labels) ? raw.labels : []).slice(0, MAX_POINTS).map((label) => text5(String(label ?? ""), 40));
+      const longest = Math.max(...series.map((s) => s.data.length));
+      while (labels.length < longest) labels.push(String(labels.length + 1));
+    }
+    if ((raw.type === "pie" || raw.type === "donut") && series[0].data.some((value) => value < 0)) return null;
+    return { type: raw.type, title: text5(raw.title), subtitle: text5(raw.subtitle, 200), unit: text5(raw.unit, 12), xLabel: text5(raw.xLabel, 40), labels, series };
+  }
+  function niceStep(range, target) {
+    const rough = range / target;
+    const power = 10 ** Math.floor(Math.log10(rough));
+    const fraction = rough / power;
+    const nice = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10;
+    return nice * power;
+  }
+  function niceScale(min, max) {
+    if (min === max) {
+      max = min + 1;
+    }
+    const step = niceStep(max - min, 4);
+    const low = Math.floor(min / step) * step;
+    const high = Math.ceil(max / step) * step;
+    const ticks = [];
+    for (let value = low; value <= high + step / 2; value += step) ticks.push(Number(value.toPrecision(12)));
+    return { min: low, max: high, ticks };
+  }
+  function compact(value) {
+    const abs = Math.abs(value);
+    if (abs >= 1e9) return `${+(value / 1e9).toFixed(1)}B`;
+    if (abs >= 1e6) return `${+(value / 1e6).toFixed(1)}M`;
+    if (abs >= 1e4) return `${+(value / 1e3).toFixed(1)}K`;
+    return String(+value.toFixed(2));
+  }
+  var color = (index) => PALETTE[index % PALETTE.length];
+  var attr = (value) => escapeHtml(value);
+  function legend(items) {
+    return `<div class="aiMagic-chart-legend">${items.map((item, index) => `<span><i style="background:${color(index)}"></i>${escapeHtml(item)}</span>`).join("")}</div>`;
+  }
+  function axisBox(scaleY, fmt) {
+    const sy = (value) => PAD.top + (1 - (value - scaleY.min) / (scaleY.max - scaleY.min)) * (H2 - PAD.top - PAD.bottom);
+    const grid = scaleY.ticks.map((tick) => `<line class="aiMagic-chart-grid" x1="${PAD.left}" x2="${W2 - PAD.right}" y1="${sy(tick).toFixed(1)}" y2="${sy(tick).toFixed(1)}"/><text class="aiMagic-chart-axis" x="${PAD.left - 8}" y="${(sy(tick) + 4).toFixed(1)}" text-anchor="end">${escapeHtml(fmt(tick))}</text>`).join("");
+    return { sy, grid };
+  }
+  function categoryChart(spec) {
+    const values = spec.series.flatMap((s) => s.data);
+    const scaleY = niceScale(Math.min(0, ...values), Math.max(0, ...values));
+    const unit = spec.unit ? ` ${spec.unit}` : "";
+    const { sy, grid } = axisBox(scaleY, (tick) => `${compact(tick)}${unit}`);
+    const count = Math.max(...spec.series.map((s) => s.data.length));
+    const band = (W2 - PAD.left - PAD.right) / count;
+    const baseline = sy(Math.max(0, scaleY.min));
+    const labels = spec.labels.slice(0, count).map((label, i2) => `<text class="aiMagic-chart-axis" x="${(PAD.left + band * (i2 + 0.5)).toFixed(1)}" y="${H2 - 10}" text-anchor="middle">${escapeHtml(label)}</text>`).join("");
+    let marks = "";
+    if (spec.type === "bar") {
+      const inner2 = band * 0.72;
+      const barWidth = inner2 / spec.series.length;
+      spec.series.forEach((series, si) => {
+        series.data.forEach((value, i2) => {
+          const x5 = PAD.left + band * i2 + (band - inner2) / 2 + barWidth * si + 1;
+          const y2 = Math.min(sy(value), baseline);
+          const height = Math.max(1, Math.abs(sy(value) - baseline));
+          const tip = `${spec.labels[i2]}
+${series.name || "Value"}: ${compact(value)}${unit}`;
+          marks += `<rect class="aiMagic-chart-mark" x="${x5.toFixed(1)}" y="${y2.toFixed(1)}" width="${Math.max(2, barWidth - 2).toFixed(1)}" height="${height.toFixed(1)}" rx="4" fill="${color(si)}" data-tip="${attr(tip)}"/>`;
+        });
+      });
+    } else {
+      spec.series.forEach((series, si) => {
+        const points = series.data.map((value, i2) => [PAD.left + band * (i2 + 0.5), sy(value)]);
+        marks += `<polyline class="aiMagic-chart-line" fill="none" stroke="${color(si)}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" points="${points.map((p2) => `${p2[0].toFixed(1)},${p2[1].toFixed(1)}`).join(" ")}"/>`;
+        points.forEach((p2) => {
+          marks += `<circle class="aiMagic-chart-dot" cx="${p2[0].toFixed(1)}" cy="${p2[1].toFixed(1)}" r="3.6" fill="${color(si)}"/>`;
+        });
+      });
+      for (let i2 = 0; i2 < count; i2 += 1) {
+        const lines = [spec.labels[i2], ...spec.series.filter((s) => i2 < s.data.length).map((s) => `${s.name || "Value"}: ${compact(s.data[i2])}${unit}`)];
+        marks += `<rect class="aiMagic-chart-hit" x="${(PAD.left + band * i2).toFixed(1)}" y="${PAD.top}" width="${band.toFixed(1)}" height="${H2 - PAD.top - PAD.bottom}" fill="transparent" data-tip="${attr(lines.join("\n"))}"/>`;
+      }
+    }
+    return { svg: `${grid}${labels}${marks}`, names: spec.series.map((s, i2) => s.name || `Series ${i2 + 1}`), showLegend: spec.series.length > 1 };
+  }
+  function scatterChart(spec) {
+    const xs = spec.series.flatMap((s) => s.data.map((p2) => p2[0]));
+    const ys = spec.series.flatMap((s) => s.data.map((p2) => p2[1]));
+    const scaleX = niceScale(Math.min(...xs), Math.max(...xs));
+    const scaleY = niceScale(Math.min(0, ...ys), Math.max(...ys));
+    const unit = spec.unit ? ` ${spec.unit}` : "";
+    const { sy, grid } = axisBox(scaleY, (tick) => `${compact(tick)}${unit}`);
+    const sx = (value) => PAD.left + (value - scaleX.min) / (scaleX.max - scaleX.min) * (W2 - PAD.left - PAD.right);
+    const ticks = scaleX.ticks.map((tick) => `<text class="aiMagic-chart-axis" x="${sx(tick).toFixed(1)}" y="${H2 - 10}" text-anchor="middle">${escapeHtml(compact(tick))}</text>`).join("");
+    let marks = "";
+    spec.series.forEach((series, si) => {
+      series.data.forEach(([x5, y2]) => {
+        const tip = `${series.name || "Point"}
+(${compact(x5)}, ${compact(y2)}${unit})`;
+        marks += `<circle class="aiMagic-chart-mark" cx="${sx(x5).toFixed(1)}" cy="${sy(y2).toFixed(1)}" r="5" fill="${color(si)}" data-tip="${attr(tip)}"/>`;
+      });
+    });
+    return { svg: `${grid}${ticks}${marks}`, names: spec.series.map((s, i2) => s.name || `Series ${i2 + 1}`), showLegend: spec.series.length > 1 };
+  }
+  function pieChart(spec) {
+    const values = spec.series[0].data;
+    const total = values.reduce((sum, value) => sum + value, 0);
+    const cx = W2 / 2;
+    const cy = H2 / 2;
+    const radius = 128;
+    const inner2 = spec.type === "donut" ? radius * 0.55 : 0;
+    const unit = spec.unit ? ` ${spec.unit}` : "";
+    if (total <= 0) return null;
+    let angle = -Math.PI / 2;
+    let marks = "";
+    values.forEach((value, i2) => {
+      if (value <= 0) return;
+      const sweep = value / total * Math.PI * 2;
+      const full = sweep >= Math.PI * 2 - 1e-6;
+      const end = angle + (full ? Math.PI * 2 - 1e-4 : sweep);
+      const pt2 = (r2, a2) => `${(cx + r2 * Math.cos(a2)).toFixed(2)},${(cy + r2 * Math.sin(a2)).toFixed(2)}`;
+      const large = sweep > Math.PI ? 1 : 0;
+      const d3 = inner2 ? `M${pt2(radius, angle)} A${radius},${radius} 0 ${large} 1 ${pt2(radius, end)} L${pt2(inner2, end)} A${inner2},${inner2} 0 ${large} 0 ${pt2(inner2, angle)} Z` : `M${cx},${cy} L${pt2(radius, angle)} A${radius},${radius} 0 ${large} 1 ${pt2(radius, end)} Z`;
+      const tip = `${spec.labels[i2]}
+${compact(value)}${unit} (${(value / total * 100).toFixed(1)}%)`;
+      marks += `<path class="aiMagic-chart-mark aiMagic-chart-slice" d="${d3}" fill="${color(i2)}" data-tip="${attr(tip)}"/>`;
+      angle += sweep;
+    });
+    return { svg: marks, names: spec.labels.slice(0, values.length), showLegend: true };
+  }
+  function renderChartHtml(spec) {
+    if (!spec) return null;
+    const body = spec.type === "scatter" ? scatterChart(spec) : spec.type === "pie" || spec.type === "donut" ? pieChart(spec) : categoryChart(spec);
+    if (!body) return null;
+    const head = `${spec.title ? `<div class="aiMagic-chart-title">${escapeHtml(spec.title)}</div>` : ""}${spec.subtitle ? `<div class="aiMagic-chart-sub">${escapeHtml(spec.subtitle)}</div>` : ""}`;
+    const label = spec.title || `${spec.type} chart`;
+    return `<figure class="aiMagic-chart">${head}<svg viewBox="0 0 ${W2} ${H2}" role="img" aria-label="${attr(label)}" preserveAspectRatio="xMidYMid meet">${body.svg}</svg>${body.showLegend ? legend(body.names) : ""}<div class="aiMagic-chart-tip" role="tooltip" hidden></div></figure>`;
+  }
+  function attachChartTooltip(figure) {
+    const tip = figure.querySelector(".aiMagic-chart-tip");
+    if (!tip) return;
+    const move = (event) => {
+      const target = event.target.closest?.("[data-tip]");
+      if (!target) {
+        tip.hidden = true;
+        return;
+      }
+      tip.textContent = target.getAttribute("data-tip");
+      tip.hidden = false;
+      const box = figure.getBoundingClientRect();
+      const x5 = Math.min(event.clientX - box.left + 12, Math.max(0, box.width - tip.offsetWidth - 4));
+      tip.style.left = `${Math.max(0, x5)}px`;
+      tip.style.top = `${Math.max(0, event.clientY - box.top - tip.offsetHeight - 10)}px`;
+    };
+    figure.addEventListener("pointermove", move);
+    figure.addEventListener("pointerleave", () => {
+      tip.hidden = true;
+    });
+  }
+  var THEME_VARS = ["--ink", "--ink-2", "--panel", "--line", "--brand", "--field", "--danger", "--radius-md", "--radius-sm"];
+  var frames = /* @__PURE__ */ new Set();
+  var listening = false;
+  function onFrameMessage(event) {
+    for (const frame of frames) {
+      if (!frame.isConnected) {
+        frames.delete(frame);
+        continue;
+      }
+      if (event.source !== frame.contentWindow) continue;
+      const height = Number(event.data?.height);
+      if (event.data?.type === "height" && Number.isFinite(height)) {
+        frame.style.height = `${Math.min(900, Math.max(40, Math.ceil(height)))}px`;
+      }
+    }
+  }
+  function mountWidget(host, html, frameUrl) {
+    const frame = document.createElement("iframe");
+    frame.className = "aiMagic-widget-frame";
+    frame.setAttribute("sandbox", "allow-scripts");
+    frame.setAttribute("referrerpolicy", "no-referrer");
+    frame.setAttribute("title", "Interactive content");
+    frame.src = frameUrl;
+    frame.addEventListener("load", () => {
+      const style = getComputedStyle(document.documentElement);
+      const vars = {};
+      for (const name of THEME_VARS) vars[name] = style.getPropertyValue(name).trim();
+      frame.contentWindow?.postMessage({ type: "init", html, vars, dark: matchMedia("(prefers-color-scheme: dark)").matches }, "*");
+    }, { once: true });
+    if (!listening) {
+      window.addEventListener("message", onFrameMessage);
+      listening = true;
+    }
+    frames.add(frame);
+    host.replaceChildren(frame);
+  }
+  var mermaidLoad = null;
+  function loadMermaid(scriptUrl) {
+    if (window.AiMagicMermaid) return Promise.resolve(window.AiMagicMermaid);
+    mermaidLoad ??= new Promise((resolve, reject) => {
+      const script2 = document.createElement("script");
+      script2.src = scriptUrl;
+      script2.onload = () => window.AiMagicMermaid ? resolve(window.AiMagicMermaid) : reject(new Error("Mermaid did not load"));
+      script2.onerror = () => {
+        mermaidLoad = null;
+        reject(new Error("Mermaid did not load"));
+      };
+      document.head.appendChild(script2);
+    });
+    return mermaidLoad;
+  }
+
   // chat-markdown-renderer.mjs
   var languages = {
     javascript,
@@ -30243,7 +30486,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
   for (const [name, language] of Object.entries(languages)) {
     if (!core_default.getLanguage(name)) core_default.registerLanguage(name, language);
   }
-  var escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
+  var escapeHtml2 = (value) => String(value).replace(/[&<>"']/g, (char) => ({
     "&": "&amp;",
     "<": "&lt;",
     ">": "&gt;",
@@ -30263,18 +30506,27 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     const binary = atob(encoded);
     return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
   }
-  function renderCode({ text: text5, lang = "" }) {
+  var RICH_KINDS = /* @__PURE__ */ new Set(["chart", "widget", "mermaid"]);
+  var RICH_LABEL = { chart: "Chart", widget: "Interactive content", mermaid: "Diagram" };
+  var PLAIN_LANGUAGE = { chart: "json", widget: "html" };
+  function renderPlainCode(text6, kind) {
+    return renderCode({ text: text6, lang: PLAIN_LANGUAGE[kind] || "", label: kind });
+  }
+  function renderCode({ text: text6, lang = "", label: forcedLabel }) {
     const language = normalizedLanguage(lang);
+    if (RICH_KINDS.has(language)) {
+      return `<div class="aiMagic-rich" data-kind="${language}" data-src="${encodeCode(text6)}"><div class="aiMagic-rich-pending">${RICH_LABEL[language]}\u2026</div></div>`;
+    }
     const knownLanguage = core_default.getLanguage(language) ? language : "";
-    const label = knownLanguage || (language ? language : "text");
+    const label = forcedLabel || knownLanguage || (language ? language : "text");
     let highlighted;
     try {
-      highlighted = knownLanguage ? core_default.highlight(text5, { language: knownLanguage, ignoreIllegals: true }).value : escapeHtml(text5);
+      highlighted = knownLanguage ? core_default.highlight(text6, { language: knownLanguage, ignoreIllegals: true }).value : escapeHtml2(text6);
     } catch {
-      highlighted = escapeHtml(text5);
+      highlighted = escapeHtml2(text6);
     }
-    const copyButton = streamingRender ? "" : `<button class="aiMagic-copy-btn" type="button" aria-label="Copy ${escapeHtml(label)} code" data-code="${encodeCode(text5)}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
-    return `<div class="aiMagic-code-container"><div class="aiMagic-code-header"><span class="aiMagic-code-lang">${escapeHtml(label)}</span>${copyButton}</div><pre><code class="hljs${knownLanguage ? ` language-${escapeHtml(knownLanguage)}` : ""}">${highlighted}</code></pre></div>`;
+    const copyButton = streamingRender ? "" : `<button class="aiMagic-copy-btn" type="button" aria-label="Copy ${escapeHtml2(label)} code" data-code="${encodeCode(text6)}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
+    return `<div class="aiMagic-code-container"><div class="aiMagic-code-header"><span class="aiMagic-code-lang">${escapeHtml2(label)}</span>${copyButton}</div><pre><code class="hljs${knownLanguage ? ` language-${escapeHtml2(knownLanguage)}` : ""}">${highlighted}</code></pre></div>`;
   }
   function safeHref(value, { image = false } = {}) {
     if (typeof value !== "string" || /[\u0000-\u0020\\]/.test(value)) return null;
@@ -30288,32 +30540,32 @@ Please report this to https://github.com/markedjs/marked.`, e) {
   }
   var streamingRender = false;
   var rawFenceContents = [];
-  function normalizeLineEndings(text5) {
-    return text5.replace(/\r\n?/g, "\n");
+  function normalizeLineEndings(text6) {
+    return text6.replace(/\r\n?/g, "\n");
   }
-  function preserveCodeLineEndings(text5) {
-    const index = rawFenceContents.findIndex((raw) => normalizeLineEndings(raw) === text5);
-    return index < 0 ? text5 : rawFenceContents.splice(index, 1)[0];
+  function preserveCodeLineEndings(text6) {
+    const index = rawFenceContents.findIndex((raw) => normalizeLineEndings(raw) === text6);
+    return index < 0 ? text6 : rawFenceContents.splice(index, 1)[0];
   }
   var renderer = {
     code(token) {
       return renderCode({ ...token, text: preserveCodeLineEndings(token.text) });
     },
-    html({ text: text5 }) {
-      return escapeHtml(text5);
+    html({ text: text6 }) {
+      return escapeHtml2(text6);
     },
     link({ href, title, tokens }) {
       const label = this.parser.parseInline(tokens);
       const safe = safeHref(href);
       if (!safe) return label;
-      const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-      return `<a href="${escapeHtml(safe)}"${titleAttr} target="_blank" rel="noopener noreferrer" data-external-link="true">${label}</a>`;
+      const titleAttr = title ? ` title="${escapeHtml2(title)}"` : "";
+      return `<a href="${escapeHtml2(safe)}"${titleAttr} target="_blank" rel="noopener noreferrer" data-external-link="true">${label}</a>`;
     },
-    image({ href, title, text: text5 }) {
+    image({ href, title, text: text6 }) {
       const safe = safeHref(href, { image: true });
-      if (!safe) return escapeHtml(text5 || "Image unavailable");
-      const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-      return `<img class="aiMagic-chat-image is-loading" src="${escapeHtml(safe)}" alt="${escapeHtml(text5)}"${titleAttr} loading="lazy" referrerpolicy="no-referrer" aria-busy="true">`;
+      if (!safe) return escapeHtml2(text6 || "Image unavailable");
+      const titleAttr = title ? ` title="${escapeHtml2(title)}"` : "";
+      return `<img class="aiMagic-chat-image is-loading" src="${escapeHtml2(safe)}" alt="${escapeHtml2(text6)}"${titleAttr} loading="lazy" referrerpolicy="no-referrer" aria-busy="true">`;
     }
   };
   var latexBracketExtension = {
@@ -30339,7 +30591,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       try {
         return katex.renderToString(token.formula, { displayMode: token.displayMode, throwOnError: true, strict: "ignore" });
       } catch {
-        return escapeHtml(token.raw);
+        return escapeHtml2(token.raw);
       }
     }
   };
@@ -30359,7 +30611,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       try {
         return katex.renderToString(token.formula, { displayMode: true, throwOnError: true, strict: "ignore" });
       } catch {
-        return escapeHtml(token.raw);
+        return escapeHtml2(token.raw);
       }
     }
   };
@@ -30372,19 +30624,55 @@ Please report this to https://github.com/markedjs/marked.`, e) {
       rawFenceContents = [...source2.matchAll(/^ {0,3}(`{3,}|~{3,})[^\r\n]*\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?:\r?\n|$)/gm)].map((match) => match[2].replace(/\r?\n$/, ""));
       return b.parse(source2);
     } catch {
-      return `<p>${escapeHtml(source2).replace(/\r?\n/g, "<br>")}</p>`;
+      return `<p>${escapeHtml2(source2).replace(/\r?\n/g, "<br>")}</p>`;
     } finally {
       streamingRender = false;
       rawFenceContents = [];
     }
   }
-  async function copyCode(text5, primaryWriter, fallbackWriter) {
+  var FRAME_URL = "flow-dist/widget-frame.html";
+  var MERMAID_URL = "flow-dist/chat-mermaid.js";
+  function hydrate(container) {
+    for (const host of container.querySelectorAll(".aiMagic-rich[data-kind]")) {
+      if (host.dataset.ready) continue;
+      host.dataset.ready = "1";
+      const kind = host.dataset.kind;
+      let code;
+      try {
+        code = decodeCode(host.dataset.src);
+      } catch {
+        continue;
+      }
+      const fallback = () => {
+        host.outerHTML = renderPlainCode(code, kind);
+      };
+      if (kind === "chart") {
+        const html = renderChartHtml(parseChartSpec(code));
+        if (!html) {
+          fallback();
+          continue;
+        }
+        host.innerHTML = html;
+        attachChartTooltip(host.firstElementChild);
+      } else if (kind === "widget") {
+        mountWidget(host, code, window.AiMagicWidgetFrameUrl || FRAME_URL);
+      } else if (kind === "mermaid") {
+        const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+        loadMermaid(window.AiMagicMermaidUrl || MERMAID_URL).then((mermaid) => mermaid.render(code, dark)).then((svg) => {
+          if (host.isConnected) host.innerHTML = `<div class="aiMagic-mermaid">${svg}</div>`;
+        }).catch(() => {
+          if (host.isConnected) fallback();
+        });
+      }
+    }
+  }
+  async function copyCode(text6, primaryWriter, fallbackWriter) {
     try {
-      await primaryWriter(text5);
+      await primaryWriter(text6);
       return true;
     } catch {
       try {
-        await fallbackWriter(text5);
+        await fallbackWriter(text6);
         return true;
       } catch {
         return false;
@@ -30392,7 +30680,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
     }
   }
   if (typeof window !== "undefined") {
-    window.AiMagicMessageRenderer = { render: renderChatMarkdown, decodeCode, copyCode };
+    window.AiMagicMessageRenderer = { render: renderChatMarkdown, decodeCode, copyCode, hydrate };
   }
   return __toCommonJS(chat_markdown_renderer_exports);
 })();

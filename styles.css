@@ -1056,3 +1056,47 @@ nav .sidebar-chat-delete {
   0%, 100% { opacity: 1; }
   50%      { opacity: 0; }
 }
+
+/* Rich answer blocks: charts, interactive widgets, diagrams */
+.aiMagic-rich { margin: 12px auto; width: 100%; max-width: 100%; }
+.aiMagic-rich-pending { padding: 14px; border: 1px dashed var(--line); border-radius: var(--radius-md); color: var(--ink-2); font-size: 12.5px; text-align: center; }
+
+.aiMagic-chart {
+  position: relative;
+  margin: 0 auto;
+  max-width: 720px;
+  padding: 14px 14px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+}
+.aiMagic-chart-title { font-weight: 600; font-size: 14px; color: var(--ink); }
+.aiMagic-chart-sub { margin: 2px 0 8px; font-size: 12.5px; color: var(--ink-2); }
+.aiMagic-chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.aiMagic-chart-grid { stroke: var(--line); stroke-dasharray: 3 4; }
+.aiMagic-chart-axis { fill: var(--ink-2); font-size: 11px; }
+.aiMagic-chart-mark { transition: opacity var(--motion-fast, 120ms); }
+.aiMagic-chart-mark:hover { opacity: 0.8; }
+.aiMagic-chart-slice { stroke: var(--panel); stroke-width: 2; }
+.aiMagic-chart-hit:hover { fill: color-mix(in srgb, var(--ink) 6%, transparent); }
+.aiMagic-chart-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; margin-top: 6px; font-size: 12.5px; color: var(--ink); }
+.aiMagic-chart-legend i { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; vertical-align: baseline; }
+.aiMagic-chart-tip {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.3);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+}
+.aiMagic-chart-tip[hidden] { display: none; }
+
+.aiMagic-widget-frame { display: block; width: 100%; height: 80px; border: 0; background: transparent; color-scheme: normal; }
+.aiMagic-mermaid { display: flex; justify-content: center; overflow-x: auto; padding: 8px 0; }
+.aiMagic-mermaid svg { max-width: 100%; height: auto; }
