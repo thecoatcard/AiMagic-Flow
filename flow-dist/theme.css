@@ -316,19 +316,23 @@ h6 {
   background: hsl(var(--primary) / 0.22);
   color: hsl(var(--foreground));
 }
+/* Hairline scrollbar: 4px, invisible until the area under the pointer can scroll and is hovered. */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 4px;
+  height: 4px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: hsl(var(--border-strong) / 0.7);
+  background: transparent;
   border-radius: var(--radius-pill);
 }
+*:hover::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.38);
+}
 ::-webkit-scrollbar-thumb:hover {
-  background: hsl(var(--muted-foreground) / 0.7);
+  background: hsl(var(--muted-foreground) / 0.65);
 }
 ::-webkit-scrollbar-corner {
   background: transparent;
@@ -707,9 +711,11 @@ h6 {
   --depth-ink-c: light-dark(hsl(222 40% 20% / 0.26), hsl(225 60% 2% / 0.75));
   --depth-edge: light-dark(hsl(0 0% 100% / 0.7), hsl(0 0% 100% / 0.07));
   --depth-rim: light-dark(hsl(220 30% 55% / 0.2), hsl(215 40% 85% / 0.12));
-  --orb-a: light-dark(hsl(221 83% 60% / 0.14), hsl(221 83% 55% / 0.2));
-  --orb-b: light-dark(hsl(199 89% 55% / 0.1), hsl(199 89% 48% / 0.12));
-  --orb-c: light-dark(hsl(262 70% 65% / 0.08), hsl(262 70% 60% / 0.14));
+  /* Ambient light is derived from the active theme's own accent colors, so the gaps between
+     panels tint toward each theme (Solarized warm, Monokai green, ...) instead of a fixed blue. */
+  --orb-a: light-dark(color-mix(in srgb, hsl(var(--primary)) 9%, transparent), color-mix(in srgb, hsl(var(--primary)) 15%, transparent));
+  --orb-b: light-dark(color-mix(in srgb, hsl(var(--info)) 6%, transparent), color-mix(in srgb, hsl(var(--info)) 9%, transparent));
+  --orb-c: light-dark(color-mix(in srgb, hsl(var(--primary)) 4%, transparent), color-mix(in srgb, hsl(var(--primary)) 7%, transparent));
 
   --elev-1: 0 1px 2px var(--depth-ink-a), 0 8px 22px -12px var(--depth-ink-b);
   --elev-2: 0 2px 4px var(--depth-ink-a), 0 16px 34px -14px var(--depth-ink-b);
@@ -755,4 +761,17 @@ h6 {
     --glass-2: hsl(var(--card));
     --glass-blur: none;
   }
+}
+
+/* High contrast: no ambient tint and opaque panels, so edges stay crisp. */
+:root[data-palette='high-contrast'] {
+  --orb-a: transparent;
+  --orb-b: transparent;
+  --orb-c: transparent;
+  --glass-1: hsl(var(--card));
+  --glass-2: hsl(var(--card));
+  --glass-blur: none;
+  --depth-rim: hsl(var(--border-strong));
+  --elev-1: none;
+  --elev-2: none;
 }

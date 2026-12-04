@@ -21,8 +21,8 @@ body {
 .aimagic-topbar {
   height: 42px;
   padding: 0 10px 0 12px;
-  background: var(--glass-2);
-  border-bottom: 1px solid var(--depth-rim);
+  background: transparent;
+  border-bottom: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -116,7 +116,9 @@ body {
   transition: grid-template-columns var(--motion-base) var(--ease-enter), column-gap var(--motion-base) var(--ease-enter);
 }
 
-.aimagic-shell .rail {
+/* The chat rail and the settings sidebar are the same floating panel. */
+.aimagic-shell .rail,
+.aimagic-shell .subnav {
   padding-top: 10px;
   overflow-x: hidden;
   background: var(--glass-1);
@@ -146,10 +148,12 @@ body {
   column-gap: 0;
 }
 
-.aimagic-shell.rail-collapsed .rail {
+.aimagic-shell.rail-collapsed .rail,
+.aimagic-shell.rail-collapsed .subnav {
   padding-left: 0;
   padding-right: 0;
-  border-right-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
   opacity: 0;
   pointer-events: none;
 }
