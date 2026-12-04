@@ -10,7 +10,8 @@ export type GatewayOperation =
   | 'dictation_command'
   | 'flow_cleanup'
   | 'flow_ask'
-  | 'flow_command';
+  | 'flow_command'
+  | 'flow_speak';
 
 export interface GatewayErrorOptions {
   status?: number;
@@ -342,6 +343,50 @@ export function createGatewayCleanupClient(
         );
       }
       return body.text;
+    },
+  };
+}
+
+export interface GatewaySpeakerOptions {
+  /** Gateway operation ID. Defaults to 'dictation_speak'. */
+  operation?: GatewayOperation;
+  /** Logical model alias. Defaults to 'tts_default'. */
+  model?: string;
+}
+
+/** Longest text one speak request may carry. The gateway rejects more. */
+export const MAX_SPEAK_CHARS = 1200;
+
+/**
+ * Natural read-aloud voice through the gateway (`POST /v1/ai/speak`). Each call returns one WAV clip
+ * for text up to MAX_SPEAK_CHARS. Callers fall back to the system voice when it throws.
+ */
+export function createGatewaySpeaker(config: GatewayClientConfig, options: GatewaySpeakerOptions = {}) {
+  const baseUrl = normalizeBaseUrl(config.baseUrl);
+  const fetchFn = config.fetch ?? globalThis.fetch;
+  const newKey = config.newIdempotencyKey ?? randomUUID;
+  const operation: GatewayOperation = options.operation ?? 'dictation_speak';
+  const model = options.model ?? 'tts_default';
+
+  return {
+    async synthesize(text: string, signal?: AbortSignal): Promise<Buffer> {
+      const token = await resolveAccessToken(config);
+      const res = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/speak`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'Idempotency-Key': newKey(),
+        },
+        body: JSON.stringify({ operation, model, input: { text } }),
+        signal,
+      });
+      const body = await parseJsonSafe(res);
+      if (!res.ok) throw httpErrorFromBody(res.status, body);
+      if (typeof body.audio !== 'string' || body.audio.length === 0) {
+        throw new GatewayError('Gateway response is missing audio.', { status: res.status, code: 'INVALID_RESPONSE' });
+      }
+      return Buffer.from(body.audio, 'base64');
     },
   };
 }

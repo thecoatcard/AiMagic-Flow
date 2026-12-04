@@ -1,8 +1,8 @@
 {
   "shippedBundle": {
     "path": "flow-dist/flow-engine.js",
-    "bytes": 1132624,
-    "sha256": "1926e237c7a36e0bac20a0a8734eb34d7cfdf952f0e58e42d33fcbecc009d3d3"
+    "bytes": 1137652,
+    "sha256": "464a9a921e92c6a2f3fc52310c3c54630459171dd10cc853951199a6d853eb03"
   },
   "sdk": "@google/genai 1.52.0",
   "flowDictationRevision": "178520f (desktop 0.0.26). The shipped bundle was built from a different revision.",
@@ -28,10 +28,8 @@
     },
     {
       "file": "src/core/command.ts",
-      "sha256": "965c815b200d2f7526095c4da8520e3620834da1fa87fd97a280bb003666bf24",
-      "origin": "flow-dictation",
-      "source": "packages/core/src/command.ts",
-      "revision": "122856ff04e1b3c9d34aab6b5f2a2e2ddb6b4d36"
+      "sha256": "0c7b777b7e7da17f7786ffef9953b394b0f1d099cc7ebfc77e718373250a0377",
+      "origin": "rewritten"
     },
     {
       "file": "src/core/config.ts",
@@ -61,7 +59,7 @@
     },
     {
       "file": "src/core/gateway.ts",
-      "sha256": "65e3eb9b32c7d495ad8b0399ed8523056adb1cc8f0cad3e716a30584a84ad2b9",
+      "sha256": "53a85148ecf7d449dc6c8f90a5f95009b74f51c29dfa2780a967de1491cfa20f",
       "origin": "rewritten"
     },
     {
@@ -172,7 +170,7 @@
     },
     {
       "file": "src/desktop/dictation.js",
-      "sha256": "b2a387bd3e39a2acf2a2d27f54aefcee6b4f10c718e22a2ca539e2ac1f17eea0",
+      "sha256": "b9fcdabca636a11146b2e11fd3271e41f4aa5f22dc8a31476fa22fd9d2a4032f",
       "origin": "rewritten"
     },
     {
@@ -253,10 +251,8 @@
     },
     {
       "file": "src/desktop/speech.ts",
-      "sha256": "ce4a79d4b4b970a39093b8e75b1e961c857fc0cad108d7de6e1b594df217f73e",
-      "origin": "flow-dictation",
-      "source": "apps/desktop/src/speech.ts",
-      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
+      "sha256": "85772433e82b3c59e823f6c9dd29097ab6fba8b454d3ded8738d8cfa8de22813",
+      "origin": "rewritten"
     },
     {
       "file": "src/desktop/usage-store.ts",
@@ -289,7 +285,7 @@
     },
     {
       "file": "src/flow-entry.ts",
-      "sha256": "a2768ebd88683974d6e373fc519705042ee3e2234213e0524e36a18aa325c607",
+      "sha256": "bf963b9abaa94c185f8eecbe3280496f6ed5e4a4386bd25ec7a77ff27f5a40a5",
       "origin": "rewritten"
     }
   ]

@@ -2,6 +2,7 @@
 // @ts-nocheck
 import { SpeechMeter } from "./speech-gate";
 import { detectAsk } from "../core/ask";
+import { isSpeakRequest } from "../core/command";
 
 var MAX_ASK_SELECTION = 4e3;
 var SELECTION_PROBE_MS = 200;
@@ -269,6 +270,11 @@ var Dictation = class {
     const selection = await this.d.inserter.copySelection?.() ?? "";
     if (!selection.trim())
       return this.finish({ state: "error", message: "Select some text first" });
+    if (isSpeakRequest(instruction)) {
+      if (this.d.speak?.(selection) === false)
+        return this.finish({ state: "error", message: "No voice available to read it" });
+      return this.finish({ state: "done", message: "Reading it aloud" });
+    }
     this.state = "cleaning";
     const t1 = this.d.now();
     const edited = await this.d.command?.(selection, instruction, appId);

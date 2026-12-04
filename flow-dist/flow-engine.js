@@ -9403,7 +9403,7 @@ var require_bignumber = __commonJS({
             return arr.reverse();
           }
           return function(str2, baseIn, baseOut, sign, callerIsToString) {
-            var alphabet, d, e2, k, r2, x2, xc, y, i2 = str2.indexOf("."), dp = DECIMAL_PLACES, rm = ROUNDING_MODE;
+            var alphabet, d, e2, k, r2, x2, xc, y, i2 = str2.indexOf("."), dp = DECIMAL_PLACES, rm2 = ROUNDING_MODE;
             if (i2 >= 0) {
               k = POW_PRECISION;
               POW_PRECISION = 0;
@@ -9429,7 +9429,7 @@ var require_bignumber = __commonJS({
               x2.c = xc;
               x2.e = e2;
               x2.s = sign;
-              x2 = div(x2, y, dp, rm, baseOut);
+              x2 = div(x2, y, dp, rm2, baseOut);
               xc = x2.c;
               r2 = x2.r;
               e2 = x2.e;
@@ -9438,7 +9438,7 @@ var require_bignumber = __commonJS({
             i2 = xc[d];
             k = baseOut / 2;
             r2 = r2 || d < 0 || xc[d + 1] != null;
-            r2 = rm < 4 ? (i2 != null || r2) && (rm == 0 || rm == (x2.s < 0 ? 3 : 2)) : i2 > k || i2 == k && (rm == 4 || r2 || rm == 6 && xc[d - 1] & 1 || rm == (x2.s < 0 ? 8 : 7));
+            r2 = rm2 < 4 ? (i2 != null || r2) && (rm2 == 0 || rm2 == (x2.s < 0 ? 3 : 2)) : i2 > k || i2 == k && (rm2 == 4 || r2 || rm2 == 6 && xc[d - 1] & 1 || rm2 == (x2.s < 0 ? 8 : 7));
             if (d < 1 || !xc[0]) {
               str2 = r2 ? toFixedPoint(alphabet.charAt(1), -dp, alphabet.charAt(0)) : alphabet.charAt(0);
             } else {
@@ -9496,7 +9496,7 @@ var require_bignumber = __commonJS({
             }
             for (; !a[0] && a.length > 1; a.splice(0, 1)) ;
           }
-          return function(x2, y, dp, rm, base) {
+          return function(x2, y, dp, rm2, base) {
             var cmp, e2, i2, more, n, prod, prodL, q, qc, rem, remL, rem0, xi, xL, yc0, yL, yz, s2 = x2.s == y.s ? 1 : -1, xc = x2.c, yc = y.c;
             if (!xc || !xc[0] || !yc || !yc[0]) {
               return new BigNumber2(
@@ -9593,7 +9593,7 @@ var require_bignumber = __commonJS({
             }
             if (base == BASE) {
               for (i2 = 1, s2 = qc[0]; s2 >= 10; s2 /= 10, i2++) ;
-              round(q, dp + (q.e = i2 + e2 * LOG_BASE - 1) + 1, rm, more);
+              round(q, dp + (q.e = i2 + e2 * LOG_BASE - 1) + 1, rm2, more);
             } else {
               q.e = e2;
               q.r = +more;
@@ -9601,10 +9601,10 @@ var require_bignumber = __commonJS({
             return q;
           };
         })();
-        function format(n, i2, rm, id) {
+        function format(n, i2, rm2, id) {
           var c0, e2, ne, len, str2;
-          if (rm == null) rm = ROUNDING_MODE;
-          else intCheck(rm, 0, 8);
+          if (rm2 == null) rm2 = ROUNDING_MODE;
+          else intCheck(rm2, 0, 8);
           if (!n.c) return n.toString();
           c0 = n.c[0];
           ne = n.e;
@@ -9612,7 +9612,7 @@ var require_bignumber = __commonJS({
             str2 = coeffToString(n.c);
             str2 = id == 1 || id == 2 && (ne <= TO_EXP_NEG || ne >= TO_EXP_POS) ? toExponential(str2, ne) : toFixedPoint(str2, ne, "0");
           } else {
-            n = round(new BigNumber2(n), i2, rm);
+            n = round(new BigNumber2(n), i2, rm2);
             e2 = n.e;
             str2 = coeffToString(n.c);
             len = str2.length;
@@ -9685,7 +9685,7 @@ var require_bignumber = __commonJS({
             x2.c = x2.e = null;
           };
         })();
-        function round(x2, sd, rm, r2) {
+        function round(x2, sd, rm2, r2) {
           var d, i2, j, k, n, ni, rd, xc = x2.c, pows10 = POWS_TEN;
           if (xc) {
             out: {
@@ -9720,8 +9720,8 @@ var require_bignumber = __commonJS({
               // The expression  n % pows10[d - j - 1]  returns all digits of n to the right
               // of the digit at j, e.g. if n is 908714 and j is 2, the expression gives 714.
               xc[ni + 1] != null || (j < 0 ? n : n % pows10[d - j - 1]);
-              r2 = rm < 4 ? (rd || r2) && (rm == 0 || rm == (x2.s < 0 ? 3 : 2)) : rd > 5 || rd == 5 && (rm == 4 || r2 || rm == 6 && // Check whether the digit to the left of the rounding digit is odd.
-              (i2 > 0 ? j > 0 ? n / pows10[d - j] : 0 : xc[ni - 1]) % 10 & 1 || rm == (x2.s < 0 ? 8 : 7));
+              r2 = rm2 < 4 ? (rd || r2) && (rm2 == 0 || rm2 == (x2.s < 0 ? 3 : 2)) : rd > 5 || rd == 5 && (rm2 == 4 || r2 || rm2 == 6 && // Check whether the digit to the left of the rounding digit is odd.
+              (i2 > 0 ? j > 0 ? n / pows10[d - j] : 0 : xc[ni - 1]) % 10 & 1 || rm2 == (x2.s < 0 ? 8 : 7));
               if (sd < 1 || !xc[0]) {
                 xc.length = 0;
                 if (r2) {
@@ -9786,13 +9786,13 @@ var require_bignumber = __commonJS({
         P.comparedTo = function(y, b) {
           return compare(this, new BigNumber2(y, b));
         };
-        P.decimalPlaces = P.dp = function(dp, rm) {
+        P.decimalPlaces = P.dp = function(dp, rm2) {
           var c, n, v, x2 = this;
           if (dp != null) {
             intCheck(dp, 0, MAX);
-            if (rm == null) rm = ROUNDING_MODE;
-            else intCheck(rm, 0, 8);
-            return round(new BigNumber2(x2), dp + x2.e + 1, rm);
+            if (rm2 == null) rm2 = ROUNDING_MODE;
+            else intCheck(rm2, 0, 8);
+            return round(new BigNumber2(x2), dp + x2.e + 1, rm2);
           }
           if (!(c = x2.c)) return null;
           n = ((v = c.length - 1) - bitFloor(this.e / LOG_BASE)) * LOG_BASE;
@@ -9875,11 +9875,11 @@ var require_bignumber = __commonJS({
           if (nIsNeg) y = ONE.div(y);
           return m2 ? y.mod(m2) : k ? round(y, POW_PRECISION, ROUNDING_MODE, more) : y;
         };
-        P.integerValue = function(rm) {
+        P.integerValue = function(rm2) {
           var n = new BigNumber2(this);
-          if (rm == null) rm = ROUNDING_MODE;
-          else intCheck(rm, 0, 8);
-          return round(n, n.e + 1, rm);
+          if (rm2 == null) rm2 = ROUNDING_MODE;
+          else intCheck(rm2, 0, 8);
+          return round(n, n.e + 1, rm2);
         };
         P.isEqualTo = P.eq = function(y, b) {
           return compare(this, new BigNumber2(y, b)) === 0;
@@ -10106,13 +10106,13 @@ var require_bignumber = __commonJS({
           }
           return normalise(y, xc, ye);
         };
-        P.precision = P.sd = function(sd, rm) {
+        P.precision = P.sd = function(sd, rm2) {
           var c, n, v, x2 = this;
           if (sd != null && sd !== !!sd) {
             intCheck(sd, 1, MAX);
-            if (rm == null) rm = ROUNDING_MODE;
-            else intCheck(rm, 0, 8);
-            return round(new BigNumber2(x2), sd, rm);
+            if (rm2 == null) rm2 = ROUNDING_MODE;
+            else intCheck(rm2, 0, 8);
+            return round(new BigNumber2(x2), sd, rm2);
           }
           if (!(c = x2.c)) return null;
           v = c.length - 1;
@@ -10182,36 +10182,36 @@ var require_bignumber = __commonJS({
           }
           return round(r2, r2.e + DECIMAL_PLACES + 1, ROUNDING_MODE, m2);
         };
-        P.toExponential = function(dp, rm) {
+        P.toExponential = function(dp, rm2) {
           if (dp != null) {
             intCheck(dp, 0, MAX);
             dp++;
           }
-          return format(this, dp, rm, 1);
+          return format(this, dp, rm2, 1);
         };
-        P.toFixed = function(dp, rm) {
+        P.toFixed = function(dp, rm2) {
           if (dp != null) {
             intCheck(dp, 0, MAX);
             dp = dp + this.e + 1;
           }
-          return format(this, dp, rm);
+          return format(this, dp, rm2);
         };
-        P.toFormat = function(dp, rm, format2) {
+        P.toFormat = function(dp, rm2, format2) {
           var str2, x2 = this;
           if (format2 == null) {
-            if (dp != null && rm && typeof rm == "object") {
-              format2 = rm;
-              rm = null;
+            if (dp != null && rm2 && typeof rm2 == "object") {
+              format2 = rm2;
+              rm2 = null;
             } else if (dp && typeof dp == "object") {
               format2 = dp;
-              dp = rm = null;
+              dp = rm2 = null;
             } else {
               format2 = FORMAT;
             }
           } else if (typeof format2 != "object") {
             throw Error(bignumberError + "Argument not an object: " + format2);
           }
-          str2 = x2.toFixed(dp, rm);
+          str2 = x2.toFixed(dp, rm2);
           if (x2.c) {
             var i2, arr = str2.split("."), g1 = +format2.groupSize, g2 = +format2.secondaryGroupSize, groupSeparator = format2.groupSeparator || "", intPart = arr[0], fractionPart = arr[1], isNeg = x2.s < 0, intDigits = isNeg ? intPart.slice(1) : intPart, len = intDigits.length;
             if (g2) {
@@ -10279,9 +10279,9 @@ var require_bignumber = __commonJS({
         P.toNumber = function() {
           return +valueOf(this);
         };
-        P.toPrecision = function(sd, rm) {
+        P.toPrecision = function(sd, rm2) {
           if (sd != null) intCheck(sd, 1, MAX);
-          return format(this, sd, rm, 2);
+          return format(this, sd, rm2, 2);
         };
         P.toString = function(b) {
           var str2, n = this, s2 = n.s, e2 = n.e;
@@ -22470,7 +22470,7 @@ __export(flow_entry_exports, {
 });
 module.exports = __toCommonJS(flow_entry_exports);
 var import_node_crypto3 = require("node:crypto");
-var import_promises2 = require("node:fs/promises");
+var import_promises3 = require("node:fs/promises");
 var path11 = __toESM(require("node:path"));
 var import_electron6 = require("electron");
 var import_uiohook_napi2 = require("uiohook-napi");
@@ -25168,6 +25168,11 @@ function isDeleteRequest(instruction) {
   const words3 = instruction.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, " ").replace(/\s+/g, " ").trim();
   return DELETE_REQUEST.test(words3);
 }
+var SPEAK_REQUEST = /^(?:please |just |can you |could you |will you )?(?:read|speak|say|narrate|voice)(?: (?:this|that|it|the|selected|selection|text|out|aloud|loud|to|me|for|back|all|whole|these|those|message|please))*$/;
+function isSpeakRequest(instruction) {
+  const words3 = instruction.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, " ").replace(/\s+/g, " ").trim();
+  return SPEAK_REQUEST.test(words3);
+}
 function buildCommandPrompt(config) {
   return [
     "You rewrite the user's selected text by following their spoken instruction. You are not an assistant or an agent.",
@@ -25663,6 +25668,34 @@ function createGatewayCleanupClient(config, options = {}) {
         );
       }
       return body.text;
+    }
+  };
+}
+function createGatewaySpeaker(config, options = {}) {
+  const baseUrl = normalizeBaseUrl(config.baseUrl);
+  const fetchFn = config.fetch ?? globalThis.fetch;
+  const newKey = config.newIdempotencyKey ?? import_node_crypto.randomUUID;
+  const operation = options.operation ?? "dictation_speak";
+  const model = options.model ?? "tts_default";
+  return {
+    async synthesize(text, signal) {
+      const token = await resolveAccessToken(config);
+      const res = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/speak`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "Idempotency-Key": newKey()
+        },
+        body: JSON.stringify({ operation, model, input: { text } }),
+        signal
+      });
+      const body = await parseJsonSafe(res);
+      if (!res.ok) throw httpErrorFromBody(res.status, body);
+      if (typeof body.audio !== "string" || body.audio.length === 0) {
+        throw new GatewayError("Gateway response is missing audio.", { status: res.status, code: "INVALID_RESPONSE" });
+      }
+      return Buffer.from(body.audio, "base64");
     }
   };
 }
@@ -26274,7 +26307,7 @@ var SttSession = class {
       let ready = false;
       let timer;
       try {
-        const session2 = await new Promise((resolve2, reject) => {
+        const session3 = await new Promise((resolve2, reject) => {
           timer = setTimeout(() => reject(new SttError("connection timed out")), this.opts.connectTimeoutMs ?? 5e3);
           this.cancelConnect = () => reject(new SttError("transcription cancelled"));
           this.connect({
@@ -26293,10 +26326,10 @@ var SttSession = class {
           }, reject).catch(reject);
         });
         if (this.released) {
-          session2.close();
+          session3.close();
           return;
         }
-        this.session = session2;
+        this.session = session3;
         ready = true;
         for (const chunk of this.pending) this.send(chunk);
         this.pending = [];
@@ -26316,10 +26349,10 @@ var SttSession = class {
     throw new SttError(`could not connect: ${describe(lastErr)}`);
   }
   closeSession() {
-    const session2 = this.session;
+    const session3 = this.session;
     this.session = null;
     try {
-      session2?.close();
+      session3?.close();
     } catch {
     }
   }
@@ -26506,16 +26539,104 @@ var path6 = __toESM(require("node:path"));
 
 // src/desktop/speech.ts
 var import_node_child_process = require("node:child_process");
+var import_promises = require("node:fs/promises");
+var import_node_os = require("node:os");
+var import_node_path2 = require("node:path");
 var MAX_SPOKEN_CHARS = 5e3;
+var CHUNK_CHARS = 1200;
+var synthesize = null;
 var current2 = null;
+var pending = null;
+var session = 0;
+function setSynthesizer(fn) {
+  synthesize = fn;
+}
 function stopSpeaking() {
+  session++;
+  pending?.abort();
+  pending = null;
   current2?.kill();
   current2 = null;
 }
-function speak(text, onEnd) {
-  const spoken = text.trim().slice(0, MAX_SPOKEN_CHARS);
-  if (!spoken) return false;
-  stopSpeaking();
+function splitForSpeech(text, max = CHUNK_CHARS) {
+  const chunks = [];
+  let chunk = "";
+  const push = () => {
+    if (chunk.trim()) chunks.push(chunk.trim());
+    chunk = "";
+  };
+  for (const sentence of text.match(/[^.!?\n]+[.!?]*\s*|\n+/g) ?? []) {
+    let rest = sentence;
+    while (rest.length > max) {
+      const cut = rest.lastIndexOf(" ", max);
+      const at = cut > max / 2 ? cut : max;
+      if (chunk.length + at > max) push();
+      chunk += rest.slice(0, at);
+      push();
+      rest = rest.slice(at);
+    }
+    if (chunk.length + rest.length > max) push();
+    chunk += rest;
+  }
+  push();
+  return chunks;
+}
+function playWav(clip2, id) {
+  return (0, import_promises.mkdtemp)((0, import_node_path2.join)((0, import_node_os.tmpdir)(), "flow-speak-")).then(async (dir) => {
+    try {
+      const file = (0, import_node_path2.join)(dir, "clip.wav");
+      await (0, import_promises.writeFile)(file, clip2);
+      if (id !== session) return;
+      await new Promise((resolve2, reject) => {
+        const child = (0, import_node_child_process.spawn)(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", "(New-Object System.Media.SoundPlayer $env:FLOW_WAV).PlaySync()"],
+          { env: { ...process.env, FLOW_WAV: file }, windowsHide: true, stdio: "ignore" }
+        );
+        current2 = child;
+        child.on("error", reject);
+        child.on("exit", (code) => {
+          if (current2 === child) current2 = null;
+          if (code === null || code === 0) resolve2();
+          else reject(new Error(`player exited with ${code}`));
+        });
+      });
+    } finally {
+      await (0, import_promises.rm)(dir, { recursive: true, force: true }).catch(() => {
+      });
+    }
+  });
+}
+async function speakNatural(text, onEnd) {
+  const id = session;
+  const ctl = new AbortController();
+  pending = ctl;
+  const chunks = splitForSpeech(text);
+  const load3 = (n) => {
+    const clip2 = synthesize(chunks[n], ctl.signal);
+    clip2.catch(() => {
+    });
+    return clip2;
+  };
+  let next = load3(0);
+  let i2 = 0;
+  try {
+    for (; i2 < chunks.length; i2++) {
+      const clip2 = await next;
+      if (id !== session) return;
+      next = i2 + 1 < chunks.length ? load3(i2 + 1) : null;
+      await playWav(clip2, id);
+      if (id !== session) return;
+    }
+  } catch {
+    if (id !== session) return;
+    if (!speakSystem(chunks.slice(i2).join(" "), onEnd)) onEnd?.();
+    return;
+  }
+  if (pending === ctl) pending = null;
+  onEnd?.();
+}
+function speakSystem(spoken, onEnd) {
   let child;
   if (process.platform === "win32") {
     child = (0, import_node_child_process.spawn)(
@@ -26541,6 +26662,16 @@ function speak(text, onEnd) {
   });
   current2 = child;
   return true;
+}
+function speak(text, onEnd) {
+  const spoken = text.trim().slice(0, MAX_SPOKEN_CHARS);
+  if (!spoken) return false;
+  stopSpeaking();
+  if (process.platform === "win32" && synthesize) {
+    void speakNatural(spoken, onEnd);
+    return true;
+  }
+  return speakSystem(spoken, onEnd);
 }
 
 // src/desktop/pointer-gate.ts
@@ -27050,7 +27181,7 @@ var ConfigStore = class {
 
 // src/desktop/debug-log.ts
 var import_electron3 = require("electron");
-var import_promises = require("node:fs/promises");
+var import_promises2 = require("node:fs/promises");
 var path5 = __toESM(require("node:path"));
 var redact = (s2) => s2.replace(/AIza[\w-]{20,}/g, "[key]").replace(/key=[^&\s]+/gi, "key=[key]");
 function debugLog(event, data = {}) {
@@ -27058,7 +27189,7 @@ function debugLog(event, data = {}) {
     Object.entries(data).map(([k, v]) => [k, typeof v === "string" ? redact(v) : v])
   );
   const line = JSON.stringify({ t: (/* @__PURE__ */ new Date()).toISOString(), event, ...clean2 }) + "\n";
-  void (0, import_promises.appendFile)(path5.join(import_electron3.app.getPath("userData"), "flow-debug.log"), line).catch(
+  void (0, import_promises2.appendFile)(path5.join(import_electron3.app.getPath("userData"), "flow-debug.log"), line).catch(
     () => void 0
   );
 }
@@ -27352,6 +27483,11 @@ var Dictation = class {
     const selection = await this.d.inserter.copySelection?.() ?? "";
     if (!selection.trim())
       return this.finish({ state: "error", message: "Select some text first" });
+    if (isSpeakRequest(instruction)) {
+      if (this.d.speak?.(selection) === false)
+        return this.finish({ state: "error", message: "No voice available to read it" });
+      return this.finish({ state: "done", message: "Reading it aloud" });
+    }
     this.state = "cleaning";
     const t1 = this.d.now();
     const edited = await this.d.command?.(selection, instruction, appId);
@@ -27981,14 +28117,14 @@ var Overlay = class {
     this.lastState = s2.state;
     const resting = s2.state === "hidden";
     const always = this.host.mode() === "always";
-    const pending = resting ? this.host.pending() : 0;
-    if (resting && !always && pending === 0 && !this.win) return;
+    const pending2 = resting ? this.host.pending() : 0;
+    if (resting && !always && pending2 === 0 && !this.win) return;
     const win = this.win && !this.win.isDestroyed() ? this.win : this.create();
     void this.ready?.then(() => {
       if (win.isDestroyed()) return;
-      const shown = pending > 0 ? { state: "reminder", message: pending > 1 ? String(pending) : "" } : resting && always ? { state: "idle" } : s2;
+      const shown = pending2 > 0 ? { state: "reminder", message: pending2 > 1 ? String(pending2) : "" } : resting && always ? { state: "idle" } : s2;
       win.webContents.send("overlay:status", shown);
-      if (resting && !always && pending === 0) return win.hide();
+      if (resting && !always && pending2 === 0) return win.hide();
       if (!win.isVisible()) win.showInactive();
       if (s2.state === "done" || s2.state === "error") {
         this.hideTimer = setTimeout(
@@ -28288,6 +28424,9 @@ function startFlowEngine(opts = {}) {
     // Resolved per call: a signed-out session rejects the request instead of throwing while the client is built.
     generate: async (system, user, signal, reqOptions) => createGatewayCleanupClient(gatewayConfig(), { operation, onUsage }).generate(system, user, signal, reqOptions)
   });
+  setSynthesizer(
+    (text, signal) => createGatewaySpeaker(gatewayConfig(), { operation: "flow_speak" }).synthesize(text, signal)
+  );
   const vocabulary = () => store.get().dictionary.slice(0, 100).map((d) => d.term);
   const newStt = () => new SttSession(
     async (handlers) => (
@@ -28616,7 +28755,7 @@ function startFlowEngine(opts = {}) {
       filters: [{ name: "JSON", extensions: ["json"] }]
     });
     if (r2.canceled || !r2.filePath) return { ok: false };
-    await (0, import_promises2.writeFile)(r2.filePath, JSON.stringify(exportPersonalization(store.get()), null, 2));
+    await (0, import_promises3.writeFile)(r2.filePath, JSON.stringify(exportPersonalization(store.get()), null, 2));
     return { ok: true };
   });
   import_electron6.ipcMain.handle("personal:import", async () => {
@@ -28627,8 +28766,8 @@ function startFlowEngine(opts = {}) {
     const file = r2.filePaths[0];
     if (r2.canceled || !file) return { ok: false };
     try {
-      if ((await (0, import_promises2.stat)(file)).size > 1e6) throw new Error("File is too large.");
-      const next = importPersonalization(store.get(), JSON.parse(await (0, import_promises2.readFile)(file, "utf8")));
+      if ((await (0, import_promises3.stat)(file)).size > 1e6) throw new Error("File is too large.");
+      const next = importPersonalization(store.get(), JSON.parse(await (0, import_promises3.readFile)(file, "utf8")));
       store.update((c) => Object.assign(c, { ...next, app: c.app, models: c.models }));
       return { ok: true, personal: personal() };
     } catch (e2) {

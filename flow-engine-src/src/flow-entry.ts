@@ -22,6 +22,7 @@ import { CleanupOutputError } from './core/cleanup';
 import type { CleanupClient } from './core/cleanup';
 import {
   createGatewayCleanupClient,
+  createGatewaySpeaker,
   createGatewayLiveConnect,
 } from './core/gateway';
 import type { GatewayClientConfig, GatewayOperation } from './core/gateway';
@@ -40,7 +41,7 @@ import { MemoryStore } from './desktop/memory-store';
 import { Overlay } from './desktop/overlay-window';
 import { checkPermissions, openPermissionSettings } from './desktop/permissions';
 import { ReminderWatcher } from './desktop/reminder-watcher';
-import { speak, stopSpeaking } from './desktop/speech';
+import { setSynthesizer, speak, stopSpeaking } from './desktop/speech';
 import { SpeechMeter } from './desktop/speech-gate';
 import { UsageStore } from './desktop/usage-store';
 import { isInputMuted, isOutputMuted, setOutputMuted } from './desktop/win-audio';
@@ -131,6 +132,10 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     generate: async (system, user, signal, reqOptions) =>
       createGatewayCleanupClient(gatewayConfig(), { operation, onUsage }).generate(system, user, signal, reqOptions),
   });
+  // Natural read-aloud voice. A signed-out session or any failure falls back to the system voice.
+  setSynthesizer((text, signal) =>
+    createGatewaySpeaker(gatewayConfig(), { operation: 'flow_speak' }).synthesize(text, signal),
+  );
   const vocabulary = () => store.get().dictionary.slice(0, 100).map((d: any) => d.term);
   const newStt = () =>
     new SttSession(
