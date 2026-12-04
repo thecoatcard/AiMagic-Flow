@@ -61,10 +61,10 @@ const THEME_PALETTES = {
   'high-contrast': { name: 'High Contrast', type: 'hc' },
 };
 const THEME_MODES = ['dark', 'light', 'system', ...Object.keys(THEME_PALETTES)];
-const THEME_ICONS = {
-  dark: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
-  light: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
-  system: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>',
+const THEME_ICONS = {
+  dark: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+  light: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+  system: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>',
   palette: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.75 1.5-1.5 0-.4-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.48-9-10-9z"/></svg>',
 };
 
@@ -627,6 +627,22 @@ function paintActivityTitle() {
   st.title.textContent = `Working on it${st.current ? ` · ${st.current}` : ''} · ${chatSecs(st.startedAt)}`;
 }
 
+// Plain prompts keep their line breaks as typed. Only text with real markdown syntax is rendered.
+const MARKDOWN_SIGNS = [
+  /^ {0,3}#{1,6}\s+\S/m, // heading
+  /^ {0,3}(?:[-*+]|\d+[.)])\s+\S/m, // list
+  /^ {0,3}>\s?\S/m, // quote
+  /^ {0,3}(?:`{3,}|~{3,})/m, // code fence
+  /^\s*\|.+\|\s*$/m, // table row
+  /\*\*[^*\n]+\*\*/, // bold
+  /`[^`\n]+`/, // inline code
+  /\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)/, // link
+  /\$\$[\s\S]+?\$\$/, // math block
+];
+function looksLikeMarkdown(text) {
+  return typeof text === 'string' && MARKDOWN_SIGNS.some((sign) => sign.test(text));
+}
+
 function chatAppendBubble(role, text, streaming = false, sources = [], quote = null) {
   const msgsEl = $('aiMagic-chat-messages');
   const welcome = msgsEl.querySelector('.aiMagic-chat-welcome');
@@ -668,7 +684,13 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
     chatActivity('Preparing your request');
     chatStreamEl = answer;
   } else if (role === 'user') {
-    bubble.innerHTML = `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
+    if (looksLikeMarkdown(text)) {
+      bubble.classList.add('is-markdown');
+      bubble.innerHTML = chatRenderMarkdown(text);
+      enhanceRenderedContent(bubble);
+    } else {
+      bubble.innerHTML = `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
+    }
   } else {
     bubble.innerHTML = chatRenderMarkdown(text);
     enhanceRenderedContent(bubble);
@@ -1098,6 +1120,30 @@ $('aiMagic-chat-messages').addEventListener('click', async (event) => {
 });
 let chatVoiceSilenceTimer = 0;
 let chatVoiceHeardAudio = false;
+let chatVoiceTextTimer = 0;
+let chatInputPlaceholder = '';
+
+// While recording, the words heard so far show in the input as its placeholder, like the web chat.
+function stopChatVoiceLive() {
+  if (chatVoiceTextTimer) {
+    clearInterval(chatVoiceTextTimer);
+    chatVoiceTextTimer = 0;
+  }
+  const input = $('aiMagic-chat-input');
+  if (input && chatInputPlaceholder) input.placeholder = chatInputPlaceholder;
+  chatInputPlaceholder = '';
+}
+
+function startChatVoiceLive() {
+  const input = $('aiMagic-chat-input');
+  if (!input || chatVoiceTextTimer || !window.api.getChatVoiceText) return;
+  chatInputPlaceholder = input.placeholder;
+  chatVoiceTextTimer = setInterval(async () => {
+    const text = await window.api.getChatVoiceText().catch(() => '');
+    if (chatVoiceState !== 'recording') return;
+    input.placeholder = text || 'Listening…';
+  }, 350);
+}
 
 function clearChatVoiceSilenceWatch() {
   if (chatVoiceSilenceTimer) {
@@ -1114,6 +1160,7 @@ function setVoiceUi(state) {
   if (!btn || !status) return;
   if (state !== 'recording') {
     clearChatVoiceSilenceWatch();
+    stopChatVoiceLive();
     btn.style.removeProperty('--mic-level');
   }
   status.classList.remove('err', 'warn', 'active');
@@ -1129,6 +1176,7 @@ function setVoiceUi(state) {
     status.classList.add('active');
     status.textContent = 'Listening…';
     btn.title = 'Stop recording and transcribe';
+    startChatVoiceLive();
     chatVoiceHeardAudio = false;
     chatVoiceSilenceTimer = setTimeout(() => {
       chatVoiceSilenceTimer = 0;

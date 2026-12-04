@@ -361,6 +361,14 @@ nav .sidebar-chat-delete {
   color: var(--ink);
 }
 
+.aiMagic-chat-message.user .aiMagic-chat-message-content.is-markdown {
+  max-width: min(92%, 720px);
+  overflow-x: auto;
+}
+
+.aiMagic-chat-message.user .aiMagic-chat-message-content.is-markdown > :first-child { margin-top: 0; }
+.aiMagic-chat-message.user .aiMagic-chat-message-content.is-markdown > :last-child { margin-bottom: 0; }
+
 .aiMagic-chat-message.ai .aiMagic-chat-message-content {
   width: 100%;
   padding: 4px 2px;
@@ -662,11 +670,10 @@ nav .sidebar-chat-delete {
 .aiMagic-chat-message-content table {
   display: block;
   width: max-content;
-  min-width: 100%;
   max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
-  margin: 12px 0 14px;
+  margin: 12px auto 14px;
   font-size: 0.92em;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
@@ -714,8 +721,10 @@ nav .sidebar-chat-delete {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  margin: 10px 0;
+  margin: 10px auto;
   overflow: hidden;
+  width: fit-content;
+  min-width: min(240px, 100%);
   max-width: 100%;
   box-shadow: var(--shadow-xs);
 }

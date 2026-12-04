@@ -1139,6 +1139,7 @@ app.whenReady().then(() => {
   ipcMain.on('flow:open-settings', () => flowEngine?.openSettings());
   ipcMain.handle('chat:voice-start', () => flowEngine.startChatVoice());
   ipcMain.handle('chat:voice-stop', () => flowEngine.stopChatVoice());
+  ipcMain.handle('chat:voice-text', () => flowEngine.getChatVoiceText?.() ?? '');
   ipcMain.on('settings:window-opacity', (_e, pct) => {
     windowOpacity = Math.max(0.1, Math.min(1, (Number(pct) || 100) / 100));
     if (win && !win.isDestroyed()) {

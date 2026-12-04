@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('api', {
   stopChat: () => ipcRenderer.send('chat:stop'),
   startChatVoice: () => ipcRenderer.invoke('chat:voice-start'),
   stopChatVoice: () => ipcRenderer.invoke('chat:voice-stop'),
+  getChatVoiceText: () => ipcRenderer.invoke('chat:voice-text'),
   copyText: (text) => ipcRenderer.invoke('clipboard:write', text),
   openExternal: (url) => ipcRenderer.invoke('links:open-external', url),
   getShortcuts: () => ipcRenderer.invoke('shortcuts:get'),

@@ -28967,6 +28967,8 @@ function startFlowEngine(opts = {}) {
     startChatVoice,
     stopChatVoice,
     isChatVoiceActive: () => !!chatVoice,
+    /** What the chat mic has heard so far (finals plus interim), shown live while recording. */
+    getChatVoiceText: () => chatVoice && !chatVoice.stopping ? String(chatVoice.stt.text || "") : "",
     stop: () => {
       dictation.stt?.cancel();
       chatVoice?.stt.cancel();
