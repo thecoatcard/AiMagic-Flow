@@ -603,7 +603,7 @@ test('OTP login registers a flow installation with the legacy token and returns 
     version: '2.0.0',
     fetchImpl,
   });
-  assert.deepEqual(calls[1].body, { email: 'a@b.com', otp: '123456' });
+  assert.deepEqual(calls[1].body, { email: 'a@b.com', otp: '123456', client: 'flow' });
   assert.equal(calls[2].url, 'https://api.example.com/auth/v2/installations/session');
   assert.equal(calls[2].init.headers.Authorization, 'Bearer legacy-token');
   assert.deepEqual(calls[2].body, { product: 'flow', platform: 'windows', version: '2.0.0' });

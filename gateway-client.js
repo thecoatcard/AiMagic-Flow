@@ -1033,6 +1033,8 @@ async function verifyFlowOtpAndLogin({
     body: JSON.stringify({
       email: normalizedEmail,
       otp: normalizedOtp,
+      // Own session slot: signing in here never logs the user out of other AiMagic apps.
+      client: 'flow',
       ...(String(referralCode || '').trim() ? { referralCode: String(referralCode).trim() } : {}),
     }),
     signal,
