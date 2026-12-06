@@ -227,7 +227,11 @@ export function mountWidget(host, html, frameUrl) {
     const style = getComputedStyle(document.documentElement);
     const vars = {};
     for (const name of THEME_VARS) vars[name] = style.getPropertyValue(name).trim();
-    frame.contentWindow?.postMessage({ type: 'init', html, vars, dark: matchMedia('(prefers-color-scheme: dark)').matches }, '*');
+    // The frame and the page inside it must use the same color scheme. A mismatch makes the browser paint an opaque black backdrop.
+    const scheme = getComputedStyle(document.documentElement).colorScheme;
+    const dark = scheme.includes('dark') && (!scheme.includes('light') || matchMedia('(prefers-color-scheme: dark)').matches);
+    frame.style.colorScheme = dark ? 'dark' : 'light';
+    frame.contentWindow?.postMessage({ type: 'init', html, vars, dark }, '*');
   }, { once: true });
   if (!listening) {
     window.addEventListener('message', onFrameMessage);

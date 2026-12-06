@@ -1097,6 +1097,6 @@ nav .sidebar-chat-delete {
 }
 .aiMagic-chart-tip[hidden] { display: none; }
 
-.aiMagic-widget-frame { display: block; width: 100%; height: 80px; border: 0; background: transparent; color-scheme: normal; }
+.aiMagic-widget-frame { display: block; width: 100%; height: 80px; border: 0; background: transparent; }
 .aiMagic-mermaid { display: flex; justify-content: center; overflow-x: auto; padding: 8px 0; }
 .aiMagic-mermaid svg { max-width: 100%; height: auto; }
