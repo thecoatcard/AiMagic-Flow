@@ -2,6 +2,7 @@
 // @ts-nocheck
 import * as import_electron3 from "electron";
 import * as import_uiohook_napi from "uiohook-napi";
+import { clipboardVersion, foregroundWindowId } from "./win-foreground";
 
 var MOD = process.platform === "darwin" ? import_uiohook_napi.UiohookKey.Meta : import_uiohook_napi.UiohookKey.Ctrl;
 var RESTORE_DELAY_MS = 250;
@@ -42,9 +43,9 @@ async function snapshot(cb = import_electron3.clipboard) {
       }
     }
   } catch {}
-  try {
-    text = String(await cb.readText() ?? "");
-  } catch {}
+  const plain = entries.find(([type]) => type === "text/plain");
+  if (plain) text = Buffer.from(plain[1]).toString("utf8");
+  else if (!entries.length) text = String(await cb.readText() ?? "");
   return { legacy: false, entries, text };
 }
 
@@ -93,8 +94,31 @@ async function writePayload(text, html, cb = import_electron3.clipboard, Clipboa
   await cb.writeText(text);
 }
 
+function checkTarget(windowId) {
+  if (windowId !== undefined && foregroundWindowId() !== windowId) throw new Error("Active window changed");
+}
+
+async function ownsClipboard(version, text) {
+  if (version !== undefined) return clipboardVersion() === version;
+  return await import_electron3.clipboard.readText() === text;
+}
+
+async function captureSnapshot() {
+  const version = clipboardVersion();
+  const saved = await snapshot();
+  return version === clipboardVersion() ? { saved, version, at: Date.now() } : null;
+}
+
 var Inserter = class {
   lastInsertAt = 0;
+  lastWindowId = undefined;
+  operations = Promise.resolve();
+  // A delayed restore must never run in the middle of a new copy or paste.
+  exclusive(work) {
+    const result = this.operations.then(work);
+    this.operations = result.catch(() => {});
+    return result;
+  }
   /** The user's real clipboard, waiting to be put back after the last paste. */
   pending = null;
   /** A clipboard snapshot taken while the model is still working, so the paste does not wait for it. */
@@ -102,43 +126,61 @@ var Inserter = class {
   /** Starts the clipboard snapshot early. Never throws, and a failure just means insert() takes it later. */
   prepare() {
     if (this.pending) return;
-    const taken = snapshot().then((saved) => ({ saved, at: Date.now() }), () => null);
-    this.prepared = taken;
+    this.prepared = captureSnapshot().catch(() => null);
   }
   async takeSnapshot() {
     const prepared = this.prepared;
     this.prepared = null;
+    if (this.pending && await ownsClipboard(this.pending.version, this.pending.text)) return this.pending.saved;
     const ready = prepared ? await prepared : null;
-    if (ready && Date.now() - ready.at <= PREPARED_MAX_AGE_MS) return ready.saved;
-    return snapshot();
+    if (ready && ready.version === clipboardVersion() && Date.now() - ready.at <= PREPARED_MAX_AGE_MS) return ready.saved;
+    const fresh = await captureSnapshot();
+    if (!fresh) throw new Error("Clipboard changed during capture");
+    return fresh.saved;
   }
-  async insert(text, html) {
-    const saved = this.pending?.saved ?? await this.takeSnapshot();
+  insert(text, html, windowId) {
+    return this.exclusive(() => this.paste(text, html, windowId));
+  }
+  async paste(text, html, windowId) {
+    checkTarget(windowId);
+    const saved = await this.takeSnapshot();
+    checkTarget(windowId);
+    await writePayload(text, html);
     if (this.pending) clearTimeout(this.pending.timer);
     this.pending = null;
-    await writePayload(text, html);
+    const version = clipboardVersion();
+    try {
+      checkTarget(windowId);
+    } catch (error) {
+      if (await ownsClipboard(version, text)) await restore(saved);
+      throw error;
+    }
     try {
       import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.V, [MOD]);
     } catch (e2) {
       throw new Error(`paste failed; text left on clipboard (${String(e2)})`);
     }
     this.lastInsertAt = Date.now();
-    const timer = setTimeout(() => {
-      this.pending = null;
-      void (async () => {
-        try {
-          if (await import_electron3.clipboard.readText() === text) await restore(saved);
-        } catch {}
-      })();
+    this.lastWindowId = windowId;
+    const pending = this.pending = { saved, text, version };
+    pending.timer = setTimeout(() => {
+      void this.exclusive(async () => {
+        if (this.pending !== pending) return;
+        this.pending = null;
+        if (await ownsClipboard(version, text)) await restore(saved);
+      }).catch(() => {});
     }, RESTORE_DELAY_MS);
-    this.pending = { saved, timer };
   }
   /**
    * The selected text in the focused app ('' when nothing is selected), copied with Ctrl+C. The
-   * clipboard is put back afterwards. The user is still holding the Command Mode shortcut's
-   * modifiers, so they are released virtually first; otherwise the app would see Ctrl+Alt+C.
+   * clipboard is put back afterwards. Release any shortcut modifiers still held so the
+   * focused app receives Ctrl+C.
    */
-  async copySelection(maxWaitMs = 480) {
+  copySelection(maxWaitMs = 480, windowId) {
+    return this.exclusive(() => this.copy(maxWaitMs, windowId));
+  }
+  async copy(maxWaitMs, windowId) {
+    checkTarget(windowId);
     for (const key of [
       import_uiohook_napi.UiohookKey.Ctrl,
       import_uiohook_napi.UiohookKey.CtrlRight,
@@ -150,23 +192,42 @@ var Inserter = class {
       import_uiohook_napi.UiohookKey.MetaRight
     ])
       import_uiohook_napi.uIOhook.keyToggle(key, "up");
-    if (this.pending) clearTimeout(this.pending.timer);
-    const saved = this.pending?.saved ?? await snapshot();
-    this.pending = null;
+    const saved = await this.takeSnapshot();
+    checkTarget(windowId);
     const marker = `flow-copy-${Date.now()}`;
     await import_electron3.clipboard.writeText(marker);
-    import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.C, [MOD]);
-    let text = "";
-    for (let i2 = 0; i2 < Math.ceil(maxWaitMs / 40) && !text; i2++) {
-      await sleep2(40);
-      const now = await import_electron3.clipboard.readText();
-      if (now !== marker) text = now;
+    if (this.pending) clearTimeout(this.pending.timer);
+    this.pending = null;
+    let version = clipboardVersion();
+    let copied = marker;
+    try {
+      checkTarget(windowId);
+      import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.C, [MOD]);
+      const started = Date.now();
+      const deadline = started + maxWaitMs;
+      while (Date.now() < deadline) {
+        // Probe early for ordinary editors, back off for slow applications.
+        await sleep2(Math.min(Date.now() - started < 40 ? 8 : 32, deadline - Date.now()));
+        checkTarget(windowId);
+        const current = clipboardVersion();
+        if (current !== undefined && current === version) continue;
+        const value = await import_electron3.clipboard.readText();
+        checkTarget(windowId);
+        if (current !== clipboardVersion()) throw new Error("Clipboard changed during copy");
+        if (value !== marker) {
+          version = current;
+          copied = value;
+          return value || "";
+        }
+      }
+      return "";
+    } finally {
+      if (await ownsClipboard(version, copied)) await restore(saved);
     }
-    await restore(saved);
-    return text;
   }
   /** Presses a key or shortcut in the focused app, for spoken commands like "press enter". */
-  async press(key) {
+  async press(key, windowId) {
+    checkTarget(windowId);
     switch (key) {
       case "enter":
         import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.Enter);
@@ -188,10 +249,13 @@ var Inserter = class {
         break;
     }
   }
-  async undoLast() {
-    if (Date.now() - this.lastInsertAt > UNDO_WINDOW_MS) return;
+  async undoLast(windowId) {
+    if (!this.lastInsertAt || Date.now() - this.lastInsertAt > UNDO_WINDOW_MS) return false;
+    checkTarget(windowId);
+    checkTarget(this.lastWindowId);
     import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.Z, [MOD]);
     this.lastInsertAt = 0;
+    return true;
   }
 };
 

@@ -1,4 +1,32 @@
+// Rewritten for AiMagic Flow: adds a foreground window identity for selection edits.
 import * as path from 'node:path';
+
+let windowLookup: (() => number | bigint) | undefined;
+let versionLookup: (() => number) | undefined;
+
+/** Change counter only. Reading it never opens the clipboard or requests its contents. */
+export function clipboardVersion(): number | undefined {
+  if (process.platform !== 'win32' || !process.versions.electron) return undefined;
+  try {
+    versionLookup ??= require('koffi').load('user32.dll')
+      .func('uint32_t __stdcall GetClipboardSequenceNumber()');
+    return versionLookup?.() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The focused window handle, used locally to avoid editing a different window. */
+export function foregroundWindowId(): number | bigint | undefined {
+  if (process.platform !== 'win32') return undefined;
+  try {
+    windowLookup ??= require('koffi').load('user32.dll')
+      .func('uintptr_t __stdcall GetForegroundWindow()');
+    return windowLookup?.() || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Foreground process name on Windows via Win32 (user32/kernel32) through koffi, which ships

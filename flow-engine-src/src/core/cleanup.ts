@@ -3,6 +3,8 @@
 import { getTransport } from '../gemini-transport';
 
 export interface CleanupClient {
+  /** The transport already retries transient failures with the same idempotency key. */
+  handlesRetries?: boolean;
   /** Returns the model's text for one cleanup request. Rejects on failure or abort. */
   generate(
     system: string,

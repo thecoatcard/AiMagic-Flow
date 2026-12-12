@@ -26,15 +26,16 @@ import {
   createGatewayLiveConnect,
 } from './core/gateway';
 import type { GatewayClientConfig, GatewayOperation } from './core/gateway';
-import { processTranscript, cleanupSystemFor } from './core/pipeline';
+import { processTranscript, cleanupSystemFor, inlineCleanup } from './core/pipeline';
 import { SttSession } from './core/stt';
 import { activeAppId, activeWindowTitle } from './desktop/active-window';
+import { foregroundWindowId } from './desktop/win-foreground';
 import { AnswerWindow } from './desktop/answer-window';
 import { MicCapture } from './desktop/capture';
 import { ConfigStore } from './desktop/config-store';
 import { debugLog } from './desktop/debug-log';
 import { Dictation, processWithFallback } from './desktop/dictation';
-import { createChatAwareHotkeyTarget, createHotkeyHandler, parseCombo } from './desktop/hotkey';
+import { createChatAwareHotkeyTarget, createHotkeyHandler, parseCombo, TAP_ONLY_RECOVERY_MS } from './desktop/hotkey';
 import { HistoryStore } from './desktop/history-store';
 import { Inserter } from './desktop/inserter';
 import { MemoryStore } from './desktop/memory-store';
@@ -61,7 +62,6 @@ const HOTKEYS = [
 const DEFAULT_HOTKEY = process.platform === 'darwin' ? 'AltRight' : 'CtrlRight';
 const KEY_CODES: any = UiohookKey;
 const isPreset = (id: string) => HOTKEYS.some((h) => h.id === id);
-const commandChordFor = (label: string) => parseCombo(label, KEY_CODES)?.chord ?? { key: -1 };
 const chordFor = (id: string): any =>
   isPreset(id)
     ? { key: KEY_CODES[id], ...(id === 'F23' ? { tapOnly: true } : {}) }
@@ -88,6 +88,9 @@ function describeError(e: unknown, stage?: string): string {
   if (status === 429 || code === 'QUOTA_EXCEEDED' || code === 'RATE_LIMITED')
     return 'AiMagic usage limit reached. Try again later.';
   if (status === 503 || code === 'GATEWAY_UNAVAILABLE') return 'AiMagic gateway is temporarily unavailable.';
+  if (code === 'SESSION_LIMIT') return 'Recording limit reached. Start a new dictation.';
+  if (code === 'UPSTREAM_FAILED' || code === 'SOCKET_CLOSED' || code === 'CONNECT_TIMEOUT' || /connection timed out|Speech connection interrupted/i.test(raw))
+    return 'Speech connection interrupted. Try again.';
   return friendlyMessage(e);
 }
 
@@ -113,6 +116,9 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   const dir = app.getPath('userData');
   const store = new ConfigStore(path.join(dir, 'flow-config.json'));
   const mic = new MicCapture();
+  // Preload the local audio page only. Permission and capture still require a user action.
+  const micWarm = setTimeout(() => mic.warm(), 350);
+  micWarm.unref?.();
   const usage = new UsageStore(path.join(dir, 'usage.json'));
   const history = new HistoryStore(path.join(dir, 'history.json'));
   const memory = new MemoryStore(path.join(dir, 'memory.json'));
@@ -123,50 +129,70 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     }
     return opts.gateway.config();
   };
-  // A new client per call keeps the operation and usage hook explicit. It reads the live session each time.
+  let account = 0;
+  let requests = new AbortController();
+  // Let the current account rotate tokens, but never resume an old edit with a new login.
   const cleanupClient = (
     operation: GatewayOperation,
     onUsage?: (u: { inputTokens: number; outputTokens: number }) => void,
-  ): CleanupClient => ({
-    // Resolved per call: a signed-out session rejects the request instead of throwing while the client is built.
-    generate: async (system, user, signal, reqOptions) =>
-      createGatewayCleanupClient(gatewayConfig(), { operation, onUsage }).generate(system, user, signal, reqOptions),
-  });
+  ): CleanupClient => {
+    const ownerSignal = requests.signal;
+    return {
+      handlesRetries: true,
+      generate: async (system, user, signal, reqOptions) => {
+        const combined = signal ? AbortSignal.any([signal, ownerSignal]) : ownerSignal;
+        combined.throwIfAborted();
+        return createGatewayCleanupClient(gatewayConfig(), { operation, onUsage }).generate(system, user, combined, reqOptions);
+      },
+    };
+  };
   // Natural read-aloud voice. A signed-out session or any failure falls back to the system voice.
   setSynthesizer((text, signal) =>
     createGatewaySpeaker(gatewayConfig(), { operation: 'flow_speak' }).synthesize(text, signal),
   );
-  const vocabulary = () => store.get().dictionary.slice(0, 100).map((d: any) => d.term);
-  const newStt = () =>
-    new SttSession(
-      async (handlers) =>
-        // Resolved at connect time so a signed-out session becomes a rejected handshake, never a throw here.
-        createGatewayLiveConnect(gatewayConfig(), {
+  let previousRelease: Promise<void> | undefined;
+  const newStt = () => {
+    const owner = account;
+    return new SttSession(
+      async (handlers, signal) => {
+        await previousRelease;
+        if (owner !== account) throw Object.assign(new Error(SIGN_IN_MSG), { status: 401 });
+        return createGatewayLiveConnect(gatewayConfig(), {
           operation: 'flow_live',
-          onReauth: async () => (await opts.gateway?.refresh?.()) ?? null,
-        })(handlers),
-      // Covers HTTP ticket admission + WebSocket upgrade + upstream ready (especially across cold starts).
-      { connectTimeoutMs: 15_000 },
+          onReauth: async () => {
+            if (owner !== account) return null;
+            const next = await opts.gateway?.refresh?.();
+            return owner === account ? next ?? null : null;
+          },
+        })(handlers, signal);
+      },
+      { connectTimeoutMs: 12_000, onRelease: (release: Promise<void>) => { previousRelease = release; } },
     );
+  };
   let chatVoice: any = null;
   let debugStt: any = null;
-  const processVoice = (transcript: string, event: string, appId?: string, title?: string, serverCleaned?: any) =>
-    processTranscript(transcript, {
+  const processVoice = async (transcript: string, event: string, appId?: string, title?: string, serverCleaned?: any, signal?: AbortSignal) => {
+    let fallback = false;
+    const result = await processTranscript(transcript, {
+      signal,
       config: store.get(),
       appId,
       context: { app: appId, title },
       serverCleaned,
-      onGatewayUsage: (u: { input_tokens?: number; output_tokens?: number }) =>
-        usage.add({ inputTokens: u.input_tokens ?? 0, outputTokens: u.output_tokens ?? 0 }),
+      onGatewayUsage: (u: { inputTokens: number; outputTokens: number }) => usage.add(u),
       client: cleanupClient('flow_cleanup', (u) => usage.add(u)),
-      onError: (error: any) =>
+      onError: (error: any) => {
+        fallback = true;
         debugLog(event, {
           kind: classifyError(error),
           type: error?.name,
           status: error?.status,
           reason: error instanceof CleanupOutputError ? error.reason : void 0,
-        }),
+        });
+      },
     });
+    return fallback ? { ...result, fallback } : result;
+  };
 
   function ducking(enabled: () => boolean) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -265,28 +291,38 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   setTimeout(() => answers.warm(), 2000).unref?.();
   const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
   const inserter = new Inserter();
+  let status = { state: 'hidden', canCopy: false, canRetry: false };
+  const showStatus = (s: any) => {
+    status = { ...s, canCopy: Boolean(dictation.canCopy), canRetry: Boolean(dictation.recovery) };
+    overlay.show(s);
+    opts.onSettingsEvent?.('dictation:status', status);
+    if (settings && !settings.isDestroyed()) settings.webContents.send('dictation:status', status);
+  };
   const dictation: any = new Dictation({
-    canStart: () => !chatVoice && !debugStt,
+    canStart: () => signedIn() && !chatVoice && !debugStt,
+    editSelection: () => store.get().app.editSelection,
     isMicMuted,
     mic: {
       start: (onChunk: (c: any) => void) => mic.start(onChunk, store.get().app.micDeviceId || void 0),
       stop: () => mic.stop(),
     },
     newStt,
+    foregroundWindowId,
     activeApp: async () => {
       const id = await activeAppId();
       if (id && store.get().app.recentApps[0] !== id)
         store.update((c: any) => (c.app.recentApps = rememberApp(c.app.recentApps, id)));
       return id;
     },
-    command: (selection: string, instruction: string) =>
+    command: (selection: string, instruction: string, _app: string, rejected: (reason: string) => void) =>
       editSelection(selection, instruction, {
         config: store.get(),
         client: cleanupClient('flow_command', (u) => usage.add(u)),
         onError: (e: unknown) => debugLog('command-error', { kind: classifyError(e) }),
-        onReject: (reason: any) => debugLog('command-reject', { reason }),
+        onReject: (reason: string) => { rejected(reason); debugLog('command-reject', { reason }); },
       }),
     ask: async (question: string) => {
+      const owner = account;
       const now = new Date();
       const m = memory.get();
       const result = await askFlow(
@@ -298,8 +334,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
           onError: (e: unknown) => debugLog('ask-error', { kind: classifyError(e) }),
         },
       );
-      if (!result) return null;
-      const done = applyAskResult(m, result, now, randomUUID);
+      if (!result || account !== owner) return null;
+      const done = applyAskResult(memory.get(), result, now, randomUUID);
       memory.set(done.memory);
       debugLog('ask-action', { action: result.kind });
       return done.message;
@@ -308,12 +344,12 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     speak: (text: string) => speak(text),
     lastSaved: () => history.list()[0]?.text,
     activeTitle: async () => (store.get().app.useWindowContext ? activeWindowTitle() : void 0),
-    process: (transcript: string, appId?: string, title?: string, serverCleaned?: any) =>
-      processVoice(transcript, 'cleanup-error', appId, title, serverCleaned),
-    cleanupSystem: (appId?: string, title?: string) =>
-      cleanupSystemFor(store.get(), appId, { app: appId, title }),
+    process: (transcript: string, appId?: string, title?: string, serverCleaned?: any, signal?: AbortSignal) =>
+      processVoice(transcript, 'cleanup-error', appId, title, serverCleaned, signal),
+    cleanupSystem: (appId?: string, title?: string, availableFinal?: string) =>
+      cleanupSystemFor(store.get(), appId, { app: appId, title }, availableFinal),
     inserter,
-    overlay: (s: any) => overlay.show(s),
+    overlay: showStatus,
     log: debugLog,
     now: Date.now,
     recordUsage: (u: any) => usage.add(u),
@@ -326,6 +362,31 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     },
     describeError: describeError,
   });
+  const copyLast = async () => {
+    if (!signedIn() || !dictation.lastText) return false;
+    try { await clipboard.writeText(dictation.lastText); return true; }
+    catch { return false; }
+  };
+  ipcMain.handle('dictation:status', () => status);
+  ipcMain.handle('dictation:copy-last', copyLast);
+  ipcMain.handle('dictation:retry-last', () => signedIn() ? dictation.retryLast() : { ok: false, error: SIGN_IN_MSG });
+  ipcMain.handle('dictation:discard-retry', () => {
+    if (dictation.recovery) {
+      dictation.discardRetry();
+      showStatus({ state: 'hidden' });
+    }
+  });
+  mic.onError = (error: Error) => {
+    if (chatVoice && !chatVoice.stopping) {
+      chatVoice.interrupted = true;
+      opts.onChatVoiceStopping?.();
+      void stopChatVoice().then(result => opts.onChatVoiceResult?.(result));
+    } else if (debugStt) {
+      debugStt.cancel();
+    } else {
+      dictation.interruptMic(error);
+    }
+  };
   memory.onChange(() => {
     watcher.check();
     overlay.refreshPending();
@@ -353,15 +414,17 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     try {
       await mic.start((chunk: any) => stt.pushAudio(chunk), store.get().app.micDeviceId || void 0);
       await new Promise((r) => setTimeout(r, Math.min(Math.max(seconds, 1), 30) * 1e3));
+      if (debugStt !== stt) return { ok: false, error: SIGN_IN_MSG };
       await mic.stop();
       const r = await stt.finish();
+      if (debugStt !== stt) return { ok: false, error: SIGN_IN_MSG };
       return { ok: true, text: r.text, finalizeMs: r.finalizeMs, timedOut: r.timedOut };
     } catch (err) {
-      return { ok: false, error: describeError(err, 'mic') };
+      return { ok: false, error: describeError(err) };
     } finally {
       stt.cancel();
-      await mic.stop().catch(() => void 0);
-      debugStt = null;
+      if (debugStt === stt) await mic.stop().catch(() => void 0);
+      if (debugStt === stt) debugStt = null;
     }
   });
   ipcMain.handle('memory:get', () => memory.get());
@@ -415,10 +478,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     store.update((c: any) => {
       Object.assign(c.app, patch);
       if (!isPreset(c.app.hotkey)) c.app.hotkey = parseCombo(c.app.hotkey, KEY_CODES)?.label ?? '';
-      const cmd = parseCombo(c.app.commandHotkey, KEY_CODES);
-      c.app.commandHotkey = cmd && cmd.label !== c.app.hotkey ? cmd.label : '';
       const ask = parseCombo(c.app.askHotkey, KEY_CODES);
-      c.app.askHotkey = ask && ask.label !== c.app.hotkey && ask.label !== c.app.commandHotkey ? ask.label : '';
+      c.app.askHotkey = ask && ask.label !== c.app.hotkey ? ask.label : '';
     });
     if (typeof patch.autostart === 'boolean' && app.isPackaged) {
       app.setLoginItemSettings({ openAtLogin: store.get().app.autostart, path: process.execPath });
@@ -509,11 +570,11 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       get state() {
         return dictationHotkey.state;
       },
-      keyUp: () => dictationHotkey.keyUp(),
+      keyUp: () => dictation.kind === 'ask' && !chatVoice ? undefined : dictationHotkey.keyUp(),
       keyDown: async () => {
         if (chatVoice) return dictationHotkey.keyDown();
         if (!signedIn()) {
-          overlay.show({ state: 'error', message: SIGN_IN_MSG });
+          showStatus({ state: 'error', message: SIGN_IN_MSG });
           return openSettings();
         }
         return dictation.keyDown();
@@ -522,63 +583,60 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     () => store.get().app.mode,
     () => chordFor(store.get().app.hotkey),
   );
-  const commandKey = createHotkeyHandler(
-    {
-      get state() {
-        return dictation.state;
-      },
-      keyUp: () => dictation.keyUp(),
-      keyDown: async () => {
-        if (!signedIn()) {
-          overlay.show({ state: 'error', message: SIGN_IN_MSG });
-          return openSettings();
-        }
-        return dictation.keyDown('command');
-      },
-    },
-    () => 'hold',
-    () => commandChordFor(store.get().app.commandHotkey),
-    Date.now,
-    { latch: false },
-  );
   const askKey = createHotkeyHandler(
     {
       get state() {
         return dictation.state;
       },
-      keyUp: () => dictation.keyUp(),
+      keyUp: () => dictation.kind === 'ask' ? dictation.keyUp() : undefined,
       keyDown: async () => {
         if (!signedIn()) {
-          overlay.show({ state: 'error', message: SIGN_IN_MSG });
+          showStatus({ state: 'error', message: SIGN_IN_MSG });
           return openSettings();
         }
         return dictation.keyDown('ask');
       },
     },
     () => 'hold',
-    () => commandChordFor(store.get().app.askHotkey),
+    () => parseCombo(store.get().app.askHotkey, KEY_CODES)?.chord ?? { key: -1 },
     Date.now,
     { latch: false },
   );
-  const reportKey = (code: number, type: string) => {
-    if (Date.now() > keyTestUntil || code !== chordFor(store.get().app.hotkey).key) return;
+  let testingKey: number | null = null;
+  let testDownAt = 0;
+  const reportKey = (code: number, type: string, mods?: any) => {
+    const testing = Date.now() < keyTestUntil;
+    if (!testing && testingKey !== code) return false;
+    const chord = chordFor(store.get().app.hotkey);
+    if (type === 'down' && chord.tapOnly && testingKey === code && !testing && Date.now() - testDownAt >= TAP_ONLY_RECOVERY_MS) {
+      testingKey = null;
+      return false;
+    }
+    if (type === 'down' && testing && code === chord.key &&
+        (!chord.mods || Object.keys(chord.mods).every(k => chord.mods[k] === mods?.[k]))) testingKey = code;
+    if (testingKey !== code) return true;
+    if (type === 'down') testDownAt = Date.now();
+    if (type === 'up') { testingKey = null; keyTestUntil = 0; }
+    if (!testing) return true;
     opts.onSettingsEvent?.('keytest:event', { type, at: Date.now() });
     if (settings && !settings.isDestroyed()) settings.webContents.send('keytest:event', { type, at: Date.now() });
+    return true;
   };
   ipcMain.handle('keytest:start', () => {
+    if (dictation.state !== 'idle' || chatVoice || debugStt) throw new Error('Finish recording first.');
+    testingKey = null;
     keyTestUntil = Date.now() + 2e4;
   });
+  ipcMain.handle('keytest:stop', () => { keyTestUntil = 0; });
   uIOhook.on('keydown', (e: any) => {
-    reportKey(e.keycode, 'down');
     const mods = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey };
+    if (reportKey(e.keycode, 'down', mods)) return;
     hotkey.down(e.keycode, mods);
-    commandKey.down(e.keycode, mods);
     askKey.down(e.keycode, mods);
   });
   uIOhook.on('keyup', (e: any) => {
-    reportKey(e.keycode, 'up');
+    if (reportKey(e.keycode, 'up')) return;
     hotkey.up(e.keycode);
-    commandKey.up(e.keycode);
     askKey.up(e.keycode);
   });
   uIOhook.start();
@@ -599,15 +657,23 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       meter.push(chunk);
       stt.pushAudio(chunk);
     }, store.get().app.micDeviceId || void 0);
-    const active: any = (chatVoice = { stt, meter, starting });
+    const active: any = (chatVoice = { stt, meter, starting, owner: account });
+    active.timer = setTimeout(() => {
+      if (chatVoice !== active || active.stopping) return;
+      opts.onChatVoiceStopping?.();
+      void stopChatVoice().then(result => opts.onChatVoiceResult?.(result));
+    }, 290000);
+    active.timer.unref?.();
     try {
       await starting;
+      if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
       if (!active.stopping && store.get().app.soundCues) mic.cue('start');
       return { ok: true };
     } catch (e) {
+      clearTimeout(active.timer);
       stt.cancel();
-      await mic.stop().catch(() => void 0);
-      if (!active.stopping) chatVoice = null;
+      if (active.owner === account) await mic.stop().catch(() => void 0);
+      if (!active.stopping && chatVoice === active) chatVoice = null;
       return { ok: false, error: describeError(e, 'mic') };
     }
   }
@@ -616,16 +682,29 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     const active = chatVoice;
     if (!active) return { ok: false, error: 'No active voice recording.' };
     if (active.stopPromise) return active.stopPromise;
+    clearTimeout(active.timer);
     active.stopping = true;
     const stoppedAt = Date.now();
     active.stopPromise = (async () => {
       try {
         await active.starting;
         await new Promise((r) => setTimeout(r, 90));
-        await mic.stop();
+        if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
+        try { await mic.stop(); }
+        catch (error) {
+          if (!active.meter.voiced) throw error;
+          active.interrupted = true;
+        }
         if (store.get().app.soundCues) mic.cue('stop');
-        const r = await active.stt.finish();
-        usage.add({ audioSeconds: r.audioSeconds, dictations: 1 });
+        if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
+        if (!active.meter.voiced) {
+          return { ok: false, error: isMicMuted() ? 'Microphone is muted. Unmute it in Windows settings.'
+            : active.meter.chunks ? 'No speech heard. Check that your microphone is unmuted.' : 'No audio received from microphone.' };
+        }
+        const system = cleanupSystemFor(store.get(), undefined, undefined, active.stt.interim ? '' : active.stt.finals.trim());
+        const r = await active.stt.finish(system ? { cleanup: { system } } : {});
+        if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
+        try { usage.add({ audioSeconds: r.audioSeconds, dictations: 1 }); } catch { debugLog('usage-write-error', {}); }
         debugLog('chat-voice-stt', {
           ms: Date.now() - stoppedAt,
           finalizeMs: r.finalizeMs,
@@ -633,10 +712,6 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
           timedOut: r.timedOut,
         });
         const muted = isMicMuted();
-        if (active.meter.chunks === 0) {
-          debugLog('chat-voice-gate', { peak: 0, voiced: 0, chunks: 0, muted });
-          return { ok: false, error: muted ? 'Microphone is muted. Unmute it in Windows settings.' : 'No audio received from microphone.' };
-        }
         if (active.meter.rejects(r.text)) {
           debugLog('chat-voice-gate', { peak: Math.round(active.meter.peak * 1e3), voiced: active.meter.voiced, chunks: active.meter.chunks, muted });
           return {
@@ -651,19 +726,28 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
         if (!r.text.trim()) {
           return { ok: false, error: muted ? 'Microphone is muted. Unmute it in Windows settings.' : 'No speech recognized. Try again.' };
         }
+        if (r.timedOut || active.interrupted)
+          return { ok: true, text: r.text, warning: 'Recording interrupted. Check the partial transcript before sending.' };
         const cleanupAt = Date.now();
+        let fallback = false;
         const processed: any = await processWithFallback(
-          () => processVoice(r.text, 'chat-voice-cleanup-error'),
-          r.text,
+          signal => processVoice(r.text, 'chat-voice-cleanup-error', undefined, undefined,
+            inlineCleanup(r, system), signal),
+          r.text, undefined, () => { fallback = true; },
         );
         debugLog('chat-voice-cleanup', { ms: Date.now() - cleanupAt, total: Date.now() - stoppedAt });
         const outText = processed.kind === 'insert' ? processed.text : r.text;
+        if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
         if (store.get().app.keepHistory && outText.trim()) {
-          history.add(outText, 'aimagic-chat');
+          try { history.add(outText, 'aimagic-chat'); } catch { debugLog('history-write-error', {}); }
         }
-        return { ok: true, text: outText };
+        return { ok: true, text: outText, ...(processed.fallback || fallback ? { warning: 'Check the draft. Cleanup was unavailable.' } : {}) };
       } catch (e) {
+        if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
         await mic.stop().catch(() => void 0);
+        const partial = (e as any)?.partialText;
+        if (partial && active.owner === account && !active.meter.rejects(partial))
+          return { ok: true, text: partial, warning: 'Connection lost. Check the partial transcript before sending.' };
         return { ok: false, error: describeError(e) };
       } finally {
         active.stt.cancel();
@@ -673,8 +757,25 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     return active.stopPromise;
   }
 
+  const resetSession = () => {
+    account++;
+    requests.abort();
+    requests = new AbortController();
+    keyTestUntil = 0;
+    testingKey = null;
+    dictation.reset();
+    clearTimeout(chatVoice?.timer);
+    chatVoice?.stt.cancel();
+    debugStt?.cancel();
+    debugStt = null;
+    chatVoice = null;
+    stopSpeaking();
+    void mic.stop().catch(() => void 0);
+    showStatus({ state: 'hidden' });
+  };
   return {
     openSettings,
+    resetSession,
     isSignedIn: signedIn,
     recordUsage: (u: any) => usage.add(u),
     getUsageSummary: () => {
@@ -689,16 +790,18 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       };
     },
     reviewCard: () => answers.review(),
-    copyLastDictation: () => {
-      if (dictation.lastText) void Promise.resolve(clipboard.writeText(dictation.lastText)).catch(() => void 0);
-    },
+    copyLastDictation: copyLast,
     startChatVoice,
     stopChatVoice,
     isChatVoiceActive: () => !!chatVoice,
     /** What the chat mic has heard so far (finals plus interim), shown live while recording. */
     getChatVoiceText: () => (chatVoice && !chatVoice.stopping ? String(chatVoice.stt.text || '') : ''),
     stop: () => {
-      dictation.stt?.cancel();
+      clearTimeout(micWarm);
+      account++;
+      requests.abort();
+      clearTimeout(chatVoice?.timer);
+      dictation.reset();
       chatVoice?.stt.cancel();
       debugStt?.cancel();
       endMedia?.();

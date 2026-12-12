@@ -152,9 +152,9 @@
           <div class="sidebar-history-heading">Recent</div>
           <div class="sidebar-chat-list" id="sidebar-chat-list" aria-label="Recent conversations"></div>
           <div class="rail-footer">
-            <div class="rail-foot">
-              <span class="dot" id="raildot"></span><span id="railtext">Checking…</span>
-            </div>
+            <button class="rail-foot" type="button" data-settings-page="dictation" title="Open dictation controls">
+              <span class="dot" id="raildot"></span><span id="railtext">Checking dictation…</span>
+            </button>
             <button class="rail-settings" data-page="settings" id="settings-nav-button">
               <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></svg>
               <span>Settings</span>
@@ -177,7 +177,7 @@
             <button type="button" data-settings-page="referrals" data-nav-item title="Your referral code and gifting"><svg viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="13" rx="2" /><path d="M12 8v13M3 12h18M12 8a3 3 0 1 0-3-3c0 1.7 3 3 3 3Zm0 0a3 3 0 1 1 3-3c0 1.7-3 3-3 3Z" /></svg><span>Invite and gift</span></button>
           </div>
           <div class="subnav-group"><h3>Dictation</h3>
-            <button type="button" data-settings-page="dictation" data-nav-item title="Microphone check, hotkeys and listening mode"><svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /></svg><span>Dictation</span></button>
+            <button type="button" data-settings-page="dictation" data-nav-item title="Microphone check, dictation and Ask shortcuts, listening mode, voice editing and floating icon"><svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /></svg><span>Dictation</span></button>
             <button type="button" data-settings-page="style" data-nav-item title="Auto cleanup, language and custom voice style"><svg viewBox="0 0 24 24"><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg><span>Writing style</span></button>
             <button type="button" data-settings-page="words" data-nav-item title="Personal dictionary, snippets and tone by app"><svg viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" /></svg><span>Words and tone</span></button>
           </div>
@@ -221,12 +221,12 @@
                 </button>
                 <button type="button" data-welcome-action="voice">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /></svg>
-                  <span class="welcome-copy"><strong>Say it</strong><span>Talk to the chat instead of typing.</span></span>
+                  <span class="welcome-copy"><strong>Dictate a chat message</strong><span>Speak, then stop the mic to review before sending.</span></span>
                   
                 </button>
                 <button type="button" data-welcome-action="dictation">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h3l2-6 4 12 3-8 2 2h6" /></svg>
-                  <span class="welcome-copy"><strong>Dictate anywhere</strong><span>Hold your key in any app and your words appear there.</span></span>
+                  <span class="welcome-copy"><strong>Dictate anywhere</strong><span id="welcome-dictation">Set up your shortcut to type in another app.</span></span>
                   <span class="welcome-go">Set up</span>
                 </button>
               </div>
@@ -263,7 +263,7 @@
                 <textarea id="aiMagic-chat-input" class="aimagic-chat-input"
                   placeholder="Ask anything… (Shift+Enter for new line)" aria-label="Chat message" rows="1"></textarea>
                 <button class="aimagic-tool-btn aimagic-mic-btn" id="aiMagic-chat-mic-btn" type="button"
-                  title="Start voice to text" aria-label="Start voice to text">
+                  title="Dictate a chat message" aria-label="Dictate a chat message">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
@@ -287,6 +287,7 @@
                 </button>
               </div>
               <span id="aiMagic-chat-mic-status" class="aimagic-mic-status" role="status"></span>
+              <button type="button" class="btn quiet" id="chat-mic-help" data-settings-page="dictation" data-settings-anchor="mic-check-title" hidden>Check microphone</button>
             </div>
           </div>
         </section>
@@ -308,8 +309,22 @@
         <section class="page" id="page-dictation" hidden>
           <header class="ph">
             <h1>Dictation</h1>
-            <p>Speak instead of typing. AiMagic Flow puts your words where your cursor is.</p>
+            <p id="dictation-instructions">Place your cursor in a text field and use your dictation shortcut.</p>
           </header>
+          <div id="dictation-feedback" hidden>
+            <span id="dictation-status" role="status"></span>
+            <p id="dictation-retry-note" hidden>Flow keeps this recording in memory for 2 minutes. Retry sends it to AiMagic for transcription. You can copy the result. It won't be pasted automatically.</p>
+            <button type="button" id="retry-last" class="btn primary" aria-describedby="dictation-retry-note" hidden>Retry transcription</button>
+            <button type="button" id="discard-retry" class="btn quiet" hidden>Discard recording</button>
+            <button type="button" id="copy-last" class="btn" hidden>Copy last dictation</button>
+            <button type="button" id="dismiss-dictation" class="btn quiet">Dismiss</button>
+          </div>
+          <div class="dictation-links">
+            <button type="button" class="btn" data-settings-page="dictation" data-settings-anchor="dictation-controls">Shortcuts</button>
+            <button type="button" class="btn" data-settings-page="style">Writing style</button>
+            <button type="button" class="btn" data-settings-page="history">Dictation history</button>
+            <button type="button" class="btn" data-settings-page="access">Permissions</button>
+          </div>
 
           <section class="guide" id="guide" aria-labelledby="guide-title" hidden>
             <div class="guide-h">
@@ -323,47 +338,47 @@
           </section>
 
 
-          <h2>Check your microphone</h2>
-          <p class="hint">
-            Speak for five seconds. The line should move as you talk, then your words appear below.
-          </p>
+          <h2 id="mic-check-title">Check your microphone</h2>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Microphone</div>
+                <div class="d">Flow uses the system default if the selected mic is unavailable.</div>
+              </div>
+              <div class="ctl">
+                <select id="mic" aria-label="Microphone">
+                  <option value="">System default</option>
+                </select>
+                <button class="btn" id="refreshmics" type="button">Find microphones</button>
+              </div>
+            </div>
+          </div>
+          <p class="hint">Speak for five seconds after starting the check. AiMagic transcribes the sample here without typing into another app.</p>
           <div class="scope" id="scope">
             <canvas id="wave" aria-label="Live microphone level"></canvas>
             <div class="bar"><i id="countdown"></i></div>
             <div class="foot">
-              <div class="grow">
-                <span class="idle-label hint">Ready when you are.</span>
+              <div class="grow" role="status">
+                <span class="idle-label hint" id="mic-check-state">Ready when you are.</span>
                 <span class="live-label">Listening</span>
               </div>
               <button class="btn primary" id="rec" type="button">Start check</button>
             </div>
           </div>
-          <div id="recresult"></div>
+          <div id="recresult" role="status"></div>
 
-          <h2>Controls</h2>
+          <h2 id="dictation-controls">Controls</h2>
           <div class="rows">
             <div class="row">
               <div>
                 <div class="t">Dictation shortcut</div>
-                <div class="d">Choose a key or record a shortcut. A Copilot key always uses tap to start and stop.</div>
+                <div class="d">Choose the key you use to dictate in any text field.</div>
                 <div class="d" id="keytestmsg" role="status"></div>
               </div>
               <div class="ctl">
                 <select id="hotkey" aria-label="Dictation shortcut"></select>
                 <button class="btn" id="rechotkey" type="button">Record shortcut</button>
                 <button class="btn quiet" id="keytestbtn" type="button">Test my key</button>
-              </div>
-            </div>
-            <div class="row">
-              <div>
-                <div class="t">Command Mode shortcut</div>
-                <div class="d">Select text in any app, hold this shortcut and say what to do, such as “make this
-                  shorter”, “translate to English” or “fix the grammar”.</div>
-              </div>
-              <div class="ctl">
-                <span class="t" id="cmdkey"></span>
-                <button class="btn" id="reccmd" type="button">Record shortcut</button>
-                <button class="btn quiet" id="cmdoff" type="button">Turn off</button>
               </div>
             </div>
             <div class="row">
@@ -381,7 +396,7 @@
             <div class="row">
               <div>
                 <div class="t">How it listens</div>
-                <div class="d">Hold to talk records while the key is down. A quick tap keeps recording until you tap
+                <div class="d" id="listening-help">Hold to talk records while the key is down. A quick tap keeps recording until you tap
                   again.</div>
               </div>
               <div class="ctl">
@@ -394,14 +409,12 @@
             </div>
             <div class="row">
               <div>
-                <div class="t">Microphone</div>
-                <div class="d">If the chosen one is unplugged, Flow uses the system default.</div>
+                <div class="t">Edit selected text with voice</div>
+                <div class="d" id="editselection-help">Select text and say how to edit it. Turn this off for faster dictation. Flow then skips the clipboard check and replaces any selection with your words. Ask works separately.</div>
               </div>
               <div class="ctl">
-                <select id="mic" aria-label="Microphone">
-                  <option value="">System default</option>
-                </select>
-                <button class="btn" id="refreshmics" type="button">Find microphones</button>
+                <button type="button" class="switch" id="editselection" role="switch" aria-checked="true"
+                  aria-label="Edit selected text with voice" aria-describedby="editselection-help"></button>
               </div>
             </div>
             <div class="row">
@@ -781,6 +794,7 @@
           </div>
 
           <h2 id="app-shortcuts-title" tabindex="-1">AiMagic Flow Global Shortcuts</h2>
+          <button type="button" class="btn" data-settings-page="dictation" data-settings-anchor="dictation-controls">Dictation and Ask shortcuts</button>
           <p class="hint">Click <b>Record</b> and press any modifier + key combination (e.g. Alt+Z, Ctrl+Shift+M). Press
             Esc to cancel.</p>
           <div class="rows">

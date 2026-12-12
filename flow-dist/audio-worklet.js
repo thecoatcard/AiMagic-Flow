@@ -1,12 +1,12 @@
 /* global AudioWorkletProcessor, registerProcessor */
 // Runs on the audio thread. Context is created at 16 kHz, so no resampling is needed here.
-// Emits mono PCM16 chunks of 1600 samples (100 ms).
-const CHUNK = 1600;
+// The live renderer requests 40 ms frames. Keep the original default for older renderers.
 
 class Pcm16Chunker extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
-    this.buf = new Int16Array(CHUNK);
+    this.samples = options?.processorOptions?.chunkSamples === 640 ? 640 : 1600;
+    this.buf = new Int16Array(this.samples);
     this.n = 0;
     this.flushed = false;
     this.port.onmessage = (event) => {
@@ -24,9 +24,9 @@ class Pcm16Chunker extends AudioWorkletProcessor {
     for (let i = 0; i < ch.length; i++) {
       const s = Math.max(-1, Math.min(1, ch[i]));
       this.buf[this.n++] = s < 0 ? s * 0x8000 : s * 0x7fff;
-      if (this.n === CHUNK) {
+      if (this.n === this.samples) {
         this.port.postMessage(this.buf.buffer, [this.buf.buffer]);
-        this.buf = new Int16Array(CHUNK);
+        this.buf = new Int16Array(this.samples);
         this.n = 0;
       }
     }

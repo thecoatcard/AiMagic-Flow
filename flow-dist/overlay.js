@@ -8,7 +8,7 @@
     const bars = Array.from(icon.querySelectorAll('.g-bars rect'));
     const LABEL = {
         listening: 'Listening',
-        processing: 'Working on it',
+        processing: 'Finishing dictation…',
         done: 'Inserted',
         error: 'Something went wrong',
     };
@@ -103,7 +103,6 @@
         const hasAudio = recent.some((x) => x > 0.03);
         icon.classList.toggle('has-audio', hasAudio);
         if (hasAudio) {
-            icon.classList.remove('mic-silent');
             paint();
         }
         else {

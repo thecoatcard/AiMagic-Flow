@@ -1,3 +1,4 @@
+// Rewritten from flow-dictation packages/core/src/ask.ts at 122856f for Flow's shared gateway quota.
 import type { CleanupClient } from './cleanup';
 import type { FlowConfig } from './config';
 import { classifyError } from './errors';
@@ -246,8 +247,7 @@ export async function askFlow(
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), o.timeoutMs ?? 15_000);
   try {
-    // The first try can search the web. If it fails for any reason (search is not available for this key or
-    // model, or has its own quota), the second try answers without it, so Ask still works.
+    // Retry without search when the tool is unavailable. A gateway 429 covers both attempts.
     for (let attempt = 0; ; attempt++) {
       try {
         const out = await o.client.generate(
@@ -261,6 +261,7 @@ export async function askFlow(
         if (
           attempt === 1 ||
           ctl.signal.aborted ||
+            Number((e as { status?: number })?.status) === 429 ||
           classifyError(e) === 'bad-key' ||
           (e as { outcomeUnknown?: boolean })?.outcomeUnknown
         )

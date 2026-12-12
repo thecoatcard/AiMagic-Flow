@@ -99,6 +99,8 @@ export async function editSelection(
   if (!selection.trim() || !instruction.trim()) return reject('blank');
   if (isDeleteRequest(instruction)) return ''; // '' means "remove the selection"
   if (selection.length > MAX_SELECTION_CHARS) return reject('too-long');
+  const message = buildCommandMessage(selection, instruction);
+  if (Buffer.byteLength(message) > 16 * 1024) return reject('too-long');
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), o.timeoutMs ?? 8000);
   try {
@@ -107,7 +109,7 @@ export async function editSelection(
       try {
         const raw = await o.client.generate(
           buildCommandPrompt(o.config),
-          buildCommandMessage(selection, instruction),
+          message,
           ctl.signal,
         );
         const out = raw.trim();
@@ -117,8 +119,11 @@ export async function editSelection(
         return out;
       } catch (e) {
         const kind = classifyError(e);
+        const status = Number((e as { status?: number })?.status);
         if (
           attempt === 1 ||
+          o.client.handlesRetries ||
+          (status >= 400 && status < 500) ||
           ctl.signal.aborted ||
           kind === 'bad-key' ||
           kind === 'quota' ||

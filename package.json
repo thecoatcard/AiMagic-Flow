@@ -37,6 +37,8 @@
     },
     "files": [
       "!test/**",
+      "!scripts/**",
+      "!docs/dictation-reliability.md",
       "!dist/**",
       "!.github/**",
       "!.vscode/**",

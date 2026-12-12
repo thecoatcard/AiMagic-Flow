@@ -29,7 +29,7 @@ test('Inserter takes the clipboard snapshot at prepare() and reuses it for the p
     const out = path.join(__dirname, '..', '.build', 'inserter-test.cjs');
     await build({
       entryPoints: [path.join(__dirname, '..', 'src', 'desktop', 'inserter.js')],
-      bundle: true, platform: 'node', format: 'cjs', outfile: out, external: ['electron', 'uiohook-napi'], logLevel: 'silent',
+      bundle: true, platform: 'node', format: 'cjs', outfile: out, external: ['electron', 'uiohook-napi', 'koffi'], logLevel: 'silent',
     });
     const { Inserter } = require(out);
     const inserter = new Inserter();

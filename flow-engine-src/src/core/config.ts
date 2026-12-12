@@ -1,3 +1,4 @@
+// Rewritten for AiMagic Flow: selected-text editing uses the dictation shortcut.
 export type Tone = 'casual' | 'professional' | 'literal' | 'code';
 export type CleanupLevel = 'none' | 'auto' | 'light' | 'medium';
 /** How spoken Hindi is written: Roman letters ("Hinglish") or Devanagari. English and other languages are untouched. */
@@ -32,14 +33,14 @@ export interface AppSettings {
   keyTested: boolean;
   micChecked: boolean;
   tipsSeen: boolean;
-  /** Hold this combination, say what to do, and the selected text is rewritten. '' turns it off. */
-  commandHotkey: string;
   /** Hold this combination and ask a question; the answer appears in a popup. '' turns it off. */
   askHotkey: string;
   /** Ask may read the saved notes and reminders to answer ("what is my locker code"). On by default. */
   askUsesNotes: boolean;
   /** Tell the cleanup model the focused window's title, only to help it spell names. */
   useWindowContext: boolean;
+  /** Detect a selection for spoken edits. Disable for direct typing without a clipboard probe. */
+  editSelection: boolean;
   /** A short tone when recording starts and stops. */
   soundCues: boolean;
   /** Mute the PC's sound output while recording, then restore it (Windows). */
@@ -89,10 +90,10 @@ export function defaultConfig(): FlowConfig {
       keyTested: false,
       micChecked: false,
       tipsSeen: false,
-      commandHotkey: 'Ctrl+Alt+E',
       askHotkey: 'Ctrl+Alt+Q',
       askUsesNotes: true,
       useWindowContext: true,
+      editSelection: true,
       soundCues: true,
       muteWhileDictating: false,
       overlay: 'always',
@@ -131,10 +132,10 @@ export function migrateConfig(raw: unknown): FlowConfig {
     if (typeof a.keepHistory === 'boolean') out.app.keepHistory = a.keepHistory;
     for (const flag of ['guideDismissed', 'keyTested', 'micChecked', 'tipsSeen'] as const)
       if (typeof a[flag] === 'boolean') out.app[flag] = a[flag];
-    if (typeof a.commandHotkey === 'string') out.app.commandHotkey = a.commandHotkey;
     if (typeof a.askHotkey === 'string') out.app.askHotkey = a.askHotkey;
     if (typeof a.askUsesNotes === 'boolean') out.app.askUsesNotes = a.askUsesNotes;
     if (typeof a.useWindowContext === 'boolean') out.app.useWindowContext = a.useWindowContext;
+    if (typeof a.editSelection === 'boolean') out.app.editSelection = a.editSelection;
     if (typeof a.soundCues === 'boolean') out.app.soundCues = a.soundCues;
     if (typeof a.muteWhileDictating === 'boolean')
       out.app.muteWhileDictating = a.muteWhileDictating;

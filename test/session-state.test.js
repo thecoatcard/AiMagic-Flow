@@ -13,6 +13,30 @@ test('session guard: a result from before a logout is stale', () => {
   assert.equal(guard.isCurrent(guard.current()), true);
 });
 
+test('a delayed 401 reuses a rotated token only within the original login', async () => {
+  const guard = createSessionGuard();
+  let token = 'old';
+  let refreshes = 0;
+  const refresh = guard.bindRefresh(() => token, async () => { refreshes++; return token = 'rotated'; });
+  const sent = [];
+  const authed = createAuthedFetch({
+    fetchFn: async (_url, init) => {
+      const bearer = new Headers(init.headers).get('Authorization');
+      sent.push(bearer);
+      return new Response(null, { status: bearer === 'Bearer old' ? 401 : 200 });
+    },
+    refresh,
+  });
+  const call = () => authed('https://x.test', { headers: { Authorization: 'Bearer old' } });
+  assert.equal((await call()).status, 200);
+  assert.equal((await call()).status, 200);
+  guard.bump();
+  token = 'other-login';
+  assert.equal((await call()).status, 401);
+  assert.equal(refreshes, 1);
+  assert.deepEqual(sent, ['Bearer old', 'Bearer rotated', 'Bearer old', 'Bearer rotated', 'Bearer old']);
+});
+
 test('tokensUnchanged: only identical tokens may be cleared by the startup block', () => {
   const start = { accessToken: 'a1', refreshToken: 'r1' };
   assert.equal(tokensUnchanged(start, { accessToken: 'a1', refreshToken: 'r1', email: 'x' }), true);
@@ -52,10 +76,22 @@ test('authed fetch does not refresh without an Authorization header or when refr
   assert.equal(refreshed, 1);
 });
 
+test('cancelled dictation never replays the admission after a shared refresh', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const authed = createAuthedFetch({
+    fetchFn: async () => { calls++; return new Response('', { status: 401 }); },
+    refresh: async () => { controller.abort(); return 'new'; },
+  });
+  await assert.rejects(authed('https://x.test', { headers: { Authorization: 'Bearer old' }, signal: controller.signal }), { name: 'AbortError' });
+  assert.equal(calls, 1);
+});
+
 test('main.js: OTP handlers ignore a renderer baseUrl and logout invalidates the session', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   assert.doesNotMatch(main, /payload\??\.baseUrl/);
   assert.doesNotMatch(main, /formatLoginError/);
   const logout = main.slice(main.indexOf("ipcMain.handle('auth:logout'"));
+  assert.ok(logout.indexOf('flowEngine?.resetSession()') < logout.indexOf('await Promise.race'));
   assert.ok(logout.indexOf('sessionGuard.bump()') > 0 && logout.indexOf('sessionGuard.bump()') < logout.indexOf('logoutFlowSession'));
 });

@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { setTimeout: sleep } = require('node:timers/promises');
 
 const FLOW_OPERATIONS = Object.freeze({
   CHAT: 'flow_chat',
@@ -110,6 +111,7 @@ async function fetchWithAuthRefresh({ accessToken, onUnauthorizedRefresh, makeRe
   if (!nextToken) {
     return { response: firstResponse, accessToken: initialToken };
   }
+  try { await firstResponse.body?.cancel?.(); } catch {}
   const retryResponse = await makeRequest(nextToken);
   return { response: retryResponse, accessToken: nextToken };
 }
@@ -231,10 +233,6 @@ async function readErrorResponse(response) {
   });
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 // fetch with a first-byte timeout and up to two retries on network errors and 502, 503, 504.
 // The caller builds the headers once, so every retry carries the SAME Idempotency-Key.
 async function fetchWithRetry(fetchImpl, url, init = {}, {
@@ -245,21 +243,16 @@ async function fetchWithRetry(fetchImpl, url, init = {}, {
   for (let attempt = 0; ; attempt += 1) {
     const controller = new AbortController();
     let timedOut = false;
-    const onOuterAbort = () => controller.abort();
-    if (outer?.aborted) controller.abort();
-    else outer?.addEventListener?.('abort', onOuterAbort, { once: true });
+    const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
     }, timeoutMs);
-    let handedOver = false;
     try {
-      const response = await fetchImpl(url, { ...init, signal: controller.signal });
+      const response = await fetchImpl(url, { ...init, signal });
       if (RETRYABLE_STATUSES.has(response.status) && attempt < delaysMs.length) {
         try { await response.body?.cancel?.(); } catch {}
       } else {
-        // Keep the abort link: a later abort must still cancel the response body (streams).
-        handedOver = true;
         return response;
       }
     } catch (err) {
@@ -272,14 +265,8 @@ async function fetchWithRetry(fetchImpl, url, init = {}, {
       }
     } finally {
       clearTimeout(timer);
-      if (!handedOver) outer?.removeEventListener?.('abort', onOuterAbort);
     }
-    await sleep(delaysMs[attempt]);
-    if (outer?.aborted) {
-      const abortErr = new Error('Aborted');
-      abortErr.name = 'AbortError';
-      throw abortErr;
-    }
+    await sleep(delaysMs[attempt], undefined, { signal: outer ?? undefined });
   }
 }
 
@@ -653,7 +640,7 @@ async function generateFlow({
 }
 
 async function fetchFlowCapabilities({
-  gatewayUrl, accessToken, signal, onUnauthorizedRefresh, fetchImpl = globalThis.fetch,
+  gatewayUrl, accessToken, signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS), onUnauthorizedRefresh, fetchImpl = globalThis.fetch,
 }) {
   const baseUrl = normalizeGatewayUrl(gatewayUrl);
   const { response } = await fetchWithAuthRefresh({
@@ -670,7 +657,7 @@ async function fetchFlowCapabilities({
 }
 
 async function fetchFlowRequestStatus({
-  gatewayUrl, accessToken, requestId, signal, onUnauthorizedRefresh, fetchImpl = globalThis.fetch,
+  gatewayUrl, accessToken, requestId, signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS), onUnauthorizedRefresh, fetchImpl = globalThis.fetch,
 }) {
   const id = String(requestId || '').trim();
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
@@ -693,7 +680,7 @@ async function fetchFlowRequestStatus({
 async function checkFlowGatewayStatus({
   gatewayUrl,
   accessToken,
-  signal,
+  signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),
   onUnauthorizedRefresh,
   fetchImpl = globalThis.fetch,
 }) {
@@ -805,19 +792,40 @@ async function createFlowLiveSession({
   const connectPath = String(meta?.connect_path || DEFAULT_CONNECT_PATH);
   const subprotocol = String(meta?.subprotocol || LIVE_SUBPROTOCOL);
 
+  // The POST reserved capacity even if the WebSocket handshake never reaches ready.
+  let release;
+  const cancelReservation = () => release ??= (async () => {
+    if (!sessionId) return;
+    try {
+      const res = await fetchImpl(`${baseUrl}/v1/ai/live/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+        headers: buildAuthHeaders({ accessToken: activeAccessToken, accept: 'application/json' }),
+        signal: AbortSignal.timeout(3000),
+      });
+      await res.body?.cancel?.();
+    } catch {}
+  })();
   if (!sessionId || !ticket) {
+    void cancelReservation();
     throw new GatewayError('Gateway live session response missing session_id or ticket.', {
       code: 'GATEWAY_ERROR',
     });
   }
   if (!connectPath.startsWith('/') || connectPath.includes('?') || connectPath.includes('#')) {
+    void cancelReservation();
     throw new GatewayError('Invalid connect_path returned by gateway.', {
       code: 'GATEWAY_ERROR',
     });
   }
 
   const wsUrl = `${toWsBaseUrl(baseUrl)}${connectPath}`;
-  const ws = new WebSocketImpl(wsUrl, [subprotocol, `ticket.${ticket}`]);
+  let ws;
+  try {
+    ws = new WebSocketImpl(wsUrl, [subprotocol, `ticket.${ticket}`]);
+  } catch (err) {
+    void cancelReservation();
+    throw err;
+  }
   ws.binaryType = 'arraybuffer';
 
   let ready = false;
@@ -830,18 +838,24 @@ async function createFlowLiveSession({
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-      if (err) reject(err);
-      else resolve(value);
+      if (err) {
+        signal?.removeEventListener('abort', onAbort);
+        try { ws.close(1000, 'setup_failed'); } catch {}
+        void cancelReservation();
+        reject(err);
+      } else resolve(value);
     };
 
     const timer = setTimeout(() => {
-      try { ws.close(1000, 'ready_timeout'); } catch {}
       finish(new GatewayError('Timed out waiting for gateway live ready frame.', { code: 'READY_TIMEOUT' }));
     }, readyTimeoutMs);
 
     const onAbort = () => {
-      try { ws.close(1000, 'aborted'); } catch {}
+      if (ready) {
+        try { ws.close(1000, 'aborted'); } catch {}
+        void cancelReservation();
+        return;
+      }
       const err = new Error('Live session aborted.');
       err.name = 'AbortError';
       finish(err);
@@ -853,11 +867,10 @@ async function createFlowLiveSession({
     signal?.addEventListener('abort', onAbort, { once: true });
 
     addWsListener(ws, 'open', () => {
-      ws.send(JSON.stringify({
-        type: 'hello',
-        session_id: sessionId,
-        installation_id: instId,
-      }));
+      if (settled) return;
+      try {
+        ws.send(JSON.stringify({ type: 'hello', session_id: sessionId, installation_id: instId }));
+      } catch (error) { finish(error); }
     });
 
     addWsListener(ws, 'message', (event) => {
@@ -869,6 +882,7 @@ async function createFlowLiveSession({
       } catch {
         return;
       }
+      if (!frame || (settled && !ready)) return;
 
       if (!ready) {
         if (frame.type === 'ready') {
@@ -906,6 +920,7 @@ async function createFlowLiveSession({
     });
 
     addWsListener(ws, 'close', (event) => {
+      signal?.removeEventListener('abort', onAbort);
       closed = true;
       const code = event?.code ?? 1006;
       const reason = event?.reason ?? '';
@@ -969,12 +984,7 @@ async function createFlowLiveSession({
     },
     async cancel() {
       this.close();
-      try {
-        await fetchImpl(`${baseUrl}/v1/ai/live/sessions/${encodeURIComponent(sessionId)}`, {
-          method: 'DELETE',
-          headers: buildAuthHeaders({ accessToken: activeAccessToken, accept: 'application/json' }),
-        });
-      } catch {}
+      await cancelReservation();
     },
   };
 }
@@ -982,7 +992,7 @@ async function createFlowLiveSession({
 async function requestFlowOtp({
   gatewayUrl,
   email,
-  signal,
+  signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),
   fetchImpl = globalThis.fetch,
 }) {
   if (typeof fetchImpl !== 'function') {
@@ -1024,7 +1034,7 @@ async function verifyFlowOtpAndLogin({
   referralCode,
   platform,
   version = '1.0.0',
-  signal,
+  signal = AbortSignal.timeout(2 * FIRST_BYTE_TIMEOUT_MS),
   fetchImpl = globalThis.fetch,
 }) {
   if (typeof fetchImpl !== 'function') {
@@ -1120,7 +1130,7 @@ async function refreshFlowSession({
   gatewayUrl,
   refreshToken,
   installationId,
-  signal,
+  signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),
   fetchImpl = globalThis.fetch,
 }) {
   if (typeof fetchImpl !== 'function') {
@@ -1176,7 +1186,7 @@ async function logoutFlowSession({
   gatewayUrl,
   refreshToken,
   installationId,
-  signal,
+  signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),
   fetchImpl = globalThis.fetch,
 }) {
   if (typeof fetchImpl !== 'function') {
@@ -1217,7 +1227,7 @@ async function fetchFlowUsage({
   accessToken,
   from,
   to,
-  signal,
+  signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),
   onUnauthorizedRefresh,
   fetchImpl = globalThis.fetch,
 }) {
@@ -1256,7 +1266,7 @@ async function fetchFlowUsageEvents({
   gatewayUrl,
   accessToken,
   limit = 20,
-  signal,
+  signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),
   onUnauthorizedRefresh,
   fetchImpl = globalThis.fetch,
 }) {
@@ -1296,7 +1306,7 @@ async function requestFlowApi({
   path,
   method = 'GET',
   body,
-  signal,
+  signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),
   onUnauthorizedRefresh,
   fetchImpl = globalThis.fetch,
 }) {

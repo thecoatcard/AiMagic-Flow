@@ -89,15 +89,19 @@
         if (!section)
             return;
         stopRecordingShortcut?.();
-        document.dispatchEvent(new Event('flow-page-change'));
+        if (keyTestActive) {
+            endKeyTest();
+            say(keyTestMsg, '');
+        }
         const navPage = primaryPages.has(page) ? page : 'settings';
         const inSettings = navPage === 'settings';
         if (inSettings)
             lastSettingsPage = page;
         shell.classList.toggle('in-settings', inSettings);
         subnav.hidden = !inSettings;
+        const currentAnchor = anchor === 'app-shortcuts-title' ? anchor : undefined;
         subnavItems.forEach((item) => {
-            const here = inSettings && item.dataset.settingsPage === page && (anchor ? item.dataset.settingsAnchor === anchor : !item.dataset.settingsAnchor);
+            const here = inSettings && item.dataset.settingsPage === page && item.dataset.settingsAnchor === currentAnchor;
             if (here)
                 item.setAttribute('aria-current', 'page');
             else
@@ -115,6 +119,8 @@
         if (navPage !== 'settings')
             indicator.style.setProperty('--nav-index', String(primaryNavButtons.findIndex((button) => button.dataset.page === navPage)));
         showPage(section);
+        document.dispatchEvent(new CustomEvent('flow-page-change', { detail: { page } }));
+        if (page === 'chat') paintDictation();
         main.scrollTop = 0;
         if (focusContent) {
             const target = (anchor && section.contains($(anchor)) && $(anchor)) || section.querySelector('h1') || section;
@@ -157,7 +163,7 @@
             el.style.setProperty('--selected', String(Math.max(0, selected)));
         };
         const choose = (button) => {
-            if (button.getAttribute('aria-checked') === 'true')
+            if (button.disabled || button.getAttribute('aria-checked') === 'true')
                 return;
             const value = button.dataset.v;
             paint(value);
@@ -182,17 +188,22 @@
     const hotkey = $('hotkey');
     const mic = $('mic');
     const autostart = $('autostart');
-    const save = (patch, message = 'Saved') => void api
-        .set(patch)
-        .then((s) => {
-        apply(s);
-        toast(message);
-    })
-        .catch(() => {
-        if (latest)
-            apply(latest);
-        toast('Could not save this setting. Try again.', 'err');
-    });
+    const save = (patch, message = 'Saved') => {
+        if ((patch.hotkey && patch.hotkey === latest?.app.askHotkey) ||
+            (patch.askHotkey && patch.askHotkey === latest?.app.hotkey)) {
+            hotkey.value = latest.app.hotkey;
+            toast('Dictation and Ask need different shortcuts. Choose another combination.', 'err');
+            return;
+        }
+        if (patch.hotkey && keyTestActive) { endKeyTest(); say(keyTestMsg, ''); }
+        void api.set(patch).then((s) => {
+            apply(s);
+            toast(message);
+        }).catch(() => {
+            if (latest) apply(latest);
+            toast('Could not save this setting. Try again.', 'err');
+        });
+    };
     const setMode = seg('mode', (v) => save({ mode: v }));
     const setOverlay = seg('overlay', (v) => save({ overlay: v }));
     function selectMic(id) {
@@ -200,10 +211,109 @@
             mic.add(new Option('Saved microphone (not found right now)', id));
         mic.value = id;
     }
+    let signedIn;
+    let sessionEmail;
+    let micCheckVersion = 0;
+    let status;
+    let statusVersion = 0;
+    let doneTimer;
+    function paintDictation() {
+        if (!latest) return;
+        const { app, hotkeys } = latest;
+        const key = hotkeys.find((h) => h.id === app.hotkey)?.label ?? app.hotkey;
+        const tap = app.mode === 'toggle' || app.hotkey === 'F23';
+        const shortcut = `${tap ? 'Tap' : 'Hold'} ${key} to dictate`;
+        const directions = tap
+            ? `Tap ${key} to start, then tap again to stop.`
+            : `Hold ${key} while speaking, then release to insert your words.`;
+        $('dictation-instructions').textContent = `Place your cursor in a text field. ${directions}`;
+        if ($('welcome-dictation')) $('welcome-dictation').textContent = directions;
+        const state = status?.state;
+        const active = state === 'listening' || state === 'processing';
+        const retry = status?.canRetry === true && !active;
+        const labels = { listening: 'Listening', processing: 'Finishing dictation…', done: status?.canCopy ? 'Transcription ready to copy' : 'Inserted', error: 'Dictation failed' };
+        const message = status?.message || labels[state] || '';
+        $('dictation-feedback').hidden = !message;
+        $('dictation-feedback').classList.toggle('err', state === 'error');
+        $('dictation-status').textContent = message;
+        $('retry-last').hidden = $('discard-retry').hidden = $('dictation-retry-note').hidden = !retry;
+        $('copy-last').hidden = !status?.canCopy || active;
+        $('dismiss-dictation').hidden = active || retry;
+        $('raildot').className = `dot ${latest.signedIn && state !== 'error' ? 'ok' : 'warn'}`;
+        $('railtext').textContent = !latest.signedIn ? 'Sign in to dictate'
+            : retry || status?.canCopy ? 'Recover dictation'
+            : state === 'error' ? 'Check dictation'
+            : message || shortcut;
+    }
+    function receiveStatus(next) {
+        statusVersion++;
+        clearTimeout(doneTimer);
+        status = next?.state === 'hidden' || signedIn === false ? undefined : next;
+        paintDictation();
+        if (status?.state === 'done') {
+            if (!guide.hidden && activePage === $('page-dictation')) refreshGuide();
+            if (!status.canCopy && !status.canRetry) doneTimer = setTimeout(() => receiveStatus(null), 3000);
+        }
+    }
+    api.onStatus?.(receiveStatus);
+    on('dismiss-dictation', 'click', () => receiveStatus(null));
+    async function recoverRecording(retry) {
+        if (!status?.canRetry) return;
+        const version = statusVersion;
+        const btn = $(retry ? 'retry-last' : 'discard-retry');
+        $('retry-last').disabled = $('discard-retry').disabled = true;
+        busy(btn, true);
+        try {
+            if (retry) {
+                const result = await api.retryLast();
+                if (!result?.ok && version === statusVersion) toast(result?.error || 'Could not retry transcription.', 'err');
+            } else {
+                await api.discardRetry();
+                if (version === statusVersion) receiveStatus(null);
+            }
+        } catch {
+            if (version === statusVersion) toast(retry ? 'Could not retry transcription.' : 'Could not discard recording.', 'err');
+        } finally {
+            busy(btn, false);
+            $('retry-last').disabled = $('discard-retry').disabled = false;
+        }
+    }
+    on('retry-last', 'click', () => void recoverRecording(true));
+    on('discard-retry', 'click', () => void recoverRecording(false));
+    on('copy-last', 'click', async () => {
+        if (!status?.canCopy) return;
+        const btn = $('copy-last');
+        busy(btn, true);
+        try {
+            if (await api.copyLast()) toast('Dictation copied. Paste it with Ctrl+V.');
+            else toast('This dictation is no longer available.', 'err');
+        } catch { toast('Could not copy. Try again.', 'err'); }
+        finally { busy(btn, false); }
+    });
+    function syncSession(session) {
+        signedIn = !!session?.authenticated;
+        if (!signedIn || (sessionEmail && sessionEmail !== session.email)) {
+            receiveStatus(null);
+            if (keyTestActive) endKeyTest();
+            say(keyTestMsg, '');
+            micCheckVersion++;
+            say($('recresult'), '');
+        }
+        sessionEmail = session?.email;
+        if (latest) apply(latest);
+    }
+    window.api.onSessionChanged(syncSession);
+    window.api.onRevoked(() => syncSession(null));
     function apply(s) {
+        if (signedIn !== undefined) s = { ...s, signedIn };
         const custom = !s.hotkeys.some((h) => h.id === s.app.hotkey);
         hotkey.replaceChildren(...s.hotkeys.map((h) => new Option(h.label, h.id, false, h.id === s.app.hotkey)), ...(custom ? [new Option(`Custom: ${s.app.hotkey}`, s.app.hotkey, false, true)] : []));
-        setMode(s.app.mode);
+        const tapOnly = s.app.hotkey === 'F23';
+        setMode(tapOnly ? 'toggle' : s.app.mode);
+        $('mode').querySelector('[data-v="hold"]').disabled = tapOnly;
+        $('listening-help').textContent = tapOnly ? 'The Copilot key only supports tap to start and stop. Choose another shortcut to hold to talk.'
+            : s.app.mode === 'toggle' ? 'Press once to start recording and again to insert your words.'
+            : 'Release to finish. A quick tap keeps recording until you tap again.';
         setOverlay(s.app.overlay);
         autostart.setAttribute('aria-checked', String(s.app.autostart));
         autostart.disabled = !s.packaged;
@@ -212,11 +322,8 @@
         latest = s;
         $('aimagic-key-banner').hidden = s.signedIn;
         renderGuide();
+        $('editselection').setAttribute('aria-checked', String(s.app.editSelection !== false));
         $('usecontext').setAttribute('aria-checked', String(s.app.useWindowContext));
-        $('cmdkey').textContent = s.app.commandHotkey || 'Off';
-        if (!s.app.commandHotkey && document.activeElement === $('cmdoff'))
-            $('reccmd').focus();
-        $('cmdoff').style.display = s.app.commandHotkey ? '' : 'none';
         $('askkey').textContent = s.app.askHotkey || 'Off';
         if (!s.app.askHotkey && document.activeElement === $('askoff'))
             $('recask').focus();
@@ -228,11 +335,7 @@
             : 'Works in the built app only, not in development runs.';
         selectMic(s.app.micDeviceId);
         $('rate').value = String(s.app.sttUsdPerHour);
-        const label = s.hotkeys.find((h) => h.id === s.app.hotkey)?.label ?? s.app.hotkey ?? 'your hotkey';
-        $('raildot').className = `dot ${s.signedIn ? 'ok' : 'warn'}`;
-        $('railtext').textContent = s.signedIn
-            ? `${s.app.hotkey === 'F23' ? 'Tap' : s.app.mode === 'hold' ? 'Hold' : 'Press'} ${label} to dictate`
-            : 'Sign in to AiMagic to dictate';
+        paintDictation();
     }
     hotkey.addEventListener('change', () => save({ hotkey: hotkey.value }, 'Hotkey saved'));
     // Test my key: some keys (a laptop Copilot key) report press and release together and cannot be held.
@@ -245,6 +348,7 @@
     let keyTestRun = 0;
     const endKeyTest = () => {
         keyTestActive = false;
+        void Promise.resolve(api.stopKeyTest?.()).catch(failure('Could not stop the key test.'));
         clearTimeout(keyTestTimer);
         keyTestBtn.textContent = 'Test my key';
     };
@@ -263,8 +367,10 @@
             return;
         const ms = e.at - keyDownAt;
         endKeyTest();
-        if (ms < 150 && keyRepeats === 0)
-            say(keyTestMsg, `This key sent press and release together (${ms} ms), so it cannot be held. It works as tap to start and tap again to stop. For hold-to-talk, choose another key such as Right Ctrl.`, true);
+        if (latest?.app.hotkey === 'F23' || latest?.app.mode === 'toggle')
+            say(keyTestMsg, 'Shortcut detected. Tap once to start and again to stop.');
+        else if (ms < 150 && keyRepeats === 0)
+            say(keyTestMsg, `Only ${ms} ms detected. Hold for two seconds and try again. If this key only sends taps, choose “Press to start and stop”.`, true);
         else
             say(keyTestMsg, `Held for ${(ms / 1000).toFixed(1)} seconds. This key works for hold-to-talk.`);
     });
@@ -274,11 +380,13 @@
             say(keyTestMsg, '');
             return;
         }
+        stopRecordingShortcut?.();
         keyTestActive = true;
         keyDownAt = 0;
         keyRepeats = 0;
         keyTestBtn.textContent = 'Cancel test';
-        say(keyTestMsg, 'Press and hold your hotkey for two seconds, then let go.');
+        say(keyTestMsg, latest?.app.hotkey === 'F23' || latest?.app.mode === 'toggle'
+            ? 'Tap your dictation shortcut once.' : 'Hold your shortcut for two seconds, then let go.');
         const run = ++keyTestRun;
         void api.startKeyTest().catch(() => {
             if (run === keyTestRun && keyTestActive) {
@@ -350,22 +458,29 @@
             if (button.textContent !== idle)
                 return stop();
             stopRecordingShortcut?.();
+            if (keyTestActive) { endKeyTest(); say(keyTestMsg, ''); }
             stopRecordingShortcut = stop;
             button.textContent = 'Press your shortcut… (Esc to cancel)';
             window.addEventListener('keydown', onKey, true);
         });
     }
     shortcutRecorder($('rechotkey'), 'hotkey');
-    shortcutRecorder($('reccmd'), 'commandHotkey');
-    on('cmdoff', 'click', () => save({ commandHotkey: '' }, 'Command Mode is off'));
     shortcutRecorder($('recask'), 'askHotkey');
     on('askoff', 'click', () => save({ askHotkey: '' }, 'Ask is off'));
-    mic.addEventListener('change', () => save({ micDeviceId: mic.value }, 'Microphone saved'));
+    mic.addEventListener('change', () => {
+        say($('recresult'), '');
+        say($('mic-check-state'), 'Ready when you are.');
+        $('rec').textContent = 'Start check';
+        levels.fill(0);
+        kick();
+        save({ micDeviceId: mic.value, micChecked: false }, 'Microphone saved');
+    });
     autostart.addEventListener('click', () => save({ autostart: autostart.getAttribute('aria-checked') !== 'true' }));
     on('resetpos', 'click', () => save({ overlayPos: null }, 'Icon moved back'));
     on('refreshmics', 'click', () => {
         const btn = $('refreshmics');
         busy(btn, true);
+        $('rec').disabled = true;
         void api
             .listMics()
             .then((list) => {
@@ -377,19 +492,21 @@
                 : 'No microphones found', list.length ? 'ok' : 'err');
         })
             .catch(failure('Could not find microphones. Try again.'))
-            .finally(() => busy(btn, false));
+            .finally(() => { busy(btn, false); $('rec').disabled = false; });
     });
     // ---------- microphone check: a live trace of the real mic level ----------
     const BARS = 64;
     const levels = new Array(BARS).fill(0);
-    let lastPush = 0;
+    let lastPush = -Infinity;
     let recording = false;
+    let sampleTimer;
     let frame = 0;
     const canvas = $('wave');
+    const scope = $('scope');
     const g = canvas.getContext('2d');
     function draw() {
         frame = 0;
-        if (canvas.closest('.page')?.hasAttribute('hidden'))
+        if (activePage !== $('page-dictation'))
             return;
         const dpr = window.devicePixelRatio || 1;
         const w = canvas.clientWidth;
@@ -412,55 +529,79 @@
             g.fill();
         }
         g.globalAlpha = 1;
-        // keep animating while recording or while the trace is still sliding out
-        if (recording || performance.now() - lastPush < BARS * 100)
+        // Once the latest sample has slid into place there is nothing left to animate.
+        if (recording && !reducedMotion.matches && slide < 1)
             frame = requestAnimationFrame(draw);
     }
     const kick = () => {
-        if (!frame)
+        if (!frame && activePage === $('page-dictation'))
             frame = requestAnimationFrame(draw);
     };
     api.onLevel((v) => {
-        levels.push(v);
+        if (!recording) return;
+        // Start the five-second countdown on actual input, not during device startup.
+        if (!sampleTimer) {
+            scope.classList.add('live');
+            sampleTimer = setTimeout(() => {
+                recording = false;
+                scope.classList.remove('live');
+                say($('mic-check-state'), 'Transcribing sample…');
+                kick();
+            }, 5000);
+        }
+        levels.push(Math.max(0, Math.min(1, Number(v) || 0)));
         levels.shift();
         lastPush = performance.now();
         kick();
     });
     window.addEventListener('resize', kick);
-    requestAnimationFrame(draw);
     on('rec', 'click', () => {
         const btn = $('rec');
-        const scope = $('scope');
-        $('recresult').setAttribute('role', 'status');
+        stopRecordingShortcut?.();
+        if (keyTestActive) { endKeyTest(); say(keyTestMsg, ''); }
+        const version = ++micCheckVersion;
+        let complete = false;
         say($('recresult'), '');
-        btn.textContent = 'Listening…';
-        btn.disabled = true;
-        scope.classList.add('live');
+        say($('mic-check-state'), 'Starting microphone…');
+        btn.textContent = 'Checking…';
+        busy(btn, true);
+        mic.disabled = $('refreshmics').disabled = true;
+        levels.fill(0);
         recording = true;
         kick();
         void api.recordDebug(5).then((r) => {
+            if (version !== micCheckVersion) return;
             const box = document.createElement('div');
-            box.className = `result${r.ok ? '' : ' err'}`;
+            box.className = `result${r.ok && r.text?.trim() ? '' : ' err'}`;
             if (!r.ok) {
-                box.textContent = r.error ?? 'The check failed.';
+                box.textContent = r.error === 'Busy' ? 'Finish your current recording or dictation, then check again.' : r.error || 'The check failed.';
             }
-            else if (!r.text) {
-                box.textContent = 'No speech heard. Check that the right microphone is selected.';
+            else if (!r.text?.trim()) {
+                box.textContent = 'No speech heard. Check your microphone selection and Windows microphone permissions.';
             }
             else {
+                complete = true;
                 box.textContent = r.text;
                 void api.set({ micChecked: true }).then(apply).catch(failure('Could not save the microphone check result.'));
                 const small = document.createElement('small');
-                small.textContent = `Transcribed in ${r.finalizeMs} ms${r.timedOut ? ' (partial text: the final one was late)' : ''}`;
+                small.textContent = r.timedOut ? 'Partial transcript. The final result took too long.'
+                    : Number.isFinite(r.finalizeMs) ? `Ready ${Math.round(r.finalizeMs)} ms after recording stopped.` : 'Microphone check complete.';
                 box.append(small);
             }
             $('recresult').replaceChildren(box);
-        }).catch(() => say($('recresult'), 'Could not complete the microphone check. Try again.', true))
+        }).catch(() => {
+            if (version === micCheckVersion) say($('recresult'), 'Could not complete the microphone check. Try again.', true);
+        })
           .finally(() => {
             recording = false;
+            clearTimeout(sampleTimer);
+            sampleTimer = undefined;
             scope.classList.remove('live');
-            btn.disabled = false;
+            say($('mic-check-state'), complete && version === micCheckVersion ? 'Check complete.' : 'Ready when you are.');
+            busy(btn, false);
+            mic.disabled = $('refreshmics').disabled = false;
             btn.textContent = 'Check again';
+            kick();
         });
     });
     // ---------- words and tone ----------
@@ -843,6 +984,7 @@
     })
         .catch(failure('Could not import your backup.')));
     on('playcue', 'click', () => void api.testCue());
+    on('editselection', 'click', () => save({ editSelection: $('editselection').getAttribute('aria-checked') !== 'true' }));
     on('usecontext', 'click', () => save({ useWindowContext: $('usecontext').getAttribute('aria-checked') !== 'true' }));
     on('soundcues', 'click', () => save({ soundCues: $('soundcues').getAttribute('aria-checked') !== 'true' }));
     on('mutewhile', 'click', () => save({ muteWhileDictating: $('mutewhile').getAttribute('aria-checked') !== 'true' }));
@@ -887,8 +1029,8 @@
                 done: dictations > 0,
             },
             {
-                title: 'Try Ask and Command Mode',
-                desc: 'Ask a question, set a reminder or rewrite selected text.',
+                title: 'Try Ask and dictation',
+                desc: 'Ask a question, set a reminder or dictate over selected text.',
                 done: s.app.tipsSeen,
                 action: {
                     label: showTips ? 'Got it' : 'Show tips',
@@ -943,9 +1085,9 @@
                         ? `Hold ${s.app.askHotkey} to ask a question or say “Remind me to call Sam at four”.`
                         : 'Record an Ask shortcut below to ask questions or set reminders.',
                     'When the bell appears, hover over the floating icon, then choose Snooze or Done.',
-                    s.app.commandHotkey
-                        ? `Select text, hold ${s.app.commandHotkey}, then say “Make this shorter”.`
-                        : 'Record a Command Mode shortcut below to rewrite selected text with your voice.',
+                    s.app.editSelection === false
+                        ? `Select text and use ${key} to dictate the replacement.`
+                        : `Select text, use ${key}, then say “Make this shorter”.`,
                 ]) {
                     const item = document.createElement('li');
                     item.textContent = text;
@@ -998,14 +1140,14 @@
         .set({ guideDismissed: false })
         .then((state) => {
         apply(state);
+        refreshGuide();
         $('guidehide').focus();
     })
         .catch(failure('Could not open the setup guide.')));
     pageHooks['dictation'] = () => {
-        requestAnimationFrame(draw);
-        refreshGuide();
+        kick();
+        if (!guide.hidden) refreshGuide();
     };
-    refreshGuide();
     /** Asks before something destructive. Cancel has focus, Esc cancels, Tab stays inside the dialog. */
     function confirmDialog(title, message, okLabel, danger = true) {
         const dlg = $('dialog');
@@ -1356,6 +1498,10 @@
         .then(paintUpdate)
         .catch(() => say($('upd-msg'), 'Could not load update status.', true));
     // ---------- boot ----------
+    const initialStatusVersion = statusVersion;
+    void api.getStatus?.().then((s) => {
+        if (initialStatusVersion === statusVersion) receiveStatus(s);
+    }).catch(() => { /* Future status updates arrive through the listener. */ });
     void api
         .get()
         .then(apply)

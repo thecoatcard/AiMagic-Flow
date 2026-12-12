@@ -1,5 +1,5 @@
 // Recovered from AiMagic-Flow/flow-dist/flow-engine.js (sha256 fa60fb52...c998e), bundle lines 41904-41906, 41924-42034.
-// The original source of this module is not in the workspace. De-bundled mechanically: only the import and export lines were added.
+// Flow serializes microphone ownership across dictation, chat and device checks.
 // @ts-nocheck
 import * as import_electron from "electron";
 import * as path3 from "node:path";
@@ -8,20 +8,44 @@ import { level } from "./level";
 var MicCapture = class {
   win = null;
   loading = null;
+  starting = null;
+  queuedStart = null;
   stopping = null;
+  failure = null;
+  onError = null;
   onChunk = null;
-  /** Loudness 0..1 per 100 ms chunk, for the overlay and the Settings mic check. */
+  /** Loudness 0..1 per chunk, for the overlay and the Settings mic check. */
   onLevel = null;
   constructor() {
     import_electron.ipcMain.on("audio:chunk", (e2, buf) => {
-      if (e2.sender !== this.win?.webContents) return;
+      if (!this.onChunk || this.failure || e2.sender !== this.win?.webContents) return;
+      if (!(buf instanceof ArrayBuffer) || !buf.byteLength || buf.byteLength % 2) {
+        this.interrupted(new Error("Invalid microphone audio frame"));
+        return;
+      }
       const chunk = Buffer.from(buf);
-      this.onChunk?.(chunk);
-      this.onLevel?.(level(chunk));
+      try {
+        this.onChunk(chunk);
+      } catch (error) {
+        this.interrupted(error);
+        return;
+      }
+      try { this.onLevel?.(level(chunk)); } catch { /* A closed meter must not interrupt dictation. */ }
+    });
+    import_electron.ipcMain.on("audio:failed", (event, channel, message) => {
+      if (channel === "audio:stream" && event.sender === this.win?.webContents)
+        this.interrupted(new Error(message || "Microphone disconnected"));
     });
     import_electron.session.defaultSession.setPermissionRequestHandler(
-      (_wc, permission, cb) => cb(permission === "media")
+      (wc, permission, cb, details) => cb(permission === "media" && wc === this.win?.webContents && !details?.mediaTypes?.includes("video"))
     );
+  }
+  interrupted(error) {
+    if (!this.onChunk || this.failure) return;
+    this.failure = error;
+    // Start/stop failures go through the command promise. Only notify the
+    // owner directly when no command is waiting for a response.
+    if (!this.starting && !this.stopping) this.onError?.(error);
   }
   async window() {
     if (this.loading) return this.loading;
@@ -36,6 +60,12 @@ var MicCapture = class {
       }
     });
     this.win = win;
+    win.webContents.once("destroyed", () => {
+      if (this.win === win) {
+        this.win = null;
+        this.interrupted(new Error("Audio renderer unavailable"));
+      }
+    });
     win.webContents.once("render-process-gone", () => {
       if (!win.isDestroyed()) win.destroy();
     });
@@ -81,18 +111,27 @@ var MicCapture = class {
     return this.request(win, "audio:list", "audio:devices");
   }
   /** Resolves once the mic is live; rejects with the renderer's error (e.g. permission denied). */
-  async start(onChunk, deviceId) {
-    const win = await this.window();
-    this.onChunk = onChunk;
-    try {
-      await this.request(win, "audio:start", "audio:started", deviceId);
-    } catch (error) {
-      this.onChunk = null;
-      if (!win.isDestroyed()) win.destroy();
-      throw error;
+  start(onChunk, deviceId) {
+    if (this.queuedStart) return Promise.reject(new Error("Microphone already in use"));
+    if (this.stopping) {
+      this.queuedStart = this.stopping.catch(() => {}).finally(() => { this.queuedStart = null; })
+        .then(() => this.start(onChunk, deviceId));
+      return this.queuedStart;
     }
+    if (this.starting || this.onChunk) return Promise.reject(new Error("Microphone already in use"));
+    this.failure = null;
+    this.onChunk = onChunk;
+    this.starting = this.window().then(async (win) => {
+      await this.request(win, "audio:start", "audio:started", deviceId);
+      if (this.failure) throw this.failure;
+    }).catch((error) => {
+      this.onChunk = null;
+      if (this.win && !this.win.isDestroyed()) this.win.destroy();
+      throw error;
+    }).finally(() => { this.starting = null; });
+    return this.starting;
   }
-  /** Loads the hidden audio page ahead of time so the first tone and the first recording are instant. */
+  /** Loads the hidden audio page without opening an input device. */
   warm() {
     void this.window().catch(() => void 0);
   }
@@ -102,14 +141,20 @@ var MicCapture = class {
   }
   /** Releases the mic. */
   stop() {
+    if (this.queuedStart) return this.queuedStart.then(() => this.stop());
     if (this.stopping) return this.stopping;
-    if (!this.onChunk) return Promise.resolve();
-    const win = this.win;
-    this.stopping = (win && !win.isDestroyed() ? this.request(win, "audio:stop", "audio:stopped").catch((error) => {
-      if (!win.isDestroyed()) win.destroy();
+    if (!this.starting && !this.onChunk) return Promise.resolve();
+    this.stopping = Promise.resolve(this.starting).then(async () => {
+      const win = this.win;
+      if (!win || win.isDestroyed()) throw this.failure ?? new Error("Audio renderer unavailable");
+      await this.request(win, "audio:stop", "audio:stopped");
+      if (this.failure) throw this.failure;
+    }).catch((error) => {
+      if (this.win && !this.win.isDestroyed()) this.win.destroy();
       throw error;
-    }) : Promise.resolve()).finally(() => {
+    }).finally(() => {
       this.onChunk = null;
+      this.failure = null;
       this.stopping = null;
     });
     return this.stopping;

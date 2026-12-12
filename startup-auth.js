@@ -58,6 +58,17 @@ function createSessionGuard() {
       return generation;
     },
     isCurrent: (value) => value === generation,
+    // A late 401 may reuse a rotated token, but must never replay the request for another login.
+    bindRefresh(getToken, refresh) {
+      const owner = generation;
+      return async (rejectedToken) => {
+        if (owner !== generation) return null;
+        const current = getToken();
+        if (current && rejectedToken && current !== rejectedToken) return current;
+        const rotated = await refresh();
+        return owner === generation ? rotated : null;
+      };
+    },
   };
 }
 
@@ -72,11 +83,15 @@ function tokensUnchanged(atStartup, now) {
 // `init.headers` may be a plain object, an array of pairs, or a Headers instance.
 function createAuthedFetch({ fetchFn, refresh }) {
   return async (url, init = {}) => {
+    init.signal?.throwIfAborted();
     const response = await fetchFn(url, init);
     const headers = new Headers(init.headers || {});
     if (response.status !== 401 || !headers.get('Authorization')) return response;
-    const token = await refresh();
+    init.signal?.throwIfAborted();
+    const token = await refresh(headers.get('Authorization').replace(/^Bearer\s+/i, ''));
     if (!token) return response;
+    try { await response.body?.cancel?.(); } catch {}
+    init.signal?.throwIfAborted();
     headers.set('Authorization', `Bearer ${token}`);
     return fetchFn(url, { ...init, headers });
   };

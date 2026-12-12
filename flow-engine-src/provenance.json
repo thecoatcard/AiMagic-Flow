@@ -1,18 +1,16 @@
 {
   "shippedBundle": {
     "path": "flow-dist/flow-engine.js",
-    "bytes": 1137851,
-    "sha256": "f5e0470fb44ed417d766c09bd60dbd7a5638d92d944a5d4a08472094c3627d17"
+    "bytes": 1167508,
+    "sha256": "822fd61a1b0c600424895e666a4449480043ce14d6072f549a3c6de43f67bade"
   },
   "sdk": "@google/genai 1.52.0",
   "flowDictationRevision": "178520f (desktop 0.0.26). The shipped bundle was built from a different revision.",
   "files": [
     {
       "file": "src/core/ask.ts",
-      "sha256": "22deca5d456642648d0c1d64fa515a7631ad7b841c2c609247c55007a30612a2",
-      "origin": "flow-dictation",
-      "source": "packages/core/src/ask.ts",
-      "revision": "122856ff04e1b3c9d34aab6b5f2a2e2ddb6b4d36"
+      "sha256": "7bb47c3729bfb5304fd6c1e50eaad6a622f5f0d2ca7e8cc6604e0f393d812af3",
+      "origin": "rewritten"
     },
     {
       "file": "src/core/backtrack.ts",
@@ -23,20 +21,18 @@
     },
     {
       "file": "src/core/cleanup.ts",
-      "sha256": "2a8d4463f1acf59e4db5036e760195761abc3141ceb6f963500204048f4fedc2",
+      "sha256": "4a893a3d45f92cfc5a723a5e5280310439f50f8785aff423cbb6549cd659da1f",
       "origin": "rewritten"
     },
     {
       "file": "src/core/command.ts",
-      "sha256": "0c7b777b7e7da17f7786ffef9953b394b0f1d099cc7ebfc77e718373250a0377",
+      "sha256": "2413b8d32237363d43f860d0480a72b9b80adc82342d30785e549db4d85cb324",
       "origin": "rewritten"
     },
     {
       "file": "src/core/config.ts",
-      "sha256": "9dbea6d3923177f43e01dea27435e3e313b3404a624f4b637442f333824cae36",
-      "origin": "flow-dictation",
-      "source": "packages/core/src/config.ts",
-      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
+      "sha256": "b5e677f1346d0079a197025312f0e52648acb9e3c0c879455287a9894f7b2a49",
+      "origin": "rewritten"
     },
     {
       "file": "src/core/errors.ts",
@@ -59,7 +55,7 @@
     },
     {
       "file": "src/core/gateway.ts",
-      "sha256": "53a85148ecf7d449dc6c8f90a5f95009b74f51c29dfa2780a967de1491cfa20f",
+      "sha256": "f31392d58d0711d987a96e6804733a452cc1121f00e159e9f946afb2e79f34f5",
       "origin": "rewritten"
     },
     {
@@ -91,7 +87,7 @@
     },
     {
       "file": "src/core/pipeline.js",
-      "sha256": "8ac522de5d7581bef737611bda096e4d6723572c07c05ecb6677e74c71d5eaae",
+      "sha256": "272be8b09e8f010c16af36ca1920b25cc62db6defabc06d5d2bce3bfc3e9a449",
       "origin": "recovered",
       "bundleLines": "41029-41106"
     },
@@ -104,7 +100,7 @@
     },
     {
       "file": "src/core/prompt.js",
-      "sha256": "e1d97eddab90dab4942caa68bed4e428d0b28fea6f0b1e8576bf6d57ee09bc8c",
+      "sha256": "0633c702dd9c4efc08278ff9f7deb880294f2e567301c659927eb9e0a3d8a4d9",
       "origin": "recovered",
       "bundleLines": "22605-22696"
     },
@@ -117,10 +113,9 @@
     },
     {
       "file": "src/core/stt.js",
-      "sha256": "26a6e117018ba214dd3fc4dba2f62affc479d68492410d40c7d4814310441571",
+      "sha256": "135cbf9b48deb4fbb706e7b5a0410399183a7ed875c750a47135efce9b542ddf",
       "origin": "recovered",
-      "bundleLines": "41108-41309",
-      "seamEdit": "geminiLiveConnect goes through GeminiTransport"
+      "bundleLines": "41108-41309"
     },
     {
       "file": "src/core/style.ts",
@@ -151,7 +146,7 @@
     },
     {
       "file": "src/desktop/capture.js",
-      "sha256": "839454229dabe254bc71dc9f409037e3814ba5f9fa8a87bacafd57c5acc8d035",
+      "sha256": "6b2d393b6a18420146103ec842c31eb5c1be2aeea312f6f8557c8d8e4da7813e",
       "origin": "recovered",
       "bundleLines": "41904-41906, 41924-42034"
     },
@@ -170,7 +165,7 @@
     },
     {
       "file": "src/desktop/dictation.js",
-      "sha256": "b9fcdabca636a11146b2e11fd3271e41f4aa5f22dc8a31476fa22fd9d2a4032f",
+      "sha256": "eee9abd765e72132d1781647a18ceb630d94b82daa2af2536c1d89a7bddfd58f",
       "origin": "rewritten"
     },
     {
@@ -181,13 +176,13 @@
     },
     {
       "file": "src/desktop/hotkey.js",
-      "sha256": "4bd7cc0c18c148cec2e96182efc33ce48ecc5a83cbffb1d575dc652ecbf919c3",
+      "sha256": "9594a576eca7c7f96eee741261b5b304299b88b61fbe946731a9a4438a987b2e",
       "origin": "recovered",
       "bundleLines": "42351-42466"
     },
     {
       "file": "src/desktop/inserter.js",
-      "sha256": "7ba3bbb04d93f5c674cd6ce9361a9a9e0faae40c764144b6538cad467bd76319",
+      "sha256": "a5ec726f46f67676d867b764044a70b5baf52b660c9daa7ebf8357fe282a6b04",
       "origin": "rewritten"
     },
     {
@@ -212,10 +207,8 @@
     },
     {
       "file": "src/desktop/overlay-window.ts",
-      "sha256": "96938d5b6a27aa3edb13ab8cfacf9653e1d8d17ee318546e0a6b8072fecf97fd",
-      "origin": "flow-dictation",
-      "source": "apps/desktop/src/overlay-window.ts",
-      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
+      "sha256": "df9e0bc7f1c9dd25289774e0a55b83e269cdf04802e6eb6f9572a9dcf14bf62c",
+      "origin": "rewritten"
     },
     {
       "file": "src/desktop/permissions.js",
@@ -268,10 +261,8 @@
     },
     {
       "file": "src/desktop/win-foreground.ts",
-      "sha256": "507833eb8dd89ca13b46a24f1b65d89444e6f3d2412f238dfba9d703abf7ae38",
-      "origin": "flow-dictation",
-      "source": "apps/desktop/src/win-foreground.ts",
-      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
+      "sha256": "ba555d5aac90803363a91426f103b40ec79dfffdf4e351bd4d2ee4a271916766",
+      "origin": "rewritten"
     },
     {
       "file": "src/gemini-transport.ts",
@@ -285,7 +276,7 @@
     },
     {
       "file": "src/flow-entry.ts",
-      "sha256": "7aa514a7b996e0770d2b4ead5656dceb8bc6bc94e8dba2cea273d04d8bffa3dd",
+      "sha256": "b8856188c3928cf4e7f1d332794e9a8290df887a6da9b212670db2a2be9c3b15",
       "origin": "rewritten"
     }
   ]
