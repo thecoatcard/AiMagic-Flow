@@ -33,3 +33,6 @@ jobs:
             dist/AiMagic-Flow-Setup-*-x64.exe
             dist/AiMagic-Flow-Setup-*-x64.exe.blockmap
             dist/latest.yml
+      - name: Verify installed 1.0.14 upgrades via loopback
+        timeout-minutes: 12
+        run: node scripts/verify-windows-installed-upgrade.cjs

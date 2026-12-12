@@ -1,0 +1,186 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const { createReadStream } = require('node:fs');
+const { createHash } = require('node:crypto');
+const { createServer } = require('node:http');
+const { spawn, execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { join, resolve } = require('node:path');
+const { tmpdir } = require('node:os');
+const { setTimeout: sleep } = require('node:timers/promises');
+const { load } = require('js-yaml');
+
+const exec = promisify(execFile);
+const baseline = '1.0.14';
+const { version } = require('../package.json');
+const baselineName = 'AiMagic-Flow-Setup-' + baseline + '-x64.exe';
+const candidateName = 'AiMagic-Flow-Setup-' + version + '-x64.exe';
+const baselineHash = 'aaec1b02c52671e293dda1e99c54f54b04a7b93e2e500f3d80d34a71f4c2c379';
+
+async function until(fn, label, ms = 60_000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const result = await fn();
+    if (result) return result;
+    await sleep(250);
+  }
+  throw new Error('Timed out: ' + label);
+}
+
+function mainExpr(body) {
+  return "(async()=>{ const {app,BrowserWindow}=process.mainModule.require('electron'); if(!app.isReady()) return null; " + body + " })()";
+}
+
+async function launch(exe, profile) {
+  const proc = spawn(exe, ['--inspect=127.0.0.1:0', '--user-data-dir=' + profile], {
+    windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  const exited = new Promise(done => proc.once('exit', done));
+  let stderr = '', spawnError, ws;
+  proc.once('error', error => { spawnError = error; });
+  proc.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-12000); });
+  try {
+    const endpoint = await until(() => {
+      if (spawnError) throw spawnError;
+      if (proc.exitCode !== null) throw new Error('Early exit: ' + stderr);
+      return /Debugger listening on (ws:\/\/127\.0\.0\.1:\d+\/[a-f0-9-]+)/i.exec(stderr)?.[1];
+    }, 'private Electron inspector');
+    ws = new WebSocket(endpoint);
+    await Promise.race([
+      new Promise((ok, no) => {
+        ws.addEventListener('open', ok, { once: true });
+        ws.addEventListener('error', no, { once: true });
+      }),
+      sleep(5000, undefined, { ref: false }).then(() => { throw new Error('Inspector connect timeout'); }),
+    ]);
+    let next = 0;
+    const evaluate = expression => new Promise((ok, no) => {
+      const id = ++next;
+      const timer = setTimeout(() => {
+        ws.removeEventListener('message', receive);
+        no(new Error('Inspector evaluation timeout'));
+      }, 8000);
+      function receive({ data }) {
+        const reply = JSON.parse(data);
+        if (reply.id !== id) return;
+        clearTimeout(timer);
+        ws.removeEventListener('message', receive);
+        if (reply.error || reply.result?.exceptionDetails) {
+          no(new Error(JSON.stringify(reply.error || reply.result.exceptionDetails)));
+        } else ok(reply.result?.result?.value);
+      }
+      ws.addEventListener('message', receive);
+      ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+    });
+    const quit = async () => {
+      await evaluate(mainExpr('setTimeout(()=>app.quit(),250); return true'));
+      ws.close();
+      await Promise.race([exited, sleep(30_000, undefined, { ref: false }).then(() => { throw new Error('App did not exit'); })]);
+    };
+    return { evaluate, quit, kill: () => { ws.close(); proc.kill(); } };
+  } catch (error) {
+    ws?.close();
+    proc.kill();
+    throw error;
+  }
+}
+
+async function run() {
+  assert.equal(process.env.GITHUB_ACTIONS, 'true', 'disposable CI runner only');
+  assert.equal(process.platform, 'win32');
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  assert.notEqual(version, baseline);
+  const dir = await fs.mkdtemp(join(tmpdir(), 'aimagic-flow-upgrade-'));
+  const install = join(dir, 'app');
+  const profile = join(dir, 'profile');
+  const installer = join(dir, baselineName);
+  const exe = join(install, 'AiMagic Flow.exe');
+  const config = join(install, 'resources', 'app-update.yml');
+  const dist = resolve('dist');
+  const requests = new Set();
+  const allowed = new Set(['latest.yml', candidateName, candidateName + '.blockmap']);
+  let live;
+  const server = createServer(async (req, res) => {
+    try {
+      const name = new URL(req.url, 'http://127.0.0.1').pathname.slice(1);
+      requests.add(req.method + ' ' + name);
+      if (!allowed.has(name) || !['GET', 'HEAD'].includes(req.method)) return res.writeHead(404).end();
+      const file = join(dist, name);
+      const { size } = await fs.stat(file);
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+      const start = range ? Number(range[1]) : 0;
+      const end = range && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+      if (start > end || (req.headers.range && !range)) {
+        return res.writeHead(416, { 'Content-Range': 'bytes */' + size }).end();
+      }
+      const headers = { 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes' };
+      if (range) headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + size;
+      res.writeHead(range ? 206 : 200, headers);
+      if (req.method === 'HEAD') res.end();
+      else createReadStream(file, { start, end }).on('error', () => res.destroy()).pipe(res);
+    } catch (error) {
+      res.destroy(error);
+    }
+  });
+  const provider = async () => load(await fs.readFile(config, 'utf8')).provider;
+  try {
+    await exec('curl.exe', ['-fsSL', '--retry', '2', '--max-time', '120', '-o', installer,
+      'https://github.com/thecoatcard/AiMagic-Flow/releases/download/v' + baseline + '/' + baselineName], { timeout: 125_000 });
+    const hash = createHash('sha256');
+    for await (const bytes of createReadStream(installer)) hash.update(bytes);
+    assert.equal(hash.digest('hex'), baselineHash);
+    assert.ok(!install.includes(' '), 'NSIS /D takes an unquoted final argument');
+    await fs.mkdir(profile);
+    await exec(installer, ['/S', '/currentuser', '/D=' + install], { timeout: 120_000, windowsHide: true });
+    await fs.stat(exe);
+    assert.equal(await provider(), 'github');
+    await new Promise((ok, no) => {
+      server.once('error', no);
+      server.listen(0, '127.0.0.1', ok);
+    });
+    await fs.writeFile(config, 'provider: generic\nurl: http://127.0.0.1:' + server.address().port +
+      '\nuseMultipleRangeRequest: false\nupdaterCacheDirName: aimagic-flow-ci-upgrade\n');
+
+    live = await launch(exe, profile);
+    const identity = mainExpr('return {version:app.getVersion(), profile:app.getPath("userData"), packaged:app.isPackaged};');
+    const first = await until(() => live.evaluate(identity), 'installed baseline identity');
+    assert.equal(first.version, baseline);
+    assert.equal(first.packaged, true);
+    assert.equal(resolve(first.profile).toLowerCase(), resolve(profile).toLowerCase());
+    const marker = join(profile, 'upgrade-smoke-marker');
+    await fs.writeFile(marker, 'retained');
+    let last;
+    await until(async () => {
+      const status = await live.evaluate(mainExpr("const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html')); return w?.webContents.executeJavaScript('window.flowApi?.settings.getUpdate()');"));
+      if (!status) return false;
+      if (status.state !== last) console.log('Updater:', status.state, status.version, status.latest);
+      last = status.state;
+      if (['error', 'uptodate', 'unavailable'].includes(last)) throw new Error(JSON.stringify(status));
+      return last === 'ready' && status.latest === version;
+    }, 'exact downloaded candidate', 150_000);
+    assert.ok(requests.has('GET latest.yml') && requests.has('GET ' + candidateName));
+
+    await live.quit();
+    live = undefined;
+    await until(() => provider().then(value => value === 'github', () => false), 'candidate restoring GitHub feed', 150_000);
+    await sleep(3000);
+    live = await launch(exe, profile);
+    const after = await until(() => live.evaluate(identity), 'installed candidate identity');
+    assert.deepEqual(after, { ...first, version });
+    assert.equal(await fs.readFile(marker, 'utf8'), 'retained');
+    console.log('PASS installed ' + baseline + ' → ' + version + '; profile retained; production provider restored.');
+    await live.quit();
+    live = undefined;
+  } finally {
+    console.log('Loopback requests:', [...requests].join(', ') || '(none)');
+    live?.kill();
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+run().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
