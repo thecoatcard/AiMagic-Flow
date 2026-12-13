@@ -54,3 +54,37 @@ jobs:
           path: |
             dist/AiMagic-Flow-Setup-*-arm64.dmg
             dist/AiMagic-Flow-Setup-*-arm64.dmg.sha256
+
+  packaged-startup-smoke:
+    runs-on: macos-15
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: aimagic-flow-macos-arm64-candidate
+          run-id: 49134723409
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Launch and quit the packaged app with a blank profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          version=$(node -p "require('./package.json').version")
+          dmg="dist/AiMagic-Flow-Setup-$version-arm64.dmg"
+          shasum -a 256 -c "$dmg.sha256"
+          mount_dir=$(mktemp -d)
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          app="$mount_dir/AiMagic Flow.app"
+          bin=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          node scripts/macos-packaged-startup.cjs "$app/Contents/MacOS/$bin" "$version"
