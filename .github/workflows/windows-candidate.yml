@@ -1,0 +1,41 @@
+name: Windows candidate (no publish)
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-candidate:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Check native foreground paste in a disposable editor
+        timeout-minutes: 2
+        run: node scripts/verify-windows-paste.cjs
+      # Windows native UI tests launch the same Electron executable; run them serially.
+      - run: npm test -- --test-concurrency=1
+      - run: npm run build:win -- --x64 --publish never
+      - run: node scripts/verify-windows-candidate.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aimagic-flow-windows-x64-candidate
+          if-no-files-found: error
+          path: |
+            dist/AiMagic-Flow-Setup-*-x64.exe
+            dist/AiMagic-Flow-Setup-*-x64.exe.blockmap
+            dist/latest.yml
+      - name: Verify installed 1.0.14 upgrades via loopback
+        timeout-minutes: 12
+        run: node scripts/verify-windows-installed-upgrade.cjs

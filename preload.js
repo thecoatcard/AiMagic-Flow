@@ -57,6 +57,16 @@ contextBridge.exposeInMainWorld('api', {
 
 contextBridge.exposeInMainWorld('flowApi', {
   settings: {
+    getStatus: () => ipcRenderer.invoke('dictation:status'),
+    onStatus: (cb) => {
+      const listener = (_event, status) => cb(status);
+      ipcRenderer.on('dictation:status', listener);
+      return () => ipcRenderer.removeListener('dictation:status', listener);
+    },
+    copyLast: () => ipcRenderer.invoke('dictation:copy-last'),
+    retryLast: () => ipcRenderer.invoke('dictation:retry-last'),
+    discardRetry: () => ipcRenderer.invoke('dictation:discard-retry'),
+    stopKeyTest: () => ipcRenderer.invoke('keytest:stop'),
     recordDebug: (seconds) => ipcRenderer.invoke('debug:record', seconds),
     permissions: () => ipcRenderer.invoke('permissions:check'),
     get: () => ipcRenderer.invoke('settings:get'),

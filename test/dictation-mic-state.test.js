@@ -12,7 +12,7 @@ function loadEngineExports() {
   bundle.filename = engine;
   bundle.paths = Module._nodeModulePaths(flowDir);
   bundle._compile(
-    `${fs.readFileSync(engine, 'utf8')}\nmodule.exports = { Dictation, describeError, snapshot, restore, writePayload };`,
+    `${fs.readFileSync(engine, 'utf8')}\nmodule.exports = { Dictation, describeError, snapshot, restore, writePayload, migrateConfig };`,
     engine,
   );
   return bundle.exports;
@@ -193,6 +193,78 @@ test('Dictation reports No audio from mic when zero chunks arrive', async () => 
   await d.keyDown();
   await d.keyUp();
   assert.deepEqual(states.at(-1), { state: 'error', message: 'No audio from mic' });
+});
+
+test('Existing settings keep Dictation and Ask shortcuts and drop the old Command shortcut', () => {
+  const { migrateConfig } = loadEngineExports();
+  const { app } = migrateConfig({
+    app: { hotkey: 'Ctrl+Alt+D', askHotkey: 'Ctrl+Alt+Q', commandHotkey: 'Ctrl+Alt+E' },
+  });
+  assert.equal(app.hotkey, 'Ctrl+Alt+D');
+  assert.equal(app.askHotkey, 'Ctrl+Alt+Q');
+  assert.equal(Object.hasOwn(app, 'commandHotkey'), false);
+});
+
+test('Dictation shortcut routes speech using the current selection', async (t) => {
+  const { Dictation } = loadEngineExports();
+  const selection = '  Original text  ';
+  const speech = 'make it shorter';
+  for (const [label, app, copies, expected] of [
+    ['no selection', 'notepad', [''], ['cleanup', speech, ['paste', speech]]],
+    ['selected text', 'notepad', [selection, selection], [['edit', selection, speech], ['paste', 'Shorter']]],
+    ['selection cleared during the edit', 'notepad', [selection, ''], [['edit', selection, speech], 'selection changed']],
+    ['terminal', 'windowsterminal', [], ['cleanup', speech, ['paste', speech]]],
+  ]) {
+    await t.test(label, async () => {
+      const calls = [];
+      const dictation = new Dictation({
+        activeApp: async () => app,
+        foregroundWindowId: () => 1,
+        silenceWarnMs: 0,
+        tailMs: 0,
+        mic: {
+          start: async (onChunk) => onChunk(makeSpeechChunk()),
+          stop: async () => {},
+        },
+        newStt: () => ({
+          pushAudio() {},
+          finish: async () => ({ text: speech, audioSeconds: 1 }),
+          cancel() {},
+        }),
+        cleanupSystem: async () => { calls.push('cleanup'); },
+        process: async (text) => {
+          calls.push(text);
+          return { kind: 'insert', text };
+        },
+        command: async (text, instruction) => {
+          calls.push(['edit', text, instruction]);
+          return 'Shorter';
+        },
+        inserter: {
+          copySelection: async () => {
+            if (!copies.length) {
+              calls.push('unexpected copy');
+              return '';
+            }
+            return copies.shift();
+          },
+          insert: async (text) => { calls.push(['paste', text]); },
+        },
+        overlay: (state) => {
+          if (state.message === 'Selection changed before the edit could be applied')
+            calls.push('selection changed');
+        },
+        log: () => {},
+        now: () => 0,
+      });
+
+      await dictation.keyDown();
+      assert.deepEqual(calls, []);
+      await dictation.keyUp();
+      assert.deepEqual(calls, expected);
+      assert.deepEqual(copies, []);
+    });
+  }
 });
 
 test('Inserter clipboard helpers support Electron 45 async ClipboardItem API without readHTML', async () => {

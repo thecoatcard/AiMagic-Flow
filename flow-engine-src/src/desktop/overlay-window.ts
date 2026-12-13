@@ -1,3 +1,4 @@
+// Rewritten from flow-dictation apps/desktop/src/overlay-window.ts at 178520f to fence late status events.
 import { BrowserWindow, ipcMain, screen } from 'electron';
 import * as path from 'node:path';
 import type { OverlayStatus } from './dictation';
@@ -30,6 +31,7 @@ export class Overlay {
   private win: BrowserWindow | null = null;
   private ready: Promise<void> | null = null;
   private hideTimer: NodeJS.Timeout | null = null;
+  private revision = 0;
   private dragFrom: Point | null = null;
   private pillWidth = PILL_HEIGHT;
   private gate: PointerGate | null = null;
@@ -176,6 +178,7 @@ export class Overlay {
 
   /** Re-read the mode and saved position (after a settings change). */
   refresh(): void {
+    if (this.lastState === 'listening' || this.lastState === 'processing') return;
     if (this.host.mode() === 'always') {
       this.place();
       this.show({ state: 'hidden' });
@@ -185,6 +188,7 @@ export class Overlay {
   }
 
   show(s: OverlayStatus): void {
+    const revision = ++this.revision;
     if (this.hideTimer) clearTimeout(this.hideTimer);
     this.lastState = s.state;
     const resting = s.state === 'hidden';
@@ -194,7 +198,7 @@ export class Overlay {
     const win = this.win && !this.win.isDestroyed() ? this.win : this.create();
 
     void this.ready?.then(() => {
-      if (win.isDestroyed()) return;
+      if (revision !== this.revision || win.isDestroyed()) return;
       // Waiting reminders win over the resting icon: red, with the count when there is more than one.
       const shown =
         pending > 0
@@ -211,6 +215,8 @@ export class Overlay {
           s.state === 'error' ? 3500 : 1000,
         );
       }
+    }).catch(() => {
+      if (revision === this.revision && !win.isDestroyed()) win.destroy();
     });
   }
 

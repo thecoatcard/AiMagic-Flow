@@ -313,6 +313,7 @@ $('aimagic-goto-key').onclick = () => {
 const acctNumber = (n) => Number(n || 0).toLocaleString();
 let acctSession = null;
 let acctOtpSent = false;
+let usageRequest = 0;
 
 function acctSay(text, isError = false) {
   const el = $('acct-msg');
@@ -378,13 +379,15 @@ function acctRenderEvents(events) {
 }
 
 async function acctLoadUsage() {
-  if (!acctSession?.authenticated) return;
+  if (!acctSession?.authenticated || !pageIsActive('account')) return;
+  const request = ++usageRequest;
   const now = new Date();
   const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
   const [summary, events] = await Promise.all([
     window.api.getUsageSummary({ from, to: now.toISOString() }).catch(() => null),
     window.api.getUsageEvents({ limit: 10 }).catch(() => null),
   ]);
+  if (request !== usageRequest) return;
   if (summary?.ok) {
     acctRenderUsage(summary.usage);
     acctSay('');
@@ -395,6 +398,15 @@ async function acctLoadUsage() {
 }
 
 function acctApplySession(session) {
+  if (acctSession?.authenticated && (!session?.authenticated || session.email !== acctSession.email)) {
+    usageRequest++;
+    acctRenderUsage({});
+    $('acct-u-events').replaceChildren();
+    $('acct-email-shown').textContent = '';
+    setVoiceUi('idle');
+    // An editable partial transcript and its chat context belong to the previous login.
+    startNewChat(false);
+  }
   acctSession = session;
   const signedIn = !!session?.authenticated;
   $('acct-signedout').hidden = signedIn;
@@ -460,10 +472,11 @@ $('acct-u-refresh').onclick = () => void acctLoadUsage();
 
 window.api.onSessionChanged((session) => {
   acctApplySession(session);
-  if (session?.authenticated && !$('page-account').hidden) void acctLoadUsage();
+  if (session?.authenticated) void acctLoadUsage();
 });
-document.addEventListener('flow-page-change', () => {
-  if (!$('page-account').hidden) void acctRefresh();
+document.addEventListener('flow-page-change', ({ detail }) => {
+  if (detail?.page === 'account') void acctRefresh();
+  if (detail?.page !== 'chat' && (chatVoiceState === 'recording' || chatVoiceState === 'starting')) void stopComposerVoice();
 });
 void acctRefresh();
 
@@ -492,8 +505,13 @@ function scrollChatToBottom() {
   });
 }
 
+function pageIsActive(name) {
+  const page = $('page-' + name);
+  return !page.hidden && $('settings-main').contains(page);
+}
+
 function focusChatInput() {
-  if (!$('page-chat').hidden) $('aiMagic-chat-input')?.focus();
+  if (pageIsActive('chat')) $('aiMagic-chat-input')?.focus();
 }
 
 // ── Chat ─────────────────────────────────────────────────────────────────────
@@ -509,6 +527,7 @@ function chatSend() {
   const inputEl = $('aiMagic-chat-input');
   const rawPrompt = inputEl.value.trim();
   if (!rawPrompt && !chatAttachedImage) return;
+  if (chatVoiceState === 'idle') setVoiceUi('idle');
 
   const displayText = rawPrompt || '(Solve this)';
   chatLastPrompt = rawPrompt;
@@ -892,7 +911,7 @@ function openConversation(id) {
 
 function resetComposer() {
   composerRevision++;
-  if (chatVoiceState === 'recording') void stopComposerVoice();
+  if (chatVoiceState === 'recording' || chatVoiceState === 'starting') void stopComposerVoice();
   if (chatVoiceState === 'idle') setVoiceUi('idle');
   $('aiMagic-chat-input').value = '';
   chatAttachedImage = null;
@@ -1155,10 +1174,15 @@ function startChatVoiceLive() {
   const input = $('aiMagic-chat-input');
   if (!input || chatVoiceTextTimer || !window.api.getChatVoiceText) return;
   chatInputPlaceholder = input.placeholder;
-  chatVoiceTextTimer = setInterval(async () => {
-    const text = await window.api.getChatVoiceText().catch(() => '');
-    if (chatVoiceState !== 'recording') return;
-    input.placeholder = text || 'Listening…';
+  let pending = false;
+  const timer = chatVoiceTextTimer = setInterval(async () => {
+    if (pending || input.value || document.hidden) return;
+    pending = true;
+    try {
+      const text = await window.api.getChatVoiceText().catch(() => '');
+      if (chatVoiceState !== 'recording' || timer !== chatVoiceTextTimer) return;
+      input.placeholder = text || 'Listening…';
+    } finally { pending = false; }
   }, 350);
 }
 
@@ -1175,6 +1199,7 @@ function setVoiceUi(state) {
   const btn = $('aiMagic-chat-mic-btn');
   const status = $('aiMagic-chat-mic-status');
   if (!btn || !status) return;
+  $('chat-mic-help').hidden = true;
   if (state !== 'recording') {
     clearChatVoiceSilenceWatch();
     stopChatVoiceLive();
@@ -1191,7 +1216,7 @@ function setVoiceUi(state) {
     btn.title = 'Starting microphone';
   } else if (state === 'recording') {
     status.classList.add('active');
-    status.textContent = 'Listening…';
+    status.textContent = 'Listening… Click the mic to stop and review.';
     btn.title = 'Stop recording and transcribe';
     startChatVoiceLive();
     chatVoiceHeardAudio = false;
@@ -1203,21 +1228,22 @@ function setVoiceUi(state) {
     }, 2500);
   } else if (state === 'transcribing') {
     status.classList.add('active');
-    status.textContent = 'Processing audio…';
-    btn.title = 'Processing audio';
+    status.textContent = 'Transcribing…';
+    btn.title = 'Transcribing';
   } else {
     status.textContent = '';
-    btn.title = 'Start voice to text';
+    btn.title = 'Dictate a chat message';
   }
   btn.setAttribute('aria-label', btn.title);
 }
 
-function showComposerError(message) {
+function showComposerError(message, micError = false) {
   const status = $('aiMagic-chat-mic-status');
   if (!status) return;
   status.classList.remove('warn', 'active');
   status.classList.add('err');
   status.textContent = message;
+  $('chat-mic-help').hidden = !micError;
 }
 
 if (window.flowApi?.settings?.onLevel) {
@@ -1231,7 +1257,7 @@ if (window.flowApi?.settings?.onLevel) {
       chatVoiceHeardAudio = true;
       if (status && status.classList.contains('warn')) {
         status.classList.remove('warn');
-        status.textContent = 'Listening…';
+        status.textContent = 'Listening… Click the mic to stop and review.';
       }
     }
   });
@@ -1251,19 +1277,20 @@ function insertTranscriptIntoInput(text) {
   const cursorPos = before.length + inserted.length;
   input.setSelectionRange(cursorPos, cursorPos);
   resizeChatInput();
-  input.focus();
+  focusChatInput();
 }
 
 $('aiMagic-chat-mic-btn').onclick = async () => {
   if (chatVoiceState === 'starting' || chatVoiceState === 'transcribing') return;
   if (chatVoiceState === 'idle') {
-    voiceComposerRevision = composerRevision;
+    const revision = voiceComposerRevision = composerRevision;
     setVoiceUi('starting');
     const res = await window.api.startChatVoice().catch(() => null);
+    if (revision !== composerRevision) return;
     if (!res?.ok) {
       if (chatVoiceState === 'starting') {
         setVoiceUi('idle');
-        showComposerError(res?.error || 'Could not start microphone.');
+        showComposerError(res?.error || 'Could not start microphone.', true);
       }
       return;
     }
@@ -1278,17 +1305,26 @@ $('aiMagic-chat-mic-btn').onclick = async () => {
 };
 
 async function stopComposerVoice() {
+  const revision = voiceComposerRevision;
   setVoiceUi('transcribing');
   const res = await window.api.stopChatVoice().catch(() => null);
-  finishComposerVoice(res);
+  if (revision === voiceComposerRevision) finishComposerVoice(res);
 }
 
 function finishComposerVoice(res) {
   if (chatVoiceState !== 'transcribing') return;
   setVoiceUi('idle');
   if (voiceComposerRevision !== composerRevision) return;
-  if (res?.ok && res.text) insertTranscriptIntoInput(res.text);
-  else showComposerError(res?.error || 'No speech recognized. Check your microphone.');
+  if (!res?.ok || !res.text) {
+    showComposerError(res?.error || 'No speech recognized. Check your microphone.', true);
+    return;
+  }
+  insertTranscriptIntoInput(res.text);
+  if (res.warning) {
+    const status = $('aiMagic-chat-mic-status');
+    status.classList.add('active', 'warn');
+    status.textContent = res.warning;
+  }
 }
 
 window.api.onChatVoiceStopping(() => {

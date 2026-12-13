@@ -44,6 +44,16 @@ electron_1.contextBridge.exposeInMainWorld('flowApi', {
         close: () => electron_1.ipcRenderer.send('answer:close'),
     },
     settings: {
+        getStatus: () => electron_1.ipcRenderer.invoke('dictation:status'),
+        onStatus: (cb) => {
+            const listener = (_event, status) => cb(status);
+            electron_1.ipcRenderer.on('dictation:status', listener);
+            return () => electron_1.ipcRenderer.removeListener('dictation:status', listener);
+        },
+        copyLast: () => electron_1.ipcRenderer.invoke('dictation:copy-last'),
+        retryLast: () => electron_1.ipcRenderer.invoke('dictation:retry-last'),
+        discardRetry: () => electron_1.ipcRenderer.invoke('dictation:discard-retry'),
+        stopKeyTest: () => electron_1.ipcRenderer.invoke('keytest:stop'),
         recordDebug: (seconds) => electron_1.ipcRenderer.invoke('debug:record', seconds),
         permissions: () => electron_1.ipcRenderer.invoke('permissions:check'),
         get: () => electron_1.ipcRenderer.invoke('settings:get'),

@@ -1,6 +1,7 @@
 // Rewritten for AiMagic Flow: adds the product "flow" operations (flow_cleanup, flow_ask, flow_command) to the
 // dictation set from flow-dictation. The installation product is "flow", so the dictation_* ids would be denied.
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { CleanupClient } from './cleanup';
 import type { LiveConnect, LiveHandlers, LiveSessionLike } from './stt';
 
@@ -110,10 +111,6 @@ export const GATEWAY_FIRST_BYTE_TIMEOUT_MS = 20_000;
 export const GATEWAY_RETRY_DELAYS_MS: readonly number[] = [400, 1500];
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /**
  * fetch with a first-byte timeout and up to two retries on network errors and 502/503/504.
  * The caller builds the headers once, so every retry carries the SAME Idempotency-Key.
@@ -130,15 +127,14 @@ export async function fetchWithRetry(
   for (let attempt = 0; ; attempt++) {
     const controller = new AbortController();
     let timedOut = false;
-    const onOuterAbort = () => controller.abort();
-    if (outer?.aborted) controller.abort();
-    else outer?.addEventListener('abort', onOuterAbort, { once: true });
+    // Keep cancellation linked through body reads after the first-byte timer is cleared.
+    const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
     }, timeoutMs);
     try {
-      const res = await fetchFn(url, { ...init, signal: controller.signal });
+      const res = await fetchFn(url, { ...init, signal });
       if (RETRYABLE_STATUSES.has(res.status) && attempt < delays.length) {
         try { await res.body?.cancel(); } catch { /* ignore */ }
       } else {
@@ -157,10 +153,8 @@ export async function fetchWithRetry(
       }
     } finally {
       clearTimeout(timer);
-      outer?.removeEventListener('abort', onOuterAbort);
     }
-    await sleep(delays[attempt]!);
-    if (outer?.aborted) throw new DOMException('Aborted', 'AbortError');
+    await sleep(delays[attempt]!, undefined, { signal: outer });
   }
 }
 
@@ -240,6 +234,12 @@ function httpErrorFromBody(status: number, body: Record<string, unknown>): Gatew
 
 function mapCloseCodeToStatus(closeCode: unknown): number | undefined {
   switch (closeCode) {
+    case 1009:
+      return 413;
+    case 4400:
+      return 400;
+    case 4409:
+      return 409;
     case 4401:
       return 401;
     case 4403:
@@ -307,6 +307,7 @@ export function createGatewayCleanupClient(
   const temperature = options.temperature ?? 0;
 
   return {
+    handlesRetries: true,
     async generate(
       system: string,
       user: string,
@@ -330,7 +331,7 @@ export function createGatewayCleanupClient(
         },
         body: JSON.stringify({ operation, model, input, tools }),
         signal,
-      });
+      }, operation === 'flow_cleanup' ? { delaysMs: [80, 300] } : {});
       const body = await parseJsonSafe(res);
       if (!res.ok) throw httpErrorFromBody(res.status, body);
       const usage = extractUsage(body.usage);
@@ -444,7 +445,7 @@ export function createGatewayLiveConnect(
   const tools = options.tools ?? [];
   const connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
 
-  return async (handlers: LiveHandlers): Promise<LiveSessionLike> => {
+  return async (handlers: LiveHandlers, signal?: AbortSignal): Promise<LiveSessionLike> => {
     const installationId = config.installationId?.trim();
     if (!installationId) {
       throw new GatewayError('Missing installationId for gateway live session.', {
@@ -453,15 +454,17 @@ export function createGatewayLiveConnect(
       });
     }
     const token = await resolveAccessToken(config);
+    signal?.throwIfAborted();
     const sessionRes = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/live/sessions`, {
       method: 'POST',
+      signal,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
         'Idempotency-Key': newKey(),
       },
       body: JSON.stringify({ operation, model, tools }),
-    });
+    }, { delaysMs: [100, 400] });
     const sessionBody = await parseJsonSafe(sessionRes);
     if (!sessionRes.ok) throw httpErrorFromBody(sessionRes.status, sessionBody);
 
@@ -477,18 +480,25 @@ export function createGatewayLiveConnect(
         ? sessionBody.subprotocol
         : 'aimagic-live.v1';
 
-    if (!sessionId || !ticket) {
-      throw new GatewayError('Gateway live session response missing session_id or ticket.', {
-        status: sessionRes.status,
-        code: 'INVALID_RESPONSE',
-      });
-    }
-
+    let releaseRequested = false;
     const release = () => {
+      if (releaseRequested || !sessionId) return;
+      releaseRequested = true;
       void fetchFn(`${baseUrl}/v1/ai/live/sessions/${encodeURIComponent(sessionId)}`, {
         method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000),
       }).catch(() => undefined);
     };
+    if (signal?.aborted) {
+      release();
+      signal.throwIfAborted();
+    }
+    // An idempotent POST replay has a session_id but the ticket can only be shown once.
+    if (!sessionId || !ticket || (sessionBody.installation_id && sessionBody.installation_id !== installationId)) {
+      release();
+      throw new GatewayError('Gateway live ticket unavailable.', {
+        status: sessionRes.status, code: 'INVALID_RESPONSE',
+      });
+    }
     let ws: GatewayWebSocketLike;
     try {
       ws = createWs(toWebSocketUrl(baseUrl, connectPath), [subprotocol, `ticket.${ticket}`]);
@@ -499,6 +509,12 @@ export function createGatewayLiveConnect(
     }
 
     let closedByClient = false;
+    let finishing = false;
+    let settleRelease: (() => void) | undefined;
+    const sendPcm = (bytes: Uint8Array) => {
+      if (closedByClient || ws.readyState !== WS_OPEN) throw new GatewayError('Speech connection closed.', { code: 'SOCKET_CLOSED' });
+      ws.send(bytes);
+    };
 
     // Set when the gateway says in `ready` that it can clean the final transcript itself.
     let cleanupSupported = false;
@@ -506,11 +522,32 @@ export function createGatewayLiveConnect(
       get supportsCleanup() {
         return cleanupSupported;
       },
+      sendPcm,
+      // A normal client close lets the server finalize usage and return the credential to the pool.
+      // In single-credential installations the HTTP fallback needs that same credential.
+      finishInput() {
+        if (closedByClient || finishing || ws.readyState !== WS_OPEN) return;
+        finishing = true;
+        return new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            release();
+            settleRelease?.();
+          }, 200);
+          settleRelease = () => {
+            clearTimeout(timer);
+            settleRelease = undefined;
+            closedByClient = true;
+            try { if (ws.readyState === WS_OPEN) ws.close(1000); } catch {}
+            resolve();
+          };
+          try { ws.send(JSON.stringify({ type: 'close' })); } catch { release(); settleRelease(); }
+        });
+      },
       sendRealtimeInput(p) {
-        if (ws.readyState !== WS_OPEN) return;
+        if (ws.readyState !== WS_OPEN) throw new GatewayError('Speech connection closed.', { code: 'SOCKET_CLOSED' });
         if (p.audio?.data) {
           const pcm = Buffer.from(p.audio.data, 'base64');
-          ws.send(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+          sendPcm(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
         }
         if (p.audioStreamEnd) {
           const system = cleanupSupported ? p.cleanup?.system : undefined;
@@ -520,6 +557,7 @@ export function createGatewayLiveConnect(
       close() {
         if (closedByClient) return;
         closedByClient = true;
+        settleRelease?.();
         release();
         try {
           if (ws.readyState === WS_OPEN) {
@@ -536,11 +574,10 @@ export function createGatewayLiveConnect(
 
     return new Promise<LiveSessionLike>((resolve, reject) => {
       let settled = false;
+      const abort = () => finishReject(signal?.reason ?? new Error('Transcription cancelled'));
       const timer = setTimeout(() => {
         if (settled) return;
-        settled = true;
-        adapter.close();
-        reject(
+        finishReject(
           new GatewayError('Timed out waiting for gateway live session ready.', {
             code: 'CONNECT_TIMEOUT',
           }),
@@ -551,6 +588,7 @@ export function createGatewayLiveConnect(
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
         resolve(adapter);
       };
 
@@ -558,9 +596,12 @@ export function createGatewayLiveConnect(
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
         adapter.close();
         reject(err);
       };
+      if (signal?.aborted) return abort();
+      signal?.addEventListener('abort', abort, { once: true });
 
       ws.onopen = () => {
         try {
@@ -577,6 +618,7 @@ export function createGatewayLiveConnect(
       };
 
       ws.onmessage = (ev) => {
+        if (closedByClient) return;
         if (typeof ev.data !== 'string') return; // binary model audio frames are ignored for STT
         let frame: Record<string, unknown>;
         try {
@@ -588,7 +630,13 @@ export function createGatewayLiveConnect(
         }
 
         switch (frame.type) {
+          case 'released':
+            settleRelease?.();
+            return;
           case 'ready':
+            if (frame.session_id !== undefined && frame.session_id !== sessionId) {
+              return finishReject(new GatewayError('Speech session mismatch.', { code: 'INVALID_RESPONSE' }));
+            }
             cleanupSupported = Array.isArray(frame.features) && frame.features.includes('cleanup');
             finishResolve();
             return;
@@ -607,8 +655,8 @@ export function createGatewayLiveConnect(
           }
           case 'transcript': {
             if (frame.role !== 'input' || typeof frame.text !== 'string') return;
-            if (frame.final) {
-              handlers.onmessage(liveMessage({ inputTranscription: { text: frame.text } }));
+            if (frame.final === true) {
+              handlers.onmessage(liveMessage({ inputTranscription: { text: frame.text, finished: frame.finished === true } }));
             } else {
               handlers.onmessage(
                 liveMessage({ interimInputTranscription: { text: frame.text } }),
@@ -629,7 +677,7 @@ export function createGatewayLiveConnect(
             return;
           case 'auth_expiring': {
             const refresh = options.onReauth ?? (() => Promise.resolve(config.getAccessToken()));
-            void Promise.resolve(refresh())
+            void Promise.resolve().then(refresh)
               .then((fresh) => {
                 if (fresh && ws.readyState === WS_OPEN) {
                   ws.send(JSON.stringify({ type: 'reauth', access_token: fresh.trim() }));
@@ -657,6 +705,7 @@ export function createGatewayLiveConnect(
       };
 
       ws.onerror = (ev) => {
+        if (closedByClient || finishing) return;
         if (!settled) {
           finishReject(
             ev instanceof Error
@@ -672,6 +721,12 @@ export function createGatewayLiveConnect(
       };
 
       ws.onclose = (ev) => {
+        if (finishing) {
+          if (settleRelease && ev?.code !== 1000) release();
+          settleRelease?.();
+          return;
+        }
+        if (closedByClient) return;
         if (!settled) {
           finishReject(
             new GatewayError(
@@ -683,6 +738,11 @@ export function createGatewayLiveConnect(
             ),
           );
         } else {
+          if (ev?.code && ev.code !== 1000) {
+            handlers.onerror(new GatewayError('Speech connection interrupted.', {
+              code: 'SOCKET_CLOSED', status: mapCloseCodeToStatus(ev.code), requestId: sessionId,
+            }));
+          }
           handlers.onclose(ev);
         }
       };

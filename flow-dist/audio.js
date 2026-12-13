@@ -1,12 +1,8 @@
 "use strict";
-// Hidden renderer: mic -> 16 kHz mono PCM16 100 ms chunks -> main process.
+// Hidden renderer: mic -> 16 kHz mono PCM16, 40 ms per chunk -> main process.
 (() => {
-    let stream = null;
-    let ctx = null;
-    let node = null;
-    let finishFlush = null;
-    async function start(deviceId) {
-        await stop();
+    let current = null;
+    async function getInput(deviceId) {
         const audio = (id) => ({
             deviceId: id ? { exact: id } : undefined,
             channelCount: 1,
@@ -14,59 +10,90 @@
             noiseSuppression: true,
         });
         try {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: audio(deviceId) });
+            return await navigator.mediaDevices.getUserMedia({ audio: audio(deviceId) });
         }
         catch (e) {
             // Saved mic was unplugged: use the system default rather than failing.
-            if (!deviceId || !(e instanceof DOMException) || e.name !== 'OverconstrainedError')
+            if (!deviceId || !['OverconstrainedError', 'NotFoundError'].includes(e?.name))
                 throw e;
-            stream = await navigator.mediaDevices.getUserMedia({ audio: audio() });
+            return navigator.mediaDevices.getUserMedia({ audio: audio() });
         }
-        const track = stream.getAudioTracks?.()[0];
-        if (track && track.readyState === 'ended')
-            throw new Error('Microphone stream ended');
-        // A 16 kHz context makes the browser resample the mic for us.
-        ctx = new AudioContext({ sampleRate: 16000 });
-        if (ctx.state === 'suspended' && typeof ctx.resume === 'function')
-            await ctx.resume();
-        await ctx.audioWorklet.addModule('audio-worklet.js');
-        node = new AudioWorkletNode(ctx, 'pcm16-chunker');
-        node.port.onmessage = ({ data }) => {
-            if (data instanceof ArrayBuffer) flowApi.audio.sendChunk(data);
+    }
+    async function start(deviceId) {
+        if (current) await stop();
+        const ctx = new AudioContext({ sampleRate: 16000 });
+        const run = current = { ctx };
+        // Load the processor while Windows opens the device. If either fails, both
+        // settle before teardown so even a late permission grant releases its track.
+        const [input, loaded, resumed] = await Promise.allSettled([
+            getInput(deviceId),
+            Promise.resolve().then(() => ctx.audioWorklet.addModule('audio-worklet.js')),
+            Promise.resolve().then(() => ctx.state === 'suspended' ? ctx.resume() : undefined),
+        ]);
+        if (input.status === 'rejected') throw input.reason;
+        run.stream = input.value;
+        if (loaded.status === 'rejected') throw loaded.reason;
+        if (resumed.status === 'rejected') throw resumed.reason;
+        if (ctx.state !== 'running' || (ctx.sampleRate && ctx.sampleRate !== 16000))
+            throw new Error('Microphone audio context is unavailable');
+        const track = run.stream.getAudioTracks?.()[0] ?? run.stream.getTracks()[0];
+        if (!track || track.readyState === 'ended') throw new Error('Microphone stream ended');
+        const node = run.node = new AudioWorkletNode(ctx, 'pcm16-chunker', {
+            processorOptions: { chunkSamples: 640 },
+        });
+        const failed = (message) => {
+            if (run !== current || run.failed) return;
+            run.failed = true;
+            if (run.finishFlush) run.finishFlush(new Error(message));
             else {
-                if (data.tail.byteLength) flowApi.audio.sendChunk(data.tail);
-                finishFlush?.();
+                flowApi.audio.failed('audio:stream', message);
+                void stop(false).catch(() => {});
             }
         };
-        ctx.createMediaStreamSource(stream).connect(node);
+        track.onended = () => failed('Microphone disconnected');
+        node.onprocessorerror = () => failed('Microphone audio processor failed');
+        node.port.onmessage = ({ data }) => {
+            if (run !== current || run.failed) return;
+            if (data instanceof ArrayBuffer) flowApi.audio.sendChunk(data);
+            else if (data?.tail instanceof ArrayBuffer && run.finishFlush) {
+                if (data.tail.byteLength) flowApi.audio.sendChunk(data.tail);
+                run.finishFlush();
+            }
+        };
+        run.source = ctx.createMediaStreamSource(run.stream);
+        run.source.connect(node);
+        run.live = true;
     }
-    async function stop() {
-        const worklet = node;
-        const input = stream;
-        const context = ctx;
-        node = stream = ctx = null;
+    async function stop(flush = true) {
+        const run = current;
+        if (!run) return;
         try {
-            if (worklet) {
-                await new Promise((resolve) => {
-                    const deadline = setTimeout(resolve, 250);
-                    finishFlush = () => {
+            if (flush && run.live) {
+                await new Promise((resolve, reject) => {
+                    const deadline = setTimeout(() => run.finishFlush(new Error('Microphone flush timed out')), 250);
+                    run.finishFlush = (error) => {
                         clearTimeout(deadline);
-                        resolve();
+                        run.finishFlush = null;
+                        if (error) reject(error);
+                        else resolve();
                     };
                     try {
-                        worklet.port.postMessage('flush');
+                        run.node.port.postMessage('flush');
                     }
-                    catch {
-                        finishFlush();
+                    catch (e) {
+                        run.finishFlush(e);
                     }
                 });
             }
         }
         finally {
-            finishFlush = null;
-            input?.getTracks().forEach((track) => track.stop());
-            if (worklet) worklet.port.onmessage = null;
-            if (context && context.state !== 'closed') await context.close();
+            if (current === run) current = null;
+            run.stream?.getTracks().forEach((track) => { track.onended = null; track.stop(); });
+            if (run.node) {
+                run.node.port.onmessage = null;
+                run.node.onprocessorerror = null;
+            }
+            if (run.ctx.state !== 'closed') await run.ctx.close();
         }
     }
     // Start and stop tones: a short two-note bell chime. Rising (G5 to D6) means "listening", falling
@@ -113,7 +140,7 @@
         void (async () => {
             try {
                 // Labels are blank until the page has had mic access once.
-                if (!stream) {
+                if (!current) {
                     (await navigator.mediaDevices.getUserMedia({ audio: true }))
                         .getTracks()
                         .forEach((t) => t.stop());
@@ -130,14 +157,16 @@
                 .map((d) => ({ id: d.deviceId, label: d.label || 'Microphone' })));
         })().catch((e) => flowApi.audio.failed('audio:devices', String(e)));
     });
+    // A quick release may arrive while getUserMedia is still pending.
+    let commands = Promise.resolve();
     flowApi.audio.onStart((deviceId) => {
-        start(deviceId).then(() => flowApi.audio.started(), async (e) => {
-            await stop().catch(() => {});
+        commands = commands.then(() => start(deviceId)).then(() => flowApi.audio.started(), async (e) => {
+            await stop(false).catch(() => {});
             flowApi.audio.failed('audio:started', String(e));
         });
     });
     flowApi.audio.onStop(() => {
-        stop().then(() => flowApi.audio.stopped(), (e) => {
+        commands = commands.then(() => stop()).then(() => flowApi.audio.stopped(), (e) => {
             flowApi.audio.failed('audio:stopped', String(e));
         });
     });

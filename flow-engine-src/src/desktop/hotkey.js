@@ -1,5 +1,5 @@
 // Recovered from AiMagic-Flow/flow-dist/flow-engine.js (sha256 fa60fb52...c998e), bundle lines 42351-42466.
-// The original source of this module is not in the workspace. De-bundled mechanically: only the import and export lines were added.
+// Flow tracks which key press owns the matching release.
 // @ts-nocheck
 
 var TAP_MS = 250;
@@ -55,21 +55,25 @@ function parseCombo(text, keys) {
 }
 function createHotkeyHandler(d, getMode, getChord, now = Date.now, opts = {}) {
   const latch = opts.latch ?? true;
-  let held = false;
+  let heldKey = null;
   let latched = false;
   let downAt = 0;
-  let stopping = false;
+  let lastDown = 0;
+  let releaseRecording = false;
   return {
     down(code, mods = NO_MODS) {
       const chord = getChord();
       if (!matches(chord, code, mods)) return;
-      if (held) {
-        if (!chord.tapOnly || now() - downAt < TAP_ONLY_RECOVERY_MS) return;
-        // Recover from a missing keyup on tap-only keys such as F23.
-        held = false;
+      const at = now();
+      if (heldKey !== null) {
+        const gap = at - lastDown;
+        lastDown = at;
+        // A repeat train must not turn into additional taps after 350 ms.
+        if (code !== heldKey || !chord.tapOnly || gap < TAP_ONLY_RECOVERY_MS) return;
       }
-      held = true;
-      downAt = now();
+      heldKey = code;
+      lastDown = downAt = at;
+      releaseRecording = false;
       if (getMode() === "toggle" || chord.tapOnly) {
         latched = false;
         void (d.state === "recording" ? d.keyUp() : d.keyDown());
@@ -77,23 +81,20 @@ function createHotkeyHandler(d, getMode, getChord, now = Date.now, opts = {}) {
       }
       if (latched && d.state === "recording") {
         latched = false;
-        stopping = true;
         void d.keyUp();
         return;
       }
       latched = false;
+      // A different shortcut may own the current recording. Its key-up is
+      // the only one allowed to finish that recording.
+      releaseRecording = d.state === "idle";
       void d.keyDown();
     },
     up(code) {
-      const chord = getChord();
-      if (code !== chord.key) return;
-      held = false;
-      if (chord.tapOnly) return;
-      if (stopping) {
-        stopping = false;
-        return;
-      }
-      if (getMode() !== "hold" || latched) return;
+      if (code !== heldKey) return;
+      heldKey = null;
+      if (!releaseRecording || d.state !== "recording") return;
+      releaseRecording = false;
       if (latch && now() - downAt < TAP_MS) latched = true;
       else void d.keyUp();
     }

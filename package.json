@@ -1,6 +1,6 @@
 {
   "name": "aimagic-flow",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "description": "AiMagic Flow desktop assistant",
   "main": "main.js",
   "scripts": {
@@ -37,6 +37,8 @@
     },
     "files": [
       "!test/**",
+      "!scripts/**",
+      "!docs/dictation-reliability.md",
       "!dist/**",
       "!.github/**",
       "!.vscode/**",

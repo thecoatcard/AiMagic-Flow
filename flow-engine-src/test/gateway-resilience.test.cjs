@@ -62,6 +62,18 @@ test('a hung first byte times out and ends as a TIMEOUT GatewayError', async () 
   assert.equal(calls, 3);
 });
 
+test('dictation cancellation reaches the response body after headers', async () => {
+  const controller = new AbortController();
+  let received;
+  await fetchWithRetry(async (_, init) => {
+    received = init.signal;
+    return ok();
+  }, 'https://x.test', { signal: controller.signal });
+  assert.equal(received.aborted, false);
+  controller.abort();
+  assert.equal(received.aborted, true);
+});
+
 test('dictation constants: tail wait is 120 ms and cleanup times out after 6 s', () => {
   assert.equal(TAIL_WAIT_MS, 120);
   assert.equal(CLEANUP_TIMEOUT_MS, 6000);

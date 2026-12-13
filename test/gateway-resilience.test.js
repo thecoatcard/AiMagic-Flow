@@ -118,6 +118,68 @@ test('fetchWithRetry times out a hung first byte', async () => {
   );
 });
 
+test('cancellation during a gateway backoff rejects without sending another request', { timeout: 1500 }, async () => {
+  const controller = new AbortController();
+  let attempts = 0;
+  const pending = fetchWithRetry(async () => {
+    attempts++;
+    setImmediate(() => controller.abort());
+    return new Response('busy', { status: 503 });
+  }, GATEWAY, { signal: controller.signal }, { delaysMs: [5000] });
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(attempts, 1);
+});
+
+test('a failed live handshake releases the reservation with the refreshed bearer', async () => {
+  const calls = [];
+  await assert.rejects(createFlowLiveSession({
+    gatewayUrl: GATEWAY, installationId: 'inst', accessToken: 'old',
+    onUnauthorizedRefresh: async () => 'new',
+    fetchImpl: async (url, init) => {
+      calls.push([init.method, url, init.headers.Authorization, init.signal]);
+      if (calls.length === 1) return jsonResponse({}, 401);
+      if (init.method === 'DELETE') return jsonResponse({});
+      return jsonResponse({ session_id: 'reserved', ticket: 'opaque' }, 201);
+    },
+    WebSocketImpl: class { constructor() { throw new Error('offline'); } },
+  }), /offline/);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[2].slice(0, 3), ['DELETE', GATEWAY + '/v1/ai/live/sessions/reserved', 'Bearer new']);
+  assert.ok(calls[2][3] instanceof AbortSignal);
+});
+
+test('live timeout and caller abort both release the session exactly once', async () => {
+  for (const cancelAfterReady of [false, true]) {
+    const controller = new AbortController();
+    let releases = 0;
+    let closes = 0;
+    const pending = createFlowLiveSession({
+      gatewayUrl: GATEWAY, installationId: 'inst', accessToken: 'active',
+      signal: controller.signal, readyTimeoutMs: cancelAfterReady ? 1000 : 10,
+      fetchImpl: async (_, init) => {
+        if (init.method === 'DELETE') { releases++; return jsonResponse({}); }
+        return jsonResponse({ session_id: 'reserved', ticket: 'opaque' }, 201);
+      },
+      WebSocketImpl: class extends EventTarget {
+        constructor() {
+          super();
+          if (cancelAfterReady) queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: '{"type":"ready"}' })));
+        }
+        close() { closes++; this.dispatchEvent(new Event('close')); }
+      },
+    });
+    if (cancelAfterReady) {
+      const session = await pending;
+      controller.abort();
+      await session.cancel();
+    } else {
+      await assert.rejects(pending, { code: 'READY_TIMEOUT' });
+    }
+    assert.equal(closes, 1);
+    assert.equal(releases, 1);
+  }
+});
+
 test('warmUpGateway calls GET /health and never throws', async () => {
   let url = '';
   let method = '';

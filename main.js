@@ -93,6 +93,7 @@ let gatewayAuth = {
 // True from launch until the stored session is accepted or rejected. AI stays blocked meanwhile.
 let authRestoring = true;
 let refreshInFlight = null;
+let signingOut = false;
 let refreshTimer = null;
 // Changes on every sign-in and sign-out. A refresh that started before the change is dropped.
 const sessionGuard = createSessionGuard();
@@ -116,7 +117,7 @@ function isSecureStorageAvailable() {
 }
 
 function hasGatewayAuth() {
-  return isAiAllowed({ restoring: authRestoring, baseUrl: gatewayAuth.baseUrl, accessToken: gatewayAuth.accessToken });
+  return !signingOut && isAiAllowed({ restoring: authRestoring, baseUrl: gatewayAuth.baseUrl, accessToken: gatewayAuth.accessToken });
 }
 
 function getPublicSessionStatus() {
@@ -239,6 +240,10 @@ function saveTheme(mode) {
 function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   // Anything still in flight (a refresh, for example) now belongs to the old session.
   sessionGuard.bump();
+  refreshInFlight = null;
+  chatAbort?.abort();
+  chatAbort = null;
+  flowEngine?.resetSession();
   stopWarmupLoop();
   if (refreshTimer) {
     clearTimeout(refreshTimer);
@@ -274,6 +279,7 @@ function revokeLocalSession() {
 }
 
 async function refreshGatewayAccessToken() {
+  if (signingOut) return null;
   if (refreshInFlight) return refreshInFlight;
   if (!gatewayAuth.baseUrl || !gatewayAuth.refreshToken || !gatewayAuth.installationId) {
     revokeLocalSession();
@@ -313,7 +319,7 @@ async function refreshGatewayAccessToken() {
       }
       return null;
     } finally {
-      refreshInFlight = null;
+      if (sessionGuard.isCurrent(generation)) refreshInFlight = null;
     }
   })();
   return refreshInFlight;
@@ -328,20 +334,21 @@ function getGatewayAuth() {
     refreshToken: gatewayAuth.refreshToken,
     installationId: gatewayAuth.installationId,
     user: gatewayAuth.user,
-    onUnauthorizedRefresh: refreshGatewayAccessToken,
+    onUnauthorizedRefresh: sessionGuard.bindRefresh(() => gatewayAuth.accessToken, refreshGatewayAccessToken),
   };
 }
 
 // Config for the Flow engine's gateway client: live token on every call, one refresh + retry on 401.
 function getEngineGatewayConfig() {
+  const generation = sessionGuard.current();
   const authedFetch = createAuthedFetch({
     fetchFn: (url, init) => fetch(url, init),
-    refresh: refreshGatewayAccessToken,
+    refresh: sessionGuard.bindRefresh(() => gatewayAuth.accessToken, refreshGatewayAccessToken),
   });
   return {
     baseUrl: gatewayAuth.baseUrl,
     installationId: gatewayAuth.installationId,
-    getAccessToken: () => gatewayAuth.accessToken,
+    getAccessToken: () => !signingOut && sessionGuard.isCurrent(generation) ? gatewayAuth.accessToken : '',
     fetch: authedFetch,
   };
 }
@@ -799,7 +806,10 @@ async function* streamFlowChatChunks(params) {
 
 // Streams a generation through the AiMagic gateway to the renderer: chat:chunk / chat:done / chat:error.
 async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, requestId }) {
-  const send = (channel, value) => sendWindowMessage(channel, { requestId, value });
+  const generation = sessionGuard.current();
+  const send = (channel, value) => {
+    if (sessionGuard.isCurrent(generation) && !signingOut) sendWindowMessage(channel, { requestId, value });
+  };
   const reportActivity = (message) => send('chat:activity', { message });
   if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
 
@@ -849,7 +859,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       generateStream: ({ model: selectedModel, systemInstruction: system, signal, tools }) =>
         streamFlowChatChunks({
           gatewayUrl: auth.gatewayUrl,
-          accessToken: getGatewayAuth().accessToken,
+          accessToken: auth.accessToken,
           onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
           model: selectedModel,
           text: prompt,
@@ -993,6 +1003,8 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('auth:verify-otp', async (_e, payload) => {
+    if (signingOut) return { ok: false, error: 'Please wait for sign-out to finish.' };
+    const generation = sessionGuard.current();
     // Checked first: a one-time code must not be spent when the session cannot be stored safely.
     if (!isSecureStorageAvailable()) {
       return { ok: false, error: 'Secure storage is unavailable on this device, so the sign-in cannot be saved.' };
@@ -1015,12 +1027,17 @@ app.whenReady().then(() => {
         user: res.user,
       };
       try {
+        if (signingOut || !sessionGuard.isCurrent(generation)) throw new Error('Sign-in cancelled.');
         saveGatewaySession(next);
       } catch (saveErr) {
         await logoutFlowSession({ gatewayUrl: res.gatewayUrl, refreshToken: res.refreshToken, installationId: res.installationId }).catch(() => {});
         throw saveErr;
       }
       sessionGuard.bump();
+      refreshInFlight = null;
+      chatAbort?.abort();
+      chatAbort = null;
+      flowEngine?.resetSession();
       gatewayAuth = next;
       authRestoring = false;
       scheduleGatewayRefresh(res.accessExpiresIn);
@@ -1033,6 +1050,11 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('auth:logout', async () => {
+    if (signingOut) return { ok: false, error: 'Sign-out in progress.' };
+    signingOut = true;
+    flowEngine?.resetSession();
+    chatAbort?.abort();
+    chatAbort = null;
     // Let a refresh that is already running finish first, so the logout uses the newest refresh token.
     if (refreshInFlight) {
       await Promise.race([refreshInFlight.catch(() => null), new Promise((resolve) => setTimeout(resolve, 8000))]);
@@ -1050,11 +1072,7 @@ app.whenReady().then(() => {
         warning = `Signed out on this device. The server could not confirm the logout: ${formatGatewayError(err)}`;
       }
     }
-    if (chatAbort) {
-      chatAbort.abort();
-      chatAbort = null;
-    }
-    clearGatewayAuth();
+    try { clearGatewayAuth(); } finally { signingOut = false; }
     notifySessionChanged();
     return { ok: true, serverRevoked, warning };
   });

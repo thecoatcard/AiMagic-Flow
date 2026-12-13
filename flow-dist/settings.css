@@ -218,6 +218,41 @@ nav .sidebar-chat-delete {
   font-size: 12px;
   line-height: 1.35;
 }
+#railtext {
+  overflow-wrap: anywhere;
+}
+.dictation-links,
+#dictation-feedback:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+#dictation-feedback {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  border-left: 3px solid var(--accent-color);
+}
+#dictation-feedback.err {
+  border-color: var(--rec);
+}
+#dictation-status {
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+#dictation-retry-note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+#mode button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
 .rail-settings {
   width: 100%;
   display: flex;
@@ -482,6 +517,9 @@ h2 + .hint {
   cursor: pointer;
   box-shadow: var(--shadow-xs);
   transition: transform var(--motion-fast) var(--ease-change), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.btn[hidden] {
+  display: none;
 }
 .btn:hover:not(:disabled) {
   background: var(--panel-hover);
