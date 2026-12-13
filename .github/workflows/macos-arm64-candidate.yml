@@ -1,0 +1,56 @@
+name: Apple Silicon candidate (no publish)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [review/macos-arm64-candidate]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64-candidate:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Confirm native runner
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(node -p process.arch)" = arm64
+      - run: npm ci
+      - run: npm run build:mac -- --publish never
+      - name: Verify arm64 app in the DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          dmg="dist/AiMagic-Flow-Setup-$version-arm64.dmg"
+          test -s "$dmg"
+          mount_dir=$(mktemp -d)
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          app="$mount_dir/AiMagic Flow.app"
+          plist="$app/Contents/Info.plist"
+          bin=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
+          test "$(lipo -archs "$app/Contents/MacOS/$bin")" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$version"
+          test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$plist")"
+          test -s "$app/Contents/Resources/app.asar"
+          shasum -a 256 "$dmg" > "$dmg.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aimagic-flow-macos-arm64-candidate
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            dist/AiMagic-Flow-Setup-*-arm64.dmg
+            dist/AiMagic-Flow-Setup-*-arm64.dmg.sha256

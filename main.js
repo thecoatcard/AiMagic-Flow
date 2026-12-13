@@ -470,7 +470,7 @@ function registerAppShortcuts() {
   const entries = [
     ['toggleWindow', appShortcuts.toggleWindow, toggleWindow],
     ['screenshotSolve', appShortcuts.screenshotSolve, triggerAltZ],
-    ['typingMode', appShortcuts.typingMode, toggleTypingMode],
+    ...(process.platform === 'win32' ? [['typingMode', appShortcuts.typingMode, toggleTypingMode]] : []),
     ['quickMcq', appShortcuts.quickMcq, solveMcqFromScreen],
     ['quickCoding', appShortcuts.quickCoding, solveCodingFromScreen],
   ];
@@ -507,10 +507,10 @@ function updateTrayMenu() {
     { label: `Capture & Solve (${appShortcuts.screenshotSolve})`, click: triggerAltZ },
     { label: `Quick MCQ (${appShortcuts.quickMcq})`, click: solveMcqFromScreen },
     { label: `Quick Code (${appShortcuts.quickCoding})`, click: solveCodingFromScreen },
-    { label: `Typing Mode (${appShortcuts.typingMode})`, type: 'checkbox', checked: typingActive, click: toggleTypingMode },
+    { label: `Typing Mode (${appShortcuts.typingMode})`, type: 'checkbox', enabled: process.platform === 'win32', checked: typingActive, click: toggleTypingMode },
     { type: 'separator' },
     {
-      label: 'Launch at Windows Startup',
+      label: process.platform === 'darwin' ? 'Launch at Login' : 'Launch at Windows Startup',
       type: 'checkbox',
       checked: openAtLogin,
       click: (item) => {
@@ -1413,6 +1413,10 @@ function stopTypingMode() {
 }
 
 async function toggleTypingMode() {
+  if (process.platform !== 'win32') {
+    showToast('Typing Mode is only available on Windows.', 2500);
+    return;
+  }
   if (typingProc) {
     stopTypingMode();
     showToast('Typing Mode: OFF', 2000);
