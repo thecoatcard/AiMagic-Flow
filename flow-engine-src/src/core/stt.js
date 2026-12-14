@@ -7,6 +7,10 @@ var STT_MIME = "audio/pcm;rate=16000";
 // Budget after inline cleanup starts. Do not repeat a slow, identical request over HTTP.
 var CLEANED_WAIT_MS = 1500;
 const MAX_CAPTURE_BYTES = 300 * 32000;
+const LONG_CAPTURE_BYTES = 15 * 32000;
+const LONG_QUIET_MS = 2200;
+const LONG_EMPTY_MS = 3200;
+const LONG_FINALIZE_TIMEOUT_MS = 6500;
 const FRAME_BYTES = 32000;
 const BURST_BYTES = 6 * FRAME_BYTES; // leave headroom below the 256 KiB/s relay limit
 function retryable(error) {
@@ -94,11 +98,11 @@ var SttSession = class {
           this.finalAfterEnd = false;
         }
         // A model turn event alone does not guarantee that the input transcript has arrived.
-        if (!this.interim && (c.inputTranscription?.finished || (this.finalAfterEnd || (this.cleanupStarted && this.finals)) && (c.turnComplete || c.generationComplete))) {
+        if (!this.interim && (c.inputTranscription?.finished || !this.longCapture && (this.finalAfterEnd || (this.cleanupStarted && this.finals)) && (c.turnComplete || c.generationComplete))) {
           this.confirmed = this.finals;
           this.done?.("complete");
         }
-        else if (c.cleaned && !this.interim && this.finals.trim() === c.cleaned.source?.trim()) this.done?.("complete");
+        else if (c.cleaned && !this.longCapture && !this.interim && this.finals.trim() === c.cleaned.source?.trim()) this.done?.("complete");
         else if (c.inputTranscription?.text || c.interimInputTranscription?.text) this.onProgress?.();
       },
       onerror: (e2) => {
@@ -259,6 +263,7 @@ var SttSession = class {
     this.connecting = this.open(1);
     this.connecting.catch(() => void 0);
   }
+  get longCapture() { return this.bytes >= LONG_CAPTURE_BYTES; }
   /** Best text so far (finals + interim). */
   get text() {
     const f3 = this.finals;
@@ -322,6 +327,11 @@ var SttSession = class {
   }
   async finalize(options) {
     const cleanup = options.cleanup;
+    // A brief pause or completed cleanup is not strong evidence that a long recording is fully transcribed.
+    const long = this.longCapture;
+    const quietMs = this.opts.quietMs ?? (long ? LONG_QUIET_MS : 550);
+    const emptyMs = this.opts.emptyMs ?? (long ? LONG_EMPTY_MS : 1500);
+    const finalizeTimeoutMs = this.opts.finalizeTimeoutMs ?? (long ? LONG_FINALIZE_TIMEOUT_MS : 1800);
     let quietTimer;
     let deadline;
     try {
@@ -333,10 +343,10 @@ var SttSession = class {
           this.onProgress = () => {
             clearTimeout(quietTimer);
             const hasText = this.finals.trim() || this.interim.trim();
-            quietTimer = setTimeout(() => resolve2("quiet"), hasText ? this.opts.quietMs ?? 550 : this.opts.emptyMs ?? 1500);
+            if (!(long && this.interim)) quietTimer = setTimeout(() => resolve2("quiet"), hasText ? quietMs : emptyMs);
           };
           this.onProgress();
-          deadline = setTimeout(() => resolve2("timeout"), this.opts.finalizeTimeoutMs ?? 1800);
+          deadline = setTimeout(() => resolve2("timeout"), finalizeTimeoutMs);
           this.session.sendRealtimeInput({ audioStreamEnd: true, ...(cleanup && this.session.supportsCleanup ? { cleanup } : {}) });
         });
       }
@@ -370,10 +380,10 @@ var SttSession = class {
           this.done = resolve;
           this.onProgress = () => {
             clearTimeout(quietTimer);
-            if (!this.interim) quietTimer = setTimeout(() => resolve("quiet"), this.opts.quietMs ?? 550);
+            if (!this.interim) quietTimer = setTimeout(() => resolve("quiet"), quietMs);
           };
           this.onProgress();
-          deadline = setTimeout(() => resolve("timeout"), this.opts.finalizeTimeoutMs ?? 1800);
+          deadline = setTimeout(() => resolve("timeout"), finalizeTimeoutMs);
         });
       }
       const cleanedMs = this.cleaned ? Math.round(performance.now() - waitStart) : void 0;

@@ -118,6 +118,21 @@ for (const interim of [false, true]) {
   });
 }
 
+test('long dictation waits through a delayed last paragraph despite an early cleanup result', async () => {
+  const s = new SttSession(async h => socket(h, () => {
+    emit(h, { inputTranscription: { text: 'First paragraph.' } });
+    emit(h, { cleanupStarted: true });
+    emit(h, { turnComplete: true });
+    setTimeout(() => emit(h, { cleaned: { source: 'First paragraph.', text: 'First paragraph.' } }), 25);
+    setTimeout(() => final(h, '\n\nFinal paragraph.'), 1900);
+  }));
+  s.bytes = 20 * 32000; // Model a recording whose audio has already reached the relay.
+  const r = await s.finish({ cleanup: { system: 'edit' } });
+  assert.equal(r.text, 'First paragraph.\n\nFinal paragraph.');
+  assert.equal(r.cleaned, null);
+  assert.equal(r.timedOut, false);
+});
+
 test('slow inline cleanup uses original words without issuing the same HTTP request', async () => {
   const s = new SttSession(async h => socket(h, () => {
     emit(h, { inputTranscription: { text: 'Hi' } });
