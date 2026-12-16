@@ -706,6 +706,20 @@ test('a failed refresh leaves the original 401 as an UNAUTHORIZED error', async 
   assert.match(calls[0].url, /\/v1\/ai\/usage\/events\?limit=5$/);
 });
 
+test('usage calls reject malformed successful responses but preserve real zero and empty history', async () => {
+  const base = { gatewayUrl: 'https://api.example.com', accessToken: 'access' };
+  for (const method of [fetchFlowUsage, fetchFlowUsageEvents]) {
+    for (const body of ['<html>', '{}', 'null']) {
+      await assert.rejects(method({ ...base, fetchImpl: async () => new Response(body) }),
+        (error) => error.code === 'INVALID_RESPONSE');
+    }
+  }
+  const usage = await fetchFlowUsage({ ...base, fetchImpl: async () => jsonResponse(200, { observed: { event_count: 0 } }) });
+  const history = await fetchFlowUsageEvents({ ...base, fetchImpl: async () => jsonResponse(200, { events: [] }) });
+  assert.equal(usage.observed.event_count, 0);
+  assert.deepEqual(history.events, []);
+});
+
 test('usage calls refuse to run without an access token', async () => {
   const { calls, fetchImpl } = recordingFetch(() => jsonResponse(200, {}));
   await assert.rejects(
@@ -723,14 +737,20 @@ test('summarizeFlowUsage totals requests and tokens across observed and estimate
     estimated: { event_count: 1, counters: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
     missing: { event_count: 2 },
   });
-  assert.equal(s.requests, 6);
+  assert.equal(s.requests, null);
+  assert.equal(s.attempts, 6);
+  const fresh = summarizeFlowUsage({ request_count: 2, attempt_count: 6 });
+  assert.equal(fresh.requests, 2);
+  assert.equal(fresh.attempts, 6);
+  assert.equal(summarizeFlowUsage({ request_count: 0 }).requests, 0);
   assert.equal(s.inputTokens, 110);
   assert.equal(s.outputTokens, 45);
   assert.equal(s.totalTokens, 155);
-  assert.equal(s.estimatedRequests, 1);
-  assert.equal(s.missingRequests, 2);
+  assert.equal(s.estimatedAttempts, 1);
+  assert.equal(s.missingAttempts, 2);
   const empty = summarizeFlowUsage({});
-  assert.equal(empty.requests, 0);
+  assert.equal(empty.requests, null);
+  assert.equal(empty.attempts, 0);
   assert.equal(empty.totalTokens, 0);
 });
 

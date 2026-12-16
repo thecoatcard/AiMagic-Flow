@@ -323,13 +323,14 @@ function acctSay(text, isError = false) {
 }
 
 function acctRenderUsage(usage) {
-  $('acct-u-req').textContent = acctNumber(usage.requests);
+  $('acct-u-req').textContent = acctNumber(usage.requests ?? usage.attempts);
+  $('acct-u-count-label').textContent = usage.requests == null ? 'attempts' : 'requests';
   $('acct-u-in').textContent = acctNumber(usage.inputTokens);
   $('acct-u-out').textContent = acctNumber(usage.outputTokens);
   $('acct-u-total').textContent = acctNumber(usage.totalTokens);
   const notes = [];
-  if (usage.estimatedRequests) notes.push(`${acctNumber(usage.estimatedRequests)} requests use estimated token counts`);
-  if (usage.missingRequests) notes.push(`${acctNumber(usage.missingRequests)} requests have no token data`);
+  if (usage.estimatedAttempts) notes.push(`${acctNumber(usage.estimatedAttempts)} attempts use estimated token counts`);
+  if (usage.missingAttempts) notes.push(`${acctNumber(usage.missingAttempts)} attempts have no token data`);
   $('acct-u-note').textContent = notes.join('. ');
 }
 
@@ -339,7 +340,7 @@ function acctRenderEvents(events) {
   if (!events.length) {
     const li = document.createElement('li');
     li.className = 'empty';
-    li.textContent = 'No requests yet.';
+    li.textContent = 'No attempts yet.';
     list.appendChild(li);
     return;
   }
@@ -350,12 +351,13 @@ function acctRenderEvents(events) {
     const main = document.createElement('span');
     main.className = 'acct-event-main';
     const dot = document.createElement('span');
-    dot.className = `dot ${ev.status === 'ok' || ev.status === 'completed' ? 'ok' : 'warn'}`;
+    const attemptStatus = typeof ev.status === 'string' ? ev.status.trim().toUpperCase() : '';
+    dot.className = `dot ${attemptStatus === 'SUCCEEDED' ? 'ok' : 'warn'}`;
     const op = document.createElement('span');
     op.className = 'acct-event-op';
     op.textContent = ev.operation || 'request';
     const status = document.createElement('span');
-    status.textContent = ev.status || '';
+    status.textContent = attemptStatus;
     main.append(dot, op, status);
 
     const meta = document.createElement('span');
@@ -378,29 +380,49 @@ function acctRenderEvents(events) {
   }
 }
 
+function acctSetUsagePending(message) {
+  for (const id of ['acct-u-req', 'acct-u-in', 'acct-u-out', 'acct-u-total']) $(id).textContent = '\u2013';
+  $('acct-u-note').textContent = message;
+}
+
+function acctSetHistoryStatus(message) {
+  const list = $('acct-u-events');
+  const row = document.createElement('li');
+  row.className = 'empty';
+  row.setAttribute('role', 'status');
+  row.textContent = message;
+  list.replaceChildren(row);
+}
+
 async function acctLoadUsage() {
   if (!acctSession?.authenticated || !pageIsActive('account')) return;
   const request = ++usageRequest;
   const now = new Date();
-  const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-  const [summary, events] = await Promise.all([
-    window.api.getUsageSummary({ from, to: now.toISOString() }).catch(() => null),
-    window.api.getUsageEvents({ limit: 10 }).catch(() => null),
-  ]);
-  if (request !== usageRequest) return;
-  if (summary?.ok) {
-    acctRenderUsage(summary.usage);
-    acctSay('');
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  acctSetUsagePending('Loading usage.');
+  acctSetHistoryStatus('Loading recent attempts.');
+  let summaryRead = Promise.resolve();
+  if (start < now) {
+    summaryRead = window.api.getUsageSummary({ from: start.toISOString(), to: now.toISOString() }).catch(() => null).then((summary) => {
+      if (request !== usageRequest) return;
+      if (summary?.ok) acctRenderUsage(summary.usage);
+      else acctSetUsagePending(summary?.error || 'Could not load usage.');
+    });
   } else {
-    acctSay(summary?.error || 'Could not load usage.', true);
+    acctSetUsagePending('This month just started. Refresh shortly to load usage.');
   }
-  if (events?.ok) acctRenderEvents(events.events);
+  const historyRead = window.api.getUsageEvents({ limit: 10 }).catch(() => null).then((events) => {
+    if (request !== usageRequest) return;
+    if (events?.ok) acctRenderEvents(events.events);
+    else acctSetHistoryStatus('Could not load recent attempts.');
+  });
+  await Promise.all([summaryRead, historyRead]);
 }
 
 function acctApplySession(session) {
   if (acctSession?.authenticated && (!session?.authenticated || session.email !== acctSession.email)) {
     usageRequest++;
-    acctRenderUsage({});
+    acctSetUsagePending('');
     $('acct-u-events').replaceChildren();
     $('acct-email-shown').textContent = '';
     setVoiceUi('idle');

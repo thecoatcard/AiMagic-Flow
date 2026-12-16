@@ -21,8 +21,14 @@ jobs:
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           if ($env:GITHUB_REF_NAME -cne "release/v$version") { throw "Release branch must match package.json version" }
       - run: npm ci
-      - run: npm test
-      - run: npm run build:win -- --publish never
+      # Native Windows tests share Electron; run them serially as in the candidate workflow.
+      - run: npm test -- --test-concurrency=1
+      - run: npm run build:win -- --x64 --publish never
+      - name: Verify installer and update feed
+        run: node scripts/verify-windows-candidate.cjs
+      - name: Verify installed upgrade via loopback
+        timeout-minutes: 12
+        run: node scripts/verify-windows-installed-upgrade.cjs
       - name: Publish installer and update feed
         shell: pwsh
         env:

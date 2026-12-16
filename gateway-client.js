@@ -1259,7 +1259,12 @@ async function fetchFlowUsage({
   }
 
   const payload = await readJsonSafe(response);
-  return payload || {};
+  const count = (n) => Number.isSafeInteger(n) && n >= 0;
+  const hasBucket = [payload?.observed, payload?.estimated, payload?.missing].some((bucket) => count(bucket?.event_count));
+  if (!hasBucket && !count(payload?.request_count)) {
+    throw new GatewayError("Gateway usage summary was invalid.", { code: "INVALID_RESPONSE" });
+  }
+  return payload;
 }
 
 async function fetchFlowUsageEvents({
@@ -1295,7 +1300,10 @@ async function fetchFlowUsageEvents({
   }
 
   const payload = await readJsonSafe(response);
-  return payload || { events: [] };
+  if (!Array.isArray(payload?.events) || payload.events.some((event) => !event || typeof event !== "object" || Array.isArray(event))) {
+    throw new GatewayError("Gateway usage history was invalid.", { code: "INVALID_RESPONSE" });
+  }
+  return payload;
 }
 
 // One authenticated call to a plain account route (announcements, referrals, tickets). `body` is a JSON object
@@ -1352,10 +1360,12 @@ function summarizeFlowUsage(payload) {
   return {
     from: payload?.from || null,
     to: payload?.to || null,
-    requests: num(observed.event_count) + num(estimated.event_count) + missingRequests,
-    observedRequests: num(observed.event_count),
-    estimatedRequests: num(estimated.event_count),
-    missingRequests,
+    requests: Number.isSafeInteger(payload?.request_count) && payload.request_count >= 0 ? payload.request_count : null,
+    attempts: Number.isSafeInteger(payload?.attempt_count) && payload.attempt_count >= 0
+      ? payload.attempt_count : num(observed.event_count) + num(estimated.event_count) + missingRequests,
+    observedAttempts: num(observed.event_count),
+    estimatedAttempts: num(estimated.event_count),
+    missingAttempts: missingRequests,
     inputTokens,
     outputTokens,
     totalTokens,
