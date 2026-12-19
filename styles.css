@@ -629,6 +629,9 @@ nav .sidebar-chat-delete {
 
 .aiMagic-chat-message-content > :first-child { margin-top: 0; }
 .aiMagic-chat-message-content > :last-child { margin-bottom: 0; }
+.aiMagic-markdown-fragment > :first-child { margin-top: 0; }
+.aiMagic-markdown-fragment > :last-child { margin-bottom: 0; }
+.aiMagic-markdown-fragment.is-plain { white-space: pre-wrap; overflow-wrap: anywhere; }
 .aiMagic-chat-message-content p { margin: 0 0 10px; }
 .aiMagic-chat-message-content h1,
 .aiMagic-chat-message-content h2,

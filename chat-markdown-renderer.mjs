@@ -147,7 +147,7 @@ const renderer = {
     const safe = safeHref(href, { image: true });
     if (!safe) return escapeHtml(text || 'Image unavailable');
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-    return `<img class="aiMagic-chat-image is-loading" src="${escapeHtml(safe)}" alt="${escapeHtml(text)}"${titleAttr} loading="lazy" referrerpolicy="no-referrer" aria-busy="true">`;
+    return `<img class="aiMagic-chat-image is-loading" src="${escapeHtml(safe)}" alt="${escapeHtml(text)}"${titleAttr} loading="lazy" decoding="async" referrerpolicy="no-referrer" aria-busy="true">`;
   },
 };
 
@@ -223,7 +223,9 @@ const MERMAID_URL = 'flow-dist/chat-mermaid.js';
 
 // Replaces the placeholders in a finished answer with charts, widgets and diagrams. A block that cannot be drawn stays as code.
 function hydrate(container) {
-  for (const host of container.querySelectorAll('.aiMagic-rich[data-kind]')) {
+  const selector = '.aiMagic-rich[data-kind]';
+  const hosts = container.matches?.(selector) ? [container] : container.querySelectorAll(selector);
+  for (const host of hosts) {
     if (host.dataset.ready) continue;
     host.dataset.ready = '1';
     const kind = host.dataset.kind;

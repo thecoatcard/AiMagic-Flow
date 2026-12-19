@@ -472,3 +472,26 @@ test('a synchronous mic failure unlocks the next turn and account reset blocks l
   assert.equal(d.lastText, '');
   assert.deepEqual(inserted, []);
 });
+
+test('short dictation waits past quiet and the old deadline for a delayed final', async () => {
+  const s = new SttSession(async h => socket(h, () => {
+    emit(h, { interimInputTranscription: { text: 'draft' } });
+    setTimeout(() => final(h, 'complete words'), 1950);
+  }));
+  s.pushAudio(pcm);
+  const result = await s.finish();
+  assert.equal(result.text, 'complete words');
+  assert.equal(result.timedOut, false);
+});
+
+test('an interim alone remains copy-only and recoverable at the deadline', async () => {
+  const s = new SttSession(async h => socket(h, () => {
+    emit(h, { interimInputTranscription: { text: 'draft' } });
+  }), { quietMs: 5, finalizeTimeoutMs: 80 });
+  s.pushAudio(pcm);
+  let saved;
+  const result = await s.finish({ onRecovery: audio => { saved = audio; } });
+  assert.equal(result.timedOut, true);
+  assert.equal(result.text, 'draft');
+  assert.deepEqual(saved, [pcm]);
+});

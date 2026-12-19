@@ -1493,10 +1493,6 @@
         .getUpdate()
         .then(paintUpdate)
         .catch(() => say($('upd-msg'), 'Could not load update status.', true));
-    void api
-        .getUpdate()
-        .then(paintUpdate)
-        .catch(() => say($('upd-msg'), 'Could not load update status.', true));
     // ---------- boot ----------
     const initialStatusVersion = statusVersion;
     void api.getStatus?.().then((s) => {
@@ -1509,6 +1505,14 @@
         $('railtext').textContent = 'Settings unavailable';
         toast('Could not load settings. Close and reopen this window.', 'err');
     });
-    personalWrites = api.getPersonal().then(showPersonal).catch(failure('Could not load words and style.'));
+    function loadPersonalPage() {
+        if (personal) return;
+        const read = personalWrites.then(async () => {
+            if (!personal) showPersonal(await api.getPersonal());
+        });
+        personalWrites = read.catch(failure('Could not load words and style.'));
+    }
+    pageHooks.style = loadPersonalPage;
+    pageHooks.words = loadPersonalPage;
 })();
 //# sourceMappingURL=settings.js.map

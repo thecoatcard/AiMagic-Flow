@@ -10,7 +10,7 @@ const MAX_CAPTURE_BYTES = 300 * 32000;
 const LONG_CAPTURE_BYTES = 15 * 32000;
 const LONG_QUIET_MS = 2200;
 const LONG_EMPTY_MS = 3200;
-const LONG_FINALIZE_TIMEOUT_MS = 6500;
+const FINALIZE_TIMEOUT_MS = 6500;
 const FRAME_BYTES = 32000;
 const BURST_BYTES = 6 * FRAME_BYTES; // leave headroom below the 256 KiB/s relay limit
 function retryable(error) {
@@ -331,7 +331,7 @@ var SttSession = class {
     const long = this.longCapture;
     const quietMs = this.opts.quietMs ?? (long ? LONG_QUIET_MS : 550);
     const emptyMs = this.opts.emptyMs ?? (long ? LONG_EMPTY_MS : 1500);
-    const finalizeTimeoutMs = this.opts.finalizeTimeoutMs ?? (long ? LONG_FINALIZE_TIMEOUT_MS : 1800);
+    const finalizeTimeoutMs = this.opts.finalizeTimeoutMs ?? FINALIZE_TIMEOUT_MS;
     let quietTimer;
     let deadline;
     try {
@@ -343,7 +343,8 @@ var SttSession = class {
           this.onProgress = () => {
             clearTimeout(quietTimer);
             const hasText = this.finals.trim() || this.interim.trim();
-            if (!(long && this.interim)) quietTimer = setTimeout(() => resolve2("quiet"), hasText ? quietMs : emptyMs);
+            // A pause in provisional text is not a final transcript, even for a short clip.
+            if (!this.interim) quietTimer = setTimeout(() => resolve2("quiet"), hasText ? quietMs : emptyMs);
           };
           this.onProgress();
           deadline = setTimeout(() => resolve2("timeout"), finalizeTimeoutMs);

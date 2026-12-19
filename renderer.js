@@ -736,14 +736,12 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
   } else if (role === 'user') {
     if (looksLikeMarkdown(text)) {
       bubble.classList.add('is-markdown');
-      bubble.innerHTML = chatRenderMarkdown(text);
-      enhanceRenderedContent(bubble);
+      paintChatMarkdown(bubble, text);
     } else {
       bubble.innerHTML = `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
     }
   } else {
-    bubble.innerHTML = chatRenderMarkdown(text);
-    enhanceRenderedContent(bubble);
+    paintChatMarkdown(bubble, text);
     appendChatQuote(bubble, quote);
     appendChatSources(bubble, sources);
   }
@@ -923,6 +921,7 @@ function openConversation(id) {
   activeConversationId = id;
   renderSidebarHistory();
   chatHistory = conversation.messages.slice();
+  clearDeferredChatVisuals();
   $('aiMagic-chat-messages').replaceChildren();
   if (!chatHistory.length) $('aiMagic-chat-messages').innerHTML = WELCOME_HTML;
   chatHistory.forEach((message) => chatAppendBubble(message.role, message.text, false, message.sources, message.quote));
@@ -954,6 +953,7 @@ function startNewChat(openChat = true) {
   chatStreamSources = [];
   chatStreamQuote = null;
   finishChatActivity('Stopped');
+  clearDeferredChatVisuals();
   $('aiMagic-chat-messages').innerHTML = WELCOME_HTML;
   setStreamingState(false);
   renderSidebarHistory();
@@ -998,8 +998,7 @@ function finishChatActivity(label = 'Complete') {
 function flushStreamRender() {
   chatStreamRaf = 0;
   if (!chatStreamEl) return;
-  chatStreamEl.innerHTML = `${window.AiMagicMessageRenderer.render(chatStreamBuffer, { streaming: true })}<span class="aiMagic-chat-cursor" aria-hidden="true"></span>`;
-  enhanceRenderedContent(chatStreamEl);
+  paintChatMarkdown(chatStreamEl, chatStreamBuffer, true);
   const msgsEl = $('aiMagic-chat-messages');
   if (msgsEl) msgsEl.scrollTop = msgsEl.scrollHeight;
 }
@@ -1027,6 +1026,7 @@ function chatStreamDone(fullText) {
   if (!finalText) {
     finishChatActivity('Stopped');
     if (chatStreamEl) {
+      chatMarkdownSlots.delete(chatStreamEl);
       chatStreamEl.innerHTML = '<div style="color:var(--ink-2);font-style:italic;">(Stopped)</div>';
       chatStreamEl = null;
     }
@@ -1038,8 +1038,7 @@ function chatStreamDone(fullText) {
   finishChatActivity('Complete');
   if (chatStreamEl) {
     const row = chatStreamEl.closest('.aiMagic-chat-message');
-    chatStreamEl.innerHTML = chatRenderMarkdown(finalText);
-    enhanceRenderedContent(chatStreamEl);
+    paintChatMarkdown(chatStreamEl, finalText);
     appendChatQuote(chatStreamEl, chatStreamQuote);
     appendChatSources(chatStreamEl, chatStreamSources);
     appendAiCopyAction(row, finalText);
@@ -1068,9 +1067,11 @@ function chatStreamError(message) {
     message = `${message} Your message is back in the box, press Enter to try again.`;
   }
   if (chatStreamEl) {
-    const partial = chatStreamBuffer ? chatRenderMarkdown(chatStreamBuffer) : '';
-    chatStreamEl.innerHTML = `${partial}<div class="aiMagic-error">${escapeHtml(message)}</div>`;
-    enhanceRenderedContent(chatStreamEl);
+    paintChatMarkdown(chatStreamEl, chatStreamBuffer);
+    const error = document.createElement('div');
+    error.className = 'aiMagic-error';
+    error.textContent = message;
+    chatStreamEl.append(error);
     appendChatQuote(chatStreamEl, chatStreamQuote);
     appendChatSources(chatStreamEl, chatStreamSources);
     chatStreamEl = null;
@@ -1105,22 +1106,131 @@ function attachScreenshot(payload) {
 
 // ── Markdown Renderer ────────────────────────────────────────────────────────
 
-const chatRenderMarkdown = (text) => window.AiMagicMessageRenderer.render(text);
+// Use a fixed local classic script rather than module imports over file://.
+let chatMarkdownLoad;
+let mathStyle;
+let richObserver;
+const chatMarkdownSlots = new WeakMap();
 
-function enhanceRenderedContent(container) {
-  window.AiMagicMessageRenderer.hydrate?.(container);
+function loadChatMarkdown() {
+  if (window.AiMagicMessageRenderer) return Promise.resolve(window.AiMagicMessageRenderer);
+  chatMarkdownLoad ??= new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = 'flow-dist/chat-markdown-renderer.js';
+    const settle = () => {
+      const renderer = window.AiMagicMessageRenderer;
+      if (!renderer) {
+        script.remove();
+        chatMarkdownLoad = undefined;
+      }
+      resolve(renderer);
+    };
+    script.addEventListener('load', settle, { once: true });
+    script.addEventListener('error', settle, { once: true });
+    document.head.append(script);
+  });
+  return chatMarkdownLoad;
+}
+
+function clearDeferredChatVisuals() {
+  richObserver?.disconnect();
+}
+
+function enhanceRenderedContent(container, engine, streaming) {
+  if (!mathStyle && container.querySelector('.katex')) {
+    mathStyle = document.createElement('link');
+    mathStyle.rel = 'stylesheet';
+    mathStyle.href = 'node_modules/katex/dist/katex.min.css';
+    document.head.append(mathStyle);
+  }
+  const visuals = streaming ? [] : container.querySelectorAll('.aiMagic-rich[data-kind]');
+  if (visuals.length && typeof IntersectionObserver === 'function') {
+    richObserver ??= new IntersectionObserver((entries, observer) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting && entry.target.isConnected) continue;
+        observer.unobserve(entry.target);
+        if (entry.target.isConnected) engine.hydrate?.(entry.target);
+      }
+    }, { root: $('aiMagic-chat-messages'), rootMargin: '300px 0px' });
+    for (const visual of visuals) richObserver.observe(visual);
+  } else if (visuals.length) engine.hydrate?.(container);
+
   container.querySelectorAll('img').forEach((img) => {
-    img.addEventListener('load', () => {
+    const loaded = () => {
       img.classList.remove('is-loading');
       img.removeAttribute('aria-busy');
-    }, { once: true });
-    img.addEventListener('error', () => {
+    };
+    const failed = () => {
       const fallback = document.createElement('span');
       fallback.className = 'aiMagic-image-fallback';
       fallback.textContent = img.alt || 'Image could not be loaded';
       img.replaceWith(fallback);
-    }, { once: true });
+    };
+    if (img.complete) {
+      if (img.naturalWidth) loaded();
+      else if (img.currentSrc) failed();
+      if (img.naturalWidth || img.currentSrc) return;
+    }
+    img.addEventListener('load', loaded, { once: true });
+    img.addEventListener('error', failed, { once: true });
   });
+}
+
+function paintChatMarkdown(host, text, streaming = false) {
+  let state = chatMarkdownSlots.get(host);
+  if (!state) {
+    const view = document.createElement('div');
+    view.className = 'aiMagic-markdown-fragment';
+    state = { view, waiting: false };
+    chatMarkdownSlots.set(host, state);
+    host.replaceChildren(view);
+  }
+  state.text = text;
+  state.streaming = streaming;
+  const paint = (engine) => {
+    const { view } = state;
+    if (engine) {
+      view.classList.remove('is-plain');
+      view.innerHTML = engine.render(state.text, { streaming: state.streaming });
+      enhanceRenderedContent(view, engine, state.streaming);
+    } else {
+      view.classList.add('is-plain');
+      view.textContent = state.text;
+    }
+    if (state.streaming) {
+      const cursor = document.createElement('span');
+      cursor.className = 'aiMagic-chat-cursor';
+      cursor.setAttribute('aria-hidden', 'true');
+      view.append(cursor);
+    }
+  };
+  const engine = window.AiMagicMessageRenderer;
+  paint(engine);
+  if (!engine && text && !state.waiting) {
+    state.waiting = true;
+    void loadChatMarkdown().then((ready) => {
+      state.waiting = false;
+      if (!ready || !host.isConnected || chatMarkdownSlots.get(host) !== state) return;
+      const scroller = $('aiMagic-chat-messages');
+      const pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+      paint(ready);
+      if (pinned) scrollChatToBottom();
+    });
+  }
+}
+
+async function copyChatText(value) {
+  try {
+    await window.api.copyText(value);
+    return true;
+  } catch {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 }
 
 $('aiMagic-chat-messages').addEventListener('click', async (event) => {
@@ -1136,11 +1246,7 @@ $('aiMagic-chat-messages').addEventListener('click', async (event) => {
   if (msgCopyBtn && !msgCopyBtn.dataset.copying) {
     msgCopyBtn.dataset.copying = '1';
     const label = msgCopyBtn.querySelector('span');
-    const copied = await window.AiMagicMessageRenderer.copyCode(
-      msgCopyBtn.dataset.copyMessage,
-      (value) => window.api.copyText(value),
-      (value) => navigator.clipboard.writeText(value),
-    );
+    const copied = await copyChatText(msgCopyBtn.dataset.copyMessage);
     label.textContent = copied ? 'Copied' : 'Copy failed';
     setTimeout(() => {
       delete msgCopyBtn.dataset.copying;
@@ -1159,11 +1265,7 @@ $('aiMagic-chat-messages').addEventListener('click', async (event) => {
   btn.dataset.copying = '1';
   const label = btn.querySelector('span');
   const text = window.AiMagicMessageRenderer.decodeCode(btn.dataset.code);
-  const copied = await window.AiMagicMessageRenderer.copyCode(
-    text,
-    (value) => window.api.copyText(value),
-    (value) => navigator.clipboard.writeText(value),
-  );
+  const copied = await copyChatText(text);
   if (!copied) {
     delete btn.dataset.copying;
     label.textContent = 'Copy failed';
