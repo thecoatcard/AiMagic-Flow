@@ -75,12 +75,12 @@
       .grip {
         position: absolute;
         top: 6px;
-        left: calc(50% - 11px);
-        width: 22px;
-        height: 2px;
+        left: calc(50% - 12px);
+        width: 24px;
+        height: 3px;
         border-radius: 2px;
         background: var(--flow-muted);
-        opacity: 0.45;
+        opacity: 0.55;
         pointer-events: none;
         transition: opacity var(--motion-fast) var(--ease-change);
       }
@@ -105,6 +105,11 @@
       }
       #card.wide #a {
         max-height: 400px;
+      }
+      /* Soft fade at the bottom while there is more to scroll to. */
+      #a.more {
+        -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
+        mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
       }
       #a::-webkit-scrollbar {
         width: 6px;
@@ -232,13 +237,11 @@
         font: inherit;
         font-size: 12.5px;
         font-weight: 600;
-        opacity: 0.9;
         background: hsl(var(--accent));
       }
       .pill.primary {
         color: hsl(var(--primary-foreground));
         background: var(--flow-accent);
-        opacity: 1;
       }
       button {
         display: grid;
@@ -250,19 +253,15 @@
         background: transparent;
         border: 0;
         border-radius: var(--flow-radius-control);
-        opacity: 0.82;
         cursor: pointer;
-        transition: opacity var(--motion-fast) var(--ease-change);
-      }
-      #card:hover button {
-        opacity: 0.85;
-      }
-      button:hover,
-      button:focus-visible {
-        opacity: 1;
+        transition: transform var(--motion-fast) var(--ease-change);
       }
       button:not(.primary):hover {
         background: hsl(var(--accent));
+      }
+      /* Feedback on press, not on release. */
+      button:active {
+        transform: scale(var(--press-scale));
       }
       button:focus-visible {
         outline: 2px solid var(--flow-accent);
@@ -302,7 +301,7 @@
     </style>
   </head>
   <body>
-    <div id="card" title="Drag to move">
+    <div id="card">
       <span class="grip" aria-hidden="true"></span>
       <div id="body">
         <small id="meta"></small>

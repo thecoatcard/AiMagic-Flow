@@ -121,12 +121,17 @@
         card.style.transformOrigin = `${o.originX - card.offsetLeft}px ${o.up ? "100%" : "0%"}`;
     });
     // Tell the app how big the card is whenever that changes, so the window is placed to fit it.
-    const report = () => flowApi.answer.rect({
+    const edge = () => a.classList.toggle('more', a.scrollHeight - a.scrollTop - a.clientHeight > 4);
+    a.addEventListener('scroll', edge, { passive: true });
+    const report = () => {
+        edge();
+        flowApi.answer.rect({
         left: card.offsetLeft,
         top: card.offsetTop,
         width: card.offsetWidth,
         height: card.offsetHeight,
-    });
+        });
+    };
     new ResizeObserver(report).observe(card);
     flowApi.answer.onShow((d) => {
         clearTimeout(timer);
@@ -142,6 +147,7 @@
         if (changed) {
             renderParts(d.parts, d.answer);
             a.scrollTop = 0;
+            edge();
             meta.textContent = d.meta ?? '';
         }
         copy.classList.remove('done');
@@ -159,7 +165,7 @@
                 ? [first, { opacity: 1, transform: 'translateY(0)' }]
                 : reduced.matches
                     ? [first, { opacity: 1, transform: 'none' }]
-                    : [first, { opacity: 1, transform: 'scale(1.035)', offset: 0.78 }, { opacity: 1, transform: 'none' }];
+                    : [first, { opacity: 1, transform: 'scale(1.02)', offset: 0.78 }, { opacity: 1, transform: 'none' }];
             entrance = (swapping ? content : card).animate(keyframes, {
                 duration: duration(swapping ? 'base' : 'slow'),
                 easing: tokens.getPropertyValue('--ease-enter').trim(),
@@ -180,10 +186,14 @@
         card.setPointerCapture(e.pointerId);
         drag = { x: e.screenX, y: e.screenY };
         dragged = false;
-        if (entrance?.pending || entrance?.playState === 'running')
-            entrance.finish();
-        const r = card.getBoundingClientRect();
-        flowApi.answer.dragStart({ left: r.left, top: r.top, width: r.width, height: r.height });
+        // Layout size, not getBoundingClientRect: the entrance may still be scaling the card, and it should
+        // keep playing from its live value instead of jumping to the end.
+        flowApi.answer.dragStart({
+            left: card.offsetLeft,
+            top: card.offsetTop,
+            width: card.offsetWidth,
+            height: card.offsetHeight,
+        });
     });
     card.addEventListener('pointermove', (e) => {
         if (!drag)

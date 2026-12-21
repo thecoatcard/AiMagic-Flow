@@ -558,8 +558,6 @@ function createWindow() {
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true },
   });
-  // Applies Win32 SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) on Windows 10 2004+/11.
-  win.setContentProtection(true);
   win.setOpacity(windowOpacity);
   win.loadFile('index.html');
   win.once('ready-to-show', () => {
@@ -636,7 +634,6 @@ function showWindow() {
   shouldShowWindow = false;
   updateWindowPresentation();
   win.show();
-  win.setContentProtection(true);
   win.focus();
   win.webContents.focus();
   win.webContents.send('window:shown');
@@ -925,10 +922,6 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     if (chatAbort === controller) chatAbort = null;
   }
 }
-
-app.on('browser-window-created', (_e, bw) => {
-  bw.setContentProtection(true);
-});
 
 app.on('second-instance', () => {
   showWindow();
@@ -1379,6 +1372,8 @@ function showToast(message, autoHideMs = 2500) {
     tw.setAlwaysOnTop(true, 'screen-saver');
     tw.setOpacity(toastOpacity);
     tw.showInactive();
+    // Only the Alt+M and Alt+C answer popup is hidden from screen capture
+    // (Win32 SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE on Windows 10 2004+/11).
     tw.setContentProtection(true);
     tw.webContents.send('toast:update', message);
     if (autoHideMs > 0) {

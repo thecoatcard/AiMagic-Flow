@@ -48,7 +48,7 @@
         border-radius: var(--flow-radius-float);
       }
       #icon:active {
-        scale: 0.96;
+        scale: var(--press-scale);
       }
       #icon.faded {
         scale: 0.9;
@@ -78,7 +78,13 @@
         background: var(--flow-glass);
         box-shadow: var(--flow-ring), var(--flow-shadow);
         pointer-events: auto;
-        transition: box-shadow var(--motion-base) var(--ease-change);
+        transition:
+          box-shadow var(--motion-base) var(--ease-change),
+          filter var(--motion-fast) var(--ease-change);
+      }
+      /* Lifted while it is being dragged. A filter keeps the status ring on the pill intact. */
+      #icon.dragging .pill {
+        filter: drop-shadow(0 8px 14px hsl(222 32% 11% / 0.22));
       }
       #icon.listening .pill {
         box-shadow:
@@ -100,9 +106,10 @@
           inset 0 0 0 1px var(--flow-ok),
           var(--flow-shadow);
       }
+      /* Error gets a heavier ring than listening, so the two never depend on color alone. */
       #icon.error .pill {
         box-shadow:
-          inset 0 0 0 1px var(--flow-warn),
+          inset 0 0 0 2px var(--flow-warn),
           var(--flow-shadow);
       }
       #icon.faded .pill {
@@ -132,6 +139,7 @@
         position: absolute;
         width: max-content;
         max-width: 180px;
+        line-height: 1.3;
         transform: translateX(12px);
         pointer-events: none;
         overflow-wrap: anywhere;
@@ -176,8 +184,8 @@
       .halo {
         border-width: 1.5px;
         transition:
-          opacity 90ms linear,
-          transform 90ms linear;
+          opacity 120ms ease-out,
+          transform 120ms ease-out;
       }
       .reminder .halo {
         animation: nudge 3.6s var(--ease-change) infinite;
@@ -219,18 +227,19 @@
           transform: scale(1.4);
         }
       }
-      #icon.done {
+      /* The pop plays on the pill's own transform, so it never fights the icon's hover and press scale. */
+      #icon.done .pill {
         animation: pop 420ms var(--ease-enter);
       }
       @keyframes pop {
         from {
-          scale: 1;
+          transform: scale(1);
         }
         35% {
-          scale: 1.07;
+          transform: scale(1.07);
         }
         to {
-          scale: 1;
+          transform: scale(1);
         }
       }
       #icon.error {
@@ -371,7 +380,7 @@
         .listening:not(.has-audio) .g-bars rect,
         .done .halo,
         .error .halo,
-        #icon.done,
+        #icon.done .pill,
         #icon.error,
         .processing .g-spin circle {
           animation: none;

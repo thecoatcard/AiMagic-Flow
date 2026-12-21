@@ -1468,7 +1468,7 @@
         $('upd-detail').textContent = detail[u.state];
         $('upd-hero').dataset.state = u.state;
         $('upd-bar').hidden = !downloading;
-        $('upd-bar-fill').style.width = `${u.percent ?? 0}%`;
+        $('upd-bar-fill').style.setProperty('--p', String(Math.min(1, Math.max(0, (u.percent ?? 0) / 100))));
         $('upd-latest').textContent = u.latest ?? '-';
         $('upd-checked').textContent = fmtWhen(u.checkedAt);
         $('upd-date-row').hidden = !u.releaseDate;

@@ -77,11 +77,15 @@ nav button {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-change);
 }
 nav button:hover {
   background: hsl(var(--accent) / 0.7);
   color: var(--ink);
+}
+nav button:active {
+  background: hsl(var(--accent));
+  transform: scale(var(--press-scale));
 }
 nav button[aria-current='page'] {
   color: var(--ink);
@@ -529,7 +533,7 @@ h2 + .hint {
   box-shadow: var(--elev-1);
 }
 .btn:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(var(--press-scale));
 }
 .btn:disabled {
   opacity: 0.48;
@@ -774,7 +778,7 @@ select {
   transition: opacity var(--motion-fast) var(--ease-change);
 }
 .switch::after {
-  transition: transform var(--motion-base) var(--ease-change);
+  transition: transform var(--motion-base) var(--ease-change), width var(--motion-fast) var(--ease-change);
   content: '';
   position: absolute;
   top: 3px;
@@ -790,6 +794,13 @@ select {
 }
 .switch[aria-checked='true']::after {
   transform: translateX(16px);
+}
+/* The knob stretches while pressed, like a physical switch; its right edge stays put when on. */
+.switch:active:not(:disabled)::after {
+  width: calc(16px + 4px * var(--motion-distance));
+}
+.switch[aria-checked='true']:active:not(:disabled)::after {
+  transform: translateX(calc(16px - 4px * var(--motion-distance)));
 }
 .switch:disabled {
   opacity: 0.45;
@@ -974,6 +985,162 @@ select {
   font-size: 13px;
   text-align: center;
 }
+/* ---------- what is new ---------- */
+.news-feed {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+.news-card {
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: var(--shadow-xs);
+  animation: row-in var(--motion-base) var(--ease-enter) both;
+  animation-delay: calc(min(var(--i, 0), 6) * 45ms);
+}
+/* An unread card gets an accent edge. It is an inset shadow, so nothing shifts when it goes away. */
+.news-card.is-new {
+  box-shadow: inset 3px 0 0 var(--brand), var(--shadow-xs);
+}
+.news-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.news-title-wrap {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+.news-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.news-new {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.news-date {
+  flex: none;
+  color: var(--ink-2);
+  font-size: 12px;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.news-body {
+  margin-top: 8px;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.news-body p {
+  margin: 0 0 0.6em;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.news-body p:last-child {
+  margin-bottom: 0;
+}
+.news-card.is-folded .news-body {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+}
+.news-more {
+  min-height: 28px;
+  margin: 6px 0 -4px -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--brand);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-change);
+}
+.news-more:hover {
+  background: var(--accent-soft);
+}
+.news-more:active {
+  transform: scale(var(--press-scale));
+}
+.news-more:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+/* loading: the same cards, empty, so the page does not jump when the text arrives */
+.news-skel {
+  display: grid;
+  gap: 10px;
+  padding: 18px;
+  box-shadow: none;
+}
+.news-skel i {
+  height: 11px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, hsl(var(--muted)) 25%, var(--panel-hover) 50%, hsl(var(--muted)) 75%) 0 0 / 200% 100%;
+  animation: news-shimmer 1.6s linear infinite;
+}
+.news-skel i:nth-child(1) { width: 38%; height: 13px; }
+.news-skel i:nth-child(2) { width: 92%; }
+.news-skel i:nth-child(3) { width: 64%; }
+@keyframes news-shimmer {
+  to { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .news-skel i { animation: none; }
+}
+
+/* empty and error */
+.news-notice {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 44px 20px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-lg);
+  text-align: center;
+  animation: row-in var(--motion-base) var(--ease-enter) both;
+}
+.news-notice-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.news-notice-detail {
+  max-width: 44ch;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.news-notice.err .news-notice-title {
+  color: var(--rec);
+}
+.news-notice .btn {
+  margin-top: 10px;
+}
+
 .adder {
   display: flex;
   gap: 8px;
@@ -1387,7 +1554,10 @@ select {
   border: 0;
   border-radius: var(--radius-md);
   cursor: pointer;
-  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-change);
+}
+.subnav [data-nav-item]:active {
+  transform: scale(var(--press-scale));
 }
 .subnav [data-nav-item] svg {
   flex: 0 0 16px;
@@ -1477,9 +1647,12 @@ select {
 }
 .upd-bar i {
   display: block;
+  width: 100%;
   height: 100%;
   background: var(--accent-color);
-  transition: width var(--motion-base) ease;
+  transform: scaleX(var(--p, 0));
+  transform-origin: left center;
+  transition: transform var(--motion-base) ease;
 }
 .upd-facts .row .ctl span {
   font-variant-numeric: tabular-nums;

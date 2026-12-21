@@ -50,12 +50,23 @@
     updateResend();
   }
 
+  const STEP_ORDER = { restoring: 0, email: 1, code: 2 };
+  const STEP_PANES = { restoring: 'auth-restoring', email: 'auth-form-email', code: 'auth-form-code' };
+
   function showStep(next) {
+    const previous = step;
     step = next;
     const restoring = next === 'restoring';
     $('auth-restoring').hidden = !restoring;
     $('auth-form-email').hidden = next !== 'email';
     $('auth-form-code').hidden = next !== 'code';
+    if (previous !== next) {
+      const pane = $(STEP_PANES[next]);
+      pane.dataset.dir = STEP_ORDER[next] < STEP_ORDER[previous] ? 'back' : 'fwd';
+      pane.classList.remove('auth-step-in');
+      void pane.offsetWidth; // restart the animation
+      pane.classList.add('auth-step-in');
+    }
     setError('');
     if (next === 'email') $('auth-email').focus();
     if (next === 'code') {

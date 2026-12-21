@@ -1,8 +1,12 @@
 const $ = (id) => document.getElementById(id);
 
 const CHAT_SYSTEM_INSTRUCTION =
-  'Be concise and direct. Give the answer only — no preamble, no filler, no "Great question!", no restating the question, no closing remarks. ' +
-  'Do not over-explain unless the user explicitly asks for an explanation. ' +
+  'Be concise and direct by default: no preamble, no filler, no "Great question!", no restating the question, no closing remarks. ' +
+  'Match the depth to the request. A simple question gets a short answer. ' +
+  'When the user asks you to explain, teach, describe or compare something, or asks for it "in depth", "in detail" or "step by step", or for "all" of its topics, ' +
+  'write a complete, thorough answer: explain every point in full, with short headings, examples and code where they help. ' +
+  'Never answer such a request with only an outline, a list of topics or a table of contents. ' +
+  'If the user asks for topics "in order", cover each topic with its explanation, in that order, and finish the whole answer instead of stopping at a summary. ' +
   'STRICT RULE — CODE BLOCKS: Never write comments inside code blocks under any circumstance. ' +
   'No //, no /*, no #, no --, no <!-- --> style comments. Zero exceptions. ' +
   'If explanation is needed, write it as plain text OUTSIDE the code block, never inside. ' +
@@ -45,8 +49,8 @@ let composerRevision = 0;
 let voiceComposerRevision = 0;
 let chatStreamSources = [];
 let chatStreamQuote = null;
-let chatActivityList = null;
-let chatActivityState = null;
+let chatActivityView = null; // the live activity line of the reply being written
+let chatStopRequested = false; // the user pressed Stop, so a partial reply counts as stopped, not finished
 
 const escapeHtml = (s) =>
   String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -137,10 +141,14 @@ const RAIL_KEY = 'aimagic_rail_collapsed';
 const shellEl = document.querySelector('.aimagic-shell');
 const railEl = document.querySelector('.aimagic-shell .rail');
 const railToggleBtn = $('aimagic-rail-toggle');
+let railResizeTimer;
 
 function setRailCollapsed(collapsed) {
   if (!shellEl || !railToggleBtn) return;
   const focusWasInRail = railEl?.contains(document.activeElement) || false;
+  shellEl.classList.add('is-resizing');
+  clearTimeout(railResizeTimer);
+  railResizeTimer = setTimeout(() => shellEl.classList.remove('is-resizing'), 300);
   shellEl.classList.toggle('rail-collapsed', collapsed);
   if (railEl) railEl.inert = collapsed;
   railToggleBtn.setAttribute('aria-expanded', String(!collapsed));
@@ -151,6 +159,15 @@ function setRailCollapsed(collapsed) {
 setRailCollapsed(localStorage.getItem(RAIL_KEY) === '1');
 railToggleBtn?.addEventListener('click', () => {
   setRailCollapsed(!shellEl.classList.contains('rail-collapsed'));
+  // Replay the shutter from the start, even if the last one is still running.
+  railToggleBtn.classList.remove('is-shutter');
+  void railToggleBtn.offsetWidth;
+  railToggleBtn.classList.add('is-shutter');
+});
+railToggleBtn?.addEventListener('animationend', (event) => {
+  if (event.animationName === 'aimagic-shutter' || event.animationName === 'aimagic-shutter-dip') {
+    railToggleBtn.classList.remove('is-shutter');
+  }
 });
 
 // ── Configurable AiMagic Flow Shortcuts ──────────────────────────────────────
@@ -563,6 +580,7 @@ function chatSend() {
   saveChatHistory();
 
   setStreamingState(true);
+  chatStopRequested = false;
   chatStreamBuffer = '';
   chatStreamSources = [];
   chatStreamQuote = null;
@@ -651,8 +669,6 @@ function appendAiCopyAction(row, text) {
   if (!placed) row.append(actions);
 }
 
-const TYPING_HTML = '<div class="aiMagic-typing" role="status" aria-label="AiMagic is thinking"><span class="aiMagic-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="aiMagic-skeleton" aria-hidden="true"><i></i><i></i></span></div>';
-
 // Assistant rows carry a small header: the name on the left, hover actions on the right.
 function chatTurnHead() {
   const head = document.createElement('div');
@@ -664,17 +680,6 @@ function chatTurnHead() {
   actions.className = 'aiMagic-msg-actions';
   head.append(name, actions);
   return head;
-}
-
-function chatSecs(startedAt) {
-  const s = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
-}
-
-function paintActivityTitle() {
-  const st = chatActivityState;
-  if (!st) return;
-  st.title.textContent = `Working on it${st.current ? ` · ${st.current}` : ''} · ${chatSecs(st.startedAt)}`;
 }
 
 // Plain prompts keep their line breaks as typed. Only text with real markdown syntax is rendered.
@@ -693,7 +698,7 @@ function looksLikeMarkdown(text) {
   return typeof text === 'string' && MARKDOWN_SIGNS.some((sign) => sign.test(text));
 }
 
-function chatAppendBubble(role, text, streaming = false, sources = [], quote = null) {
+function chatAppendBubble(role, text, streaming = false, sources = [], quote = null, activity = null) {
   const msgsEl = $('aiMagic-chat-messages');
   const welcome = msgsEl.querySelector('.aiMagic-chat-welcome');
   if (welcome) welcome.remove();
@@ -704,33 +709,11 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
   bubble.className = 'aiMagic-chat-message-content';
 
   if (streaming) {
-    const details = document.createElement('details');
-    details.className = 'aiMagic-chat-thinking is-active';
-    details.open = true;
-    const summary = document.createElement('summary');
-    const chev = document.createElement('span');
-    chev.className = 'wl-chev';
-    chev.setAttribute('aria-hidden', 'true');
-    const title = document.createElement('span');
-    title.className = 'wl-title';
-    const spin = document.createElement('span');
-    spin.className = 'wl-spin';
-    spin.setAttribute('aria-hidden', 'true');
-    summary.append(chev, title, spin);
-    const list = document.createElement('ol');
-    list.className = 'aiMagic-chat-activity-list';
-    list.setAttribute('aria-live', 'polite');
-    list.setAttribute('aria-relevant', 'additions text');
-    details.append(summary, list);
+    const view = new AimagicActivity.ActivityView();
     const answer = document.createElement('div');
     answer.className = 'aiMagic-stream-answer';
-    answer.innerHTML = TYPING_HTML;
-    bubble.append(details, answer);
-    chatActivityList = list;
-    chatActivityState = { details, title, current: '', steps: 0, startedAt: Date.now(), timer: 0 };
-    const live = chatActivityState;
-    // Stop ticking if the row was removed (new chat, cleared history) before the answer finished.
-    live.timer = setInterval(() => (live.details.isConnected ? paintActivityTitle() : clearInterval(live.timer)), 1000);
+    bubble.append(view.el, answer);
+    chatActivityView = view;
     chatActivity('Preparing your request');
     chatStreamEl = answer;
   } else if (role === 'user') {
@@ -744,6 +727,9 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
     paintChatMarkdown(bubble, text);
     appendChatQuote(bubble, quote);
     appendChatSources(bubble, sources);
+    // A saved reply keeps its activity summary. Bad or missing data simply shows no summary.
+    const saved = activity ? AimagicActivity.ActivityView.restore(activity) : null;
+    if (saved) bubble.prepend(saved.el);
   }
 
   if (role !== 'user') row.appendChild(chatTurnHead());
@@ -924,7 +910,7 @@ function openConversation(id) {
   clearDeferredChatVisuals();
   $('aiMagic-chat-messages').replaceChildren();
   if (!chatHistory.length) $('aiMagic-chat-messages').innerHTML = WELCOME_HTML;
-  chatHistory.forEach((message) => chatAppendBubble(message.role, message.text, false, message.sources, message.quote));
+  chatHistory.forEach((message) => chatAppendBubble(message.role, message.text, false, message.sources, message.quote, message.activity));
   navigateToPage('chat');
   $('aiMagic-chat-input')?.focus();
   scrollChatToBottom();
@@ -942,7 +928,10 @@ function resetComposer() {
 }
 
 function startNewChat(openChat = true) {
-  if (chatStreaming) window.api.stopChat();
+  if (chatStreaming) {
+    chatStopRequested = true;
+    window.api.stopChat();
+  }
   cancelPendingStreamRaf();
   chatStreaming = false;
   chatHistory = [];
@@ -952,7 +941,7 @@ function startNewChat(openChat = true) {
   chatStreamEl = null;
   chatStreamSources = [];
   chatStreamQuote = null;
-  finishChatActivity('Stopped');
+  finishChatActivity('cancelled');
   clearDeferredChatVisuals();
   $('aiMagic-chat-messages').innerHTML = WELCOME_HTML;
   setStreamingState(false);
@@ -963,36 +952,19 @@ function startNewChat(openChat = true) {
   }
 }
 
+// Reports a step that really started (the backend sends one per search, quote lookup and so on).
 function chatActivity(message) {
-  if (!chatActivityList || !chatActivityState || !message || message === chatActivityState.current) return;
-  const previous = chatActivityList.lastElementChild;
-  if (previous) previous.classList.remove('active');
-  const item = document.createElement('li');
-  item.className = 'active';
-  item.textContent = String(message);
-  chatActivityList.append(item);
-  while (chatActivityList.children.length > 8) chatActivityList.firstElementChild.remove();
-  chatActivityState.current = message;
-  chatActivityState.steps += 1;
-  paintActivityTitle();
+  if (!chatActivityView || !message) return;
+  chatActivityView.step(message);
   const messages = $('aiMagic-chat-messages');
   if (messages) messages.scrollTop = messages.scrollHeight;
 }
 
-function finishChatActivity(label = 'Complete') {
-  const st = chatActivityState;
-  if (!st) return;
-  clearInterval(st.timer);
-  const previous = chatActivityList?.lastElementChild;
-  if (previous) previous.classList.remove('active');
-  st.details.classList.remove('is-active');
-  const secs = chatSecs(st.startedAt);
-  st.title.textContent = label === 'Stopped'
-    ? `Stopped after ${secs}`
-    : `Worked for ${secs} · ${st.steps} ${st.steps === 1 ? 'step' : 'steps'}`;
-  st.details.open = false;
-  chatActivityList = null;
-  chatActivityState = null;
+// Ends the live line with 'done', 'failed' or 'cancelled'. Returns the saved form to keep with the reply.
+function finishChatActivity(outcome = 'done') {
+  const view = chatActivityView;
+  chatActivityView = null;
+  return view ? view.finish(outcome) : null;
 }
 
 function flushStreamRender() {
@@ -1024,7 +996,7 @@ function chatStreamDone(fullText) {
   setStreamingState(false);
   const finalText = (fullText ?? chatStreamBuffer) || '';
   if (!finalText) {
-    finishChatActivity('Stopped');
+    finishChatActivity('cancelled');
     if (chatStreamEl) {
       chatMarkdownSlots.delete(chatStreamEl);
       chatStreamEl.innerHTML = '<div style="color:var(--ink-2);font-style:italic;">(Stopped)</div>';
@@ -1035,7 +1007,8 @@ function chatStreamDone(fullText) {
     saveChatHistory();
     return;
   }
-  finishChatActivity('Complete');
+  // A reply cut short by Stop still keeps what was written, but its summary says it was stopped.
+  const activity = finishChatActivity(chatStopRequested ? 'cancelled' : 'done');
   if (chatStreamEl) {
     const row = chatStreamEl.closest('.aiMagic-chat-message');
     paintChatMarkdown(chatStreamEl, finalText);
@@ -1044,7 +1017,7 @@ function chatStreamDone(fullText) {
     appendAiCopyAction(row, finalText);
     chatStreamEl = null;
   }
-  chatHistory.push({ role: 'model', text: finalText, sources: chatStreamSources, quote: chatStreamQuote });
+  chatHistory.push({ role: 'model', text: finalText, sources: chatStreamSources, quote: chatStreamQuote, ...(activity ? { activity } : {}) });
   chatStreamBuffer = '';
   saveChatHistory();
   scrollChatToBottom();
@@ -1054,7 +1027,7 @@ function chatStreamError(message) {
   if (!chatStreaming) return;
   cancelPendingStreamRaf();
   setStreamingState(false);
-  finishChatActivity('Could not finish');
+  finishChatActivity('failed');
   if (chatHistory[chatHistory.length - 1]?.role === 'user') {
     chatHistory.pop();
   }
@@ -1459,7 +1432,10 @@ window.api.onChatVoiceResult(finishComposerVoice);
 // ── Wiring ───────────────────────────────────────────────────────────────────
 
 $('aiMagic-chat-send-btn').onclick = chatSend;
-$('aiMagic-chat-stop-btn').onclick = () => window.api.stopChat();
+$('aiMagic-chat-stop-btn').onclick = () => {
+  chatStopRequested = true;
+  window.api.stopChat();
+};
 $('aiMagic-chat-clear-btn').onclick = () => {
   startNewChat();
 };
@@ -1637,15 +1613,142 @@ function helpEmpty(list, text) {
   list.appendChild(li);
 }
 
+// ── What is new: a feed of cards with relative dates, "New" marks and long text that folds ──
+
+const NEWS_SEEN_KEY = 'aimagic_news_seen';
+const NEWS_NEW_WINDOW_MS = 14 * 86400000; // with no history yet, only the last two weeks count as new
+const NEWS_FOLD_CHARS = 360;
+let newsLoadId = 0;
+
+function newsMakeEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+function newsWhen(ms) {
+  if (!Number.isFinite(ms)) return '';
+  const day = (t) => new Date(t).setHours(0, 0, 0, 0);
+  const days = Math.round((day(Date.now()) - day(ms)) / 86400000);
+  if (days <= 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return `${days} days ago`;
+  const sameYear = new Date(ms).getFullYear() === new Date().getFullYear();
+  return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) });
+}
+
+function newsSeenAt() {
+  try {
+    return Number(localStorage.getItem(NEWS_SEEN_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function newsRemember(ms) {
+  try {
+    localStorage.setItem(NEWS_SEEN_KEY, String(ms));
+  } catch {
+    /* private mode or blocked storage: the "New" mark simply shows again next time */
+  }
+}
+
+function newsSkeleton(feed) {
+  feed.setAttribute('aria-busy', 'true');
+  feed.replaceChildren(
+    ...[0, 1, 2].map((i) => {
+      const card = newsMakeEl('div', 'news-card news-skel');
+      card.style.setProperty('--i', String(i));
+      card.setAttribute('aria-hidden', 'true');
+      card.append(newsMakeEl('i'), newsMakeEl('i'), newsMakeEl('i'));
+      return card;
+    }),
+  );
+}
+
+function newsNotice(feed, kind, title, detail, retry) {
+  feed.setAttribute('aria-busy', 'false');
+  const box = newsMakeEl('div', `news-notice ${kind}`);
+  if (kind === 'err') box.setAttribute('role', 'alert');
+  box.append(newsMakeEl('div', 'news-notice-title', title), newsMakeEl('div', 'news-notice-detail', detail));
+  if (retry) {
+    const btn = newsMakeEl('button', 'btn', 'Try again');
+    btn.type = 'button';
+    btn.addEventListener('click', () => void loadAnnouncements());
+    box.append(btn);
+  }
+  feed.replaceChildren(box);
+}
+
+function newsCard(item, index, isNew) {
+  const card = newsMakeEl('article', `news-card${isNew ? ' is-new' : ''}`);
+  card.style.setProperty('--i', String(index));
+
+  const head = newsMakeEl('header', 'news-head');
+  const titleWrap = newsMakeEl('div', 'news-title-wrap');
+  titleWrap.append(newsMakeEl('h2', 'news-title', String(item.title || 'Announcement')));
+  if (isNew) titleWrap.append(newsMakeEl('span', 'news-new', 'New'));
+  head.append(titleWrap);
+  if (Number.isFinite(item.ms)) {
+    const time = newsMakeEl('time', 'news-date', newsWhen(item.ms));
+    time.dateTime = new Date(item.ms).toISOString();
+    time.title = new Date(item.ms).toLocaleString();
+    head.append(time);
+  }
+  card.append(head);
+
+  const text = String(item.content || '').trim();
+  if (!text) return card;
+  const body = newsMakeEl('div', 'news-body');
+  text.split(/\n{2,}/).forEach((part) => body.append(newsMakeEl('p', '', part.trim())));
+  const long = text.length > NEWS_FOLD_CHARS || text.split('\n').length > 6;
+  if (long) {
+    card.classList.add('is-folded');
+    body.id = `news-body-${index}`;
+    const more = newsMakeEl('button', 'news-more', 'Read more');
+    more.type = 'button';
+    more.setAttribute('aria-expanded', 'false');
+    more.setAttribute('aria-controls', body.id);
+    more.addEventListener('click', () => {
+      const open = card.classList.toggle('is-folded') === false;
+      more.setAttribute('aria-expanded', String(open));
+      more.textContent = open ? 'Show less' : 'Read more';
+    });
+    card.append(body, more);
+    // Layout may show the text already fits; then the button is noise.
+    requestAnimationFrame(() => {
+      if (body.offsetParent && body.scrollHeight <= body.clientHeight + 1) {
+        more.remove();
+        card.classList.remove('is-folded');
+      }
+    });
+  } else {
+    card.append(body);
+  }
+  return card;
+}
+
 async function loadAnnouncements() {
-  helpSay('news-msg', 'Loading...');
+  const feed = $('news-feed');
+  if (!feed) return;
+  const id = ++newsLoadId;
+  newsSkeleton(feed);
   const res = await window.api.getAnnouncements().catch(() => null);
-  const list = $('news-list');
-  list.replaceChildren();
-  if (!res?.ok) return helpSay('news-msg', res?.error || 'Could not load announcements.', true);
-  helpSay('news-msg', '');
-  if (!res.items.length) return helpEmpty(list, 'Nothing new right now.');
-  for (const a of res.items) helpItem(list, String(a.title || 'Announcement'), String(a.content || ''), helpDate(a.created_at));
+  if (id !== newsLoadId) return; // a newer load took over
+  if (!res?.ok) return newsNotice(feed, 'err', 'Could not load announcements', res?.error || 'Check your connection and try again.', true);
+
+  const items = res.items
+    .map((a) => ({ ...a, ms: Date.parse(a.created_at) }))
+    .sort((a, b) => (Number.isFinite(b.ms) ? b.ms : 0) - (Number.isFinite(a.ms) ? a.ms : 0));
+  if (!items.length) return newsNotice(feed, 'empty', 'You are all caught up', 'New announcements from the team will show up here.');
+
+  const seen = newsSeenAt();
+  const cutoff = seen || Date.now() - NEWS_NEW_WINDOW_MS;
+  feed.setAttribute('aria-busy', 'false');
+  feed.replaceChildren(...items.map((item, i) => newsCard(item, i, Number.isFinite(item.ms) && item.ms > cutoff)));
+  const newest = items.find((a) => Number.isFinite(a.ms))?.ms;
+  if (newest) newsRemember(Math.max(newest, seen));
 }
 
 async function loadFeedback() {

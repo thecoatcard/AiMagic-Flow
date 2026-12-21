@@ -247,7 +247,6 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     });
     settings = win;
     win.setMenuBarVisibility(false);
-    win.setContentProtection(true);
     win.once('ready-to-show', () => win.show());
     void win.loadFile(path.join(__dirname, 'settings.html'));
   }

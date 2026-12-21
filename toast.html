@@ -38,14 +38,20 @@
     white-space: pre-wrap;
     word-break: break-word;
     text-align: center;
+    text-wrap: pretty;
     opacity: 0;
     transform: translateY(10px) scale(0.97);
-    transition: opacity var(--motion-base) var(--ease-enter), transform var(--motion-base) var(--ease-enter);
+    transition: opacity var(--motion-base) var(--ease-exit), transform var(--motion-base) var(--ease-exit);
     will-change: opacity, transform;
   }
   .aiMagic-toast.show {
     opacity: 1;
     transform: translateY(0) scale(1);
+    transition: opacity var(--motion-base) var(--ease-enter), transform var(--motion-base) var(--ease-enter);
+  }
+  /* Several lines read better left-aligned; a single short line stays centered. */
+  .aiMagic-toast.multi {
+    text-align: left;
   }
   @media (prefers-reduced-motion: reduce) {
     .aiMagic-toast,
@@ -64,6 +70,11 @@
     window.toastApi.onUpdate((msg) => {
       el.textContent = msg;
       el.classList.add('show');
+      // Count real line boxes instead of guessing from the height.
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const lines = new Set([...range.getClientRects()].map((r) => Math.round(r.top)));
+      el.classList.toggle('multi', lines.size > 1);
     });
     window.toastApi.onClear(() => {
       el.classList.remove('show');

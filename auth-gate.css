@@ -144,7 +144,7 @@
   transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
 }
 
-.auth-input::placeholder { color: hsl(var(--muted-foreground) / 0.65); }
+.auth-input::placeholder { color: hsl(var(--muted-foreground) / 0.85); }
 .auth-input:hover:not(:disabled) { border-color: var(--line-strong); }
 .auth-input:disabled { opacity: 0.55; cursor: not-allowed; }
 
@@ -201,7 +201,7 @@
 }
 
 .auth-btn:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(var(--press-scale));
 }
 
 .auth-btn:disabled {
@@ -212,8 +212,10 @@
 .auth-link {
   border: 0;
   background: none;
-  padding: 4px 2px;
-  border-radius: 4px;
+  /* Larger hit area; the negative margin keeps the text where it was. */
+  padding: 8px 6px;
+  margin: -4px;
+  border-radius: 6px;
   color: var(--brand);
   font: inherit;
   font-size: 12.5px;
@@ -254,9 +256,21 @@
   border: 1px solid hsl(var(--destructive) / 0.25);
   font-size: 12.5px;
   color: var(--danger);
+  /* Runs each time the message appears, because :empty hides it in between. */
+  animation: fade-up var(--motion-fast) var(--ease-enter) both;
 }
 
 .auth-error:empty { display: none; }
+
+/* Steps move the way the flow moves: forward slides in from the right, back from the left. */
+.auth-step-in { animation: auth-step-in var(--motion-base) var(--ease-enter) both; }
+.auth-step-in[data-dir='back'] { --auth-step-from: -14px; }
+@keyframes auth-step-in {
+  from {
+    opacity: 0;
+    transform: translateX(calc(var(--auth-step-from, 14px) * var(--motion-distance)));
+  }
+}
 
 .auth-restore {
   display: flex;

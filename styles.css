@@ -43,10 +43,96 @@ body {
 }
 
 .aimagic-topbar-icon {
-  width: 18px;
-  height: 18px;
+  display: block;
+  width: 20px;
+  height: 20px;
   border-radius: 5px;
   flex: none;
+  pointer-events: none;
+}
+
+/* The app icon is the sidebar toggle. A click closes and reopens a camera shutter over it. */
+@property --iris {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 100%;
+}
+@property --spin {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.aimagic-brand-btn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background-color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-change);
+}
+
+.aimagic-brand-btn:hover {
+  background: var(--panel-hover);
+}
+
+/* Feedback on press, before the click completes. */
+.aimagic-brand-btn:active {
+  transform: scale(var(--press-scale-sm));
+}
+
+.aimagic-brand-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+/* Six blades. --iris is the size of the opening: 100% is fully open, 0% is closed. */
+.aimagic-brand-btn::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 6px;
+  background: repeating-conic-gradient(
+    from var(--spin),
+    color-mix(in srgb, var(--ink) 90%, var(--bg)) 0 53deg,
+    transparent 53deg 60deg
+  );
+  -webkit-mask: radial-gradient(circle closest-side, transparent var(--iris), #000 calc(var(--iris) + 1%));
+  mask: radial-gradient(circle closest-side, transparent var(--iris), #000 calc(var(--iris) + 1%));
+  opacity: 0;
+  pointer-events: none;
+}
+
+.aimagic-brand-btn.is-shutter::after {
+  animation: aimagic-shutter 380ms cubic-bezier(0.6, 0, 0.3, 1) both;
+}
+
+.aimagic-brand-btn.is-shutter .aimagic-topbar-icon {
+  animation: aimagic-shutter-icon 380ms cubic-bezier(0.6, 0, 0.3, 1);
+}
+
+@keyframes aimagic-shutter {
+  0% { opacity: 1; --iris: 100%; --spin: 0deg; }
+  42% { opacity: 1; --iris: 0%; --spin: 24deg; }
+  99% { opacity: 1; --iris: 100%; --spin: 48deg; }
+  100% { opacity: 0; --iris: 100%; --spin: 48deg; }
+}
+
+@keyframes aimagic-shutter-icon {
+  42% { transform: scale(0.86); }
+}
+
+/* Reduced motion: no blades, just a quick dip of the icon so the click is still acknowledged. */
+@media (prefers-reduced-motion: reduce) {
+  .aimagic-brand-btn.is-shutter::after { animation: none; }
+  .aimagic-brand-btn.is-shutter .aimagic-topbar-icon { animation: aimagic-shutter-dip 140ms ease-out; }
+  @keyframes aimagic-shutter-dip { 40% { opacity: 0.55; } }
 }
 
 .aimagic-topbar-title {
@@ -98,7 +184,7 @@ body {
 }
 
 .aimagic-icon-btn:active {
-  transform: scale(0.93);
+  transform: scale(var(--press-scale-sm));
 }
 
 .aimagic-icon-btn.aimagic-icon-danger:hover {
@@ -141,6 +227,15 @@ body {
 }
 .aimagic-shell .page-exit {
   background: hsl(var(--card));
+}
+
+/* While the rail slides, drop the blur: re-blurring three panels every frame is the costly part. */
+.aimagic-shell.is-resizing .rail,
+.aimagic-shell.is-resizing .subnav,
+.aimagic-shell.is-resizing main,
+.aimagic-shell.is-resizing .page-exit {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .aimagic-shell.rail-collapsed {
@@ -224,6 +319,9 @@ nav .sidebar-chat-delete {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  /* Soft edges where content slides under the topbar and the composer, instead of a hard cut. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 18px), transparent 100%);
 }
 
 .aimagic-chat-messages > .aiMagic-chat-message {
@@ -271,13 +369,26 @@ nav .sidebar-chat-delete {
   border: 0;
   border-bottom: 1px solid var(--line);
   cursor: pointer;
-  transition: background-color var(--motion-fast) ease, padding var(--motion-fast) var(--ease-change);
+  transition: background-color var(--motion-fast) ease;
 }
 
 .welcome-list button:hover,
 .welcome-list button:focus-visible {
-  padding-inline: 10px;
   background: var(--panel);
+}
+
+/* Slide the content with transform; animating padding forces layout on every frame. */
+.welcome-list button > * {
+  transition: transform var(--motion-fast) var(--ease-change);
+}
+
+.welcome-list button:hover > *,
+.welcome-list button:focus-visible > * {
+  transform: translateX(calc(6px * var(--motion-distance)));
+}
+
+.welcome-list button:active {
+  background: var(--panel-hover);
 }
 
 .welcome-list svg {
@@ -398,6 +509,11 @@ nav .sidebar-chat-delete {
   transition: opacity var(--motion-fast) ease;
 }
 
+/* The newest reply shows its actions quietly so they can be found without hovering. */
+.aiMagic-chat-message.ai:last-child .aiMagic-msg-actions {
+  opacity: 0.55;
+}
+
 .aiMagic-chat-message.ai:hover .aiMagic-msg-actions,
 .aiMagic-chat-message.ai:focus-within .aiMagic-msg-actions {
   opacity: 1;
@@ -416,7 +532,7 @@ nav .sidebar-chat-delete {
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, border-color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-change);
 }
 
 .aiMagic-msg-action-btn:hover {
@@ -425,97 +541,271 @@ nav .sidebar-chat-delete {
   color: var(--ink);
 }
 
-/* ---------- Work log: one quiet line while the model works, a short step list when opened ---------- */
-.aiMagic-chat-thinking {
-  margin: 0 0 8px;
-  font-size: 12.5px;
-  line-height: 1.45;
+.aiMagic-msg-action-btn:active {
+  transform: scale(var(--press-scale));
 }
-.aiMagic-chat-thinking summary {
+
+/* ---------- Activity indicator (chat-activity.js): one live line while working, a quiet summary when done ---------- */
+.wl {
+  margin: 0 0 8px;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.wl-head {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 26px;
-  margin-left: -4px;
-  padding: 0 8px 0 4px;
-  color: var(--ink-2);
+  gap: 7px;
+  max-width: 100%;
+  min-height: 28px;
+  /* No negative margin: the message column clips sideways, and the orb's glow needs the room. */
+  padding: 0 8px 0 6px;
+  border: 0;
   border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
-  list-style: none;
-  user-select: none;
-  transition: color var(--motion-fast) ease, background-color var(--motion-fast) ease;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-change);
 }
-.aiMagic-chat-thinking summary:hover {
+.wl-head:hover:not(:disabled) {
+  background: hsl(var(--muted) / 0.5);
   color: var(--ink);
-  background: hsl(var(--muted));
 }
-.aiMagic-chat-thinking summary::-webkit-details-marker { display: none; }
+.wl-head:active:not(:disabled) { transform: scale(var(--press-scale)); }
+.wl-head:disabled { cursor: default; }
+.wl-head:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+/* Chevron: points down when closed, turns over when open. Hidden while there is no history to open. */
 .wl-chev {
   width: 14px;
   height: 14px;
   flex: none;
   background: currentColor;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat;
-  transition: transform var(--motion-fast) ease;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform var(--motion-base) var(--ease-enter), opacity var(--motion-base) ease, margin var(--motion-base) var(--ease-enter), width var(--motion-base) var(--ease-enter);
 }
-.aiMagic-chat-thinking[open] .wl-chev { transform: rotate(90deg); }
-.aiMagic-chat-thinking.is-active .wl-title { color: var(--ink); font-weight: 600; }
-.wl-title {
-  max-width: 62ch;
+.wl-head[aria-expanded='true'] .wl-chev { transform: rotate(180deg); }
+.wl-head:disabled .wl-chev {
+  width: 0;
+  margin-right: -7px;
+  opacity: 0;
+}
+
+/* The orb breathes while working and is gone the moment the work ends. */
+.wl-orb {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  transition: width var(--motion-base) var(--ease-enter), margin var(--motion-base) var(--ease-enter), opacity var(--motion-fast) ease;
+}
+.wl-orb::before,
+.wl-orb::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+}
+.wl-orb::before {
+  inset: 0;
+  background: var(--brand);
+  animation: wl-breathe 2.4s ease-in-out infinite;
+}
+.wl-orb::after {
+  inset: -5px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--brand) 42%, transparent), transparent 68%);
+  opacity: 0.8;
+  animation: wl-glow 2.4s ease-in-out infinite;
+}
+@keyframes wl-breathe { 50% { transform: scale(0.7); opacity: 0.75; } }
+@keyframes wl-glow { 50% { transform: scale(1.35); opacity: 0.3; } }
+.wl:not([data-state='working']) .wl-orb {
+  width: 0;
+  margin-right: -7px;
+  opacity: 0;
+}
+.wl:not([data-state='working']) .wl-orb::before,
+.wl:not([data-state='working']) .wl-orb::after { animation: none; }
+
+/* Text: old and new lines share one grid cell, so a change never moves the layout. */
+.wl-stack {
+  display: grid;
+  min-width: 0;
+}
+.wl-text {
+  grid-area: 1 / 1;
+  min-width: 0;
+  /* the padding gives the slide and blur room inside the clip that the ellipsis needs */
+  padding-block: 4px;
+  margin-block: -4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-variant-numeric: tabular-nums;
 }
-.wl-spin {
-  display: none;
-  width: 12px;
-  height: 12px;
-  flex: none;
-  border: 1.5px solid var(--line-strong);
-  border-top-color: var(--brand);
-  border-radius: 50%;
-  animation: aiMagic-thinking-spin 800ms linear infinite;
+.wl-text.is-enter { animation: wl-in 300ms var(--ease-enter) both; }
+.wl-text.is-leave {
+  animation: wl-out 240ms var(--ease-exit) both;
+  pointer-events: none;
 }
-.aiMagic-chat-thinking.is-active .wl-spin { display: inline-block; }
-.aiMagic-chat-activity-list {
+@keyframes wl-in {
+  from { opacity: 0; transform: translateY(7px); filter: blur(4px); }
+}
+@keyframes wl-out {
+  to { opacity: 0; transform: translateY(-7px); filter: blur(4px); }
+}
+
+/* While working, a soft light travels across the current step. It is the only motion on the text. */
+.wl[data-state='working'] .wl-text:not(.is-leave) {
+  background: linear-gradient(90deg, var(--ink-2) 35%, var(--ink) 50%, var(--ink-2) 65%) 0 0 / 250% 100% no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: wl-sheen 2s linear infinite;
+}
+.wl[data-state='working'] .wl-text.is-enter:not(.is-leave) {
+  animation: wl-in 300ms var(--ease-enter) both, wl-sheen 2s linear infinite;
+}
+@keyframes wl-sheen {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
+}
+.wl[data-state='failed'] .wl-text { color: var(--rec); }
+
+/* History. It opens by growing from zero height and fading in; closed, it is inert and invisible. */
+.wl-panel {
   display: grid;
-  gap: 2px;
-  margin: 4px 0 0 7px;
-  padding: 0 0 0 14px;
-  color: var(--ink-2);
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition: grid-template-rows var(--motion-slow) var(--ease-enter), opacity var(--motion-fast) ease, visibility 0s linear var(--motion-slow);
+}
+.wl-panel.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.wl-panel-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+.wl-timeline {
+  display: grid;
+  margin: 4px 0 2px;
+  padding: 0 0 0 1px;
   list-style: none;
-  border-left: 1px solid var(--line);
 }
-.aiMagic-chat-activity-list li {
+.wl-step {
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
-  min-height: 24px;
-  overflow-wrap: anywhere;
+  column-gap: 10px;
+  min-height: 28px;
+  color: var(--ink-2);
 }
-.aiMagic-chat-activity-list li::before {
-  width: 12px;
-  height: 12px;
-  flex: none;
-  background: var(--ok);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5L20 7'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5L20 7'/%3E%3C/svg%3E") center / contain no-repeat;
-  content: "";
+/* The line runs from under one icon to the top of the next. */
+.wl-step::before {
+  content: '';
+  position: absolute;
+  left: 6.5px;
+  top: calc(50% + 9px);
+  width: 1px;
+  height: calc(100% - 18px);
+  background: var(--line);
 }
-.aiMagic-chat-activity-list li.active { color: var(--ink); }
-.aiMagic-chat-activity-list li.active::before {
-  border: 1.5px solid var(--line-strong);
-  border-top-color: var(--brand);
+.wl-step:last-child::before { display: none; }
+.wl-panel.is-open .wl-step {
+  animation: wl-step-in var(--motion-base) var(--ease-enter) both;
+  animation-delay: calc(min(var(--i, 0), 8) * 24ms);
+}
+@keyframes wl-step-in {
+  from { opacity: 0; transform: translateY(calc(4px * var(--motion-distance))); }
+}
+.wl-step-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wl-step[data-status='active'] .wl-step-label { color: var(--ink); }
+.wl-step-time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  opacity: 0.8;
+}
+
+/* Icons: a check for done, a cross for failed, a stop square for cancelled, a pulsing dot while running. */
+.wl-icon {
+  position: relative;
+  width: 14px;
+  height: 14px;
+}
+.wl-icon::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  -webkit-mask: var(--wl-glyph) center / 11px no-repeat;
+  mask: var(--wl-glyph) center / 11px no-repeat;
+}
+.wl-step[data-status='done'] .wl-icon {
+  --wl-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5L20 7'/%3E%3C/svg%3E");
+  opacity: 0.85;
+}
+.wl-step[data-status='failed'] .wl-icon {
+  --wl-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 6l12 12M18 6 6 18'/%3E%3C/svg%3E");
+  color: var(--rec);
+}
+.wl-step[data-status='cancelled'] .wl-icon {
+  --wl-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='7' y='7' width='10' height='10' rx='2'/%3E%3C/svg%3E");
+  color: var(--warn);
+}
+.wl-step[data-status='active'] .wl-icon::before {
+  inset: 4px;
   border-radius: 50%;
-  background: none;
+  background: var(--brand);
   -webkit-mask: none;
   mask: none;
-  animation: aiMagic-thinking-spin 800ms linear infinite;
+  animation: wl-breathe 2.4s ease-in-out infinite;
 }
-@keyframes aiMagic-thinking-spin { to { transform: rotate(360deg); } }
+
+.wl-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Reduced motion: no breathing, sheen, slide or blur. Text swaps with a short fade; the history just appears. */
+@media (prefers-reduced-motion: reduce) {
+  .wl-orb::before,
+  .wl-orb::after,
+  .wl-step[data-status='active'] .wl-icon::before { animation: none; }
+  .wl[data-state='working'] .wl-text:not(.is-leave),
+  .wl[data-state='working'] .wl-text.is-enter:not(.is-leave) {
+    background: none;
+    -webkit-text-fill-color: currentColor;
+    color: var(--ink);
+    animation: none;
+  }
+  .wl-text.is-enter { animation: wl-fade 150ms ease both; }
+  .wl-panel,
+  .wl-chev,
+  .wl-orb { transition-property: opacity; transition-duration: 120ms; transition-delay: 0s; }
+  .wl-panel.is-open .wl-step { animation: none; }
+}
+@keyframes wl-fade { from { opacity: 0; } }
 
 /* ---------- Waiting for the first words ---------- */
 .aiMagic-typing {
@@ -559,7 +849,6 @@ nav .sidebar-chat-delete {
 @media (prefers-reduced-motion: reduce) {
   .aiMagic-typing-dots i,
   .aiMagic-skeleton i,
-  .wl-spin { animation: none; }
 }
 
 .aiMagic-stream-answer:empty { min-height: 0; }
@@ -643,9 +932,9 @@ nav .sidebar-chat-delete {
   line-height: 1.3;
   font-weight: 600;
 }
-.aiMagic-chat-message-content h1 { font-size: 1.45em; }
-.aiMagic-chat-message-content h2 { font-size: 1.28em; }
-.aiMagic-chat-message-content h3 { font-size: 1.14em; }
+.aiMagic-chat-message-content h1 { font-size: 1.45em; letter-spacing: -0.02em; }
+.aiMagic-chat-message-content h2 { font-size: 1.28em; letter-spacing: -0.015em; }
+.aiMagic-chat-message-content h3 { font-size: 1.14em; letter-spacing: -0.01em; }
 .aiMagic-chat-message-content h4 { font-size: 1.04em; }
 .aiMagic-chat-message-content h5,
 .aiMagic-chat-message-content h6 { font-size: 1em; }
@@ -772,13 +1061,17 @@ nav .sidebar-chat-delete {
   align-items: center;
   gap: 5px;
   font-weight: 500;
-  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, border-color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-change);
 }
 
 .aiMagic-copy-btn:hover {
   background: var(--panel-hover);
   border-color: var(--line-strong);
   color: var(--ink);
+}
+
+.aiMagic-copy-btn:active {
+  transform: scale(var(--press-scale));
 }
 
 .aiMagic-code-container .hljs-comment,
@@ -794,24 +1087,6 @@ nav .sidebar-chat-delete {
 .aiMagic-code-container .hljs-function { color: light-dark(#6941c6, #d2a8ff); }
 .aiMagic-code-container .hljs-built_in,
 .aiMagic-code-container .hljs-type { color: light-dark(#b54708, #ffa657); }
-
-.aiMagic-typing-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 2px;
-}
-
-.aiMagic-typing-dots span {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--brand);
-  animation: aimagic-dot-bounce 1.1s infinite ease-in-out;
-}
-
-.aiMagic-typing-dots span:nth-child(2) { animation-delay: 0.15s; }
-.aiMagic-typing-dots span:nth-child(3) { animation-delay: 0.3s; }
 
 .aiMagic-chat-cursor {
   display: inline-block;
@@ -889,7 +1164,7 @@ nav .sidebar-chat-delete {
 
 .aimagic-composer:focus-within {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px var(--accent-soft), var(--elev-2);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--elev-2), inset 0 1px 0 var(--depth-edge);
 }
 
 .aimagic-chat-input {
@@ -932,12 +1207,16 @@ nav .sidebar-chat-delete {
   background: transparent;
   color: var(--ink-2);
   cursor: pointer;
-  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, border-color var(--motion-fast) ease, transform var(--motion-fast) var(--ease-change);
 }
 
 .aimagic-tool-btn:hover {
   background: var(--panel-hover);
   color: var(--ink);
+}
+
+.aimagic-tool-btn:active {
+  transform: scale(var(--press-scale));
 }
 
 .aimagic-mic-btn.starting {
@@ -1026,11 +1305,12 @@ nav .sidebar-chat-delete {
 @media (prefers-reduced-motion: reduce) {
   .aimagic-mic-btn:is(.starting, .transcribing)::before,
   .aimagic-mic-btn.recording,
-  .aiMagic-chat-thinking.is-active .aiMagic-chat-thinking-state::before,
   .aiMagic-chat-message,
-  .aiMagic-typing-dots span,
   .aiMagic-chat-cursor { animation: none; }
-  .aiMagic-chat-thinking summary::after { transition: none; }
+  .welcome-list button > *,
+  .aimagic-tool-btn,
+  .aiMagic-msg-action-btn,
+  .aiMagic-copy-btn { transition-property: background-color, color, border-color; }
 }
 
 @media (max-width: 820px) {
@@ -1048,11 +1328,6 @@ nav .sidebar-chat-delete {
 @keyframes aimagic-msg-in {
   from { opacity: 0; transform: translate3d(0, 4px, 0); }
   to   { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-
-@keyframes aimagic-dot-bounce {
-  0%, 80%, 100% { transform: scale(0.65); opacity: 0.4; }
-  40%           { transform: scale(1); opacity: 1; }
 }
 
 @keyframes aimagic-blink {
@@ -1092,13 +1367,23 @@ nav .sidebar-chat-delete {
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--panel);
-  box-shadow: 0 6px 20px rgb(0 0 0 / 0.3);
+  box-shadow: var(--elev-2);
   color: var(--ink);
   font-size: 12px;
   line-height: 1.45;
   white-space: pre;
 }
 .aiMagic-chart-tip[hidden] { display: none; }
+
+/* Small text reads better with a touch of positive tracking. */
+.aiMagic-chat-sources a,
+.aiMagic-msg-action-btn,
+.aiMagic-copy-btn,
+.aiMagic-code-lang,
+.aimagic-preview-hint,
+.aiMagic-stock-quote small,
+.aimagic-kbd,
+.aiMagic-chat-welcome kbd { letter-spacing: 0.01em; }
 
 .aiMagic-widget-frame { display: block; width: 100%; height: 80px; border: 0; background: transparent; }
 .aiMagic-mermaid { display: flex; justify-content: center; overflow-x: auto; padding: 8px 0; }

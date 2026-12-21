@@ -29185,7 +29185,6 @@ function startFlowEngine(opts = {}) {
     });
     settings = win;
     win.setMenuBarVisibility(false);
-    win.setContentProtection(true);
     win.once("ready-to-show", () => win.show());
     void win.loadFile(path11.join(__dirname, "settings.html"));
   }

@@ -134,6 +134,9 @@
   --ease-change: cubic-bezier(0.2, 0.7, 0.25, 1);
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
   --motion-distance: 1;
+  /* One press size for the whole app: feedback on pointer-down. Both become 1 under reduced motion. */
+  --press-scale: calc(1 - 0.04 * var(--motion-distance));
+  --press-scale-sm: calc(1 - 0.07 * var(--motion-distance));
 }
 
 /* ---------- tokens: dark ---------- */
@@ -760,6 +763,22 @@ h6 {
     --glass-1: hsl(var(--card));
     --glass-2: hsl(var(--card));
     --glass-blur: none;
+  }
+}
+
+/* OS-level "more contrast": opaque panels, no ambient tint, firmer edges and text. */
+@media (prefers-contrast: more) {
+  :root:root {
+    --orb-a: transparent;
+    --orb-b: transparent;
+    --orb-c: transparent;
+    --glass-1: hsl(var(--card));
+    --glass-2: hsl(var(--card));
+    --glass-blur: none;
+    --line: hsl(var(--border-strong));
+    --control-line: hsl(var(--border-strong));
+    --depth-rim: hsl(var(--border-strong));
+    --ink-2: color-mix(in srgb, hsl(var(--foreground)) 85%, hsl(var(--background)));
   }
 }
 
