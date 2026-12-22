@@ -16,6 +16,7 @@ const exec = promisify(execFile);
 const baselineHashes = Object.freeze({
   '1.0.14':'aaec1b02c52671e293dda1e99c54f54b04a7b93e2e500f3d80d34a71f4c2c379',
   '1.0.23':'40da17c0dbdcaf86f737ddd02b8df8b2d00aa29dbc7ca8d8c74c02a23d115b4f',
+  '1.0.24':'e0efa09e3b348eb382ab5529e396f4d991e7cf8db7d3f1fafabdf79b7d254425',
 });
 const baseline = process.env.AIMAGIC_UPGRADE_BASELINE || '1.0.14';
 assert.ok(Object.hasOwn(baselineHashes,baseline), 'Approved baseline release required');
@@ -202,7 +203,7 @@ async function run() {
     await fs.writeFile(marker, 'retained');
     // A disposable CI profile only: check exact existing storage keys across
     // the latest installed release. Never read or modify real user data.
-    const storageFixture = baseline === '1.0.23' ? {
+    const storageFixture = ['1.0.23','1.0.24'].includes(baseline) ? {
       aimagic_flow_theme:'coatcard-light',
       aimagic_chat_conversations_v1:JSON.stringify([{id:'upgrade-fixture',title:'Upgrade fixture',createdAt:'2026-01-01T00:00:00.000Z',updatedAt:'2026-01-01T00:00:00.000Z',messages:[{role:'user',text:'Synthetic saved conversation'}]}]),
     } : null;
