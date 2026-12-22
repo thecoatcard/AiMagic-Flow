@@ -702,6 +702,25 @@ function appendChatQuote(container, quote) {
   container.prepend(card);
 }
 
+let readingMessage = null;
+function readAloudState(button,reading) {
+  if(!button)return;
+  button.setAttribute('aria-pressed',String(reading));
+  button.setAttribute('aria-label',reading?'Stop reading':'Read aloud');
+  button.title=reading?'Stop reading':'Read aloud';
+  button.querySelector('span').textContent=reading?'Stop':'Read aloud';
+}
+function clearReadAloud(id) {
+  if(!readingMessage||(id&&readingMessage.id!==id))return;
+  readAloudState(readingMessage.button,false);
+  readingMessage=null;
+}
+function stopChatReadAloud(){
+  if(!readingMessage)return;
+  clearReadAloud();
+  void window.api.stopReadAloud?.().catch(()=>{});
+}
+window.api.onReadAloudEnded?.(event=>clearReadAloud(event?.id));
 function appendAiCopyAction(row, text) {
   if (!row || !text) return;
   let actions = row.querySelector('.aiMagic-msg-actions');
@@ -716,7 +735,13 @@ function appendAiCopyAction(row, text) {
   copyBtn.className = 'aiMagic-msg-action-btn';
   copyBtn.dataset.copyMessage = text;
   copyBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>Copy</span>';
-  actions.append(copyBtn);
+  const speechBtn = document.createElement('button');
+  speechBtn.type='button';
+  speechBtn.className='aiMagic-msg-action-btn';
+  speechBtn.dataset.speakMessage=text;
+  speechBtn.innerHTML='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path d="M15 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/></svg><span>Read aloud</span>';
+  readAloudState(speechBtn,false);
+  actions.append(copyBtn,speechBtn);
   if (!placed) row.append(actions);
 }
 
@@ -966,6 +991,7 @@ function renderSidebarHistory() {
 }
 
 function openConversation(id) {
+  stopChatReadAloud();
   const conversation = conversations.find((item) => item.id === id);
   if (!conversation) return;
   if (chatStreaming) startNewChat(false);
@@ -997,6 +1023,7 @@ function resetComposer() {
 }
 
 function startNewChat(openChat = true) {
+  stopChatReadAloud();
   endAllApprovalCards('cancelled');
   if (chatStreaming) {
     chatStopRequested = true;
@@ -1285,6 +1312,19 @@ $('aiMagic-chat-messages').addEventListener('click', async (event) => {
     if (action === 'capture') $('aiMagic-chat-camera-btn')?.click();
     else if (action === 'voice') $('aiMagic-chat-mic-btn')?.click();
     else if (action === 'dictation') navigateToPage('dictation');
+    return;
+  }
+  const speechBtn=event.target.closest('.aiMagic-msg-action-btn[data-speak-message]');
+  if(speechBtn){
+    if(readingMessage?.button===speechBtn){stopChatReadAloud();return;}
+    if(!window.api.readAloud)return;
+    const id=globalThis.crypto?.randomUUID?.()||String(Date.now())+'-'+Math.random();
+    clearReadAloud();
+    readingMessage={id,button:speechBtn};
+    readAloudState(speechBtn,true);
+    let ok=false;
+    try{ok=await window.api.readAloud(id,speechBtn.dataset.speakMessage);}catch{}
+    if(!ok&&readingMessage?.id===id){clearReadAloud(id);window.showFlowError?.('Read Aloud is unavailable during Live Voice.');}
     return;
   }
   const msgCopyBtn = event.target.closest('.aiMagic-msg-action-btn[data-copy-message]');

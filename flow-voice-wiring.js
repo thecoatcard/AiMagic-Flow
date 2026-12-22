@@ -21,6 +21,7 @@ function createLiveVoiceService({
   ipcMain,
   fromMainWindow,
   getEngine,
+  beforeAudioStart = () => {},
   gates,
   approvals,
   composioTools,
@@ -37,11 +38,14 @@ function createLiveVoiceService({
   getAccount = () => 'local',
   notes = { apps: '', final: '' },
   retryDelaysMs,
-  progressSpeech = synthesizeProgress,
+  progressSpeech = null,
   progressTiming = {},
   newsResearch,
 }) {
   const engine = () => getEngine?.() || null;
+  const progressSynthesizer = progressSpeech || ((phrase,signal) => synthesizeProgress(phrase,signal,{
+    gateway: (text,abort) => engine()?.synthesizeSpeechClip?.(text,abort),
+  }));
   // Only retain the public geography of the last news request in this active
   // voice call. No retrieved data, private history or cross-session carryover.
   let newsScope = null;
@@ -122,7 +126,7 @@ function createLiveVoiceService({
     isSignedIn: () => !!hasAuth(),
     refreshToken,
     retryDelaysMs,
-    synthesizeProgress: progressSpeech,
+    synthesizeProgress: progressSynthesizer,
     ...progressTiming,
     emit: (event) => send('voice:event', event),
     connect: async (handlers) => {
@@ -139,7 +143,7 @@ function createLiveVoiceService({
       });
     },
     audio: {
-      start: (onChunk) => engine()?.startLiveVoice(onChunk) ?? Promise.resolve({ ok: false, error: 'Voice engine is not ready.' }),
+      start: (onChunk) => { beforeAudioStart(); return engine()?.startLiveVoice(onChunk) ?? Promise.resolve({ ok: false, error: 'Voice engine is not ready.' }); },
       stop: () => engine()?.stopLiveVoice() ?? Promise.resolve(),
       play: (bytes) => engine()?.playLiveVoice(Buffer.from(bytes)),
       flush: () => engine()?.interruptLiveVoice(),

@@ -107,6 +107,8 @@ async function speakNatural(text: string, onEnd?: () => void): Promise<void> {
     }
   } catch {
     if (id !== session) return;
+    ctl.abort(); // Cancel any prefetched clip before starting the system fallback.
+    if (pending === ctl) pending = null;
     // Quota used up, offline or any error: the system voice reads the rest.
     if (!speakSystem(chunks.slice(i).join(' '), onEnd)) onEnd?.();
     return;
@@ -139,11 +141,16 @@ function speakSystem(spoken: string, onEnd?: () => void): boolean {
   } else {
     return false;
   }
-  child.on('error', () => onEnd?.()); // no voice available: stay silent rather than crash
-  child.on('exit', () => {
+  let finished = false;
+  const id = session;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
     if (current === child) current = null;
-    onEnd?.();
-  });
+    if (id === session) onEnd?.();
+  };
+  child.once('error', finish);
+  child.once('exit', finish);
   current = child;
   return true;
 }

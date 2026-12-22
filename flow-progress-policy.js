@@ -40,7 +40,7 @@ function progressPhrase(label) {
 
 // Offline Windows text-to-speech into the same 24 kHz PCM16 playback path as
 // the voice model. No user data or model strings are passed to this process.
-function synthesizeProgress(phrase, signal) {
+function synthesizeLocalProgress(phrase, signal) {
   if (!Object.values(PROGRESS_PHRASES).includes(phrase) || signal?.aborted || process.platform !== 'win32') return Promise.resolve(null);
   return new Promise(resolve => {
     let child, timer, done = false, size = 0;
@@ -56,13 +56,12 @@ function synthesizeProgress(phrase, signal) {
     const abort = () => finish(null);
     const command = [
       '$ErrorActionPreference=\'Stop\';',
-      '$s=New-Object -ComObject SAPI.SpVoice;',
-      '$m=New-Object -ComObject SAPI.SpMemoryStream;',
-      '$f=New-Object -ComObject SAPI.SpAudioFormat;',
-      // SpeechAudioFormatType.SAFT24kHz16BitMono = 26. Raw PCM, not a wave file.
-      '$f.Type=26;$m.Format=$f;$s.AudioOutputStream=$m;',
-      '$null=$s.Speak($env:FLOW_PROGRESS_SPEECH);',
-      '$m.Seek(0,0)|Out-Null;[byte[]]$bytes=$m.GetData();',
+      'Add-Type -AssemblyName System.Speech;',
+      '$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;',
+      '$m=New-Object IO.MemoryStream;',
+      '$f=New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(24000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono);',
+      '$s.SetOutputToAudioStream($m,$f);$s.Speak($env:FLOW_PROGRESS_SPEECH);',
+      '$s.SetOutputToNull();[byte[]]$bytes=$m.ToArray();',
       '$o=[Console]::OpenStandardOutput();$o.Write($bytes,0,$bytes.Length);$o.Flush();',
     ].join('');
     try {
@@ -79,4 +78,40 @@ function synthesizeProgress(phrase, signal) {
     } catch { finish(null); }
   });
 }
-module.exports = { FOLLOWUP_RESEARCH_NOTE, progressPhrase, synthesizeProgress };
+/** Validated RIFF/WAVE, 24 kHz mono PCM16, with only the audio data copied. */
+function wavToPcm(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 44 || bytes.length > 480000) return null;
+  if (bytes.toString('ascii',0,4)!=='RIFF'||bytes.toString('ascii',8,12)!=='WAVE'||bytes.readUInt32LE(4)+8!==bytes.length) return null;
+  let format=false, pcm=null;
+  for(let pos=12;pos+8<=bytes.length;) {
+    const name=bytes.toString('ascii',pos,pos+4),size=bytes.readUInt32LE(pos+4),start=pos+8,end=start+size;
+    if(end>bytes.length)return null;
+    if(name==='fmt '){
+      if(format||size<16||bytes.readUInt16LE(start)!==1||bytes.readUInt16LE(start+2)!==1||bytes.readUInt32LE(start+4)!==24000||bytes.readUInt32LE(start+8)!==48000||bytes.readUInt16LE(start+12)!==2||bytes.readUInt16LE(start+14)!==16)return null;
+      format=true;
+    }else if(name==='data'){
+      if(pcm||!size||size%2)return null;
+      pcm=Buffer.from(bytes.subarray(start,end));
+    }
+    pos=end+(size%2);
+  }
+  return format&&pcm?pcm:null;
+}
+
+// Use the same TTS engine as Read Aloud. Only fixed progress phrases may leave
+// the device; no raw tool results, user text, or promises are voiced here.
+async function synthesizeProgress(phrase, signal, {gateway, local=synthesizeLocalProgress}={}) {
+  if (!Object.values(PROGRESS_PHRASES).includes(phrase)||signal?.aborted)return null;
+  if(typeof gateway==='function'){
+    const timeout=AbortSignal.timeout(8000),combined=signal?AbortSignal.any([signal,timeout]):timeout;
+    try{
+      const clip=await gateway(phrase,combined);
+      if(signal?.aborted)return null;
+      const pcm=wavToPcm(clip);
+      if(pcm&&!combined.aborted)return pcm;
+    }catch{}
+  }
+  if(signal?.aborted)return null;
+  return await local(phrase,signal);
+}
+module.exports = { FOLLOWUP_RESEARCH_NOTE, progressPhrase, synthesizeProgress, wavToPcm };

@@ -159,10 +159,14 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       },
     };
   };
-  // Natural read-aloud voice. A signed-out session or any failure falls back to the system voice.
-  setSynthesizer((text, signal) =>
-    createGatewaySpeaker(gatewayConfig(), { operation: 'flow_speak' }).synthesize(text, signal),
-  );
+  // Natural read-aloud and live progress share the account-bound gateway TTS.
+  const synthesizeVoiceClip = async (text: string, signal: AbortSignal) => {
+    const combined = AbortSignal.any([signal, requests.signal, AbortSignal.timeout(25_000)]);
+    combined.throwIfAborted();
+    return createGatewaySpeaker(gatewayConfig(), { operation: 'flow_speak' }).synthesize(text, combined);
+  };
+  setSynthesizer(synthesizeVoiceClip);
+
   let previousRelease: Promise<void> | undefined;
   const newStt = () => {
     const owner = account;
@@ -820,6 +824,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       debugLog('live-voice-error', { stage: 'mic', type: 'MicMuted' });
       return { ok: false, error: 'Microphone is muted. Unmute it in Windows settings.' };
     }
+    stopSpeaking();
     const active: any = (liveVoice = { owner: account, muted: false, stopped: false });
     try {
       await mic.start((chunk: any) => {
@@ -895,7 +900,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     },
     reviewCard: async () => await answers.review() || (opts.reviewQuickAsk?.() ?? false),
     getQuickAskAnchor: () => overlay.anchor(),
-    speakQuickAskAnswer: (text: string, onEnd?: () => void) => speak(spokenText(text), onEnd),
+    speakQuickAskAnswer: (text: string, onEnd?: () => void) => !liveVoice && speak(spokenText(text), onEnd),
+    synthesizeSpeechClip: synthesizeVoiceClip,
     stopQuickAskSpeech: () => stopSpeaking(),
     cancelQuickAsk: () => {
       if (dictation.kind !== 'ask' || dictation.state === 'idle') return false;

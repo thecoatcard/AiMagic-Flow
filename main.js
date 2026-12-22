@@ -62,6 +62,7 @@ const { createComposioTools, runToolLoop } = require('./flow-composio-tools');
 const { createQuickAsk } = require('./quick-ask');
 const { createQuickAskWindow } = require('./quick-ask-window');
 const { createLiveVoiceService } = require('./flow-voice-wiring');
+const { createReadAloud } = require('./flow-read-aloud');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 const {
   runChatWithWebSearch,
@@ -341,6 +342,7 @@ const flowApprovals = createApprovals({
   send: sendApprovalEvent,
 });
 let liveVoiceService = null;
+const readAloud = createReadAloud({getEngine:()=>flowEngine,liveActive:()=>liveVoiceService?.active()===true});
 // Timing and outcome only. No bodies, arguments or tokens.
 const composioStats = [];
 const composioTools = createComposioTools({
@@ -459,6 +461,7 @@ function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   refreshInFlight = null;
   chatAbort?.abort();
   chatAbort = null;
+  readAloud.stop();
   flowEngine?.resetSession();
   flowApps.clear();
   controlController.endSession('session_end');
@@ -802,12 +805,15 @@ function createWindow() {
   });
   win.on('close', (event) => {
     // The microphone must not stay open behind a hidden window.
+    readAloud.stop('chat');
     void liveVoiceService?.end('window-close');
     if (isQuitting) return;
     event.preventDefault();
     win.hide();
   });
+  win.webContents.on('render-process-gone',()=>readAloud.stop('chat'));
   win.on('closed', () => {
+    readAloud.stop('chat');
     win = null;
     winReady = false;
     windowMaximized = false;
@@ -1058,6 +1064,7 @@ liveVoiceService = createLiveVoiceService({
   ipcMain,
   fromMainWindow: (e) => !!win && e.sender === win.webContents,
   getEngine: () => flowEngine,
+  beforeAudioStart: () => readAloud.stop(),
   gates: flowGates,
   approvals: flowApprovals,
   composioTools,
@@ -1343,8 +1350,8 @@ app.whenReady().then(() => {
     state: () => quickAsk?.getState(),
     decide: (id, decision, trust, chatId) => flowApprovals.resolveFromUser(id, decision, { chatId, trust }),
     cancel: () => { quickAsk?.cancelAll(); flowEngine?.cancelQuickAsk(); },
-    speak: (answer, onEnd) => flowEngine?.speakQuickAskAnswer(answer, onEnd),
-    stopSpeech: () => flowEngine?.stopQuickAskSpeech(),
+    speak: (answer, onEnd) => readAloud.start('quick-ask',answer,onEnd),
+    stopSpeech: () => readAloud.stop('quick-ask'),
     onUnavailable: () => showToast('Quick Ask window unavailable. Try again.'),
   });
   flowEngine = startFlowEngine({
@@ -1457,6 +1464,7 @@ app.whenReady().then(() => {
       refreshInFlight = null;
       chatAbort?.abort();
       chatAbort = null;
+      readAloud.stop();
       flowEngine?.resetSession();
       gatewayAuth = next;
       authRestoring = false;
@@ -1474,6 +1482,7 @@ app.whenReady().then(() => {
     signingOut = true;
     scheduledTasks?.stop();
     controlController.endSession('session_end');
+    readAloud.stop();
     flowEngine?.resetSession();
     chatAbort?.abort();
     chatAbort = null;
@@ -1697,6 +1706,11 @@ app.whenReady().then(() => {
     }
     return captureScreen({ target: { windowHandle: String(hwnd) } });
   });
+  ipcMain.handle('chat:read-aloud',(e,req)=>{
+    if(!fromMainWindow(e)||e.senderFrame!==win.webContents.mainFrame||typeof req?.id!=='string'||req.id.length>80)return false;
+    return readAloud.start('chat',req.text,()=>sendWindowMessage('chat:read-aloud-ended',{id:req.id}));
+  });
+  ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?readAloud.stop('chat'):false);
   ipcMain.on('chat:start', (_e, req) => startChat(req));
   ipcMain.on('chat:stop', () => {
     if (chatAbort) {
@@ -2112,6 +2126,7 @@ async function solveCodingFromScreen() {
 
 app.on('will-quit', () => {
   stopTypingMode();
+  readAloud.stop();
   void liveVoiceService?.end('quit');
   flowEngine?.stop();
   if (captureBridge) captureBridge.shutdown().catch(() => {});
