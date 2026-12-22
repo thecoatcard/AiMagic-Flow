@@ -171,8 +171,7 @@
       this.sr.textContent = text;
       const snapshot = this.model.snapshot();
       this._paintRows(snapshot, false);
-      // By default, show the actual steps as they happen. The user can still collapse them.
-      if (snapshot.steps.length === 2 && !this.userChangedOpen) this.setOpen(true);
+      // Keep conversation visible. The current step is shown in the header; expand only by choice.
     }
 
     /** Ends the log with 'done', 'failed' or 'cancelled' and returns the saved form (null if there was no step). */

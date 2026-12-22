@@ -1,6 +1,7 @@
 const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme } = require('electron');
 const { spawn } = require('child_process');
 const { showAutoConsentDialog } = require('./flow-consent-dialog');
+const { FOLLOWUP_RESEARCH_NOTE } = require('./flow-progress-policy');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -1146,7 +1147,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
           model: 'text_fast',
           text,
-          systemInstruction: [systemInstruction, useApps ? APPS_SYSTEM_NOTE : '', controlDeclarations.length ? CONTROL_ROUTING_NOTE : '', final ? APPS_FINAL_NOTE : ''].filter(Boolean).join('\n\n'),
+          systemInstruction: [systemInstruction, FOLLOWUP_RESEARCH_NOTE, useApps ? APPS_SYSTEM_NOTE : '', controlDeclarations.length ? CONTROL_ROUTING_NOTE : '', final ? APPS_FINAL_NOTE : ''].filter(Boolean).join('\n\n'),
           history: turnHistory,
           images: turnImages || [],
           tools: [],
@@ -1205,7 +1206,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       model,
       prompt,
       contents: normalizedHistory,
-      systemInstruction,
+      systemInstruction: [systemInstruction, FOLLOWUP_RESEARCH_NOTE].filter(Boolean).join('\n\n'),
       signal: controller.signal,
       capabilities: chatSearchCapabilities,
       generateStream: ({ model: selectedModel, systemInstruction: system, signal, tools }) =>

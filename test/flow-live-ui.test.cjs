@@ -1,0 +1,75 @@
+'use strict';
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const fs=require('node:fs');
+const os=require('node:os');
+const {setTimeout:delay}=require('node:timers/promises');
+if(!process.versions.electron){
+  require('node:test')('voice renderer: compact two-button mode, transcript and collapsed progress', {skip:process.platform!=='win32'},()=>{
+    const tmp=fs.realpathSync(os.tmpdir()),profile=fs.mkdtempSync(path.join(tmp,'flow-live-ui-fixture-'));
+    const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
+    try{
+      const result=require('node:child_process').spawnSync(require('electron'),[__filename,profile],{env,encoding:'utf8',windowsHide:true,timeout:60000});
+      if(result.error)throw result.error;assert.equal(result.status,0,result.stdout+result.stderr);
+    } finally{
+      if(path.dirname(fs.realpathSync(profile))===tmp&&path.basename(profile).startsWith('flow-live-ui-fixture-'))fs.rmSync(profile,{recursive:true,force:true,maxRetries:5});
+    }
+  });
+}else{
+  const {app,BrowserWindow,ipcMain,session}=require('electron');
+  app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
+  app.whenReady().then(async()=>{
+    session.defaultSession.setPermissionRequestHandler((_w,_p,reply)=>reply(false));
+    session.defaultSession.setPermissionCheckHandler(()=>false);
+    session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>reply({cancel:true}));
+    const root=path.resolve(__dirname,'..');
+    const w=new BrowserWindow({show:false,width:900,height:700,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true}});
+    const callId='voice-fixture',calls=[];
+    const send=event=>w.webContents.send('voice:event',event);
+    const state=(s,muted=false,busy=false)=>send({type:'state',state:s,chatId:callId,muted,busy});
+    const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
+    const handlers={
+      'auth:session-status':()=>({authenticated:true,phase:'authenticated',email:'test@example.invalid'}),
+      'settings:get':()=>settings,
+      'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
+      'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
+      'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),
+      'approval:auto-status':()=>({ok:true,enabled:false,available:true}),
+      'voice:start':()=>{calls.push('start');state('listening');return {ok:true,chatId:callId};},
+      'voice:mute':(v)=>{calls.push(['mute',v]);state('listening',v,true);return {ok:true};},
+      'voice:end':()=>{calls.push('end');state('idle');return{ok:true};},
+      'dictation:status':()=>({state:'hidden'}),
+    };
+    for(const [channel,fn] of Object.entries(handlers))ipcMain.handle(channel,(_e,...args)=>fn(...args));
+    const run=fn=>w.webContents.executeJavaScript('('+fn.toString()+')()');
+    const until=async fn=>{const cutoff=Date.now()+6000;while(!await run(fn)){assert.ok(Date.now()<cutoff,'Voice UI did not settle: '+fn);await delay(20)}};
+    await w.loadFile(path.join(root,'index.html'));
+    await until(()=>document.getElementById('aiMagic-live-voice-btn').checkVisibility());
+    await run(()=>document.getElementById('aiMagic-live-voice-btn').click());
+    await until(()=>document.getElementById('page-chat').classList.contains('flow-voice-active')&&document.getElementById('voice-bar').checkVisibility());
+    assert.deepEqual(await run(()=>[...document.querySelectorAll('#voice-bar button')].filter(b=>!b.hidden).map(b=>b.textContent)),['Mute','End']);
+    assert.equal(await run(()=>document.querySelector('.aimagic-composer').checkVisibility()),false);
+    send({type:'transcript',chatId:callId,role:'input',id:'1',text:'check my Gmail'});
+    send({type:'transcript',chatId:callId,role:'input',id:'1',text:'check my Gmail please',final:true});
+    send({type:'notice',chatId:callId,message:'Requesting an answer'});
+    send({type:'notice',chatId:callId,message:'Finding connected-app actions'});
+    send({type:'transcript',chatId:callId,role:'output',id:'2',text:'<b>Not markup</b>',final:true});
+    await until(()=>document.querySelectorAll('.flow-voice-caption').length===2&&document.querySelectorAll('.flow-voice-activity .wl-step').length===2);
+    assert.equal(await run(()=>document.querySelector('.flow-voice-activity .wl-head').getAttribute('aria-expanded')),'false');
+    assert.equal(await run(()=>document.querySelector('.flow-voice-caption').textContent),'check my Gmail please');
+    assert.equal(await run(()=>document.querySelectorAll('.flow-voice-caption')[1].textContent),'<b>Not markup</b>');
+    assert.equal(await run(()=>document.querySelectorAll('.flow-voice-caption b').length),0);
+    await run(()=>document.querySelector('.flow-voice-activity .wl-head').click());
+    assert.equal(await run(()=>document.querySelector('.flow-voice-activity .wl-head').getAttribute('aria-expanded')),'true');
+    await run(()=>document.getElementById('voice-mute').click());
+    await until(()=>document.getElementById('voice-mute').textContent==='Unmute');
+    await run(()=>document.getElementById('voice-mute').click());
+    await until(()=>document.getElementById('voice-mute').textContent==='Mute');
+    await run(()=>document.getElementById('voice-end').click());
+    await until(()=>!document.getElementById('page-chat').classList.contains('flow-voice-active')&&document.querySelector('.aimagic-composer').checkVisibility());
+    send({type:'transcript',chatId:callId,role:'input',id:'3',text:'stale'});await delay(50);
+    assert.equal(await run(()=>document.querySelectorAll('.flow-voice-caption').length),2);
+    assert.deepEqual(calls,['start',['mute',true],['mute',false],'end']);
+    w.destroy();app.exit(0);
+  }).catch(e=>{console.error(e);app.exit(1)});
+}

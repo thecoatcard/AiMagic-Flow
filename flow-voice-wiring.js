@@ -6,6 +6,7 @@
 
 const { createVoiceDelegate } = require('./flow-voice-delegate');
 const { createLiveVoice } = require('./flow-live-voice');
+const { FOLLOWUP_RESEARCH_NOTE, synthesizeProgress } = require('./flow-progress-policy');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 
 const VOICE_TOOLS = Object.freeze(['flow_delegate']);
@@ -33,6 +34,8 @@ function createLiveVoiceService({
   getAccount = () => 'local',
   notes = { apps: '', final: '' },
   retryDelaysMs,
+  progressSpeech = synthesizeProgress,
+  progressTiming = {},
 }) {
   const engine = () => getEngine?.() || null;
   // Same tool and rules as typed chat (flow-control-tool.js). main.js passes the shared instance.
@@ -61,7 +64,7 @@ function createLiveVoiceService({
           // The loop reports fixed tool/status labels, not arguments or model reasoning.
           // A delegate may finish after the caller has ended or another voice chat started.
           if (!signal.aborted && service.snapshot().chatId === chatId) {
-            try { send('voice:event', { type: 'notice', chatId, message }); } catch {}
+            service.reportProgress(chatId, message);
           }
         },
         streamTurn: ({ text, history, images, final, signal: turnSignal }) => streamTurn({
@@ -69,7 +72,7 @@ function createLiveVoiceService({
           history,
           images: images || [],
           signal: turnSignal,
-          systemInstruction: [VOICE_NOTE, useApps ? notes.apps : '', useControl ? CONTROL_ROUTING_NOTE : '', final ? notes.final : ''].filter(Boolean).join('\n\n'),
+          systemInstruction: [VOICE_NOTE, FOLLOWUP_RESEARCH_NOTE, useApps ? notes.apps : '', useControl ? CONTROL_ROUTING_NOTE : '', final ? notes.final : ''].filter(Boolean).join('\n\n'),
           functionDeclarations: declarations,
         }),
         handle: async (call, ctx) => {
@@ -99,6 +102,8 @@ function createLiveVoiceService({
     isSignedIn: () => !!hasAuth(),
     refreshToken,
     retryDelaysMs,
+    synthesizeProgress: progressSpeech,
+    ...progressTiming,
     emit: (event) => send('voice:event', event),
     connect: async (handlers) => {
       const auth = getAuth();

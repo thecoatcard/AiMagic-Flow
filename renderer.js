@@ -1837,6 +1837,68 @@ const VOICE_STATE_TEXT = {
 const VOICE_MIC_DENIED = 'Microphone access was denied. Allow microphone access for Flow in Windows privacy settings, then try again.';
 let liveVoiceHideTimer = 0;
 let liveVoiceChatId = '';
+let voiceConversation = null;
+let voiceTranscriptRows = new Map();
+let voiceActivity = null;
+let voiceActivityOutcome = 'done';
+
+function ensureVoiceConversation() {
+  const messages = $('aiMagic-chat-messages');
+  if (voiceConversation?.isConnected) return voiceConversation;
+  messages.querySelector('.aiMagic-chat-welcome')?.remove();
+  voiceConversation = document.createElement('section');
+  voiceConversation.className = 'flow-live-conversation';
+  voiceConversation.setAttribute('aria-label', 'Live Voice conversation');
+  messages.append(voiceConversation);
+  voiceTranscriptRows = new Map();
+  return voiceConversation;
+}
+function voiceCaption(e) {
+  if (e.chatId !== liveVoiceChatId || liveVoiceState === 'idle' || !['input','output'].includes(e.role) || typeof e.text !== 'string' || !e.text.trim()) return;
+  const host = ensureVoiceConversation();
+  const key = e.role + ':' + String(e.id);
+  let row = voiceTranscriptRows.get(key);
+  if (!row) {
+    const wrap = document.createElement('div');
+    wrap.className = 'aiMagic-chat-message ' + (e.role === 'input' ? 'user' : 'ai');
+    if (e.role === 'output') wrap.append(chatTurnHead());
+    row = document.createElement('div');
+    row.className = 'aiMagic-chat-message-content flow-voice-caption';
+    wrap.append(row);
+    host.append(wrap);
+    voiceTranscriptRows.set(key,row);
+    // Keep the current-call transcript bounded; it is not retained in saved history.
+    if (voiceTranscriptRows.size > 100) {
+      const [oldKey, oldRow] = voiceTranscriptRows.entries().next().value;
+      oldRow.parentElement?.remove(); voiceTranscriptRows.delete(oldKey);
+    }
+  }
+  row.textContent = e.text.slice(-12000);
+  scrollChatToBottom();
+}
+function finishVoiceActivity(outcome = voiceActivityOutcome) {
+  voiceActivity?.finish(outcome);
+  voiceActivity = null;
+  voiceActivityOutcome = 'done';
+}
+function voiceNotice(message) {
+  const label = String(message || '').slice(0,200).trim();
+  if (!label || liveVoiceState === 'idle') return;
+  if (!voiceActivity) {
+    voiceActivity = new AimagicActivity.ActivityView();
+    const host = ensureVoiceConversation();
+    const wrap = document.createElement('div');
+    wrap.className = 'flow-voice-activity';
+    wrap.append(voiceActivity.el);
+    host.append(wrap);
+    const rows = host.querySelectorAll('.flow-voice-activity');
+    if (rows.length > 30) rows[0].remove();
+  }
+  if (/^(?:Tool reported an error|Action outcome unconfirmed|Connected-app action failed)$/.test(label)) voiceActivityOutcome = 'failed';
+  if (label === 'Action was not run') voiceActivityOutcome = 'cancelled';
+  voiceActivity.step(label);
+  scrollChatToBottom();
+}
 function endVoiceCards() {
   clearApprovalCards(voiceCards);
 }
@@ -1847,7 +1909,16 @@ function drawLiveVoice(e) {
   clearTimeout(liveVoiceHideTimer);
   liveVoiceState = VOICE_STATE_TEXT[e.state] ? e.state : 'idle';
   const on = liveVoiceState !== 'idle';
+  const previousChatId = liveVoiceChatId;
   liveVoiceChatId = on ? String(e.chatId || liveVoiceChatId) : '';
+  if (on && liveVoiceChatId && liveVoiceChatId !== previousChatId) {
+    finishVoiceActivity('cancelled');
+    voiceConversation = null;
+    voiceTranscriptRows.clear();
+  }
+  $('page-chat').classList.toggle('flow-voice-active', on);
+  if (!on) finishVoiceActivity('cancelled');
+  else if (!e.busy && voiceActivity) finishVoiceActivity();
   const muted = e.muted === true;
   btn.classList.toggle('live-on', on);
   btn.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -1866,9 +1937,9 @@ function drawLiveVoice(e) {
     line.textContent = e.message || '';
   }
   bar.hidden = !on && !e.message;
-  $('voice-interrupt').hidden = liveVoiceState !== 'speaking';
   const mute = $('voice-mute');
-  mute.hidden = !on || liveVoiceState === 'connecting';
+  mute.hidden = !on;
+  mute.disabled = liveVoiceState === 'connecting';
   mute.textContent = muted ? 'Unmute' : 'Mute';
   mute.setAttribute('aria-pressed', muted ? 'true' : 'false');
   $('voice-end').hidden = !on;
@@ -1885,7 +1956,8 @@ async function syncVoiceGate() {
 if (window.voiceApi) {
   window.voiceApi.onEvent((e) => {
     if (e?.type === 'state') drawLiveVoice(e);
-    else if (e?.type === 'notice' && liveVoiceState !== 'idle' && (!e.chatId || e.chatId === liveVoiceChatId)) $('voice-line').textContent = String(e.message || '').slice(0, 200);
+    else if (e?.type === 'notice' && liveVoiceState !== 'idle' && (!e.chatId || e.chatId === liveVoiceChatId)) voiceNotice(e.message);
+    else if (e?.type === 'transcript') voiceCaption(e);
   });
   window.voiceApi.onApproval((evt) => {
     if (!evt || !liveVoiceChatId || evt.chatId !== liveVoiceChatId) return;
@@ -1899,19 +1971,19 @@ if (window.voiceApi) {
       voiceCards.set(evt.id, card);
       host.appendChild(card.el);
     } else if (evt?.type === 'auto-approved' && evt.kind === 'composio') {
-      $('voice-line').textContent = 'Automatically approved a connected-app action';
+      voiceNotice('Automatically approved a connected-app action');
     } else {
       if (evt?.type === 'completed' && evt.kind === 'composio' && liveVoiceState !== 'idle') {
         const label = { done: 'Connected-app action finished', unknown: 'Connected-app outcome unconfirmed',
           not_run: 'Connected-app action not run', error: 'Connected-app action failed', failed: 'Connected-app action failed' }[evt.status];
-        if (label) $('voice-line').textContent = label;
+        if (label) voiceNotice(label);
       }
       if (evt) settleApproval(voiceCards, evt);
     }
   });
   $('aiMagic-live-voice-btn').onclick = async () => {
     if (liveVoiceState !== 'idle') return void window.voiceApi.end();
-    if (chatVoiceState !== 'idle') return showComposerError('Finish dictation first, then start Live Voice.');
+    if (chatStreaming || chatVoiceState !== 'idle') return showComposerError('Finish the current chat or dictation first, then start Live Voice.');
     $('aiMagic-chat-mic-status').textContent = '';
     drawLiveVoice({ state: 'connecting', muted: false });
     const res = await window.voiceApi.start().catch(() => null);
@@ -1922,7 +1994,6 @@ if (window.voiceApi) {
     }
   };
   $('voice-mute').onclick = () => void window.voiceApi.mute($('voice-mute').getAttribute('aria-pressed') !== 'true');
-  $('voice-interrupt').onclick = () => void window.voiceApi.interrupt();
   $('voice-end').onclick = () => void window.voiceApi.end();
   bindGateSwitch($('voice-gate-toggle'), 'liveVoice', { message: $('voice-msg'), after: () => void syncVoiceGate() });
   window.addEventListener('beforeunload', () => void window.voiceApi.end());

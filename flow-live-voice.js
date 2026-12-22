@@ -9,6 +9,7 @@
 //  - only confirmed outcomes are described as done
 
 const { lateNote } = require('./flow-voice-delegate');
+const { progressPhrase } = require('./flow-progress-policy');
 
 const STATES = Object.freeze(['idle', 'connecting', 'listening', 'speaking', 'waiting_approval', 'reconnecting']);
 const TERMINAL_CODES = new Set(['FORBIDDEN', 'SESSION_REVOKED', 'SESSION_LIMIT']);
@@ -49,6 +50,13 @@ function createLiveVoice({
   clearInterval: clearTick = clearInterval,
   retryDelaysMs = RETRY_DELAYS_MS,
   keepAliveMs = KEEPALIVE_MS,
+  synthesizeProgress = async () => null,
+  now = Date.now,
+  setTimeout: setProgressTimer = setTimeout,
+  clearTimeout: clearProgressTimer = clearTimeout,
+  progressDelayMs = 2800,
+  progressIntervalMs = 8000,
+  progressRepeatMs = 24_000,
 } = {}) {
   let cur = null;
   let lastEmitted = '';
@@ -61,7 +69,7 @@ function createLiveVoice({
     if (run.reconnecting) return 'reconnecting';
     if (!run.session) return 'connecting';
     if (delegate.awaitingReview() > 0) return 'waiting_approval';
-    if (run.speaking) return 'speaking';
+    if (run.speaking || run.progressPlaying) return 'speaking';
     return 'listening';
   }
 
@@ -81,17 +89,94 @@ function createLiveVoice({
 
   function safe(fn) { try { return fn(); } catch { return undefined; } }
 
+  // Captions come from the gateway's input/output transcription frames only.
+  // They never become approval decisions or instructions.
+  function transcript(run, frame) {
+    const role = frame?.role;
+    if (!['input','output'].includes(role) || typeof frame.text !== 'string') return;
+    if (role === 'input' && frame.text.trim()) {
+      run.lastInputAt = now();
+      stopProgress(run);
+      publish(run);
+      if (run.progressLabel) scheduleProgress(run);
+    }
+    if (!frame.text && !frame.finished) return;
+    let entry = run.caption[role];
+    if (!entry) entry = run.caption[role] = { id: String(++run.captionId), final: '', interim: '' };
+    if (frame.final === true) {
+      const next = frame.text;
+      entry.final = (entry.final && next.startsWith(entry.final) ? next : entry.final + next).slice(-12000);
+      entry.interim = '';
+    } else entry.interim = frame.text.slice(-12000);
+    say({ type: 'transcript', chatId: run.chatId, id: entry.id, role, text: (entry.final + entry.interim).slice(-12000), final: frame.finished === true || role === 'output' && frame.final === true });
+    if (frame.finished) run.caption[role] = null;
+  }
+
+  function stopProgress(run, clearLabel = false) {
+    if (run.progressTimer != null) clearProgressTimer(run.progressTimer);
+    run.progressTimer = null;
+    run.progressAbort?.abort();
+    run.progressAbort = null;
+    if (run.progressPlaying) safe(() => audio.flush());
+    run.progressPlaying = false;
+    if (clearLabel) run.progressLabel = '';
+  }
+
+  function scheduleProgress(run) {
+    if (run.progressTimer != null || run.progressAbort || run.progressPlaying || !run.progressLabel || run.ended) return;
+    const repeated = run.lastProgressLabel === run.progressLabel;
+    if (repeated && run.progressRepeats >= 2) return;
+    const elapsed = now() - run.lastProgressAt;
+    const sinceInput = now() - run.lastInputAt;
+    const wait = Math.max(progressDelayMs, (repeated ? progressRepeatMs : progressIntervalMs) - elapsed, 1500 - sinceInput);
+    run.progressTimer = setProgressTimer(() => {
+      run.progressTimer = null;
+      if (cur !== run || run.ended || !run.session || run.reconnecting || delegate.pendingCount() === 0) return;
+      // Never compete with a spoken model response. Wait until the shared speaker is idle.
+      if (run.speaking || run.dropOutput || now() - run.lastInputAt < 1500) return scheduleProgress(run);
+      const phrase = progressPhrase(run.progressLabel);
+      if (!phrase) return;
+      const abort = run.progressAbort = new AbortController();
+      run.lastProgressAt = now();
+      run.progressRepeats = run.lastProgressLabel === run.progressLabel ? run.progressRepeats + 1 : 1;
+      run.lastProgressLabel = run.progressLabel;
+      void Promise.resolve().then(() => synthesizeProgress(phrase,abort.signal)).then(bytes => {
+        if (run.progressAbort !== abort) return;
+        run.progressAbort = null;
+        if (abort.signal.aborted || cur !== run || run.ended || run.speaking || run.dropOutput || !run.session || delegate.pendingCount() === 0) return;
+        if (bytes?.byteLength > 0 && bytes.byteLength % 2 === 0) {
+          run.progressPlaying = true;
+          safe(() => audio.play(bytes));
+          publish(run);
+        } else scheduleProgress(run);
+      }).catch(() => { if (run.progressAbort === abort) { run.progressAbort = null; scheduleProgress(run); } });
+    }, wait);
+    run.progressTimer?.unref?.();
+  }
+
+  function reportProgress(chatId, label) {
+    const run = cur;
+    if (!run || run.ended || run.chatId !== chatId || !progressPhrase(label)) return;
+    if (run.progressLabel !== label) say({ type: 'notice', chatId, message: label });
+    run.progressLabel = label;
+    scheduleProgress(run);
+  }
+
   async function openSession(run) {
     const seq = ++run.seq;
     const session = await connect({
       onAudio: (bytes) => {
         if (!live(run, seq) || run.dropOutput) return;
+        stopProgress(run);
         safe(() => audio.play(bytes));
         if (!run.speaking) { run.speaking = true; publish(run); }
       },
       onInterrupted: () => {
         if (!live(run, seq)) return;
         run.dropOutput = false;
+        stopProgress(run);
+        run.lastInputAt = now();
+        run.caption.output = null;
         safe(() => audio.flush());
         run.speaking = false;
         publish(run);
@@ -99,10 +184,13 @@ function createLiveVoice({
       onTurnComplete: () => {
         if (!live(run, seq)) return;
         run.dropOutput = false;
+        run.caption = { input: null, output: null };
       },
+      onTranscript: (frame) => { if (live(run, seq)) transcript(run, frame); },
       onToolCall: (frame) => { if (live(run, seq)) handleToolCall(run, seq, frame); },
       onToolCancel: (frame) => {
         if (!live(run, seq)) return;
+        stopProgress(run, true);
         for (const id of Array.isArray(frame?.call_ids) ? frame.call_ids : []) {
           run.cancelled.add(`${seq}:${id}`);
           delegate.cancelCall(id);
@@ -136,6 +224,7 @@ function createLiveVoice({
         try {
           run.session.sendToolResult(frame.call_id, frame.name, response);
           run.sent.add(key);
+          if (!delegate.pendingCount()) stopProgress(run, true);
           publish(run);
           return;
         } catch {
@@ -144,6 +233,7 @@ function createLiveVoice({
       }
       // That session is gone. A tool result for an unknown id would close the new one, so send a fixed note instead.
       run.sent.add(key);
+      if (!delegate.pendingCount()) stopProgress(run, true);
       stashLate(run, response);
       if (run.session && !run.reconnecting) flushLate(run);
       publish(run);
@@ -169,6 +259,8 @@ function createLiveVoice({
     if (run.reconnecting || !live(run, seq)) return;
     const code = String(info?.closing?.code || '');
     run.session = null;
+    stopProgress(run, true);
+    run.caption = { input: null, output: null };
     safe(() => audio.flush());
     run.speaking = false;
     run.dropOutput = false;
@@ -205,6 +297,8 @@ function createLiveVoice({
     const run = cur = {
       chatId: newChatId(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
       reconnecting: false, sent: new Set(), cancelled: new Set(), late: [], tick: null, stopping: null,
+      caption: { input: null, output: null }, captionId: 0,
+      progressLabel: '', progressTimer: null, progressAbort: null, progressPlaying: false, lastProgressAt: -Infinity, lastProgressLabel: '', progressRepeats: 0, lastInputAt: -Infinity,
     };
     lastEmitted = '';
     owned.add(run.chatId);
@@ -251,6 +345,7 @@ function createLiveVoice({
     run.ended = true;
     if (cur === run) cur = null;
     if (run.tick) clearTick(run.tick);
+    stopProgress(run, true);
     delegate.endAll();
     const session = run.session;
     run.session = null;
@@ -274,6 +369,8 @@ function createLiveVoice({
   function interrupt() {
     const run = cur;
     if (!run || run.ended) return false;
+    stopProgress(run);
+    run.lastInputAt = now();
     safe(() => audio.flush());
     // The model may still be sending this reply. Ignore it until the turn ends or the user speaks.
     run.dropOutput = run.speaking || run.dropOutput;
@@ -297,14 +394,19 @@ function createLiveVoice({
 
   function onPlaybackIdle() {
     const run = cur;
-    if (!run || run.ended || !run.speaking) return;
+    if (!run || run.ended || (!run.speaking && !run.progressPlaying)) return;
+    run.progressPlaying = false;
     run.speaking = false;
     publish(run);
+    if (delegate.pendingCount()) scheduleProgress(run);
   }
 
   // Called when an approval card opens or closes, so the state line follows the review.
   function refresh() {
-    if (cur && !cur.ended) publish(cur);
+    if (cur && !cur.ended) {
+      if (delegate.awaitingReview() > 0) reportProgress(cur.chatId, 'Waiting for your approval');
+      publish(cur);
+    }
   }
 
   // True for every chat ID this service created, including a call that just ended, so its cards still close in the UI.
@@ -312,7 +414,7 @@ function createLiveVoice({
   const active = () => !!cur && !cur.ended;
   const snapshot = () => (cur ? { state: computeState(cur), muted: cur.muted, busy: delegate.pendingCount() > 0, chatId: cur.chatId } : { state: 'idle', muted: false, busy: false, chatId: '' });
 
-  return { start, end, interrupt, setMuted, onPlaybackIdle, refresh, owns, active, snapshot };
+  return { start, end, interrupt, setMuted, onPlaybackIdle, refresh, reportProgress, owns, active, snapshot };
 }
 
 module.exports = { STATES, MSG, friendlyError, createLiveVoice };

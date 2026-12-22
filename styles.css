@@ -1483,3 +1483,14 @@ nav .sidebar-chat-delete {
   :is(#page-control,#page-live-voice) .row:has(.btn) { flex-wrap:wrap; }
   #page-control .ctl .chip { display:none; }
 }
+
+/* Voice conversation uses the normal chat palette and leaves only Mute/End in
+   the call bar. Review cards and task safety controls stay visible. */
+.flow-voice-active .aimagic-composer,
+.flow-voice-active .flow-composer-hint,
+.flow-voice-active .control-choices { display:none; }
+.flow-live-conversation { display:flex; flex-direction:column; gap:14px; width:100%; min-width:0; }
+.flow-voice-caption { white-space:pre-wrap; overflow-wrap:anywhere; }
+.flow-voice-activity { width:100%; max-width:100%; align-self:flex-start; }
+#voice-bar { background:var(--panel); border-color:var(--line); padding:10px 12px; border-radius:var(--radius-lg); }
+#voice-bar .btn { min-height:38px; }
