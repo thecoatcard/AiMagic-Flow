@@ -34,4 +34,3 @@ test('main and Quick Ask share one playback owner; stale completion and wrong ow
  live=true;assert.equal(read.start('chat','During call'),false);assert.equal(calls.length,3);
  live=false;assert.equal(read.start('chat','Before voice',()=>ended.push('third')),true);read.stop();callbacks[2]();assert.deepEqual(ended,['chat','qa','third']);
 });
-
