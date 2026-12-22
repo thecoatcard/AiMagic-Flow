@@ -1,7 +1,8 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme, dialog } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme, dialog, Notification } = require('electron');
 const { spawn } = require('child_process');
 const { showAutoConsentDialog } = require('./flow-consent-dialog');
 const { createChatAssetDownload } = require('./chat-asset-download');
+const { createScheduledTasks } = require('./scheduled-tasks-device');
 const { FOLLOWUP_RESEARCH_NOTE } = require('./flow-progress-policy');
 const fs = require('fs');
 const path = require('path');
@@ -162,6 +163,7 @@ function getPublicSessionStatus() {
 }
 
 function notifySessionChanged() {
+  scheduledTasks?.sync();
   sendWindowMessage('auth:session-changed', getPublicSessionStatus());
 }
 
@@ -312,6 +314,7 @@ function loadFlowGates() {
 
 // Approvals for connected-app actions. Only the main-window IPC handler resolves them.
 const chatRequestIds = new Map();
+let scheduledTasks = null;
 let quickAsk = null;
 let quickAskPanel = null;
 const approvalAccount = () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '';
@@ -447,6 +450,7 @@ flowGates.subscribe((name, on) => {
 
 function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   // Anything still in flight (a refresh, for example) now belongs to the old session.
+  scheduledTasks?.stop();
   sessionGuard.bump();
   quickAsk?.cancelAll();
   quickAskPanel?.reset();
@@ -1307,12 +1311,28 @@ app.on('second-instance', () => {
   showWindow();
 });
 app.on('activate', () => showWindow());
-app.on('before-quit', () => { isQuitting = true; quickAsk?.cancelAll(); quickAskPanel?.reset(); });
+app.on('before-quit', () => { isQuitting = true; scheduledTasks?.stop(); quickAsk?.cancelAll(); quickAskPanel?.reset(); });
 
 app.whenReady().then(() => {
   nativeTheme.themeSource = THEME_NATIVE_SOURCE[loadSavedTheme()];
   loadGatewaySession();
   loadFlowGates();
+  scheduledTasks = createScheduledTasks({
+    getSession: () => hasGatewayAuth() ? { generation: sessionGuard.current(), account: approvalAccount(), baseUrl: gatewayAuth.baseUrl,
+      installationId: gatewayAuth.installationId, accessToken: gatewayAuth.accessToken,
+      refresh: sessionGuard.bindRefresh(() => gatewayAuth.accessToken, refreshGatewayAccessToken) } : null,
+    isCurrent: generation => sessionGuard.isCurrent(generation) && !signingOut && !isQuitting,
+    isDeviceEnabled: () => flowGates.isOn('desktop'), getWindow: () => win,
+    confirmReminder: async (parent, instruction, {handoff} = {}) => {
+      const answer = await dialog.showMessageBox(parent, { type:'info', title:handoff?'Scheduled desktop task':'Scheduled reminder', message:handoff?'Review this desktop instruction':'Review this reminder',
+        detail: instruction, buttons:['Dismiss',handoff?'Prepare draft':'Acknowledge'], defaultId:0, cancelId:0, noLink:true });
+      return answer.response === 1;
+    },
+    onUpdated: () => sendWindowMessage('tasks:updated', {}),
+    notify: () => { if (!Notification.isSupported()) return; const reminder = new Notification({ title:'AiMagic Flow', body:'A scheduled reminder is waiting for your review.' }); reminder.on('click', () => showWindow()); reminder.show(); },
+  });
+  scheduledTasks.register(ipcMain);
+  flowGates.subscribe((name) => { if(name==='desktop') scheduledTasks?.sync(); });
   quickAsk = createQuickAsk({
     available: () => hasGatewayAuth() && !signingOut && (flowGates.isOn('apps') || controlTool.declarations().length > 0),
     getGeneration: () => sessionGuard.current(),
@@ -1455,6 +1475,7 @@ app.whenReady().then(() => {
   ipcMain.handle('auth:logout', async () => {
     if (signingOut) return { ok: false, error: 'Sign-out in progress.' };
     signingOut = true;
+    scheduledTasks?.stop();
     controlController.endSession('session_end');
     flowEngine?.resetSession();
     chatAbort?.abort();
