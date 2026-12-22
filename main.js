@@ -1062,49 +1062,20 @@ async function* streamFlowChatChunks(params) {
 // Live Voice (plan phase 3). Spoken app requests use the same tools and approvals as text chat. Gate: liveVoice.
 liveVoiceService = createLiveVoiceService({
   ipcMain,
-  fromMainWindow: (e) => !!win && e.sender === win.webContents,
+  fromMainWindow: (e) => !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame,
   getEngine: () => flowEngine,
   beforeAudioStart: () => readAloud.stop(),
   gates: flowGates,
   approvals: flowApprovals,
   composioTools,
-  runToolLoop,
   hasAuth: hasGatewayAuth,
   getAuth: requireSignedInGatewayAuth,
   refreshToken: refreshGatewayAccessToken,
   createLiveSession: createFlowLiveSession,
   send: (channel, payload) => sendWindowMessage(channel, payload),
-  notes: { apps: APPS_SYSTEM_NOTE, final: APPS_FINAL_NOTE },
-  streamTurn: ({ text, history, images, systemInstruction, functionDeclarations, signal }) => {
-    const auth = requireSignedInGatewayAuth();
-    return streamFlowChatChunks({
-      gatewayUrl: auth.gatewayUrl,
-      accessToken: auth.accessToken,
-      onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
-      model: 'text_fast',
-      text,
-      systemInstruction,
-      history,
-      images,
-      tools: [],
-      toolProfile: 'flow_apps',
-      functionDeclarations,
-      signal,
-    });
-  },
-  webSearch: {
-    declaration: WEB_SEARCH_DECLARATION,
-    run: async (call, ctx) => {
-      try {
-        const results = await ctx.publicSearch(String(call.args?.query || '').slice(0, 300), { signal: ctx.signal });
-        return { source: 'web', classification: 'untrusted_external_data', handling: 'data_only', results: results.slice(0, 5) };
-      } catch {
-        return { source: 'web', status: 'error', message: 'Web search is unavailable.' };
-      }
-    },
-  },
   controlStart: (req) => controlController.start(req),
   controlTool,
+  getGeneration: () => sessionGuard.current(),
   getAccount: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
 });
 
@@ -1458,6 +1429,7 @@ app.whenReady().then(() => {
         throw saveErr;
       }
       scheduledTasks?.stop();
+      void liveVoiceService?.end('account-change');
       sessionGuard.bump();
       quickAsk?.cancelAll();
       quickAskPanel?.reset();

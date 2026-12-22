@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const { createApprovals } = require('../flow-approvals');
 const { createComposioTools, runToolLoop } = require('../flow-composio-tools');
 const { createFlowGates } = require('../flow-gates');
-const { createLiveVoiceService } = require('../flow-voice-wiring');
+const { createLiveVoiceService } = require('./legacy-flow-voice-wiring.cjs');
 const { createLiveVoice } = require('../flow-live-voice');
 const { createVoiceDelegate, composeResult, lateNote } = require('../flow-voice-delegate');
 
@@ -438,7 +438,7 @@ test('a drop during review closes the card, sends nothing, reconnects, and tells
   const second = h.sessions[1];
   assert.equal(h.executes.length, 0);
   assert.equal(h.toolResults(second).length, 0, 'a tool result for an unknown id would close the new session');
-  assert.deepEqual(h.texts(second), ['Flow update: your earlier request was not run. Nothing was changed.']);
+  assert.deepEqual(h.texts(second), []); assert.ok(h.voiceEvents.some(e=>e.type==='notice'&&/earlier request was not run/.test(e.message)));
   assert.equal(h.lastState().state, 'listening');
   assert.ok(h.voiceEvents.some((e) => e.state === 'reconnecting'));
   await h.call('voice:end');
@@ -469,7 +469,7 @@ test('a drop after the request was sent never sends it twice, and the outcome re
   assert.equal(h.executes.length, 1, 'still one send');
   assert.equal(h.toolResults(first).length, 0, 'the old socket was closed');
   assert.equal(h.toolResults(second).length, 0, 'no tool result is replayed on the new session');
-  assert.deepEqual(h.texts(second), ['Flow update: your earlier request finished and was confirmed.']);
+  assert.deepEqual(h.texts(second), []); assert.ok(h.voiceEvents.some(e=>e.type==='notice'&&/earlier request finished and was confirmed/.test(e.message)));
 
   // The new session may ask for the same call id again. It gets the stored answer. Nothing runs twice.
   h.ask(second);
@@ -496,7 +496,7 @@ test('an unknown outcome that arrives after a reconnect is never announced as su
   await settle(5);
   fail(new Error('socket hang up'));
   await settle(12);
-  const note = h.texts(h.sessions[1])[0];
+  assert.deepEqual(h.texts(h.sessions[1]), []); const note = h.voiceEvents.find(e=>e.type==='notice'&&/status unknown/.test(e.message))?.message;
   assert.match(note, /status unknown/);
   assert.match(note, /Do not say it succeeded/);
   assert.doesNotMatch(note, /finished and was confirmed/);

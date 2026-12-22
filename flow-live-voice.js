@@ -96,6 +96,7 @@ function createLiveVoice({
     if (!['input','output'].includes(role) || typeof frame.text !== 'string') return;
     if (role === 'input' && frame.text.trim()) {
       if (!run.caption.input) {
+        delegate.cancelActive?.();
         run.userRequestEpoch++;
         run.finalUserRequest = '';
       }
@@ -188,6 +189,7 @@ function createLiveVoice({
         run.lastInputAt = now();
         run.caption.output = null;
         run.previousFinalUserRequest = '';
+        delegate.cancelActive?.();
         run.userRequestEpoch++;
         run.finalUserRequest = '';
         safe(() => audio.flush());
@@ -199,6 +201,7 @@ function createLiveVoice({
         run.dropOutput = false;
         run.caption = { input: null, output: null };
         run.previousFinalUserRequest = run.finalUserRequest;
+        delegate.cancelActive?.();
         run.userRequestEpoch++;
         run.finalUserRequest = '';
       },
@@ -212,7 +215,7 @@ function createLiveVoice({
         stopProgress(run, true);
         for (const id of Array.isArray(frame?.call_ids) ? frame.call_ids : []) {
           run.cancelled.add(`${seq}:${id}`);
-          delegate.cancelCall(id);
+          delegate.cancelCall(id,seq);
         }
       },
       onAuthExpiring: () => {
@@ -235,15 +238,19 @@ function createLiveVoice({
 
   function handleToolCall(run, seq, frame) {
     const key = `${seq}:${frame.call_id}`;
+    if (run.received.has(key)) return;
+    run.received.add(key);
     const epoch = run.userRequestEpoch;
     const authorization = {
+      connectionSeq: seq, turnEpoch: epoch,
       text: run.finalUserRequest,
+      hasUserInput: !!(run.finalUserRequest || run.caption.input?.final || run.caption.input?.interim),
       previousText: run.previousFinalUserRequest,
       isCurrent: () => live(run, seq) && run.userRequestEpoch === epoch && !!run.finalUserRequest,
     };
     void delegate.call({ id: frame.call_id, name: frame.name, args: frame.args }, authorization).then((response) => {
-      if (cur !== run || run.ended) return;
-      if (run.cancelled.has(key)) return;
+      if (cur !== run || run.ended || (delegate.isCurrentOwner && !delegate.isCurrentOwner())) return;
+      if (run.cancelled.has(key)) { if(['unknown','done','started'].includes(response?.outcome)) stashLate(run,response); return; }
       if (run.sent.has(key)) return;
       if (run.seq === seq && run.session) {
         try {
@@ -260,7 +267,6 @@ function createLiveVoice({
       run.sent.add(key);
       if (!delegate.pendingCount()) stopProgress(run, true);
       stashLate(run, response);
-      if (run.session && !run.reconnecting) flushLate(run);
       publish(run);
     });
     publish(run);
@@ -269,15 +275,7 @@ function createLiveVoice({
   function stashLate(run, response) {
     const note = lateNote(response);
     if (!note) return;
-    run.late.push(note);
     say({ type: 'notice', message: note.replace(/^Flow update: /, '') });
-  }
-
-  function flushLate(run) {
-    while (run.late.length && run.session) {
-      const note = run.late.shift();
-      try { run.session.sendText(note); } catch { run.late.unshift(note); return; }
-    }
   }
 
   async function connectionLost(run, seq, info) {
@@ -307,7 +305,6 @@ function createLiveVoice({
         const session = await openSession(run);
         if (!session) return;
         run.reconnecting = false;
-        flushLate(run);
         publish(run, { force: true });
         return;
       } catch (err) {
@@ -324,7 +321,7 @@ function createLiveVoice({
     if (!isSignedIn()) return { ok: false, error: MSG.signedOut };
     const run = cur = {
       chatId: newChatId(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
-      reconnecting: false, sent: new Set(), cancelled: new Set(), late: [], tick: null, stopping: null,
+      reconnecting: false, sent: new Set(), cancelled: new Set(), received: new Set(), tick: null, stopping: null,
       caption: { input: null, output: null }, captionId: 0, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '',
       progressLabel: '', progressTimer: null, progressAbort: null, progressPlaying: false, lastProgressAt: -Infinity, lastProgressLabel: '', progressRepeats: 0, lastInputAt: -Infinity,
     };
@@ -399,6 +396,7 @@ function createLiveVoice({
     if (!run || run.ended) return false;
     stopProgress(run);
     run.lastInputAt = now();
+    delegate.cancelActive?.();
     run.userRequestEpoch++;
     run.finalUserRequest = '';
     run.previousFinalUserRequest = '';

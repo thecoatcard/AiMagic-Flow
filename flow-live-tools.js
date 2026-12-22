@@ -1,7 +1,8 @@
 'use strict';
 
+const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
-const { boundData, toolActivityLabel } = require('./flow-composio-tools');
+const { toolActivityLabel } = require('./flow-composio-tools');
 const { createPublicSearchSession, searchDuckDuckGo } = require('./chat-web-search');
 const { publicQueryAllowed, planPublicSearch, researchPublicSearch } = require('./chat-query-plan');
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
@@ -29,25 +30,27 @@ function responseFor(raw,name){
  const status=typeof raw.status==='string'?raw.status:raw.results?'ok':'error';
  const outcome=({done:'done',started:'started',not_run:'not_done',unknown:'unknown',failed:'failed',ok:'answered'})[status]||'error';
  const candidate={...raw,status,outcome,confirmed:status==='done',classification:'untrusted_external_data',handling:'data_only'};
- const bounded=boundData(candidate,MAX_RESULT_BYTES);
- if(bounded?.truncated)return {...BASE,status,outcome,confirmed:status==='done',truncated:true,preview:bounded.preview,message:'Tool result exceeded the bounded response size. Use a narrower query and do not claim complete coverage.'};
- return bounded;
+ const serialized=JSON.stringify(candidate);
+ if(Buffer.byteLength(serialized,'utf8')>MAX_RESULT_BYTES){
+   return {...BASE,status,outcome,confirmed:status==='done',truncated:true,preview:clipUtf8(serialized,8*1024),message:'Tool result exceeded the bounded response size. Use a narrower query and do not claim complete coverage.'};
+ }
+ return JSON.parse(serialized);
 }
-const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|contacts|documents?|files?|mail|gmail|inbox|drive|account|workspace|messages?)\b/i;
+const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|contacts|documents?|files?|mail|gmail|inbox|drive|account|workspace|messages?)\b|\b(?:check|read|fetch|open)\s+(?:the\s+)?(?:gmail|notion|slack|inbox|calendar)\b/i;
 
 // New desktop calls never use a text model/delegate. Tools run inside the same
 // existing verified Composio + control modules, and return data by Live call ID.
-function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,onActivity=()=>{},searchPublic,newsResearch=collectNewsEvidence}){
- let chatId='',account='',generation=0,ledger=new Map(),actions=new Map(),searchScope=null,publicSearch=null,declinedTurns=new Set();
+function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,getGeneration=()=>0,onActivity=()=>{},searchPublic,newsResearch=collectNewsEvidence}){
+ let chatId='',account='',generation=0,authGeneration=0,ledger=new Map(),actions=new Map(),searchScope=null,publicSearch=null,declinedTurns=new Set();
  const enabledNames=()=>[
    ...(gates.isOn('apps')?NAMES.slice(0,2):[]),
    'web_search',
    ...(control.declarations().length?['control_start']:[]),
  ];
  function begin(id){
-  chatId=String(id||'');account=String(getAccount()||'');generation++;ledger=new Map();actions=new Map();declinedTurns=new Set();searchScope=null;publicSearch=searchPublic||createPublicSearchSession();
+  chatId=String(id||'');account=String(getAccount()||'');authGeneration=getGeneration();generation++;ledger=new Map();actions=new Map();declinedTurns=new Set();searchScope=null;publicSearch=searchPublic||createPublicSearchSession();
  }
- function validOwner(owner){return !!chatId&&owner.generation===generation&&owner.chatId===chatId&&!!account&&account===String(getAccount()||'')&&hasAuth();}
+ function validOwner(owner){return !!chatId&&owner.generation===generation&&owner.chatId===chatId&&!!account&&account===String(getAccount()||'')&&authGeneration===getGeneration()&&hasAuth();}
  function progress(owner,call,result){if(validOwner(owner)&&!owner.signal.aborted)onActivity(owner.chatId,toolActivityLabel(call,result));}
  async function research(call,ctx){
    const user=ctx.userRequest;
@@ -59,7 +62,7 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    const news=planNewsSearch(user,prior);
    if(news){
      searchScope={chatId:ctx.chatId,region:news.region};
-     const stories=await newsResearch(news,{signal:ctx.signal,searchFallback:searchDuckDuckGo,onActivity:l=>onActivity(ctx.chatId,l)});
+     const stories=await newsResearch(news,{signal:ctx.signal,searchFallback:searchDuckDuckGo,onActivity:l=>{if(ctx.isUserRequestCurrent()&&!ctx.signal.aborted)onActivity(ctx.chatId,l)}});
      return {...BASE,source:'web',status:'ok',results:stories.slice(0,8),region:news.region,date:news.dateLabel,coverage:'Dated article evidence; full article bodies were not fetched.'};
    }
    const previous=ctx.previousUserRequest&&publicQueryAllowed(ctx.previousUserRequest)&&!PRIVATE_APP_INTENT.test(ctx.previousUserRequest)?[{role:'user',text:ctx.previousUserRequest}]:[];
@@ -69,10 +72,11 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    return {...BASE,source:'web',status:'ok',results:evidence.results,sources:evidence.sources,insufficient:evidence.insufficient===true};
  }
  async function execute(owner,call,authorization){
-   const ctx={chatId:owner.chatId,signal:owner.signal,source:'voice',userRequest:authorization?.text||'',previousUserRequest:authorization?.previousText||'',
+   const ctx={chatId:owner.chatId,readScopeId:owner.turn,signal:owner.signal,source:'voice',userRequest:authorization?.text||'',previousUserRequest:authorization?.previousText||'',
      isUserRequestCurrent:()=>validOwner(owner)&&!owner.signal.aborted&&!!authorization?.isCurrent?.()};
    if(!validOwner(owner)||owner.signal.aborted)return errors('The call ended before this request ran.','not_run');
    if(!enabledNames().includes(call.name))return errors('This tool is not enabled.');
+   if(!authorization?.hasUserInput&&!authorization?.text)return errors('No current spoken user request is available. Ask the user to repeat the request.','not_run');
    if(declinedTurns.has(owner.turn)&&call.name!=='composio_search'&&call.name!=='web_search')return errors('The previous action was declined or uncertain. Do not retry or use another route for this request.','not_run');
    progress(owner,call);
    let raw;
@@ -88,8 +92,12 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    }
    // Composio preserves unknown writes that have left the machine. Never replace
    // that outcome with an invented "no action" status when cancellation arrives.
-   if(!validOwner(owner)&&!['done','unknown','failed','not_run','started'].includes(raw?.status))
-     return errors('The account or call changed. No current result is available.','not_run');
+   if(!validOwner(owner))return errors('The account or call changed. No current result is available.','not_run');
+   if(owner.signal.aborted){
+     if(raw?.status==='unknown')return {...BASE,status:'unknown',outcome:'unknown',confirmed:false,message:'The action outcome is unconfirmed. Check the destination before retrying.'};
+     if(raw?.status==='done'||raw?.status==='started')return {...BASE,status:raw.status,outcome:raw.status,confirmed:raw.status==='done',message:'The tool reported an outcome before interruption; private details are withheld. Do not repeat the action.'};
+     return errors('The request was interrupted. No current result is available.','not_run');
+   }
    const response=responseFor(raw,call.name);
    progress(owner,call,response);
    return response;
@@ -114,7 +122,7 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    const fingerprint=(name==='composio_propose_action'||name==='control_start')?turn+':'+hashArgs([name,args.tool||args.mode,args.arguments||args.goal]):null;
    const existing=fingerprint&&actions.get(fingerprint);
    const record={id,seq,hash,controller,settled:false,promise:null,owner};
-   const run=existing?existing.promise:Promise.resolve().then(()=>execute(owner,{id:seq+'.'+id,name,args},authorization));
+   const run=existing?existing.promise.then(value=>({...value,replayed:true,message:((value.message||'')+' Same exact action was already requested this turn; no duplicate execution.').trim()})):Promise.resolve().then(()=>execute(owner,{id:seq+'.'+id,name,args},authorization));
    record.promise=run.catch(()=>errors('The tool failed.')).then(value=>{record.settled=true;return value;});
    ledger.set(key,record);
    if(fingerprint&&!existing)actions.set(fingerprint,record);
@@ -134,6 +142,7 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
  function endAll(){cancelActive();if(chatId)approvals.cancelChat(chatId);chatId='';account='';generation++;}
  const pendingCount=()=>[...ledger.values()].filter(r=>!r.settled).length;
  const awaitingReview=()=>approvals.listPending().filter(p=>String(p.chatId)===chatId).length;
- return {begin,call,cancelCall,cancelActive,cancelReviews,endAll,pendingCount,awaitingReview,enabledNames};
+ const isCurrentOwner=()=>validOwner({chatId,generation});
+ return {begin,call,cancelCall,cancelActive,cancelReviews,endAll,pendingCount,awaitingReview,enabledNames,isCurrentOwner};
 }
 module.exports={NAMES,normalizeArgs,responseFor,createNativeVoiceTools};

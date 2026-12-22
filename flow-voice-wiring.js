@@ -4,18 +4,10 @@
 // `voice:` IPC channels. Spoken app requests use the SAME composio tools and approvals as text chat (flow-composio-tools.js,
 // flow-approvals.js), keyed by the voice chat ID and the actual finalized user transcript.
 
-const { createVoiceDelegate } = require('./flow-voice-delegate');
+const { NAMES: VOICE_TOOLS, createNativeVoiceTools } = require('./flow-live-tools');
 const { createLiveVoice } = require('./flow-live-voice');
-const { FOLLOWUP_RESEARCH_NOTE, synthesizeProgress } = require('./flow-progress-policy');
-const { planNewsSearch, runPublicNewsRequest } = require('./chat-news-search');
-const { createPublicSearchSession, searchDuckDuckGo } = require('./chat-web-search');
-const { publicQueryAllowed } = require('./chat-query-plan');
-const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
-
-const VOICE_TOOLS = Object.freeze(['flow_delegate']);
-const VOICE_NOTE = 'This request came from a spoken conversation. Lead with the key answer or outcome; be concise by default. '
-  + 'When the user requests detail, explain the important points in natural spoken language, including reasons and next steps when useful. '
-  + 'Avoid Markdown, raw links and visual formatting. Describe a change as made only when the tool result status is done; distinguish uncertainty, failure and a task that only started.';
+const { synthesizeProgress } = require('./flow-progress-policy');
+const { createControlStartTool } = require('./flow-control-tool');
 
 function createLiveVoiceService({
   ipcMain,
@@ -25,18 +17,16 @@ function createLiveVoiceService({
   gates,
   approvals,
   composioTools,
-  runToolLoop,
-  streamTurn,
   getAuth,
   hasAuth,
   refreshToken,
   createLiveSession,
   send,
-  webSearch,
+  searchPublic,
   controlStart,
   controlTool = null,
   getAccount = () => 'local',
-  notes = { apps: '', final: '' },
+  getGeneration = () => 0,
   retryDelaysMs,
   progressSpeech = null,
   progressTiming = {},
@@ -46,80 +36,13 @@ function createLiveVoiceService({
   const progressSynthesizer = progressSpeech || ((phrase,signal) => synthesizeProgress(phrase,signal,{
     gateway: (text,abort) => engine()?.synthesizeSpeechClip?.(text,abort),
   }));
-  // Only retain the public geography of the last news request in this active
-  // voice call. No retrieved data, private history or cross-session carryover.
-  let newsScope = null;
-  // Same tool and rules as typed chat (flow-control-tool.js). main.js passes the shared instance.
+  // Direct Live function orchestration; no secondary chat generation or
+  // model-generated request string is used to authorize local actions.
   const control = controlTool || createControlStartTool({ gates, controlStart, getAccount, requestApproval: (r) => approvals.request(r) });
-
-  const delegate = createVoiceDelegate({
-    cancelChat: (chatId) => approvals.cancelChat(chatId),
-    listPending: () => approvals.listPending(),
-    run: async ({ request, userRequest, previousUserRequest, isUserRequestCurrent, chatId, signal, scope, onOutcome }) => {
-      // Pure public news needs no app permissions, tool loop or model guesses.
-      if(newsScope?.chatId!==chatId)newsScope=null;
-      const priorNewsScope = newsScope ? [{role:'user',text:'latest news of '+newsScope.region}] : [];
-      const originalNewsQuery = userRequest || request;
-      const plan = publicQueryAllowed(originalNewsQuery) ? planNewsSearch(originalNewsQuery,priorNewsScope) : null;
-      const publicSearch = createPublicSearchSession();
-      if(plan) {
-        newsScope = {chatId,region:plan.region};
-        return runPublicNewsRequest({plan,signal,voice:true,research:newsResearch,searchFallback:searchDuckDuckGo,onActivity:message=>{if(!signal.aborted)service.reportProgress(chatId,message);}});
-      }
-      const useApps = gates.isOn('apps');
-      const controlDeclarations = control.declarations();
-      const useControl = controlDeclarations.length > 0;
-      const declarations = [
-        ...(useApps ? composioTools.declarations() : []),
-        webSearch.declaration,
-        ...controlDeclarations,
-      ];
-      const result = await runToolLoop({
-        prompt: request,
-        userRequest,
-        previousUserRequest,
-        isUserRequestCurrent,
-        history: [],
-        images: [],
-        signal,
-        chatId,
-        sendText: () => {},
-        onActivity: (message) => {
-          // The loop reports fixed tool/status labels, not arguments or model reasoning.
-          // A delegate may finish after the caller has ended or another voice chat started.
-          if (!signal.aborted && service.snapshot().chatId === chatId) {
-            service.reportProgress(chatId, message);
-          }
-        },
-        streamTurn: ({ text, history, images, final, signal: turnSignal }) => streamTurn({
-          text,
-          history,
-          images: images || [],
-          signal: turnSignal,
-          systemInstruction: [VOICE_NOTE, FOLLOWUP_RESEARCH_NOTE, useApps ? notes.apps : '', useControl ? CONTROL_ROUTING_NOTE : '', final ? notes.final : ''].filter(Boolean).join('\n\n'),
-          functionDeclarations: declarations,
-        }),
-        handle: async (call, ctx) => {
-          if (call.name === 'web_search') return webSearch.run(call, { ...ctx, publicSearch });
-          if (call.name === 'control_start') {
-            // Control has its own approvals, target choice and Stop. A start needs the user's click on the same approval card as Composio writes.
-            const res = await control.handle({ ...call, id: scope(call.id) }, { ...ctx, source: 'voice' });
-            onOutcome(res.status === 'started' ? 'started' : res.status === 'not_run' ? 'not_run' : 'error');
-            return res;
-          }
-          // Same module and approval path as text chat. The call id is scoped to this delegation so one id never runs twice.
-          const result = await composioTools.handle({ ...call, id: scope(call.id) }, ctx);
-          if (call.name === 'composio_propose_action') {
-            onOutcome(typeof result?.status === 'string' ? result.status : 'error');
-            if (result?.status === 'not_run') control.noteDeclined(ctx.chatId);
-          }
-          return result;
-        },
-      });
-      return { text: result.text, aborted: result.aborted === true };
-    },
+  const delegate = createNativeVoiceTools({
+    gates, approvals, composioTools, control, hasAuth, getAccount, getGeneration, searchPublic, newsResearch,
+    onActivity: (chatId,message) => service.reportProgress(chatId,message),
   });
-
   const service = createLiveVoice({
     delegate,
     isGateOn: () => gates.isOn('liveVoice'),
@@ -138,7 +61,7 @@ function createLiveVoiceService({
         onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
         operation: 'flow_voice',
         model: 'live_voice',
-        tools: [...VOICE_TOOLS],
+        tools: delegate.enabledNames(),
         ...handlers,
       });
     },
