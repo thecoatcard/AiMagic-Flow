@@ -10,6 +10,7 @@ const { join, resolve } = require('node:path');
 const { tmpdir } = require('node:os');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { load } = require('js-yaml');
+const { watchInstallerExit } = require('./windows-upgrade-process.cjs');
 
 const exec = promisify(execFile);
 // Both installer identities are pinned to official published GitHub release digests.
@@ -130,7 +131,7 @@ async function launch(exe, profile) {
       })]);
       console.log('App exited:', label);
     };
-    return { evaluate, observe, quit, kill: () => { ws.close(); proc.kill(); } };
+    return { evaluate, observe, quit, diagnostics: () => ({pid:proc.pid,exitCode:proc.exitCode,stderr:stderr.slice(-4000)}), kill: () => { ws.close(); proc.kill(); } };
   } catch (error) {
     ws?.close();
     proc.kill();
@@ -152,7 +153,7 @@ async function run() {
   const dist = resolve('dist');
   const requests = new Set();
   const allowed = new Set(['latest.yml', candidateName, candidateName + '.blockmap']);
-  let live;
+  let live, updaterWatch;
   const server = createServer(async (req, res) => {
     try {
       const name = new URL(req.url, 'http://127.0.0.1').pathname.slice(1);
@@ -228,12 +229,23 @@ async function run() {
     }, 'exact downloaded candidate', 150_000);
     assert.ok(requests.has('GET latest.yml') && requests.has('GET ' + candidateName));
 
+    // The feed is extracted before NSIS finalizes registry data, shortcuts and
+    // cleanup. Observe the exact downloaded updater executable and require its
+    // successful exit, instead of guessing that a fixed sleep is sufficient.
+    const downloaded = await live.evaluate(mainExpr("return process.mainModule.require('electron-updater').autoUpdater.installerPath;"), 'downloaded updater path');
+    assert.equal(typeof downloaded,'string');
+    const expectedCache = join(process.env.LOCALAPPDATA, 'aimagic-flow-ci-upgrade-' + baseline.replace(/\./g,'-'), 'pending', candidateName);
+    assert.equal(resolve(downloaded).toLowerCase(),resolve(expectedCache).toLowerCase(),'Updater must use the fixture-specific cache and exact candidate name');
+    updaterWatch = watchInstallerExit(downloaded);
+    await updaterWatch.armed;
     await live.quit('baseline');
     live = undefined;
+    const installed = await updaterWatch.done;
+    updaterWatch = undefined;
+    console.log('Exact updater installer exited successfully:', installed.pid, installed.exitCode);
     console.log('Waiting for candidate production feed');
     await until(() => provider().then(value => value === 'github', () => false), 'candidate restoring GitHub feed', 150_000);
     console.log('Production feed restored; launching installed candidate');
-    await sleep(3000);
     live = await launch(exe, profile);
     const after = await until(() => live.observe(identity, 'installed candidate identity'), 'installed candidate identity');
     assert.deepEqual(after, { ...first, version });
@@ -250,6 +262,8 @@ async function run() {
     live = undefined;
   } finally {
     console.log('Loopback requests:', [...requests].join(', ') || '(none)');
+    if (live) console.log('App diagnostics on incomplete verification:', JSON.stringify(live.diagnostics()));
+    updaterWatch?.cancel();
     live?.kill();
     server.closeAllConnections();
     server.close();
