@@ -59,6 +59,7 @@ function createLiveVoice({
   progressRepeatMs = 24_000,
 } = {}) {
   let cur = null;
+  let closing = null;
   let lastEmitted = '';
   const owned = new Set();
 
@@ -168,7 +169,12 @@ function createLiveVoice({
   function reportProgress(chatId, label) {
     const run = cur;
     if (!run || run.ended || run.chatId !== chatId || !progressPhrase(label)) return;
-    if (run.progressLabel !== label) say({ type: 'notice', chatId, message: label });
+    if (run.progressLabel !== label) {
+      say({ type: 'notice', chatId, message: label });
+      // A pending clip describes a superseded state. Do not announce it after
+      // approvals resolve or the tool moves on. Let an already-playing clip finish.
+      if (run.progressAbort) stopProgress(run);
+    }
     run.progressLabel = label;
     scheduleProgress(run);
   }
@@ -316,6 +322,7 @@ function createLiveVoice({
   }
 
   async function start() {
+    if (closing) await closing;
     if (cur) return { ok: false, error: MSG.busy };
     if (!isGateOn()) return { ok: false, error: MSG.off };
     if (!isSignedIn()) return { ok: false, error: MSG.signedOut };
@@ -378,16 +385,18 @@ function createLiveVoice({
     if (session) safe(() => session.close());
     safe(() => audio.flush());
     run.stopping = Promise.resolve().then(() => audio.stop()).catch(() => {}).then(() => {
+      if (closing === run.stopping) closing = null;
       lastEmitted = '';
       say({ type: 'state', state: 'idle', muted: false, busy: false, chatId: run.chatId, ...(message ? { message } : {}) });
     });
+    closing = run.stopping;
     return run.stopping;
   }
 
   function end(reason, message = '') {
     void reason;
     const run = cur;
-    if (!run) return Promise.resolve();
+    if (!run) return closing || Promise.resolve();
     return finish(run, message);
   }
 
@@ -441,9 +450,10 @@ function createLiveVoice({
   // True for every chat ID this service created, including a call that just ended, so its cards still close in the UI.
   const owns = (chatId) => owned.has(String(chatId));
   const active = () => !!cur && !cur.ended;
+  const audioBusy = () => active() || !!closing;
   const snapshot = () => (cur ? { state: computeState(cur), muted: cur.muted, busy: delegate.pendingCount() > 0, chatId: cur.chatId } : { state: 'idle', muted: false, busy: false, chatId: '' });
 
-  return { start, end, interrupt, setMuted, onPlaybackIdle, refresh, reportProgress, owns, active, snapshot };
+  return { start, end, interrupt, setMuted, onPlaybackIdle, refresh, reportProgress, owns, active, audioBusy, snapshot };
 }
 
 module.exports = { STATES, MSG, friendlyError, createLiveVoice };

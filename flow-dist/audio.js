@@ -102,9 +102,11 @@
     // Live Voice playback: 24 kHz PCM16 mono from the gateway, scheduled back to back so replies play without gaps.
     // flush drops everything queued at once (interruption). The context closes with the call, releasing the speaker.
     let player = null;
-    function playChunk(buf) {
-        if (!(buf instanceof ArrayBuffer) || buf.byteLength < 2 || buf.byteLength % 2) return;
-        const run = player ??= { ctx: new AudioContext({ sampleRate: 24000 }), next: 0, sources: new Set() };
+    function playChunk(buf, epoch) {
+        if (!Number.isSafeInteger(epoch) || epoch <= 0 || !(buf instanceof ArrayBuffer) || buf.byteLength < 2 || buf.byteLength % 2) return;
+        const run = player ??= { ctx: new AudioContext({ sampleRate: 24000 }), next: 0, sources: new Set(), epoch: 0 };
+        if (epoch <= run.epoch) return;
+        run.epoch = epoch;
         if (run.ctx.state === 'suspended') void run.ctx.resume();
         const pcm = new Int16Array(buf);
         const clip = run.ctx.createBuffer(1, pcm.length, 24000);
@@ -118,8 +120,8 @@
         run.next = at + clip.duration;
         run.sources.add(src);
         src.onended = () => {
-            run.sources.delete(src);
-            if (!run.sources.size && player === run) flowApi.audio.idle?.();
+            if (!run.sources.delete(src)) return;
+            if (!run.sources.size && player === run) flowApi.audio.idle?.(run.epoch);
         };
     }
     function flushPlayback() {

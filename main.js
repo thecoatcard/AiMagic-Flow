@@ -342,7 +342,7 @@ const flowApprovals = createApprovals({
   send: sendApprovalEvent,
 });
 let liveVoiceService = null;
-const readAloud = createReadAloud({getEngine:()=>flowEngine,liveActive:()=>liveVoiceService?.active()===true});
+const readAloud = createReadAloud({getEngine:()=>flowEngine,liveActive:()=>liveVoiceService?.audioBusy()===true});
 // Timing and outcome only. No bodies, arguments or tokens.
 const composioStats = [];
 const composioTools = createComposioTools({
@@ -811,6 +811,7 @@ function createWindow() {
     event.preventDefault();
     win.hide();
   });
+  win.webContents.on('did-start-loading',()=>readAloud.stop('chat'));
   win.webContents.on('render-process-gone',()=>readAloud.stop('chat'));
   win.on('closed', () => {
     readAloud.stop('chat');

@@ -108,3 +108,33 @@ test('identical spoken progress is rate limited and stops after two announcement
   h.advance(100000);await drain();assert.equal(h.synthesis.length,2);
   await h.voice.end();
 });
+
+test('superseded synthesis is cancelled before an obsolete approval status can play',async()=>{
+  const h=fixture();await h.voice.start();
+  h.voice.reportProgress('voice-test','Waiting for your approval');h.advance(10);await drain();
+  const stale=h.synthesis[0];h.voice.reportProgress('voice-test','Connected-app action finished');
+  assert.equal(stale.signal.aborted,true);stale.resolve(Buffer.from([1,2]));await drain();
+  assert.equal(h.playback.filter(e=>e[0]==='play').length,0);
+  h.advance(100);await drain();assert.equal(h.synthesis[1].phrase,'The connected-app action finished.');
+  h.synthesis[1].resolve(Buffer.from([3,4]));await drain();
+  assert.deepEqual(h.playback.filter(e=>e[0]==='play'),[['play',Buffer.from([3,4])]]);
+  await h.voice.end();
+});
+test('rapid restart waits for the previous audio release, and Read Aloud remains blocked during it',async()=>{
+  let release,starts=0,ends=0,serial=0;
+  const states=[];
+  const voice=createLiveVoice({
+    connect:async()=>({close(){},ping(){},sendAudio(){}}),
+    delegate:{begin(){},endAll(){},pendingCount:()=>0,awaitingReview:()=>0},
+    audio:{start:async()=>{starts++;return {ok:true}},stop:()=>{ends++;return new Promise(r=>release=r)},flush(){}},
+    emit:event=>states.push(event),newChatId:()=>String(++serial)
+  });
+  assert.equal((await voice.start()).ok,true);
+  const stopped=voice.end('user');assert.equal(voice.audioBusy(),true);assert.equal(voice.active(),false);
+  const restart=voice.start();await drain();assert.equal(starts,1);assert.equal(ends,1);
+  release();await stopped;assert.equal((await restart).ok,true);assert.equal(starts,2);
+  const idleAt=states.findIndex(x=>x.chatId==='1'&&x.state==='idle');
+  const connectingAt=states.findIndex(x=>x.chatId==='2'&&x.state==='connecting');
+  assert.ok(idleAt>=0&&connectingAt>idleAt);assert.equal(voice.audioBusy(),true);
+  const final=voice.end();await drain();release();await final;assert.equal(voice.audioBusy(),false);
+});

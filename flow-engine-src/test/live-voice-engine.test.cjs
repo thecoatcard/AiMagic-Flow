@@ -28,9 +28,11 @@ test('a call owns the microphone and forwards chunks only while it is not muted'
 });
 
 test('playback, interruption and mute reach the audio page, and idle comes only from that page', () => {
-  assert.deepEqual(r.playCommands, [
-    ['audio:mute', true], ['audio:mute', false], ['audio:play', { bytes: 4800 }], ['audio:flush'],
+  assert.deepEqual(r.playCommands.map(c=>c.slice(0,2)), [
+    ['audio:mute', true], ['audio:mute', false], ['audio:play', { bytes: 4800 }], ['audio:flush'], ['audio:play',{bytes:2400}],
   ]);
+  assert.ok(r.playCommands[4][2]>r.playCommands[2][2]);
+  assert.equal(r.staleIdleEvents,0);
   assert.equal(r.idleEvents, 1);
 });
 

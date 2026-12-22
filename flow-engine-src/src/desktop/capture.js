@@ -18,6 +18,8 @@ var MicCapture = class {
   onLevel = null;
   /** Live Voice playback has played everything it was given. */
   onPlaybackIdle = null;
+  playbackEpoch = 0;
+  lastIdleEpoch = -1;
   constructor() {
     import_electron.ipcMain.on("audio:chunk", (e2, buf) => {
       if (!this.onChunk || this.failure || e2.sender !== this.win?.webContents) return;
@@ -34,8 +36,10 @@ var MicCapture = class {
       }
       try { this.onLevel?.(level(chunk)); } catch { /* A closed meter must not interrupt dictation. */ }
     });
-    import_electron.ipcMain.on("audio:idle", (event) => {
-      if (event.sender === this.win?.webContents) this.onPlaybackIdle?.();
+    import_electron.ipcMain.on("audio:idle", (event, epoch) => {
+      if (event.sender !== this.win?.webContents || !Number.isSafeInteger(epoch) || epoch !== this.playbackEpoch || epoch === this.lastIdleEpoch) return;
+      this.lastIdleEpoch = epoch;
+      this.onPlaybackIdle?.();
     });
     import_electron.ipcMain.on("audio:failed", (event, channel, message) => {
       if (channel === "audio:stream" && event.sender === this.win?.webContents)
@@ -147,10 +151,12 @@ var MicCapture = class {
     // A copy with its own buffer, so the page never sees a slice of a larger pooled buffer.
     const copy = new Uint8Array(pcm.length);
     copy.set(pcm);
-    try { win.webContents.send("audio:play", copy.buffer); } catch { /* the page is gone */ }
+    const epoch = ++this.playbackEpoch;
+    try { win.webContents.send("audio:play", copy.buffer, epoch); } catch { /* the page is gone */ }
   }
   /** Live Voice: stops playback at once and drops everything queued. Fire and forget. */
   flush() {
+    ++this.playbackEpoch;
     const win = this.win;
     if (!win || win.isDestroyed()) return;
     try { win.webContents.send("audio:flush"); } catch { /* the page is gone */ }
@@ -167,6 +173,7 @@ var MicCapture = class {
   }
   /** Releases the mic. */
   stop() {
+    ++this.playbackEpoch;
     if (this.queuedStart) return this.queuedStart.then(() => this.stop());
     if (this.stopping) return this.stopping;
     if (!this.starting && !this.onChunk) return Promise.resolve();

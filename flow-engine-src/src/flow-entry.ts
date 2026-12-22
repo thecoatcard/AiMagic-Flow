@@ -304,7 +304,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       })),
     done: (id: string) => memory.set(clearReminder(memory.get(), id, new Date())),
     snooze: (id: string) => memory.set(snoozeReminder(memory.get(), id, new Date(), 10)),
-  });
+  }, () => !liveVoice && !chatVoice && !debugStt && dictation.state==='idle');
   // Load the answer card while the app is idle, so the first answer shows at once.
   setTimeout(() => answers.warm(), 2000).unref?.();
   const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
@@ -321,7 +321,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     editSelection: () => store.get().app.editSelection,
     isMicMuted,
     mic: {
-      start: (onChunk: (c: any) => void) => mic.start(onChunk, store.get().app.micDeviceId || void 0),
+      start: (onChunk: (c: any) => void) => {stopSpeaking();return mic.start(onChunk, store.get().app.micDeviceId || void 0);},
       stop: () => mic.stop(),
     },
     newStt,
@@ -458,6 +458,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     if (dictation.state !== 'idle' || chatVoice || debugStt || liveVoice) return { ok: false, error: 'Busy' };
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
     if (isMicMuted()) return { ok: false, error: 'Microphone is muted. Unmute it in Windows settings.' };
+    stopSpeaking();
     const stt = (debugStt = newStt());
     try {
       await mic.start((chunk: any) => stt.pushAudio(chunk), store.get().app.micDeviceId || void 0);
@@ -705,6 +706,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       debugLog('chat-voice-error', { stage: 'mic', type: 'MicMuted' });
       return { ok: false, error: 'Microphone is muted. Unmute it in Windows settings.' };
     }
+    stopSpeaking();
     const stt = newStt();
     const meter = new SpeechMeter();
     const starting = mic.start((chunk: any) => {
@@ -900,9 +902,9 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     },
     reviewCard: async () => await answers.review() || (opts.reviewQuickAsk?.() ?? false),
     getQuickAskAnchor: () => overlay.anchor(),
-    speakQuickAskAnswer: (text: string, onEnd?: () => void) => !liveVoice && speak(spokenText(text), onEnd),
+    speakQuickAskAnswer: (text: string, onEnd?: () => void) => !liveVoice && !chatVoice && !debugStt && dictation.state==='idle' && speak(spokenText(text), onEnd, 'shared'),
     synthesizeSpeechClip: synthesizeVoiceClip,
-    stopQuickAskSpeech: () => stopSpeaking(),
+    stopQuickAskSpeech: () => stopSpeaking('shared'),
     cancelQuickAsk: () => {
       if (dictation.kind !== 'ask' || dictation.state === 'idle') return false;
       askAbort?.abort();

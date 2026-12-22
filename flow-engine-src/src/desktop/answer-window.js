@@ -16,7 +16,7 @@ var MAX_COPY = 1e5;
 var clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 var AnswerWindow = class {
   /** `anchor` returns the centre of the floating icon, which the card grows from. */
-  constructor(anchor, reminders) {
+  constructor(anchor, reminders, canSpeak=()=>true) {
     this.anchor = anchor;
     this.reminders = reminders;
     const mine = (e2) => e2.sender === this.win?.webContents;
@@ -32,11 +32,11 @@ var AnswerWindow = class {
     });
     import_electron5.ipcMain.on("answer:speak", (e2) => {
       if (!mine(e2)) return;
-      speak(spokenText(this.answer), () => {
-        if (this.win && !this.win.isDestroyed()) this.win.webContents.send("answer:speech-end");
-      });
+      const ended=()=>{if (this.win && !this.win.isDestroyed()) this.win.webContents.send("answer:speech-end");};
+      if(!canSpeak())return ended();
+      if(!speak(spokenText(this.answer),ended,'answer-window'))ended();
     });
-    import_electron5.ipcMain.on("answer:stop", (e2) => mine(e2) && stopSpeaking());
+    import_electron5.ipcMain.on("answer:stop", (e2) => mine(e2) && stopSpeaking('answer-window'));
     import_electron5.ipcMain.on("answer:close", (e2) => mine(e2) && this.close());
     import_electron5.ipcMain.on("answer:drag-start", (e2, b) => {
       if (!mine(e2) || !this.win) return;
@@ -127,7 +127,7 @@ var AnswerWindow = class {
     return true;
   }
   close() {
-    stopSpeaking();
+    stopSpeaking('answer-window');
     this.cancelHide();
     this.mode = "none";
     this.current = "";

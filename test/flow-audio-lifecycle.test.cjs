@@ -8,6 +8,7 @@ const source = name => fs.readFileSync(path.join(__dirname, '../flow-dist', name
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function renderer({ noFlush = false, failedDevice, delayed } = {}) {
+  let epoch=0;
   const handlers = {}, messages = [], inputs = [], tracks = [], contexts = [], nodes = [], sources = [];
   let Processor;
   vm.runInNewContext(source('audio-worklet.js'), {
@@ -18,8 +19,8 @@ function renderer({ noFlush = false, failedDevice, delayed } = {}) {
   const audio = {
     onStart(fn) { handlers.start = fn; }, onStop(fn) { handlers.stop = fn; },
     onCue() {}, onList() {},
-    onPlay(fn) { handlers.play = fn; }, onFlush(fn) { handlers.flush = fn; }, onMute(fn) { handlers.mute = fn; },
-    idle: () => messages.push('idle'),
+    onPlay(fn) { handlers.play = (bytes, explicit = ++epoch) => fn(bytes, explicit); }, onFlush(fn) { handlers.flush = fn; }, onMute(fn) { handlers.mute = fn; },
+    idle: epoch => messages.push(['idle',epoch]),
     started: () => messages.push('started'), stopped: () => messages.push('stopped'),
     failed: (channel, message) => messages.push([channel, message]),
     sendChunk: data => messages.push(new Int16Array(data)),
@@ -176,7 +177,7 @@ test('interruption stops everything queued at once, reports no idle, and the nex
   s.handlers.flush();
   assert.ok(s.sources.every((src) => src.stopped));
   assert.ok(s.sources.every((src) => src.onended === null), 'a stopped source cannot report idle');
-  assert.ok(!s.messages.includes('idle'));
+  assert.ok(!s.messages.some(m=>Array.isArray(m)&&m[0]==='idle'));
   s.handlers.flush(); // nothing queued: harmless
   s.handlers.play(pcmBuffer(9, 9));
   assert.equal(s.sources.length, 3);
@@ -189,9 +190,9 @@ test('idle is reported once, when the last queued chunk finishes', () => {
   s.handlers.play(pcmBuffer(1, 2));
   s.handlers.play(pcmBuffer(3, 4));
   s.sources[0].onended();
-  assert.ok(!s.messages.includes('idle'));
+  assert.ok(!s.messages.some(m=>Array.isArray(m)&&m[0]==='idle'));
   s.sources[1].onended();
-  assert.deepEqual(s.messages.filter((m) => m === 'idle'), ['idle']);
+  assert.deepEqual(s.messages.filter(m=>Array.isArray(m)&&m[0]==='idle'), [['idle',2]]);
 });
 
 test('mute turns the live track off without releasing it, and unmute restores it', async () => {
@@ -252,4 +253,17 @@ test('a failed stop still closes the speaker', async () => {
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(speaker(s).state, 'closed');
   assert.match(s.messages.find((m) => Array.isArray(m) && m[0] === 'audio:stopped')[1], /flush timed out/);
+});
+
+test('duplicate or interrupted audio source completion cannot emit idle for newer playback',()=>{
+  const s=renderer();
+  s.handlers.play(pcmBuffer(1,2),100);
+  const stale=s.sources[0].onended;
+  s.handlers.flush();
+  s.handlers.play(pcmBuffer(3,4),102);
+  stale();
+  assert.deepEqual(s.messages,[]);
+  const current=s.sources[1].onended;
+  current();current();stale();
+  assert.deepEqual(s.messages,[['idle',102]]);
 });

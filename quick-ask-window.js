@@ -64,9 +64,11 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
         const created = win;
         created.webContents.on('will-navigate', e => e.preventDefault());
         created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        created.webContents.on('did-start-loading',()=>{if(created===win)stopSpeech?.();});
         created.webContents.on('render-process-gone', () => { if (created === win) { close(); onUnavailable(); } });
         created.on('closed', () => {
           if (created !== win) return;
+          stopSpeech?.();
           ready = false; win = null;
           if (view?.kind === 'working') { suppressed = true; cancel(); }
         });
@@ -129,6 +131,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
   }
   function answer(question, text) {
     if (suppressed || typeof text !== 'string') return;
+    stopSpeech?.();
     lastResult = { kind:'result', question:String(question || '').slice(0,8000), answer:limitAnswer(text), status:'Done', steps: [...steps] };
     view = lastResult;
     notify(snapshot()); show();

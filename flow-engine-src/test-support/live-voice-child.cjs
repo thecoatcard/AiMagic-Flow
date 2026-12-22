@@ -110,9 +110,16 @@ const names = () => commands.map((c) => c[0]);
   sendChunk();
   out.heardAfterUnmute = heard.length;
   engine.playLiveVoice(Buffer.alloc(4800));
+  const oldEpoch=commands.at(-1)[2];
   engine.interruptLiveVoice();
+  engine.playLiveVoice(Buffer.alloc(2400));
+  const nextEpoch=commands.at(-1)[2];
+  ipcMain.emit('audio:idle', { sender: micWindow.webContents },oldEpoch);
   ipcMain.emit('audio:idle', { sender: micWindow.webContents });
-  ipcMain.emit('audio:idle', { sender: {} });
+  ipcMain.emit('audio:idle', { sender: {} },nextEpoch);
+  out.staleIdleEvents=events.idle;
+  ipcMain.emit('audio:idle', { sender: micWindow.webContents },nextEpoch);
+  ipcMain.emit('audio:idle', { sender: micWindow.webContents },nextEpoch);
   out.idleEvents = events.idle;
   out.playCommands = commands.filter((c) => ['audio:play', 'audio:flush', 'audio:mute'].includes(c[0]));
 

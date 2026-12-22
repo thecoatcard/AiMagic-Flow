@@ -23,12 +23,12 @@ if(!process.versions.electron){
     session.defaultSession.setPermissionCheckHandler(()=>false);
     session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_r,reply)=>reply({cancel:true}));
     const root=path.resolve(__dirname,'..'),calls=[],layouts=[];
-    const {clampSize}=require('../quick-ask-window');let revision=1,w;
+    const {clampSize}=require('../quick-ask-window');let revision=1,w,speakDelay=0;
     const event=ev=>w.webContents.send('quick-ask-panel:event',{...ev,layoutRevision:++revision});
     ipcMain.handle('quick-ask-panel:ready',()=>({type:'snapshot',kind:'working',id:'quick-ask-fixture',status:'Waiting for approval',theme:'coatcard-dark',layoutRevision:revision,steps:['Listening','Searching Gmail','Reviewing the draft','Waiting for your approval'],pending:[]}));
     ipcMain.handle('quick-ask-panel:decide',(_e,action)=>{calls.push(action);return {ok:true}});
     ipcMain.handle('quick-ask-panel:copy',()=>{calls.push('copy');return true});
-    ipcMain.handle('quick-ask-panel:speak',()=>{calls.push('speak');return true});
+    ipcMain.handle('quick-ask-panel:speak',async()=>{calls.push('speak');if(speakDelay)await delay(speakDelay);return true});
     ipcMain.handle('quick-ask-panel:stop-speech',()=>{calls.push('stop-speech');return true});
     ipcMain.handle('quick-ask-panel:layout',(_e,request)=>{if(request.layoutRevision!==revision)return false;const size=clampSize(request);layouts.push(size);const previous=w.getBounds();if(previous.width!==size.width||previous.height!==size.height)w.setBounds({...previous,...size});return true;});
     ipcMain.handle('quick-ask-panel:close',()=>true);
@@ -95,6 +95,14 @@ if(!process.versions.electron){
     assert.equal(await run("document.getElementById('qa-speak').getAttribute('aria-label')"),'Read aloud');
     await run("document.getElementById('qa-speak').click()");await delay(30);event({type:'speech-ended'});
     await wait("document.getElementById('qa-speak').getAttribute('aria-label')==='Read aloud'");
+    speakDelay=200;
+    await run("document.getElementById('qa-speak').click()");await delay(30);event({type:'speech-ended'});
+    await wait("document.getElementById('qa-speak').getAttribute('aria-label')==='Read aloud'");
+    await delay(250);assert.equal(await run("document.getElementById('qa-speak').getAttribute('aria-pressed')"),'false','stale speak RPC must not restore playing state');
+    await run("document.getElementById('qa-speak').click()");await delay(30);
+    await run("document.getElementById('qa-speak').click()");await delay(250);
+    assert.equal(await run("document.getElementById('qa-speak').getAttribute('aria-pressed')"),'false','stop while synthesis request is pending');
+    speakDelay=0;
     console.log('Quick Ask: result actions and tooltips verified');
     if(snapshotDir){const dest=fs.realpathSync(snapshotDir);await run('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');await w.webContents.capturePage();await delay(100);fs.writeFileSync(path.join(dest,'quick-ask-result.png'),(await w.webContents.capturePage()).toPNG());}
     for(const theme of ['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast']){

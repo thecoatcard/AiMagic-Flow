@@ -105,6 +105,7 @@ function createLiveVoiceService({
     fail: (message) => service.end('mic-failure', message || 'The microphone stopped. Live Voice ended.'),
     bindWindow,
     active: () => service.active(),
+    audioBusy: () => service.audioBusy(),
   };
 }
 

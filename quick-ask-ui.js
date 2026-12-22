@@ -12,7 +12,7 @@
     const api=window.quickAskPanel, $=id=>document.getElementById(id), cards=new Map();
     const status=$('qa-status'), content=$('qa-content'), actions=$('qa-result-actions'), answer=$('qa-answer'), question=$('qa-question');
     const panel=document.querySelector('.qa-panel'), inner=$('qa-content-inner'), header=panel.querySelector('.qa-header');
-    let activeId=null, revision=0, speaking=false, layoutRevision=null, scheduled=false, lastRequested='', copiedTimer=null;
+    let activeId=null, revision=0, speaking=false, speechRevision=0, layoutRevision=null, scheduled=false, lastRequested='', copiedTimer=null;
     // Width is determined by text rather than current viewport, so height-driven
     // resizing cannot change it back and forth. Height comes from the non-flexing
     // inner content; the outer content area is the bounded scroll viewport.
@@ -75,7 +75,7 @@
       if(values.length<=1)$('qa-activity').open=false;
     }
     function clearCards(){for(const card of cards.values())card.dismiss(true);cards.clear();$('qa-cards').replaceChildren();}
-    function resultVisible(on){ actions.hidden=answer.hidden=question.hidden=!on; if(!on){answer.textContent=question.textContent='';setCopied(false);setSpeaking(false);for(const tip of document.querySelectorAll('.qa-tooltip'))tip.hidden=true;}}
+    function resultVisible(on){ actions.hidden=answer.hidden=question.hidden=!on; if(!on){speechRevision++;answer.textContent=question.textContent='';setCopied(false);setSpeaking(false);for(const tip of document.querySelectorAll('.qa-tooltip'))tip.hidden=true;}}
     function working(id,label){if(activeId!==id){clearCards();activeId=id||null;}resultVisible(false);status.textContent=String(label||'Working on Quick Ask').slice(0,240);$('qa-close').textContent='Stop';}
     function review(ev){
       if(!ev||ev.chatId!==activeId)return;
@@ -98,12 +98,12 @@
     function receive(ev){
       if(!ev)return;
       if(Number.isSafeInteger(ev.layoutRevision))layoutRevision=ev.layoutRevision;
-      if(ev.type==='speech-ended'){setSpeaking(false);return;}
+      if(ev.type==='speech-ended'){speechRevision++;setSpeaking(false);return;}
       if(ev.type==='theme'){theme(ev.theme);scheduleMeasure();return;}
       if(ev.type==='snapshot'){
         theme(ev.theme);clearCards();activeId=null;renderSteps(ev.steps);
         if(ev.kind==='result'){
-          setCopied(false);setSpeaking(false);
+          speechRevision++;setCopied(false);setSpeaking(false);
           status.textContent='Done'; question.textContent=String(ev.question||''); answer.textContent=String(ev.answer||'');
           resultVisible(true); question.hidden=!ev.question;$('qa-close').textContent='Close';
         }else if(ev.kind==='error'){
@@ -119,6 +119,13 @@
     $('qa-close').addEventListener('click',()=>void api.close());
     window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();void api.close();}});
     $('qa-copy').addEventListener('click',async()=>{if(await api.copy())setCopied(true);});
-    $('qa-speak').addEventListener('click',async()=>{if(speaking){await api.stopSpeech();setSpeaking(false);}else setSpeaking(await api.speak()===true);});
+    $('qa-speak').addEventListener('click',async()=>{
+      const attempt=++speechRevision;
+      if(speaking){setSpeaking(false);try{await api.stopSpeech();}catch{}return;}
+      setSpeaking(true);
+      let accepted=false;try{accepted=await api.speak()===true;}catch{}
+      // A terminal event or another click can arrive before IPC resolves.
+      if(attempt===speechRevision&&!accepted)setSpeaking(false);
+    });
   }, {once:true});
 })();

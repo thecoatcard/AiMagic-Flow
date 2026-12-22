@@ -26882,15 +26882,28 @@ var synthesize = null;
 var current2 = null;
 var pending = null;
 var session = 0;
+var currentOwner = null;
+var currentEnd;
 function setSynthesizer(fn) {
   synthesize = fn;
 }
-function stopSpeaking() {
+function stopSpeaking(owner) {
+  if (owner !== void 0 && currentOwner !== owner) return;
+  const ended = currentEnd;
+  currentOwner = null;
+  currentEnd = void 0;
   session++;
   pending?.abort();
   pending = null;
-  current2?.kill();
+  try {
+    current2?.kill();
+  } catch {
+  }
   current2 = null;
+  try {
+    ended?.();
+  } catch {
+  }
 }
 function splitForSpeech(text, max = CHUNK_CHARS) {
   const chunks = [];
@@ -26899,11 +26912,12 @@ function splitForSpeech(text, max = CHUNK_CHARS) {
     if (chunk.trim()) chunks.push(chunk.trim());
     chunk = "";
   };
-  for (const sentence of text.match(/[^.!?\n]+[.!?]*\s*|\n+/g) ?? []) {
+  for (const sentence of text.match(/[^.!?\n]+[.!?]*\s*|[.!?]+|\n+/g) ?? []) {
     let rest = sentence;
     while (rest.length > max) {
       const cut = rest.lastIndexOf(" ", max);
-      const at = cut > max / 2 ? cut : max;
+      let at = cut > max / 2 ? cut : max;
+      if (at > 1 && /[\uD800-\uDBFF]/.test(rest[at - 1]) && /[\uDC00-\uDFFF]/.test(rest[at])) at--;
       if (chunk.length + at > max) push();
       chunk += rest.slice(0, at);
       push();
@@ -26924,7 +26938,7 @@ function playWav(clip2, id) {
       await new Promise((resolve2, reject) => {
         const child = (0, import_node_child_process.spawn)(
           "powershell.exe",
-          ["-NoProfile", "-NonInteractive", "-Command", "(New-Object System.Media.SoundPlayer $env:FLOW_WAV).PlaySync()"],
+          ["-NoProfile", "-NonInteractive", "-Command", '$ErrorActionPreference="Stop"; $player=New-Object System.Media.SoundPlayer $env:FLOW_WAV; $player.Load(); $player.PlaySync()'],
           { env: { ...process.env, FLOW_WAV: file }, windowsHide: true, stdio: "ignore" }
         );
         current2 = child;
@@ -26947,14 +26961,23 @@ async function speakNatural(text, onEnd) {
   pending = ctl;
   const chunks = splitForSpeech(text);
   const load3 = (n) => {
-    const clip2 = synthesize(chunks[n], ctl.signal);
+    const clip2 = Promise.resolve().then(() => {
+      ctl.signal.throwIfAborted();
+      return synthesize(chunks[n], ctl.signal);
+    });
     clip2.catch(() => {
     });
     return clip2;
   };
-  let next = load3(0);
+  let next = null;
   let i2 = 0;
   try {
+    if (!chunks.length) {
+      if (pending === ctl) pending = null;
+      onEnd?.();
+      return;
+    }
+    next = load3(0);
     for (; i2 < chunks.length; i2++) {
       const clip2 = await next;
       if (id !== session) return;
@@ -26974,21 +26997,25 @@ async function speakNatural(text, onEnd) {
 }
 function speakSystem(spoken, onEnd) {
   let child;
-  if (process.platform === "win32") {
-    child = (0, import_node_child_process.spawn)(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($env:FLOW_SPEAK)"
-      ],
-      { env: { ...process.env, FLOW_SPEAK: spoken }, windowsHide: true, stdio: "ignore" }
-    );
-  } else if (process.platform === "darwin") {
-    child = (0, import_node_child_process.spawn)("say", [], { stdio: ["pipe", "ignore", "ignore"] });
-    child.stdin?.end(spoken);
-  } else {
+  try {
+    if (process.platform === "win32") {
+      child = (0, import_node_child_process.spawn)(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($env:FLOW_SPEAK)"
+        ],
+        { env: { ...process.env, FLOW_SPEAK: spoken }, windowsHide: true, stdio: "ignore" }
+      );
+    } else if (process.platform === "darwin") {
+      child = (0, import_node_child_process.spawn)("say", [], { stdio: ["pipe", "ignore", "ignore"] });
+      child.stdin?.end(spoken);
+    } else {
+      return false;
+    }
+  } catch {
     return false;
   }
   let finished = false;
@@ -27004,15 +27031,33 @@ function speakSystem(spoken, onEnd) {
   current2 = child;
   return true;
 }
-function speak(text, onEnd) {
-  const spoken = text.trim().slice(0, MAX_SPOKEN_CHARS);
+function speak(text, onEnd, owner = "shared") {
+  const trimmed = text.trim();
+  const notice = " The rest of the response is on screen.";
+  let end = MAX_SPOKEN_CHARS - notice.length;
+  if (/[\uD800-\uDBFF]/.test(trimmed[end - 1]) && /[\uDC00-\uDFFF]/.test(trimmed[end])) end--;
+  const spoken = trimmed.length > MAX_SPOKEN_CHARS ? trimmed.slice(0, end).trimEnd() + notice : trimmed;
   if (!spoken) return false;
   stopSpeaking();
+  const id = session;
+  currentOwner = owner;
+  currentEnd = onEnd;
+  const done = () => {
+    if (id !== session || currentOwner !== owner) return;
+    currentOwner = null;
+    currentEnd = void 0;
+    try {
+      onEnd?.();
+    } catch {
+    }
+  };
   if (process.platform === "win32" && synthesize) {
-    void speakNatural(spoken, onEnd);
+    void speakNatural(spoken, done);
     return true;
   }
-  return speakSystem(spoken, onEnd);
+  if (speakSystem(spoken, done)) return true;
+  done();
+  return false;
 }
 
 // src/desktop/pointer-gate.ts
@@ -27078,7 +27123,7 @@ var MAX_COPY = 1e5;
 var clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 var AnswerWindow = class {
   /** `anchor` returns the centre of the floating icon, which the card grows from. */
-  constructor(anchor, reminders) {
+  constructor(anchor, reminders, canSpeak = () => true) {
     this.anchor = anchor;
     this.reminders = reminders;
     const mine = (e2) => e2.sender === this.win?.webContents;
@@ -27094,11 +27139,13 @@ var AnswerWindow = class {
     });
     import_electron5.ipcMain.on("answer:speak", (e2) => {
       if (!mine(e2)) return;
-      speak(spokenText(this.answer), () => {
+      const ended = () => {
         if (this.win && !this.win.isDestroyed()) this.win.webContents.send("answer:speech-end");
-      });
+      };
+      if (!canSpeak()) return ended();
+      if (!speak(spokenText(this.answer), ended, "answer-window")) ended();
     });
-    import_electron5.ipcMain.on("answer:stop", (e2) => mine(e2) && stopSpeaking());
+    import_electron5.ipcMain.on("answer:stop", (e2) => mine(e2) && stopSpeaking("answer-window"));
     import_electron5.ipcMain.on("answer:close", (e2) => mine(e2) && this.close());
     import_electron5.ipcMain.on("answer:drag-start", (e2, b) => {
       if (!mine(e2) || !this.win) return;
@@ -27189,7 +27236,7 @@ var AnswerWindow = class {
     return true;
   }
   close() {
-    stopSpeaking();
+    stopSpeaking("answer-window");
     this.cancelHide();
     this.mode = "none";
     this.current = "";
@@ -27391,6 +27438,8 @@ var MicCapture = class {
   onLevel = null;
   /** Live Voice playback has played everything it was given. */
   onPlaybackIdle = null;
+  playbackEpoch = 0;
+  lastIdleEpoch = -1;
   constructor() {
     import_electron2.ipcMain.on("audio:chunk", (e2, buf) => {
       if (!this.onChunk || this.failure || e2.sender !== this.win?.webContents) return;
@@ -27410,8 +27459,10 @@ var MicCapture = class {
       } catch {
       }
     });
-    import_electron2.ipcMain.on("audio:idle", (event) => {
-      if (event.sender === this.win?.webContents) this.onPlaybackIdle?.();
+    import_electron2.ipcMain.on("audio:idle", (event, epoch) => {
+      if (event.sender !== this.win?.webContents || !Number.isSafeInteger(epoch) || epoch !== this.playbackEpoch || epoch === this.lastIdleEpoch) return;
+      this.lastIdleEpoch = epoch;
+      this.onPlaybackIdle?.();
     });
     import_electron2.ipcMain.on("audio:failed", (event, channel, message) => {
       if (channel === "audio:stream" && event.sender === this.win?.webContents)
@@ -27524,13 +27575,15 @@ var MicCapture = class {
     if (!win || win.isDestroyed() || !pcm?.length) return;
     const copy = new Uint8Array(pcm.length);
     copy.set(pcm);
+    const epoch = ++this.playbackEpoch;
     try {
-      win.webContents.send("audio:play", copy.buffer);
+      win.webContents.send("audio:play", copy.buffer, epoch);
     } catch {
     }
   }
   /** Live Voice: stops playback at once and drops everything queued. Fire and forget. */
   flush() {
+    ++this.playbackEpoch;
     const win = this.win;
     if (!win || win.isDestroyed()) return;
     try {
@@ -27553,6 +27606,7 @@ var MicCapture = class {
   }
   /** Releases the mic. */
   stop() {
+    ++this.playbackEpoch;
     if (this.queuedStart) return this.queuedStart.then(() => this.stop());
     if (this.stopping) return this.stopping;
     if (!this.starting && !this.onChunk) return Promise.resolve();
@@ -29301,7 +29355,7 @@ function startFlowEngine(opts = {}) {
     })),
     done: (id) => memory.set(clearReminder(memory.get(), id, /* @__PURE__ */ new Date())),
     snooze: (id) => memory.set(snoozeReminder(memory.get(), id, /* @__PURE__ */ new Date(), 10))
-  });
+  }, () => !liveVoice && !chatVoice && !debugStt && dictation.state === "idle");
   setTimeout(() => answers.warm(), 2e3).unref?.();
   const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
   const inserter = new Inserter();
@@ -29317,7 +29371,10 @@ function startFlowEngine(opts = {}) {
     editSelection: () => store.get().app.editSelection,
     isMicMuted,
     mic: {
-      start: (onChunk) => mic.start(onChunk, store.get().app.micDeviceId || void 0),
+      start: (onChunk) => {
+        stopSpeaking();
+        return mic.start(onChunk, store.get().app.micDeviceId || void 0);
+      },
       stop: () => mic.stop()
     },
     newStt,
@@ -29458,6 +29515,7 @@ function startFlowEngine(opts = {}) {
     if (dictation.state !== "idle" || chatVoice || debugStt || liveVoice) return { ok: false, error: "Busy" };
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
     if (isMicMuted()) return { ok: false, error: "Microphone is muted. Unmute it in Windows settings." };
+    stopSpeaking();
     const stt = debugStt = newStt();
     try {
       await mic.start((chunk) => stt.pushAudio(chunk), store.get().app.micDeviceId || void 0);
@@ -29706,6 +29764,7 @@ function startFlowEngine(opts = {}) {
       debugLog("chat-voice-error", { stage: "mic", type: "MicMuted" });
       return { ok: false, error: "Microphone is muted. Unmute it in Windows settings." };
     }
+    stopSpeaking();
     const stt = newStt();
     const meter = new SpeechMeter();
     const starting = mic.start((chunk) => {
@@ -29905,9 +29964,9 @@ function startFlowEngine(opts = {}) {
     },
     reviewCard: async () => await answers.review() || (opts.reviewQuickAsk?.() ?? false),
     getQuickAskAnchor: () => overlay.anchor(),
-    speakQuickAskAnswer: (text, onEnd) => !liveVoice && speak(spokenText(text), onEnd),
+    speakQuickAskAnswer: (text, onEnd) => !liveVoice && !chatVoice && !debugStt && dictation.state === "idle" && speak(spokenText(text), onEnd, "shared"),
     synthesizeSpeechClip: synthesizeVoiceClip,
-    stopQuickAskSpeech: () => stopSpeaking(),
+    stopQuickAskSpeech: () => stopSpeaking("shared"),
     cancelQuickAsk: () => {
       if (dictation.kind !== "ask" || dictation.state === "idle") return false;
       askAbort?.abort();

@@ -17,6 +17,8 @@ let current: ChildProcess | null = null;
 let pending: AbortController | null = null;
 /** Bumped on every stop, so a read that was stopped never plays its next clip. */
 let session = 0;
+let currentOwner: string | null = null;
+let currentEnd: (() => void) | undefined;
 
 /** Chooses the natural voice. Without it, or when it fails, the system voice reads the text. */
 export function setSynthesizer(fn: Synthesize | null): void {
@@ -24,12 +26,16 @@ export function setSynthesizer(fn: Synthesize | null): void {
 }
 
 /** Stops whatever is being read. */
-export function stopSpeaking(): void {
+export function stopSpeaking(owner?: string): void {
+  if(owner !== undefined && currentOwner !== owner)return;
+  const ended=currentEnd;
+  currentOwner=null;currentEnd=undefined;
   session++;
   pending?.abort();
   pending = null;
-  current?.kill();
+  try { current?.kill(); } catch { /* already exited */ }
   current = null;
+  try { ended?.(); } catch { /* view may already be gone */ }
 }
 
 /** Cuts text into pieces of at most `max` characters, at sentence ends where it can. */
@@ -40,11 +46,12 @@ export function splitForSpeech(text: string, max = CHUNK_CHARS): string[] {
     if (chunk.trim()) chunks.push(chunk.trim());
     chunk = '';
   };
-  for (const sentence of text.match(/[^.!?\n]+[.!?]*\s*|\n+/g) ?? []) {
+  for (const sentence of text.match(/[^.!?\n]+[.!?]*\s*|[.!?]+|\n+/g) ?? []) {
     let rest = sentence;
     while (rest.length > max) {
       const cut = rest.lastIndexOf(' ', max);
-      const at = cut > max / 2 ? cut : max;
+      let at = cut > max / 2 ? cut : max;
+      if (at > 1 && /[\uD800-\uDBFF]/.test(rest[at-1]) && /[\uDC00-\uDFFF]/.test(rest[at])) at--;
       if (chunk.length + at > max) push();
       chunk += rest.slice(0, at);
       push();
@@ -66,7 +73,7 @@ function playWav(clip: Buffer, id: number): Promise<void> {
       await new Promise<void>((resolve, reject) => {
         const child = spawn(
           'powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-Command', '(New-Object System.Media.SoundPlayer $env:FLOW_WAV).PlaySync()'],
+          ['-NoProfile', '-NonInteractive', '-Command', '$ErrorActionPreference="Stop"; $player=New-Object System.Media.SoundPlayer $env:FLOW_WAV; $player.Load(); $player.PlaySync()'],
           { env: { ...process.env, FLOW_WAV: file }, windowsHide: true, stdio: 'ignore' },
         );
         current = child;
@@ -91,13 +98,15 @@ async function speakNatural(text: string, onEnd?: () => void): Promise<void> {
   pending = ctl;
   const chunks = splitForSpeech(text);
   const load = (n: number) => {
-    const clip = synthesize!(chunks[n], ctl.signal);
+    const clip = Promise.resolve().then(()=>{ctl.signal.throwIfAborted();return synthesize!(chunks[n], ctl.signal);});
     clip.catch(() => {}); // a failure is handled when the clip is awaited
     return clip;
   };
-  let next: Promise<Buffer> | null = load(0);
+  let next: Promise<Buffer> | null = null;
   let i = 0;
   try {
+    if(!chunks.length) { if(pending===ctl)pending=null;onEnd?.();return; }
+    next = load(0);
     for (; i < chunks.length; i++) {
       const clip = await next!;
       if (id !== session) return;
@@ -124,6 +133,7 @@ async function speakNatural(text: string, onEnd?: () => void): Promise<void> {
  */
 function speakSystem(spoken: string, onEnd?: () => void): boolean {
   let child: ChildProcess;
+  try {
   if (process.platform === 'win32') {
     child = spawn(
       'powershell.exe',
@@ -141,6 +151,7 @@ function speakSystem(spoken: string, onEnd?: () => void): boolean {
   } else {
     return false;
   }
+  } catch { return false; }
   let finished = false;
   const id = session;
   const finish = () => {
@@ -159,13 +170,25 @@ function speakSystem(spoken: string, onEnd?: () => void): boolean {
  * Reads text aloud. Uses the natural gateway voice on Windows when one is set, and the system voice
  * otherwise or when the natural voice fails. Returns false where nothing can read it.
  */
-export function speak(text: string, onEnd?: () => void): boolean {
-  const spoken = text.trim().slice(0, MAX_SPOKEN_CHARS);
+export function speak(text: string, onEnd?: () => void, owner='shared'): boolean {
+  const trimmed = text.trim();
+  const notice = ' The rest of the response is on screen.';
+  let end = MAX_SPOKEN_CHARS - notice.length;
+  if (/[\uD800-\uDBFF]/.test(trimmed[end-1]) && /[\uDC00-\uDFFF]/.test(trimmed[end])) end--;
+  const spoken = trimmed.length > MAX_SPOKEN_CHARS ? trimmed.slice(0,end).trimEnd() + notice : trimmed;
   if (!spoken) return false;
   stopSpeaking();
+  const id=session;
+  currentOwner=owner;currentEnd=onEnd;
+  const done=()=>{
+    if(id!==session||currentOwner!==owner)return;
+    currentOwner=null;currentEnd=undefined;
+    try{onEnd?.();}catch{}
+  };
   if (process.platform === 'win32' && synthesize) {
-    void speakNatural(spoken, onEnd);
+    void speakNatural(spoken, done);
     return true;
   }
-  return speakSystem(spoken, onEnd);
+  if(speakSystem(spoken,done))return true;
+  done();return false;
 }
