@@ -5,6 +5,8 @@
   const palettes = ['coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast'];
   if (palettes.includes(theme)) root.dataset.palette = theme;
   if (theme !== 'system') root.classList.add(theme === 'light' || theme === 'coatcard-light' ? 'theme-light' : 'theme-dark');
+  // Install the theme before styles and first paint; bind controls after parsing.
+  window.addEventListener('DOMContentLoaded', () => {
   const cancel = document.getElementById('cancel');
   const enable = document.getElementById('enable');
   let answered = false;
@@ -26,5 +28,6 @@
       (document.activeElement === cancel ? enable : cancel).focus();
     }
   });
-  window.addEventListener('DOMContentLoaded', () => cancel.focus(), { once: true });
+  cancel.focus();
+  }, { once: true });
 })();
