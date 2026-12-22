@@ -5,6 +5,7 @@ const { createReadStream } = require('node:fs');
 const fs = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { load } = require('js-yaml');
+const { listPackage } = require('@electron/asar');
 const { version } = require('../package.json');
 const candidateName = 'AiMagic-Flow-Setup-' + version + '-x64.exe';
 const dist = resolve('dist');
@@ -27,6 +28,11 @@ async function verify() {
   assert.equal(yaml.files[0].size, (await fs.stat(exe)).size);
   assert.equal(yaml.files[0].sha512, sha512);
   assert.ok((await fs.stat(exe + '.blockmap')).size > 0);
-  console.log('Verified installer, blockmap presence, and manifest for ' + version);
+  const entries=listPackage(join(dist,'win-unpacked','resources','app.asar')).map(name=>name.replaceAll('\\','/').replace(/^\//,''));
+  for(const name of ['flow-live-tools.js','flow-hig-polish.css','flow-read-provenance.js','flow-assistant-answer-policy.js','flow-dist/flow-engine.js','scheduled-tasks-device.js'])
+    assert.ok(entries.includes(name),'Missing runtime file: '+name);
+  for(const name of ['.git','.agents','.claude','AGENTS.md','CLAUDE.md'])
+    assert.ok(!entries.some(entry=>entry===name||entry.startsWith(name+'/')),'Unexpected development content: '+name);
+  console.log('Verified installer, update manifest, and required packaged runtime assets for ' + version);
 }
 verify().catch(error => { console.error(error); process.exitCode = 1; });
