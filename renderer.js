@@ -794,12 +794,11 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
   bubble.className = 'aiMagic-chat-message-content';
 
   if (streaming) {
-    const view = new AimagicActivity.ActivityView();
+    const view = new AimagicActivity.ActivityView({ mode: 'tools' });
     const answer = document.createElement('div');
     answer.className = 'aiMagic-stream-answer';
     bubble.append(view.el, answer);
     chatActivityView = view;
-    chatActivity('Preparing your request');
     chatStreamEl = answer;
   } else if (role === 'user') {
     if (looksLikeMarkdown(text)) {
@@ -813,7 +812,7 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
     appendChatQuote(bubble, quote);
     appendChatSources(bubble, sources);
     // A saved reply keeps its activity summary. Bad or missing data simply shows no summary.
-    const saved = activity ? AimagicActivity.ActivityView.restore(activity) : null;
+    const saved = activity ? AimagicActivity.ActivityView.restore(activity, 'tools') : null;
     if (saved) bubble.prepend(saved.el);
   }
 
@@ -1073,10 +1072,10 @@ function startNewChat(openChat = true) {
 }
 
 // Reports a step that really started (the backend sends one per search, quote lookup and so on).
-function chatActivity(message) {
-  if (!chatActivityView || !message) return;
+function chatToolActivity(event) {
+  if (!chatStreaming || !chatActivityView) return;
   const pinned = chatViewportPinned();
-  if (chatActivityView.step(message) && pinned) scrollChatToBottom();
+  if (chatActivityView.tool(event) && pinned) scrollChatToBottom();
 }
 
 // Ends the live line with 'done', 'failed' or 'cancelled'. Returns the saved form to keep with the reply.
@@ -1099,6 +1098,7 @@ function cancelPendingStreamPaint() {
 
 function chatChunkReceived(chunk) {
   if (!chatStreamEl || typeof chunk !== 'string' || !chunk) return;
+  chatActivityView?.outputStarted();
   chatStreamBuffer += chunk;
   chatStreamScheduler.request();
 }
@@ -1662,7 +1662,8 @@ window.api.onShown(() => {
   focusChatInput();
 });
 window.api.onChunk(chatChunkReceived);
-window.api.onActivity((event) => chatActivity(event?.message));
+window.api.onToolActivity?.(chatToolActivity);
+window.api.onChatMetrics?.(metrics => { if (chatStreaming) chatActivityView?.setMetrics(metrics); });
 window.api.onSources((sources) => { chatStreamSources = Array.isArray(sources) ? sources : []; });
 window.api.onMarketQuote((quote) => { chatStreamQuote = quote; });
 window.api.onDone(chatStreamDone);
@@ -1688,8 +1689,6 @@ function settleApproval(cards, evt) {
     const card = cards.get(evt.id);
     if (!card) return;
     card.end(evt.decision);
-    if (evt.decision === 'approved' && cards === approvalCards && !isControlStepCard(card))
-      chatActivity('Approval received; waiting for the action result');
     if (evt.decision !== 'approved') cards.delete(evt.id);
   } else if (evt.type === 'completed') {
     // Completion carries only local correlation and status, never data or arguments.
@@ -1704,7 +1703,6 @@ function settleApproval(cards, evt) {
 window.api.onApproval?.((evt) => {
   if (!evt) return;
   if (evt.type === 'auto-approved' && evt.kind === 'composio') {
-    chatActivity(evt.automaticKind === 'verified_read' ? 'Pre-approved a verified connected-app read' : 'Auto-approved a routine connected-app write');
     return;
   }
   if (evt.type === 'request') {
@@ -1717,7 +1715,6 @@ window.api.onApproval?.((evt) => {
       if (!res?.ok) { card.end('expired'); approvalCards.delete(evt.id); }
     });
     approvalCards.set(evt.id, card);
-    if (host.id !== 'control-review') chatActivity('Waiting for your approval');
     if (host.id === 'control-review') {
       host.replaceChildren(card.el);
       document.querySelectorAll('.control-choices details').forEach(panel => { panel.open = false; });

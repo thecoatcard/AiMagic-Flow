@@ -53,27 +53,50 @@ if (!process.versions.electron) {
     await wait("document.getElementById('aiMagic-chat-input').checkVisibility()");
     assert.equal(await run('loadChatMarkdown().then(value=>!!value)'),true);
     await run(`window.rowPaints=[]; { const previous=AimagicActivity.ActivityView.prototype._paintRows;
-      AimagicActivity.ActivityView.prototype._paintRows=function(snapshot, finished, start=0){ rowPaints.push({n:snapshot.steps.length-start,finished}); return previous.call(this,snapshot,finished,start); }}
+      AimagicActivity.ActivityView.prototype._paintRows=function(snapshot, finished, start=0,end=snapshot.steps.length){ rowPaints.push({n:end-start,finished}); return previous.call(this,snapshot,finished,start,end); }}
       document.getElementById('aiMagic-chat-input').value='Fixture history title'; chatSend()`);
     const first=await waitRequest(1);
     const fence='\x60\x60\x60';
     const early='FIRST_VISIBLE\n\n'+fence+'javascript\nconst sample = 1;\n'+fence+'\n\n![Fixture image](https://fixture.invalid/image.png)';
     send(first,'chat:chunk',early);
-    for(let i=0;i<20;i++) send(first,'chat:activity',{message:'Fixture action '+i});
+    for (const message of ['Preparing your request','Requesting an answer','Writing the response']) send(first,'chat:activity',{message});
+    for(let i=0;i<20;i++) {
+      send(first,'chat:tool-activity',{id:'tool'+i,label:'Fixture action '+i,phase:'start'});
+      send(first,'chat:tool-activity',{id:'tool'+i,label:'Fixture action '+i,phase:'finish',status:i===0?'failed':i===1?'unknown':'done',durationMs:1200+i});
+    }
+    send(first,'chat:tool-activity',{id:'tool0',label:'Duplicate',phase:'start'});
+    send(first,'chat:tool-activity',{id:'tool0',label:'Duplicate',phase:'finish',status:'done',durationMs:9000});
     await wait("chatStreamEl?.textContent.includes('FIRST_VISIBLE')");
     assert.equal(await run("chatStreamEl.querySelector('.aiMagic-image-fallback')!==null"),true);
     assert.equal(await run("chatStreamEl.querySelector('.aiMagic-download-btn')===null"),true);
     assert.equal(externalRequests,0);
-    await wait("chatActivityView?.model.steps.length===21");
-    assert.equal(await run("rowPaints.filter(x=>!x.finished).every(x=>x.n<=2)"),true);
+    await wait("chatActivityView?.model.steps.length===20 && chatActivityView?.model.steps[19]?.status==='done'");
+    assert.equal(await run("rowPaints.filter(x=>!x.finished).every(x=>x.n<=1)"),true);
     const final=early+'\n\nFINAL_VISIBLE';
     send(first,'chat:chunk','\n\nFINAL_VISIBLE');
+    send(first,'chat:metrics',{outputTokens:160,elapsedMs:2000,tokensPerSecond:80});
     send(first,'chat:done',final);
     await wait("!chatStreaming && document.getElementById('aiMagic-chat-messages').textContent.includes('FINAL_VISIBLE')");
     assert.equal(await run("document.querySelector('.aiMagic-download-btn')!==null"),true);
     assert.equal(await run("document.querySelector('.aiMagic-markdown-fragment .hljs-keyword')!==null"),true);
     assert.equal(await run("document.querySelector('.wl').dataset.state"),'done');
-    assert.equal(await run("document.querySelectorAll('.wl-step').length"),21);
+    assert.equal(await run("document.querySelectorAll('.wl-step').length"),20);
+    assert.equal(await run("document.querySelector('.wl-metric').textContent"),'80 tokens/s');
+    assert.equal(await run("document.querySelector('.wl-step[data-status=failed] .wl-step-time').textContent"),'1s');
+    assert.equal(await run("document.querySelector('.wl-step[data-status=unknown] .wl-step-time').textContent.includes('Unconfirmed')"),true);
+    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-label').includes('20 tool calls')"),true);
+    assert.equal(await run("!document.querySelector('.wl').textContent.includes('Preparing your request')"),true);
+    assert.equal(await run("!document.querySelector('.wl').textContent.includes('Duplicate')"),true);
+    assert.equal(await run("chatHistory.at(-1).activity.v"),2);
+    assert.equal(await run(`(() => { const view=document.querySelector('.wl-tools'); const button=view.querySelector('.wl-head'); button.focus();button.click(); return button.getAttribute('aria-expanded')==='true' && !view.querySelector('.wl-panel').inert; })()`),true);
+    for (const theme of ['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast']) {
+      const result=await run(`(() => { applyTheme(${JSON.stringify(theme)}); const view=document.querySelector('.wl-tools'); const sample=document.createElement('span');sample.style.color='var(--ink-2)';document.body.append(sample);const expected=getComputedStyle(sample).color;sample.remove();return getComputedStyle(view.querySelector('.wl-metric')).color===expected && view.querySelector('.wl-metric').checkVisibility(); })()`);
+      assert.equal(result,true,theme);
+    }
+    await run("applyTheme('dark')");
+    await run("openConversation(activeConversationId)");
+    assert.equal(await run("document.querySelectorAll('.wl-step').length"),20);
+    assert.equal(await run("document.querySelector('.wl-metric').textContent"),'80 tokens/s');
     assert.equal(await run("document.getElementById('chat-history-list').querySelector('.chat-history-open')===null"),true);
     await run("navigateToPage('chat-history')");
     await wait("document.getElementById('chat-history-list').textContent.includes('Fixture history title')");
@@ -83,6 +106,8 @@ if (!process.versions.electron) {
     await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Second fixture';chatSend()");
     const second=await waitRequest(2);
     send(second,'chat:chunk','SECOND_PARTIAL');
+    send(second,'chat:tool-activity',{id:'pending',label:'Pending tool',phase:'start'});
+    send(second,'chat:metrics',{outputTokens:40,elapsedMs:1000,tokensPerSecond:40});
     await wait("chatStreamEl?.textContent.includes('SECOND_PARTIAL')");
     send(second,'chat:chunk','-STOP_BUFFER');
     await run("document.getElementById('aiMagic-chat-stop-btn').click()");
@@ -90,16 +115,36 @@ if (!process.versions.electron) {
     await wait("!chatStreaming");
     assert.equal(await run("document.getElementById('aiMagic-chat-messages').textContent.includes('SECOND_PARTIAL-STOP_BUFFER')"),true);
     assert.equal(await run("document.querySelector('.wl').dataset.state"),'cancelled');
+    assert.equal(await run("document.querySelector('.wl-step').dataset.status"),'cancelled');
+    assert.equal(await run("document.querySelector('.wl-metric').hidden"),true);
     assert.ok(stops>=1);
     await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Third fixture';chatSend()");
     const third=await waitRequest(3);
     send(second,'chat:chunk','STALE_PRIVATE_DATA');
     send(second,'chat:done','STALE_FINAL');
+    send(second,'chat:tool-activity',{id:'stale',label:'STALE_TOOL',phase:'start'});
+    send(second,'chat:metrics',{outputTokens:333,elapsedMs:1000,tokensPerSecond:333});
+    send(third,'chat:activity',{message:'Preparing your request'});
     send(third,'chat:chunk','THIRD_VISIBLE');
     send(third,'chat:done','THIRD_VISIBLE');
     await wait("!chatStreaming && document.getElementById('aiMagic-chat-messages').textContent.includes('THIRD_VISIBLE')");
     await delay(120);
     assert.equal(await run("!document.getElementById('aiMagic-chat-messages').textContent.includes('STALE')"),true);
+    assert.equal(await run("document.querySelector('.wl-tools').hidden"),true);
+    assert.equal(await run("document.querySelectorAll('.wl-step').length"),0);
+    await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Fourth fixture';chatSend()");
+    const fourth=await waitRequest(4);
+    send(fourth,'chat:chunk','FOURTH_VISIBLE');
+    send(fourth,'chat:metrics',{outputTokens:45,elapsedMs:1500,tokensPerSecond:30});
+    send(fourth,'chat:done','FOURTH_VISIBLE');
+    await wait("!chatStreaming && document.querySelector('.wl-metric').textContent==='30 tokens/s'");
+    assert.equal(await run("document.querySelector('.wl-head').hidden && document.querySelector('.wl-panel').hidden"),true);
+    assert.equal(await run("document.querySelectorAll('.wl-step').length"),0);
+    await run("openConversation(activeConversationId)");
+    assert.equal(await run("document.querySelector('.wl-metric').textContent"),'30 tokens/s');
+    assert.equal(await run("document.querySelector('.wl-head').hidden"),true);
+    await run("startNewChat();chatAppendBubble('model','Legacy fixture',false,[],null,{v:1,outcome:'done',ms:2000,steps:[{label:'Preparing your request',ms:2000,status:'done'}]})");
+    assert.equal(await run("document.querySelector('.wl')===null"),true);
     win.destroy(); app.exit(0);
   }).catch(error=>{console.error(error);app.exit(1);});
 }

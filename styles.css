@@ -554,6 +554,16 @@ nav .sidebar-chat-delete {
   line-height: 1.4;
 }
 
+/* Ordinary chat: no placeholder timeline or disclosure control without an actual tool call. */
+.wl-tools[hidden], .wl-tools [hidden] { display: none; }
+.wl-tools .wl-loading { display: inline-flex; align-items: center; gap: 8px; padding: 6px; }
+.wl-tools .wl-metric { display: inline-block; padding: 6px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.wl-tools .wl-metric[hidden], .wl-tools .wl-loading[hidden] { display: none; }
+.wl-tools .wl-step[data-status='unknown'] .wl-icon {
+  --wl-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v6m0 4h.01'/%3E%3C/svg%3E");
+  color: var(--warn);
+}
+
 .wl-head {
   display: inline-flex;
   align-items: center;

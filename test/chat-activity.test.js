@@ -133,3 +133,59 @@ test('labels are trimmed and capped', () => {
   log.step(`  ${'x'.repeat(400)}  `);
   assert.equal(log.steps[0].label.length, 140);
 });
+
+const { ToolActivityModel, parseToolSnapshot, parseMetrics, metricText } = require('../chat-activity.js');
+const bytesRate = {outputTokens: 64, elapsedMs: 2000, tokensPerSecond: 32};
+
+test('tool-only model tracks distinct IDs once, preserves parallel calls and measured duration', () => {
+  const model = new ToolActivityModel();
+  assert.equal(model.tool({id:'a', label:'Search web', phase:'start'}),0);
+  assert.equal(model.tool({id:'b', label:'Search web', phase:'start'}),1);
+  assert.equal(model.tool({id:'a', label:'Duplicate', phase:'start'}),-1);
+  assert.equal(model.tool({id:'missing',phase:'finish',status:'done'}),-1);
+  assert.equal(model.steps[0].status,'active');
+  assert.equal(model.tool({id:'a',label:'Untrusted changed label',phase:'finish',status:'done',durationMs:1450}),0);
+  assert.equal(model.tool({id:'a',phase:'finish',status:'failed',durationMs:9000}),-1);
+  assert.equal(model.tool({id:'b',phase:'finish',status:'unknown',durationMs:2200}),1);
+  assert.deepEqual(model.finish().steps,[{label:'Search web',status:'done',ms:1450},{label:'Search web',status:'unknown',ms:2200}]);
+  assert.equal(model.tool({id:'late',label:'Late',phase:'start'}),-1);
+});
+
+test('incomplete tool receipts never turn into success or guessed duration', () => {
+  for(const [outcome,status] of [['done','unknown'],['failed','unknown'],['cancelled','cancelled']]) {
+    const model=new ToolActivityModel();
+    model.tool({id:'one',label:'Tool',phase:'start'});
+    assert.deepEqual(model.finish(outcome).steps,[{label:'Tool',status,ms:null}]);
+  }
+  const model=new ToolActivityModel();
+  model.tool({id:'a',label:'Tool',phase:'start'});
+  model.tool({id:'a',phase:'finish',status:'invalid',durationMs:-1});
+  assert.deepEqual(model.finish().steps,[{label:'Tool',status:'unknown',ms:null}]);
+});
+
+test('measured output metrics can persist without tools, never on stopped or error turns', () => {
+  const noMetrics=new ToolActivityModel(); noMetrics.finish(); assert.equal(noMetrics.toJSON(),null);
+  for(const outcome of ['done','failed','cancelled']) {
+    const model = new ToolActivityModel(); model.setMetrics(bytesRate); model.finish(outcome);
+    assert.deepEqual(model.toJSON(),outcome==='done'?{v:2,outcome,steps:[],metrics:bytesRate}:null);
+  }
+  assert.equal(metricText(parseMetrics(bytesRate)),'32 tokens/s');
+  assert.equal(parseMetrics({outputTokens:5,elapsedMs:2000,tokensPerSecond:300}),null);
+  for(const invalid of [null,{}, {...bytesRate,outputTokens:0},{...bytesRate,elapsedMs:0},{...bytesRate,tokensPerSecond:Infinity}]) assert.equal(parseMetrics(invalid),null);
+});
+
+test('tool log restore rejects ambiguous legacy stage logs and malformed metrics', () => {
+  assert.equal(parseToolSnapshot({v:1,outcome:'done',steps:[{label:'Preparing your request'}]}),null);
+  assert.equal(parseToolSnapshot({v:2,outcome:'done',steps:[],metrics:{outputTokens:2,elapsedMs:0,tokensPerSecond:3}}),null);
+  const value={v:2,outcome:'done',steps:[{label:'Search',status:'failed',ms:1024}],metrics:bytesRate};
+  assert.deepEqual(parseToolSnapshot(value),{outcome:'done',steps:value.steps,metrics:bytesRate});
+});
+
+test('native observed finish-only receipt records no inferred time and ignores duplicate evidence', () => {
+  const model = new ToolActivityModel();
+  const evidence={id:'native',label:'Google Search',phase:'finish',status:'done'};
+  assert.equal(model.tool(evidence),0);
+  assert.equal(model.tool(evidence),-1);
+  assert.equal(model.tool({...evidence,phase:'start'}),-1);
+  assert.deepEqual(model.finish().steps,[{label:'Google Search',status:'done',ms:null}]);
+});
