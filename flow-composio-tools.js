@@ -28,7 +28,7 @@ const FUNCTION_DECLARATIONS = Object.freeze([
   {
     name: 'composio_search',
     description: 'Find actions in the user\'s connected apps (for example Gmail, Google Calendar, Slack, GitHub, Notion). '
-      + 'Use this first. It returns exact action names and, when available, their input schema. Never guess action names or arguments. For email, documents and research, look for actions that retrieve relevant content as well as list/search actions.',
+      + 'Use this first. It returns exact action names and, when available, their input schema. Reuse an exact discovered action and schema within the same request; search again only if the needed action or schema is missing or changed. Never guess action names or arguments. For email, documents and research, find both relevant content retrieval and list/search actions together.',
     parameters: {
       type: 'object',
       properties: { query: { type: 'string', description: 'What to do, for example "find emails from Ravi".' } },
@@ -39,7 +39,7 @@ const FUNCTION_DECLARATIONS = Object.freeze([
     name: 'composio_propose_action',
     description: 'Propose one action found by composio_search, only for the current user request. The app may pre-approve verified reads and explicitly enabled routine writes; other actions require user review. '
       + 'You cannot approve it yourself. If the result says not_run, nothing changed, so do not retry or use another tool. Prefer focused reads of the relevant latest contents; if a listing or count cannot answer the question, retrieve the necessary details in scope. '
-      + 'If the result says unknown, tell the user to check the app before trying again.',
+      + 'Do not repeat a successful read just to confirm its result. Fetch additional relevant content only when needed to answer the question. If the result says unknown, tell the user to check the app before trying again.',
     parameters: {
       type: 'object',
       properties: {
@@ -262,9 +262,8 @@ function createComposioTools({
       // Only reusable action names/schemas, never an action result or an
       // authorization verdict. Scope to the exact current chat turn and owner;
       // hash the query so raw private search text is not retained in this cache.
-      const key = typeof chatId === 'string' && chatId && typeof readScopeId === 'string' && readScopeId
+      const key = isUserRequestCurrent() && typeof chatId === 'string' && chatId && typeof readScopeId === 'string' && readScopeId
         ? hashArgs([chatId, readScopeId, query]) : null;
-      if (!isUserRequestCurrent()) return envelope({ status: 'not_run', reason: 'cancelled', message: 'The request changed. Search again.' });
       const cacheGeneration = searchReuse;
       const cached = key && cacheGeneration.get(key);
       const hit = !!cached && now() - cached.at >= 0 && now() - cached.at < SEARCH_REUSE_MS;
@@ -276,8 +275,8 @@ function createComposioTools({
         if (response?.status === 'unavailable') return envelope({ status: 'error', message: 'The app search could not be completed. Try again.' });
         entries = [...parseSearch(response)];
       }
-      if (signal?.aborted || !isAppsAvailable() || account !== syncAccount() || epoch !== scopeEpoch || !isUserRequestCurrent()) return envelope({ status: 'not_run', reason: 'cancelled', message: 'The account or connected-app setting changed. Search again.' });
-      if (!hit && key && cacheGeneration === searchReuse && entries.length && entries.length <= 64) {
+      if (signal?.aborted || !isAppsAvailable() || account !== syncAccount() || epoch !== scopeEpoch) return envelope({ status: 'not_run', reason: 'cancelled', message: 'The account or connected-app setting changed. Search again.' });
+      if (!hit && key && isUserRequestCurrent() && cacheGeneration === searchReuse && entries.length && entries.length <= 64) {
         const json = JSON.stringify(entries);
         if (byteLength(json) <= SEARCH_REUSE_MAX_BYTES) {
           searchReuse.delete(key);

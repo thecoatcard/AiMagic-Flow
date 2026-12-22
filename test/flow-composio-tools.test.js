@@ -1055,9 +1055,9 @@ test('unscoped, empty and stale discoveries are not reused', async () => {
   await search(t); await search(t);
   assert.equal(t.calls.filter(c => c.path.startsWith('/v1/composio/search')).length, 4);
   t.ctx.isUserRequestCurrent = () => false;
-  const cancelled = await search(t);
-  assert.equal(cancelled.status,'not_run');
-  assert.equal(t.calls.filter(c => c.path.startsWith('/v1/composio/search')).length, 4);
+  const provisional = await search(t);
+  assert.equal(provisional.status,'ok');
+  assert.equal(t.calls.filter(c => c.path.startsWith('/v1/composio/search')).length, 5);
 });
 
 test('catalog cache never replaces fresh approval metadata or execution', async () => {
