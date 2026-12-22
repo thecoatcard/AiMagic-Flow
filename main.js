@@ -63,6 +63,7 @@ const { createQuickAsk } = require('./quick-ask');
 const { createQuickAskWindow } = require('./quick-ask-window');
 const { createLiveVoiceService } = require('./flow-voice-wiring');
 const { createReadAloud } = require('./flow-read-aloud');
+const { createChatEventBatcher } = require('./chat-event-batcher');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 const {
   runChatWithWebSearch,
@@ -1083,12 +1084,15 @@ liveVoiceService = createLiveVoiceService({
 // Streams a generation through the AiMagic gateway to the renderer: chat:chunk / chat:done / chat:error.
 async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId }, quick = null) {
   const generation = sessionGuard.current();
-  const send = (channel, value) => {
+  const emit = (channel, value) => {
     if (sessionGuard.isCurrent(generation) && !signingOut) {
       if (quick) quick.emit(channel, value);
       else sendWindowMessage(channel, { requestId, value });
     }
   };
+  // The lightweight Quick Ask panel keeps its existing delivery behavior.
+  const eventBatcher = quick ? null : createChatEventBatcher({ emit });
+  const send = eventBatcher ? eventBatcher.send : emit;
   const reportActivity = (message) => send('chat:activity', { message });
   if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
 
@@ -1160,6 +1164,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         });
       },
       handle: async (call, ctx) => {
+        // The review event is on a separate channel. Publish buffered answer text first.
+        eventBatcher?.flush();
         if (call.name === 'control_start') return controlTool.handle(call, { ...ctx, source: 'text' });
         if (call.name !== 'web_search') {
           if (!useApps) return { source: 'composio', status: 'error', message: 'Connected apps are turned off.' };
@@ -1278,6 +1284,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       send('chat:error', await describeInferenceError(e));
     }
   } finally {
+    eventBatcher?.close();
     if (appsChatId) {
       flowApprovals.cancelChat(appsChatId);
       chatRequestIds.delete(appsChatId);

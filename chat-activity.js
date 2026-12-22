@@ -165,13 +165,15 @@
 
     /** Reports a step that has started. */
     step(label) {
-      if (!this.model || !this.model.step(label)) return;
+      if (!this.model || !this.model.step(label)) return false;
       const text = this.model.current.label;
       this._setText(text);
       this.sr.textContent = text;
-      const snapshot = this.model.snapshot();
-      this._paintRows(snapshot, false);
-      // Keep conversation visible. The current step is shown in the header; expand only by choice.
+      // Only the prior active row and the new row changed. Avoid a snapshot and rewriting all
+      // completed rows for every event; the final paint will add their measured durations.
+      const steps = this.model.steps;
+      this._paintRows({ steps }, false, Math.max(0, steps.length - 2));
+      return true;
     }
 
     /** Ends the log with 'done', 'failed' or 'cancelled' and returns the saved form (null if there was no step). */
@@ -240,7 +242,13 @@
 
     /** Swaps the visible text. The old line slides up and blurs out while the new one rises in, in one grid cell, so nothing moves. */
     _setText(text) {
-      const shown = this.stack.querySelector('.wl-text:not(.is-leave)');
+      const shown = this.shownText;
+      // A burst of tool events can outpace the transition. Keep at most one outgoing node/timer.
+      if (this.leaving) {
+        this.leaving.remove();
+        clearTimeout(this.leaveTimer);
+        this.leaving = null;
+      }
       if (shown && shown.textContent === text) return;
       const next = this._make('span', 'wl-text', text);
       if (shown) {
@@ -249,16 +257,24 @@
         } else {
           next.classList.add('is-enter');
           shown.classList.add('is-leave');
-          const drop = () => shown.remove();
+          this.leaving = shown;
+          const drop = () => {
+            if (this.leaving !== shown) return;
+            shown.remove();
+            clearTimeout(this.leaveTimer);
+            this.leaving = null;
+          };
           shown.addEventListener('animationend', drop, { once: true });
-          setTimeout(drop, LEAVE_MS + 120); // if the animation never runs (hidden window), still clean up
+          this.leaveTimer = setTimeout(drop, LEAVE_MS + 120); // hidden windows may not animate
         }
       }
       this.stack.append(next);
+      this.shownText = next;
     }
 
-    _paintRows(snapshot, finished) {
-      snapshot.steps.forEach((step, i) => {
+    _paintRows(snapshot, finished, start = 0) {
+      for (let i = start; i < snapshot.steps.length; i++) {
+        const step = snapshot.steps[i];
         let row = this.rows[i];
         if (!row) {
           const li = this._make('li', 'wl-step');
@@ -271,14 +287,16 @@
           li.append(icon, state, label, time);
           this.list.append(li);
           row = this.rows[i] = { li, state, label, time };
+          row.label.textContent = step.label;
+          row.label.title = step.label;
         }
-        row.li.dataset.status = step.status;
-        row.label.textContent = step.label;
-        row.label.title = step.label;
-        row.state.textContent = step.status === 'failed' ? 'Failed: ' : step.status === 'cancelled' ? 'Stopped: ' : '';
+        if (row.li.dataset.status !== step.status) {
+          row.li.dataset.status = step.status;
+          row.state.textContent = step.status === 'failed' ? 'Failed: ' : step.status === 'cancelled' ? 'Stopped: ' : '';
+        }
         // No clock while it is still working. Durations appear with the summary.
-        row.time.textContent = finished && step.ms != null ? formatDuration(step.ms) : '';
-      });
+        if (finished) row.time.textContent = step.ms != null ? formatDuration(step.ms) : '';
+      }
       this.head.disabled = !finished && snapshot.steps.length < 2;
     }
 

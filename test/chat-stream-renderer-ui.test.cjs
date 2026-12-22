@@ -1,0 +1,105 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const root = path.resolve(__dirname, '..');
+
+if (!process.versions.electron) {
+  require('node:test')('real chat renderer batches partials, keeps tool history and final rich content, rejects stale chat IPC', { skip: process.platform !== 'win32' }, () => {
+    const tmp = fs.realpathSync(os.tmpdir()), profile = fs.mkdtempSync(path.join(tmp, 'flow-stream-fixture-'));
+    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
+    try {
+      const result = require('node:child_process').spawnSync(require('electron'), [__filename, profile], { env, encoding: 'utf8', windowsHide:true, timeout: 30000 });
+      if (result.error) throw result.error;
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    } finally {
+      if (path.dirname(fs.realpathSync(profile)) === tmp && path.basename(profile).startsWith('flow-stream-fixture-')) {
+        fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+      }
+    }
+  });
+} else {
+  const { app, BrowserWindow, ipcMain, session } = require('electron');
+  app.setPath('userData', process.argv[2]); app.disableHardwareAcceleration();
+  app.whenReady().then(async () => {
+    session.defaultSession.setPermissionRequestHandler((_s,_p,reply)=>reply(false));
+    session.defaultSession.setPermissionCheckHandler(()=>false);
+    let externalRequests=0;
+    session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*','https://*/*','ws://*/*','wss://*/*'] }, (_d,reply)=>{externalRequests++;reply({cancel:true});});
+    const win = new BrowserWindow({ show: false, width: 740, height: 540, webPreferences: {
+      preload: path.join(root,'preload.js'), sandbox:true, contextIsolation:true,nodeIntegration:false,backgroundThrottling:false,offscreen:true,
+    }});
+    win.webContents.setFrameRate(60);
+    win.webContents.on('paint', () => {});
+    win.webContents.startPainting();
+    const settings={app:{mode:'hold',hotkey:'F23',micDeviceId:'',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
+    for(const [channel, fn] of Object.entries({
+      'auth:session-status':()=>({authenticated:true,phase:'authenticated',email:'fixture@example.invalid'}),
+      'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
+      'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
+      'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false}),
+      'dictation:status':()=>({state:'hidden'}),'capture:list-windows':()=>({ok:true,items:[]}),
+    })) ipcMain.handle(channel,fn);
+    const requests=[]; let stops=0;
+    ipcMain.on('chat:start',(_e, req)=>requests.push(req));
+    ipcMain.on('chat:stop',()=>stops++);
+    await win.loadFile(path.join(root,'index.html'));
+    const run=source=>win.webContents.executeJavaScript(source);
+    const wait=async source=>{const end=Date.now()+5000;while(!await run(source)){assert.ok(Date.now()<end,source);await delay(15);}};
+    const waitRequest=async count=>{const end=Date.now()+5000;while(requests.length<count){assert.ok(Date.now()<end,'chat:start');await delay(10);}return requests[count-1].requestId;};
+    const send=(requestId,channel,value)=>win.webContents.send(channel,{requestId,value});
+    await wait("document.getElementById('aiMagic-chat-input').checkVisibility()");
+    assert.equal(await run('loadChatMarkdown().then(value=>!!value)'),true);
+    await run(`window.rowPaints=[]; { const previous=AimagicActivity.ActivityView.prototype._paintRows;
+      AimagicActivity.ActivityView.prototype._paintRows=function(snapshot, finished, start=0){ rowPaints.push({n:snapshot.steps.length-start,finished}); return previous.call(this,snapshot,finished,start); }}
+      document.getElementById('aiMagic-chat-input').value='Fixture history title'; chatSend()`);
+    const first=await waitRequest(1);
+    const fence='\x60\x60\x60';
+    const early='FIRST_VISIBLE\n\n'+fence+'javascript\nconst sample = 1;\n'+fence+'\n\n![Fixture image](https://fixture.invalid/image.png)';
+    send(first,'chat:chunk',early);
+    for(let i=0;i<20;i++) send(first,'chat:activity',{message:'Fixture action '+i});
+    await wait("chatStreamEl?.textContent.includes('FIRST_VISIBLE')");
+    assert.equal(await run("chatStreamEl.querySelector('.aiMagic-image-fallback')!==null"),true);
+    assert.equal(await run("chatStreamEl.querySelector('.aiMagic-download-btn')===null"),true);
+    assert.equal(externalRequests,0);
+    await wait("chatActivityView?.model.steps.length===21");
+    assert.equal(await run("rowPaints.filter(x=>!x.finished).every(x=>x.n<=2)"),true);
+    const final=early+'\n\nFINAL_VISIBLE';
+    send(first,'chat:chunk','\n\nFINAL_VISIBLE');
+    send(first,'chat:done',final);
+    await wait("!chatStreaming && document.getElementById('aiMagic-chat-messages').textContent.includes('FINAL_VISIBLE')");
+    assert.equal(await run("document.querySelector('.aiMagic-download-btn')!==null"),true);
+    assert.equal(await run("document.querySelector('.aiMagic-markdown-fragment .hljs-keyword')!==null"),true);
+    assert.equal(await run("document.querySelector('.wl').dataset.state"),'done');
+    assert.equal(await run("document.querySelectorAll('.wl-step').length"),21);
+    assert.equal(await run("document.getElementById('chat-history-list').querySelector('.chat-history-open')===null"),true);
+    await run("navigateToPage('chat-history')");
+    await wait("document.getElementById('chat-history-list').textContent.includes('Fixture history title')");
+    await run("document.getElementById('chat-history-search').value='NO_FIXTURE_MATCH';document.getElementById('chat-history-search').dispatchEvent(new Event('input'))");
+    assert.equal(await run("document.getElementById('chat-history-list').textContent.includes('No matching conversations')"),true);
+
+    await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Second fixture';chatSend()");
+    const second=await waitRequest(2);
+    send(second,'chat:chunk','SECOND_PARTIAL');
+    await wait("chatStreamEl?.textContent.includes('SECOND_PARTIAL')");
+    send(second,'chat:chunk','-STOP_BUFFER');
+    await run("document.getElementById('aiMagic-chat-stop-btn').click()");
+    send(second,'chat:done',null);
+    await wait("!chatStreaming");
+    assert.equal(await run("document.getElementById('aiMagic-chat-messages').textContent.includes('SECOND_PARTIAL-STOP_BUFFER')"),true);
+    assert.equal(await run("document.querySelector('.wl').dataset.state"),'cancelled');
+    assert.ok(stops>=1);
+    await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Third fixture';chatSend()");
+    const third=await waitRequest(3);
+    send(second,'chat:chunk','STALE_PRIVATE_DATA');
+    send(second,'chat:done','STALE_FINAL');
+    send(third,'chat:chunk','THIRD_VISIBLE');
+    send(third,'chat:done','THIRD_VISIBLE');
+    await wait("!chatStreaming && document.getElementById('aiMagic-chat-messages').textContent.includes('THIRD_VISIBLE')");
+    await delay(120);
+    assert.equal(await run("!document.getElementById('aiMagic-chat-messages').textContent.includes('STALE')"),true);
+    win.destroy(); app.exit(0);
+  }).catch(error=>{console.error(error);app.exit(1);});
+}

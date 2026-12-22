@@ -104,7 +104,7 @@ function renderCode({ text, lang = '', label: forcedLabel }) {
   const label = forcedLabel || knownLanguage || (language ? language : 'text');
   let highlighted;
   try {
-    highlighted = knownLanguage
+    highlighted = knownLanguage && !streamingRender
       ? hljs.highlight(text, { language: knownLanguage, ignoreIllegals: true }).value
       : escapeHtml(text);
   } catch {
@@ -155,6 +155,9 @@ const renderer = {
   image({ href, title, text }) {
     const safe = safeHref(href, { image: true });
     if (!safe) return escapeHtml(text || 'Image unavailable');
+    // A chat's partial HTML is replaced as text arrives. Don't create repeatedly discarded
+    // image requests while the answer streams; the complete answer draws the lazy image.
+    if (streamingRender) return `<span class="aiMagic-image-fallback">${escapeHtml(text || 'Image')} (loading after reply)</span>`;
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
     return `<img class="aiMagic-chat-image is-loading" src="${escapeHtml(safe)}" alt="${escapeHtml(text)}"${titleAttr} loading="lazy" decoding="async" referrerpolicy="no-referrer" aria-busy="true">`;
   },

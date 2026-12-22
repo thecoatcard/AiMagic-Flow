@@ -39,6 +39,7 @@ const MAX_INPUT_HEIGHT = 132;
 
 let chatHistory = [];
 let conversations = [];
+let conversationSearchCache = new WeakMap();
 let activeConversationId = null;
 let chatAttachedImage = null;
 let chatStreaming = false;
@@ -46,7 +47,10 @@ let chatStreamBuffer = '';
 let chatLastPrompt = '';
 let chatLastHadFiles = false;
 let chatStreamEl = null;
-let chatStreamRaf = 0;
+const chatStreamScheduler = FlowChatRenderScheduler.create({
+  render: flushStreamRender,
+  getLength: () => chatStreamBuffer.length,
+});
 let chatScrollRaf = 0;
 let chatVoiceState = 'idle';
 let liveVoiceState = 'idle'; // Live Voice call state, see drawLiveVoice
@@ -452,6 +456,7 @@ function acctApplySession(session) {
     $('acct-u-events').replaceChildren();
     $('acct-email-shown').textContent = '';
     setVoiceUi('idle');
+    conversationSearchCache = new WeakMap();
     // An editable partial transcript and its chat context belong to the previous login.
     startNewChat(false);
     clearApprovalCards(approvalCards);
@@ -552,6 +557,10 @@ function resizeChatInput() {
   updateSendAvailability();
 }
 
+function chatViewportPinned() {
+  const scroller = $('aiMagic-chat-messages');
+  return !!chatScrollRaf || !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+}
 function scrollChatToBottom() {
   if (chatScrollRaf) return;
   chatScrollRaf = requestAnimationFrame(() => {
@@ -858,13 +867,27 @@ function saveChatHistory() {
   renderChatHistory();
 }
 
-function renderChatHistory() {
+// Cache only normalized searchable text for the current conversation revision.
+// A WeakMap permits removed conversations to be collected; oversized chats aren't duplicated.
+function searchConversation(item, query) {
+  let cached = conversationSearchCache.get(item);
+  if (!cached || cached.messages !== item.messages || cached.title !== item.title) {
+    const text = `${item.title} ${item.messages.map(message => message.text).join(' ')}`.toLocaleLowerCase();
+    cached = { messages: item.messages, title: item.title, text };
+    if (text.length <= 128 * 1024) conversationSearchCache.set(item, cached);
+    else conversationSearchCache.delete(item);
+  }
+  return cached.text.includes(query);
+}
+function renderChatHistory({ sidebar = true } = {}) {
   const list = $('chat-history-list');
   if (!list) return;
-  renderSidebarHistory();
+  if (sidebar) renderSidebarHistory();
   $('chat-history-clear').disabled = !conversations.length;
+  // Most saves happen while chatting; defer the full history list until the user opens it.
+  if (!pageIsActive('chat-history')) return;
   const query = $('chat-history-search').value.trim().toLocaleLowerCase();
-  const matches = conversations.filter((item) => `${item.title} ${item.messages.map((message) => message.text).join(' ')}`.toLocaleLowerCase().includes(query));
+  const matches = query ? conversations.filter(item => searchConversation(item, query)) : conversations;
   if (!matches.length) {
     const empty = document.createElement('li');
     empty.className = 'empty';
@@ -1029,7 +1052,7 @@ function startNewChat(openChat = true) {
     chatStopRequested = true;
     window.api.stopChat();
   }
-  cancelPendingStreamRaf();
+  cancelPendingStreamPaint();
   chatStreaming = false;
   chatHistory = [];
   activeConversationId = null;
@@ -1052,9 +1075,8 @@ function startNewChat(openChat = true) {
 // Reports a step that really started (the backend sends one per search, quote lookup and so on).
 function chatActivity(message) {
   if (!chatActivityView || !message) return;
-  chatActivityView.step(message);
-  const messages = $('aiMagic-chat-messages');
-  if (messages) messages.scrollTop = messages.scrollHeight;
+  const pinned = chatViewportPinned();
+  if (chatActivityView.step(message) && pinned) scrollChatToBottom();
 }
 
 // Ends the live line with 'done', 'failed' or 'cancelled'. Returns the saved form to keep with the reply.
@@ -1065,32 +1087,27 @@ function finishChatActivity(outcome = 'done') {
 }
 
 function flushStreamRender() {
-  chatStreamRaf = 0;
   if (!chatStreamEl) return;
+  const pinned = chatViewportPinned();
   paintChatMarkdown(chatStreamEl, chatStreamBuffer, true);
-  const msgsEl = $('aiMagic-chat-messages');
-  if (msgsEl) msgsEl.scrollTop = msgsEl.scrollHeight;
+  if (pinned) scrollChatToBottom();
 }
 
-function cancelPendingStreamRaf() {
-  if (chatStreamRaf) {
-    cancelAnimationFrame(chatStreamRaf);
-    chatStreamRaf = 0;
-  }
+function cancelPendingStreamPaint() {
+  chatStreamScheduler.cancel();
 }
 
 function chatChunkReceived(chunk) {
-  if (!chatStreamEl) return;
+  if (!chatStreamEl || typeof chunk !== 'string' || !chunk) return;
   chatStreamBuffer += chunk;
-  if (!chatStreamRaf) {
-    chatStreamRaf = requestAnimationFrame(flushStreamRender);
-  }
+  chatStreamScheduler.request();
 }
 
 function chatStreamDone(fullText) {
   if (!chatStreaming) return;
-  cancelPendingStreamRaf();
+  cancelPendingStreamPaint();
   setStreamingState(false);
+  const pinned = chatViewportPinned();
   const finalText = (fullText ?? chatStreamBuffer) || '';
   endAllApprovalCards('cancelled');
   if (!finalText) {
@@ -1118,12 +1135,12 @@ function chatStreamDone(fullText) {
   chatHistory.push({ role: 'model', text: finalText, sources: chatStreamSources, quote: chatStreamQuote, ...(activity ? { activity } : {}) });
   chatStreamBuffer = '';
   saveChatHistory();
-  scrollChatToBottom();
+  if (pinned) scrollChatToBottom();
 }
 
 function chatStreamError(message) {
   if (!chatStreaming) return;
-  cancelPendingStreamRaf();
+  cancelPendingStreamPaint();
   setStreamingState(false);
   finishChatActivity('failed');
   endAllApprovalCards('cancelled');
@@ -1261,6 +1278,7 @@ function paintChatMarkdown(host, text, streaming = false) {
   state.streaming = streaming;
   const paint = (engine) => {
     const { view } = state;
+    if (state.paintedText === state.text && state.paintedStreaming === state.streaming && state.paintedEngine === engine) return;
     if (engine) {
       view.classList.remove('is-plain');
       view.innerHTML = engine.render(state.text, { streaming: state.streaming });
@@ -1275,6 +1293,9 @@ function paintChatMarkdown(host, text, streaming = false) {
       cursor.setAttribute('aria-hidden', 'true');
       view.append(cursor);
     }
+    state.paintedText = state.text;
+    state.paintedStreaming = state.streaming;
+    state.paintedEngine = engine;
   };
   const engine = window.AiMagicMessageRenderer;
   paint(engine);
@@ -1283,8 +1304,7 @@ function paintChatMarkdown(host, text, streaming = false) {
     void loadChatMarkdown().then((ready) => {
       state.waiting = false;
       if (!ready || !host.isConnected || chatMarkdownSlots.get(host) !== state) return;
-      const scroller = $('aiMagic-chat-messages');
-      const pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+      const pinned = chatViewportPinned();
       paint(ready);
       if (pinned) scrollChatToBottom();
     });
@@ -1574,7 +1594,10 @@ $('aiMagic-chat-clear-btn').onclick = () => {
 document.querySelector('[data-new-chat]').addEventListener('click', () => startNewChat());
 $('aiMagic-chat-clear-btn').title = 'New chat (Ctrl+L)';
 $('aiMagic-chat-clear-btn').setAttribute('aria-label', 'New chat');
-$('chat-history-search').addEventListener('input', renderChatHistory);
+$('chat-history-search').addEventListener('input', () => renderChatHistory({ sidebar: false }));
+document.addEventListener('flow-page-change', ({ detail }) => {
+  if (detail?.page === 'chat-history') renderChatHistory({ sidebar: false });
+});
 $('chat-history-new').addEventListener('click', startNewChat);
 $('chat-history-clear').addEventListener('click', async () => {
   if (!conversations.length || !await window.confirmFlowAction('Clear chat history?', 'This deletes every saved conversation from this device. This cannot be undone.', 'Delete all')) return;
