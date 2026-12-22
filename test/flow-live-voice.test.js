@@ -840,3 +840,17 @@ test('voice delegates emit scoped fixed progress labels before and after a tool'
   assert.ok(notices().every(e => !e.message.includes('PRIVATE') && !e.message.includes('Ravi')));
   await h.call('voice:end');
 });
+
+test('spoken public-news requests use one evidence lookup, carry only same-call geography and never execute apps', async () => {
+  const plans=[];
+  const newsResearch=async plan=>{plans.push(plan);return [{ title:'India Parliament debates electoral reform', url:'https://news.google.com/rss/articles/AAAAAAAAAAAAAAAAAAAA1111',publisher:'Public News',publisherHost:'public.example',publishedAt:new Date(plan.now-1000).toISOString(),topic:plan.topics[0].name,source:'Google News RSS'}]};
+  for (const apps of [true,false]) {
+    const h=setup({apps,wiring:{newsResearch}});await h.start();const session=h.sessions[0];
+    h.ask(session,'news-one',"today's news of india");await settle();
+    assert.match(h.toolResults(session)[0][3].summary,/India Parliament debates electoral reform/);
+    h.ask(session,'news-two','i want you to get todays Comprehensive coverage of national politics, policy, and current affairs.');await settle();
+    assert.match(h.toolResults(session)[1][3].summary,/India Parliament debates electoral reform/);
+    assert.equal(plans.at(-1).region,'India');assert.equal(h.executes.length,0);assert.equal(h.cards.length,0);await h.call('voice:end');
+  }
+  assert.equal(plans.length,4);
+});

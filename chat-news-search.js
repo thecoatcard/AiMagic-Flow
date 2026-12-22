@@ -1,0 +1,260 @@
+'use strict';
+// Public, date-bounded headline research. Only a fixed search/feed host is
+// fetched. Publisher article links are returned, never crawled automatically.
+const NEWS_ENDPOINT = 'https://news.google.com/rss/search';
+const MAX_FEED_BYTES = 750 * 1024;
+const MAX_SEARCHES = 3;
+const RESULT_LIMIT = 9;
+const COUNTRIES = [
+  { name:'India', re:/\b(?:india|indian)\b/i, zone:'Asia/Kolkata', hl:'en-IN', gl:'IN', ceid:'IN:en' },
+  { name:'United States', re:/\b(?:united states|usa|u\.s\.|american)\b/i, zone:'America/New_York', hl:'en-US', gl:'US', ceid:'US:en' },
+  { name:'United Kingdom', re:/\b(?:united kingdom|britain|british|uk)\b/i, zone:'Europe/London', hl:'en-GB', gl:'GB', ceid:'GB:en' },
+  { name:'Canada', re:/\b(?:canada|canadian)\b/i, zone:'America/Toronto', hl:'en-CA', gl:'CA', ceid:'CA:en' },
+  { name:'Australia', re:/\b(?:australia|australian)\b/i, zone:'Australia/Sydney', hl:'en-AU', gl:'AU', ceid:'AU:en' },
+];
+const DEFAULT_COUNTRY = { name:'World', zone:'UTC', hl:'en-US', gl:'US', ceid:'US:en' };
+const NEWS_INTENT = /\b(?:news|headlines|current affairs|news roundup|national politics|news briefing|news coverage|top stories|daily briefing)\b/i;
+const TODAY = /\b(?:today(?:['’]s|s)?|this morning|this evening)\b/i;
+const FRESH = /\b(?:today(?:['’]s|s)?|latest|current|currently|breaking|recent|now|this morning|this evening)\b/i;
+const PRIVATE_OR_ACTION = /\b(?:gmail|outlook|inbox|my emails?|my mails?|my messages?|my files?|my notes?|my documents?|my drafts?|attached|attachment|uploaded|screenshot|my company|my account|my contacts?|send|reply|forward|post|publish|draft|schedule|delete|edit|write (?:a|an|the) (?:mail|email|message)|subscribe|book|buy)\b/i;
+const HISTORICAL = /\b(?:yesterday|last week|last month|last year|in 20\d{2}|on \d{1,2} (?:january|february|march|april|may|june|july|august|september|october|november|december))\b/i;
+const clean = (s, max=300) => String(s||'').replace(/\s+/g,' ').trim().slice(0,max);
+function calendarDay(time, zone) {
+  const parts = new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(time));
+  return ['year','month','day'].map(type=>parts.find(p=>p.type===type)?.value).join('-');
+}
+function dateLabel(time,zone) {
+  return new Intl.DateTimeFormat('en-GB',{timeZone:zone,day:'numeric',month:'short',year:'numeric'}).format(new Date(time));
+}
+function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
+  const text=clean(prompt,600);
+  // Only public information requests. Never hijack a connected-app/write request,
+  // uploaded document, screenshot, or a request about an older named date.
+  if (!NEWS_INTENT.test(text) || PRIVATE_OR_ACTION.test(text) || HISTORICAL.test(text)) return null;
+  const prior = [...(Array.isArray(history)?history:[])].reverse().find(x=>x?.role==='user'&&NEWS_INTENT.test(String(x.text||''))&&!PRIVATE_OR_ACTION.test(String(x.text||'')));
+  const explicitRegion=/\b(?:news|headlines|current affairs)\s+(?:in|of|from|about|for)\s+\w+/i.test(text);
+  const country=COUNTRIES.find(x=>x.re.test(text)) || (!explicitRegion&&prior&&COUNTRIES.find(x=>x.re.test(String(prior.text)))) || DEFAULT_COUNTRY;
+  const exactToday=TODAY.test(text);
+  // Generic "news" can also mean what is current. "Explain national politics"
+  // alone is a stable question and should not run a latest-headlines search.
+  if (!FRESH.test(text) && !/\b(?:news|headlines|current affairs|top stories|daily briefing)\b/i.test(text)) return null;
+  const national=/\b(?:national politics|policy|policies|current affairs|political|government)\b/i.test(text);
+  const explicitTopic = /\b(?:sports?|cricket|football|technology|tech|entertainment|bollywood|stock market|weather|business|science|health|climate|election results|war|ukraine|gaza)\b/i.test(text);
+  const queryScope=country.name==='World'?'world':country.name;
+  const topics=country!==DEFAULT_COUNTRY&&!explicitTopic?[
+    { name:'National politics', query:queryScope+' national politics parliament', terms:/\b(?:politic|political|parliament|election|government|minist(?:er|ry)|cabinet|congress|bjp|senate|president|prime minister|modi|party|assembly|opposition|vote|coalition|court)\b/i },
+    { name:'Policy and economy', query:queryScope+' government policy economy', terms:/\b(?:policy|policies|economy|economic|budget|tax|regulation|bill|legislation|law|court|scheme|cabinet|minist(?:er|ry)|government|rbi|trade|finance|inflation|jobs|investment)\b/i },
+    { name:'National current affairs', query:queryScope+' latest national news', terms:null },
+  ]:[{ name: national?'Politics and current affairs':'Top stories', query:clean(text.replace(/\b(?:i want you to|get me|please|comprehensive coverage of|today(?:['’]s|s)?|latest)\b/gi,' '),160)||queryScope+' top news', terms:null }];
+  const day=calendarDay(now,country.zone);
+  return { topic:clean(text,180), region:country.name, zone:country.zone, hl:country.hl, gl:country.gl, ceid:country.ceid,
+    day, dateLabel:dateLabel(now,country.zone), exactToday, now, topics:topics.slice(0,MAX_SEARCHES) };
+}
+
+function xmlText(value) {
+  return String(value||'').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,'$1')
+    .replace(/<[^>]*>/g,' ')
+    .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi,(all,key)=>{
+      const map={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
+      if(map[key.toLowerCase()]!==undefined)return map[key.toLowerCase()];
+      const code=key.startsWith('#x')?parseInt(key.slice(2),16):Number(key.slice(1));
+      return Number.isInteger(code)&&code>0&&code<=0x10ffff?String.fromCodePoint(code):' ';
+    }).replace(/\s+/g,' ').trim();
+}
+const tag=(xml,name)=>xml.match(new RegExp('<'+name+'(?:\\s[^>]*)?>([\\s\\S]*?)<\\/'+name+'>','i'))?.[1]||'';
+function publicUrl(value) {
+  try {
+    const url=new URL(xmlText(value));
+    if(url.protocol!=='https:'||url.username||url.password||(url.port&&url.port!=='443'))return null;
+    const host=url.hostname.toLowerCase();
+    if(!host.includes('.')||/(?:^|\.)(?:localhost|local|internal|lan|home)$/.test(host)||/^\[|^\d+(?:\.\d+){3}$/.test(host))return null;
+    url.hash='';
+    return url.href;
+  }catch{return null;}
+}
+function isArticleUrl(value) {
+  const safe=publicUrl(value);if(!safe)return false;
+  const url=new URL(safe);
+  if(url.hostname==='news.google.com')return /^\/(?:rss\/)?articles\/[A-Za-z0-9_-]{20,}\/?$/.test(url.pathname);
+  const parts=url.pathname.split('/').filter(Boolean);
+  if(!parts.length)return false;
+  const tail=parts.at(-1).replace(/\.(?:html?|cms|aspx?)$/i,'');
+  if(/^(?:index|home|news|latest(?:-news)?|breaking(?:-news)?|india|national|world|politics|policy|current-affairs|business|economy|news-today|top-stories|live|rss|category|topics|search|articles|story|stories)$/i.test(tail))return false;
+  return /\d{5,}|\d{4}[-_/]\d{2}[-_/]\d{2}/.test(url.pathname)||tail.split(/[-_]/).length>=4||/\.(?:html?|cms|aspx?)$/i.test(url.pathname)&&tail.length>=18;
+}
+function storyTitle(title) {
+  return title.split(/\s+/).length>=4&&!/^(?:latest|breaking|top|today(?:'s)?|india|world|national)?\s*(?:news|headlines|current affairs)\s*(?:today|online|live|updates|roundup|headlines|breaking news|news updates|[|:\-–].*)?$/i.test(title);
+}
+function sourceKey(source, url) {
+  try {return new URL(source||url).hostname.toLowerCase().replace(/^www\./,'');}catch{return clean(source,70).toLowerCase();}
+}
+function dateIsValid(ms,plan) {
+  if(!Number.isFinite(ms)||ms>plan.now+60000)return false;
+  if(plan.exactToday)return calendarDay(ms,plan.zone)===plan.day;
+  return ms>=plan.now-48*3600000;
+}
+function relevantStory(title, snippet, topic, plan, publisher) {
+  const text=title+' '+snippet;
+  if(topic.terms&&!topic.terms.test(text))return false;
+  // A national India briefing requires explicit Indian context in the article
+  // evidence. A locally based publisher may also cover unrelated foreign news.
+  if(plan.region==='India'){
+    const india=/\b(?:India|Indian|Delhi|Mumbai|Bengaluru|Bangalore|Chennai|Kolkata|Modi|BJP|AAP|Lok Sabha|Rajya Sabha|RBI|NITI Aayog|Maharashtra|Karnataka|Kerala|Tamil Nadu|Gujarat|Punjab|Uttar Pradesh|Bihar|Rajasthan|West Bengal|Jammu|Kashmir|Telangana|Odisha|Assam|Haryana|Madhya Pradesh|Chhattisgarh|Jharkhand|Uttarakhand|Himachal Pradesh|Goa|Andhra Pradesh|Arunachal Pradesh|Manipur|Meghalaya|Mizoram|Nagaland|Sikkim|Tripura|Puducherry|Ladakh|UP government|Election Commission of India|Union Cabinet|Union Minister|Union Budget|Supreme Court of India|Derek O'Brien)\b/i.test(text);
+    // A local publisher is not enough: it may cover a foreign-only story.
+    // Ambiguous national institutions need an explicitly Indian cue.
+    if(!india) return false;
+  }
+  return true;
+}
+function parseNewsFeed(xml, plan, topic) {
+  const result=[];
+  for(const m of String(xml||'').matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)){
+    if(result.length>=16)break;
+    const item=m[1],publisher=clean(xmlText(tag(item,'source')),100);
+    const sourceUrl=publicUrl(item.match(/<source\b[^>]*\burl=["']([^"']+)["']/i)?.[1]||'');
+    const url=publicUrl(tag(item,'link'));
+    if(!url||!isArticleUrl(url)||!publisher||!sourceUrl)continue;
+    let title=clean(xmlText(tag(item,'title')),240);
+    if(title.endsWith(' - '+publisher))title=title.slice(0,-publisher.length-3).trim();
+    const ms=Date.parse(xmlText(tag(item,'pubDate')));
+    const host=sourceKey(sourceUrl,url);
+    if(!dateIsValid(ms,plan)||!storyTitle(title)||!relevantStory(title,'',topic,plan,host))continue;
+    result.push({title,url,publisher,publisherHost:host,publishedAt:new Date(ms).toISOString(),topic:topic.name,source:'Google News RSS'});
+  }
+  return result;
+}
+function relativeOrAbsoluteDate(snippet,now) {
+  const text=clean(snippet,700);
+  const rel=text.match(/^(\d{1,2})\s+(minute|hour|day)s?\s+ago\b/i);
+  if(rel)return now-Number(rel[1])*({minute:60000,hour:3600000,day:86400000}[rel[2].toLowerCase()]);
+  const date=text.match(/^(?:[A-Za-z]{3,9}\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|20\d{2}-\d{2}-\d{2})(?=\s*[·|\-–:]|\s)/);
+  return date?Date.parse(date[0]):NaN;
+}
+function filterSearchArticles(results,plan,topic) {
+  return (Array.isArray(results)?results:[]).flatMap(r=>{
+    const url=publicUrl(r?.url),title=clean(r?.title,240),snippet=clean(r?.snippet,500);
+    const ms=relativeOrAbsoluteDate(snippet,plan.now);
+    if(!url||!isArticleUrl(url)||!storyTitle(title)||!dateIsValid(ms,plan))return [];
+    const publisher=sourceKey('',url);
+    if(!relevantStory(title,snippet,topic,plan,publisher))return [];
+    return [{title,url,publisher,publisherHost:publisher,publishedAt:new Date(ms).toISOString(),topic:topic.name,source:'DuckDuckGo',snippet}];
+  });
+}
+function wordSet(title){
+  return new Set(title.toLowerCase().match(/[a-z0-9]{3,}/g)?.filter(x=>!['the','and','for','with','from','after','said','says','india','indian'].includes(x))||[]);
+}
+const GENERIC_PAIRS=new Set(['lok sabha','rajya sabha','prime minister','union minister','chief minister','union cabinet','supreme court','high court','election commission','state government','central government','india government','public policy','new delhi','national politics','national news','current affairs','global economy','india news','indian government','today news','latest news','policy economy','national affairs','top headlines','india parliament','government policy']);
+function issuePairs(title){
+  const words=title.toLowerCase().match(/[a-z0-9]{3,}/g)||[];const skip=/^(?:the|and|for|with|from|after|says|said|will|new|india|indian)$/;const pairs=new Set();
+  for(let i=1;i<words.length;i++){if(skip.test(words[i-1])||skip.test(words[i]))continue;const p=words[i-1]+' '+words[i];if(!GENERIC_PAIRS.has(p)&&!/\d/.test(p))pairs.add(p);}
+  return pairs;
+}
+function duplicateStory(a,b){
+  if(a.url===b.url)return true;
+  const x=wordSet(a.title),y=wordSet(b.title),same=[...x].filter(t=>y.has(t)).length;
+  if(same>=3&&same/Math.max(x.size,y.size)>=0.7)return true;
+  // Same-day coverage often paraphrases a single event across publishers.
+  // Avoid filling one category with repeated specific issues; retain different
+  // subjects that merely mention the same common institution.
+  return a.topic===b.topic&&[...issuePairs(a.title)].some(p=>issuePairs(b.title).has(p));
+}
+function headlinePriority(title){
+  // Prefer concrete developments over explainers, calendars and opinion pieces.
+  let grade=0;
+  if(/\b(?:passes|approved|approves|announces|announced|orders|ordered|launches|launched|reports|published|publishes|opens|opened|offers|urges|meets|signed|signs|issues|released|releases|cautions|warns|raises|cuts|extends|agrees|declares)\b/i.test(title))grade+=2;
+  if(/\b(?:opinion|editorial|explained|why|how to|what is|what to know|day 20\d{2})\b/i.test(title)||/\?/.test(title))grade-=2;
+  return grade;
+}
+function diversify(buckets,limit=RESULT_LIMIT){
+  const sorted=buckets.map(a=>[...a].sort((x,y)=>headlinePriority(y.title)-headlinePriority(x.title)));
+  const chosen=[],counts=new Map(),topicCounts=new Map();
+  const maxPerTopic=sorted.length>1?Math.ceil(limit/sorted.length):limit;
+  let more=true;
+  while(more&&chosen.length<limit){
+    more=false;
+    for(const bucket of sorted){
+      if(chosen.length>=limit)break;
+      while(bucket.length){
+        const story=bucket.shift();
+        if(chosen.some(x=>duplicateStory(x,story))||(counts.get(story.publisherHost)||0)>=2||(topicCounts.get(story.topic)||0)>=maxPerTopic)continue;
+        chosen.push(story);counts.set(story.publisherHost,(counts.get(story.publisherHost)||0)+1);topicCounts.set(story.topic,(topicCounts.get(story.topic)||0)+1);more=true;break;
+      }
+    }
+  }
+  return chosen;
+}
+async function boundedResponseText(response,limit=MAX_FEED_BYTES){
+  const declared=Number(response.headers?.get?.('content-length'));
+  if(Number.isFinite(declared)&&declared>limit)throw Error('Feed exceeds size limit');
+  if(!response.body?.getReader){
+    const text=await response.text();if(Buffer.byteLength(text)>limit)throw Error('Feed exceeds size limit');return text;
+  }
+  const reader=response.body.getReader(),chunks=[];let size=0;
+  try{
+    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit){await reader.cancel();throw Error('Feed exceeds size limit');}chunks.push(Buffer.from(value));}
+    return Buffer.concat(chunks).toString('utf8');
+  }finally{reader.releaseLock?.();}
+}
+async function getFeed(topic,plan,{fetchImpl,signal}){
+  const url=new URL(NEWS_ENDPOINT);
+  url.searchParams.set('q',topic.query+' when:'+(plan.exactToday?'1d':'2d'));
+  url.searchParams.set('hl',plan.hl);url.searchParams.set('gl',plan.gl);url.searchParams.set('ceid',plan.ceid);
+  const response=await fetchImpl(url.href,{signal,redirect:'error',headers:{accept:'application/rss+xml, application/xml;q=0.9,text/xml;q=0.8','user-agent':'AiMagicFlow/1.0 (public news headlines)'}});
+  if(!response.ok)throw Error('News feed is unavailable');
+  return parseNewsFeed(await boundedResponseText(response),plan,topic);
+}
+async function collectNewsEvidence(plan,{fetchImpl=globalThis.fetch,searchFallback,signal,onActivity=()=>{},timeoutMs=6500}={}){
+  if(!plan||signal?.aborted)return [];
+  const controller=new AbortController(),abort=()=>controller.abort(signal?.reason),timer=setTimeout(()=>controller.abort(),timeoutMs);
+  signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
+  try{
+    onActivity('Searching the web');
+    const buckets=await Promise.all(plan.topics.map(topic=>getFeed(topic,plan,{fetchImpl,signal:controller.signal}).catch(()=>[])));
+    let stories=diversify(buckets);
+    // One bounded, date-filtered fallback search for a missing category (or
+    // the only topic). Unknown publication dates cannot become today's news.
+    if((stories.length<3||plan.topics.some(t=>!stories.some(s=>s.topic===t.name)))&&searchFallback&&!controller.signal.aborted){
+      const index=plan.topics.findIndex(t=>!stories.some(s=>s.topic===t.name)),topic=plan.topics[index<0?0:index];
+      try{
+        const fallback=await searchFallback(topic.query+' '+plan.dateLabel,{signal:controller.signal,timeFilter:plan.exactToday?'d':'w',region:plan.gl==='IN'?'in-en':undefined,limit:12});
+        buckets[index<0?0:index].push(...filterSearchArticles(fallback,plan,topic));
+        stories=diversify(buckets);
+      }catch{}
+    }
+    if(signal?.aborted)return [];
+    onActivity(stories.length?'Received '+stories.length+' web search results':'Web search found no results');
+    return stories;
+  }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
+}
+const md=s=>clean(s,650).replace(/[\\`*_{}\[\]<>]/g,'\\$&');
+const mdUrl=s=>s.replace(/\(/g,'%28').replace(/\)/g,'%29');
+function renderNewsDigest(plan,stories,{voice=false}={}){
+  const headline=plan.exactToday?'news published '+plan.dateLabel:'latest news as of '+plan.dateLabel;
+  const scope=plan.region==='World'?'':plan.region+' ';
+  if(!stories.length)return 'I could not verify '+(plan.exactToday?'today\'s':'recent')+' '+(scope?scope.trim()+' ':'')+'headlines for '+plan.dateLabel+'. The available search results did not contain enough dated, article-specific evidence. I won\'t substitute publisher homepages or guess the news.';
+  if(voice){
+    const lines=[scope+headline+'.'];
+    for(const s of stories.slice(0,4))lines.push(s.title+' (reported by '+s.publisher+').');
+    if(stories.length<3)lines.push('Coverage is limited; I could not verify a complete roundup.');
+    return lines.join(' ');
+  }
+  const lines=['## '+scope+headline,'Dated, article-specific headlines grouped by topic. Full article bodies were not fetched.'];
+  for(const topic of plan.topics){
+    const rows=stories.filter(s=>s.topic===topic.name);if(!rows.length)continue;
+    lines.push('### '+topic.name);
+    for(const s of rows){
+      lines.push('- **'+md(s.title)+'** — '+md(s.publisher)+', '+dateLabel(Date.parse(s.publishedAt),plan.zone)+'. ['+(s.source==='Google News RSS'?'Open article via Google News':'Read article')+']('+mdUrl(s.url)+')'+(s.snippet?' — '+md(s.snippet):''));
+    }
+  }
+  const missed=plan.topics.filter(t=>!stories.some(s=>s.topic===t.name)).map(t=>t.name);
+  if(stories.length<5||missed.length)lines.push('Coverage is limited'+(missed.length?'; no verified dated articles for '+missed.join(', '):'')+'. Other stories may exist.');
+  return lines.join('\n\n');
+}
+async function runPublicNewsRequest({plan,signal,onActivity=()=>{},sendText=()=>{},voice=false,research=collectNewsEvidence,searchFallback}){
+  const stories=await Promise.resolve().then(()=>research(plan,{signal,onActivity,searchFallback})).catch(()=>[]);
+  if(signal?.aborted)return {text:'',usage:null,sources:[],aborted:true,searchProvider:null};
+  const text=renderNewsDigest(plan,stories,{voice});
+  onActivity('Writing the response');sendText(text);
+  return {text,usage:null,sources:stories.map(x=>({title:x.title,url:x.url})),aborted:false,searchProvider:stories.length?'Public news search':null};
+}
+module.exports={NEWS_INTENT,planNewsSearch,publicUrl,isArticleUrl,parseNewsFeed,filterSearchArticles,diversify,collectNewsEvidence,renderNewsDigest,runPublicNewsRequest,boundedResponseText};

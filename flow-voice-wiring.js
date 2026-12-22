@@ -7,6 +7,8 @@
 const { createVoiceDelegate } = require('./flow-voice-delegate');
 const { createLiveVoice } = require('./flow-live-voice');
 const { FOLLOWUP_RESEARCH_NOTE, synthesizeProgress } = require('./flow-progress-policy');
+const { planNewsSearch, runPublicNewsRequest } = require('./chat-news-search');
+const { createPublicSearchSession, searchDuckDuckGo } = require('./chat-web-search');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 
 const VOICE_TOOLS = Object.freeze(['flow_delegate']);
@@ -36,8 +38,12 @@ function createLiveVoiceService({
   retryDelaysMs,
   progressSpeech = synthesizeProgress,
   progressTiming = {},
+  newsResearch,
 }) {
   const engine = () => getEngine?.() || null;
+  // Only retain the public geography of the last news request in this active
+  // voice call. No retrieved data, private history or cross-session carryover.
+  let newsScope = null;
   // Same tool and rules as typed chat (flow-control-tool.js). main.js passes the shared instance.
   const control = controlTool || createControlStartTool({ gates, controlStart, getAccount, requestApproval: (r) => approvals.request(r) });
 
@@ -45,6 +51,15 @@ function createLiveVoiceService({
     cancelChat: (chatId) => approvals.cancelChat(chatId),
     listPending: () => approvals.listPending(),
     run: async ({ request, chatId, signal, scope, onOutcome }) => {
+      // Pure public news needs no app permissions, tool loop or model guesses.
+      if(newsScope?.chatId!==chatId)newsScope=null;
+      const priorNewsScope = newsScope ? [{role:'user',text:'latest news of '+newsScope.region}] : [];
+      const plan = planNewsSearch(request,priorNewsScope);
+      const publicSearch = createPublicSearchSession();
+      if(plan) {
+        newsScope = {chatId,region:plan.region};
+        return runPublicNewsRequest({plan,signal,voice:true,research:newsResearch,searchFallback:searchDuckDuckGo,onActivity:message=>{if(!signal.aborted)service.reportProgress(chatId,message);}});
+      }
       const useApps = gates.isOn('apps');
       const controlDeclarations = control.declarations();
       const useControl = controlDeclarations.length > 0;
@@ -76,7 +91,7 @@ function createLiveVoiceService({
           functionDeclarations: declarations,
         }),
         handle: async (call, ctx) => {
-          if (call.name === 'web_search') return webSearch.run(call, ctx);
+          if (call.name === 'web_search') return webSearch.run(call, { ...ctx, publicSearch });
           if (call.name === 'control_start') {
             // Control has its own approvals, target choice and Stop. A start needs the user's click on the same approval card as Composio writes.
             const res = await control.handle({ ...call, id: scope(call.id) }, { ...ctx, source: 'voice' });

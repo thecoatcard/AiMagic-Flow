@@ -246,7 +246,7 @@ test('fetches a structured stock quote before answering a stock-price request', 
 test('does not retry after partial streamed output', async () => {
   let calls = 0;
   await assert.rejects(runChatWithWebSearch({
-    model: 'model', prompt: 'latest news', contents: [], capabilities: new Map(),
+    model: 'model', prompt: 'latest release', contents: [], capabilities: new Map(),
     generateStream: async () => {
       calls++;
       return (async function* () { yield { text: 'Partial answer' }; throw new Error('stream interrupted'); })();
@@ -260,7 +260,7 @@ test('preserves an unknown outcome before a first token without retrying search'
   let calls = 0;
   const error = Object.assign(new Error('Unconfirmed'), { code: 'OUTCOME_UNKNOWN' });
   await assert.rejects(runChatWithWebSearch({
-    model: 'model', prompt: 'latest news', contents: [], capabilities: new Map(),
+    model: 'model', prompt: 'latest release', contents: [], capabilities: new Map(),
     generateStream: async () => { calls++; throw error; },
   }), (actual) => actual === error);
   assert.equal(calls, 1);
@@ -282,10 +282,10 @@ test('DuckDuckGo bot challenge is reported as a block, not as "no results"', asy
   assert.equal(ok.length, 1);
 });
 
-test('a failed server request on the default path never involved Google Search', async () => {
+test('ordinary current information on the default path never invokes Google Search', async () => {
   const tools = [];
   const result = await runChatWithWebSearch({
-    model: 'gemini-test', prompt: "today's news", contents: [], capabilities: new Map(),
+    model: 'gemini-test', prompt: "today's weather forecast", contents: [], capabilities: new Map(),
     generateStream: async (request) => {
       tools.push(request.tools);
       return (async function* () { yield { text: 'Here is the news.' }; })();
