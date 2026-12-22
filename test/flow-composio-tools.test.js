@@ -537,7 +537,8 @@ test('ordinary chat keeps the Google Search path: Apps is gated and off by defau
   const fs = require('node:fs');
   const path = require('node:path');
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  assert.match(main, /const useApps = flowGates\.isOn\('apps'\);/);
+  assert.match(main, /const useApps = !documentAttachments && flowGates\.isOn\('apps'\);/);
+  assert.match(main, /const controlDeclarations = documentAttachments \? \[\] : controlTool\.declarations\(\);/);
   assert.match(main, /useToolChat \? await runAppsChat\(\{ useApps, controlDeclarations \}\) : await runChatWithWebSearch\(/);
   assert.match(main, /tools\.some\(\(t\) => t && t\.googleSearch\) \? \['google_search'\] : \[\]/);
   const { createFlowGates } = require('../flow-gates');
