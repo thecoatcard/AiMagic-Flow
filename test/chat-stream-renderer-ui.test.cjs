@@ -41,6 +41,7 @@ if (!process.versions.electron) {
       'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
       'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false}),
       'dictation:status':()=>({state:'hidden'}),'capture:list-windows':()=>({ok:true,items:[]}),
+      'tasks:list':()=>({ok:true,items:[]}),
     })) ipcMain.handle(channel,fn);
     const requests=[]; let stops=0;
     ipcMain.on('chat:start',(_e, req)=>requests.push(req));
@@ -90,8 +91,25 @@ if (!process.versions.electron) {
     assert.equal(await run("chatHistory.at(-1).activity.v"),2);
     assert.equal(await run(`(() => { const view=document.querySelector('.wl-tools'); const button=view.querySelector('.wl-head'); button.focus();button.click(); return button.getAttribute('aria-expanded')==='true' && !view.querySelector('.wl-panel').inert; })()`),true);
     for (const theme of ['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast']) {
-      const result=await run(`(() => { applyTheme(${JSON.stringify(theme)}); const view=document.querySelector('.wl-tools'); const sample=document.createElement('span');sample.style.color='var(--ink-2)';document.body.append(sample);const expected=getComputedStyle(sample).color;sample.remove();return getComputedStyle(view.querySelector('.wl-metric')).color===expected && view.querySelector('.wl-metric').checkVisibility(); })()`);
-      assert.equal(result,true,theme);
+      // Theme switching invalidates styles and can cross an Electron paint boundary.
+      // Do not sample the token and metric in the same task as the theme change.
+      await run(`applyTheme(${JSON.stringify(theme)})`);
+      const themeState=theme==='system'?':root:not(.theme-dark):not(.theme-light):not([data-palette])':theme==='dark'||theme==='light'?':root.theme-'+theme+':not([data-palette])':':root[data-palette="'+theme+'"]';
+      const inspect=`(() => {
+        const metric=document.querySelector('.wl-tools .wl-metric');
+        const sample=document.createElement('span'); sample.style.color='var(--ink-2)'; metric.parentElement.append(sample);
+        const result={actual:getComputedStyle(metric).color,expected:getComputedStyle(sample).color,
+          visible:metric.checkVisibility(),theme:!!document.querySelector(${JSON.stringify(themeState)})};
+        sample.remove(); return result;
+      })()`;
+      const deadline=Date.now()+5000;
+      let result;
+      do {
+        await delay(20);
+        result=await run(inspect);
+        if(result.theme && result.visible && result.actual===result.expected) break;
+      } while(Date.now()<deadline);
+      assert.ok(result.theme && result.visible && result.actual===result.expected,theme+': '+JSON.stringify(result));
     }
     await run("applyTheme('dark')");
     await run("openConversation(activeConversationId)");
