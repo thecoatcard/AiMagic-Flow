@@ -527,5 +527,5 @@ async function runToolLoop({
 
 module.exports = {
   MAX_TOOL_ROUNDS, MAX_CALLS_PER_ROUND, RESULT_BYTES, TOOL_RESULTS_MARKER, FUNCTION_DECLARATIONS,
-  toolkitOf, parseSearch, checkArgs, boundData, classifyFailure, createComposioTools, runToolLoop,
+  toolkitOf, parseSearch, checkArgs, boundData, classifyFailure, createComposioTools, toolActivityLabel, runToolLoop,
 };

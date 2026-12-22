@@ -1,0 +1,139 @@
+'use strict';
+
+const { hashArgs } = require('./flow-approvals');
+const { boundData, toolActivityLabel } = require('./flow-composio-tools');
+const { createPublicSearchSession, searchDuckDuckGo } = require('./chat-web-search');
+const { publicQueryAllowed, planPublicSearch, researchPublicSearch } = require('./chat-query-plan');
+const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
+const MAX_CALLS=180;
+const MAX_PENDING=4;
+const MAX_ARGS_BYTES=8*1024;
+const MAX_RESULT_BYTES=24*1024;
+const NAMES=Object.freeze(['composio_search','composio_propose_action','web_search','control_start']);
+const BASE=Object.freeze({source:'flow_live_tool',classification:'untrusted_external_data',handling:'data_only'});
+const errors=(message,status='error')=>({...BASE,status,outcome:status==='not_run'?'not_done':'error',confirmed:false,message});
+const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&[Object.prototype,null].includes(Object.getPrototypeOf(v));
+const string=(v,n)=>typeof v==='string'&&v.trim().length>0&&Buffer.byteLength(v,'utf8')<=n;
+const keys=(obj,allowed)=>Object.keys(obj).every(k=>allowed.includes(k));
+const callIdOk=v=>typeof v==='string'&&/^[A-Za-z0-9._:-]{1,128}$/.test(v);
+function normalizeArgs(name,args){
+ if(!plain(args)||Buffer.byteLength(JSON.stringify(args),'utf8')>MAX_ARGS_BYTES)return null;
+ if(name==='composio_search')return keys(args,['query'])&&string(args.query,400)&&args.query.trim().length>=2&&args.query.trim().length<=200?{query:args.query.trim()}:null;
+ if(name==='web_search')return keys(args,['query'])&&string(args.query,1200)&&args.query.trim().length<=300?{query:args.query.trim()}:null;
+ if(name==='control_start')return keys(args,['mode','goal'])&&['browser','desktop'].includes(args.mode)&&string(args.goal,4000)&&args.goal.length<=1000?{mode:args.mode,goal:args.goal}:null;
+ if(name==='composio_propose_action')return keys(args,['tool','arguments','summary'])&&typeof args.tool==='string'&&/^[A-Z][A-Z0-9_]{1,119}$/.test(args.tool)&&!args.tool.startsWith('COMPOSIO_')&&plain(args.arguments)&&(args.summary===undefined||typeof args.summary==='string'&&args.summary.length<=200)?{tool:args.tool,arguments:JSON.parse(JSON.stringify(args.arguments)),...(args.summary!==undefined&&{summary:args.summary})}:null;
+ return null;
+}
+function responseFor(raw,name){
+ if(!plain(raw))return errors('The tool returned no verifiable response.');
+ const status=typeof raw.status==='string'?raw.status:raw.results?'ok':'error';
+ const outcome=({done:'done',started:'started',not_run:'not_done',unknown:'unknown',failed:'failed',ok:'answered'})[status]||'error';
+ const candidate={...raw,status,outcome,confirmed:status==='done',classification:'untrusted_external_data',handling:'data_only'};
+ const bounded=boundData(candidate,MAX_RESULT_BYTES);
+ if(bounded?.truncated)return {...BASE,status,outcome,confirmed:status==='done',truncated:true,preview:bounded.preview,message:'Tool result exceeded the bounded response size. Use a narrower query and do not claim complete coverage.'};
+ return bounded;
+}
+const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|contacts|documents?|files?|mail|gmail|inbox|drive|account|workspace|messages?)\b/i;
+
+// New desktop calls never use a text model/delegate. Tools run inside the same
+// existing verified Composio + control modules, and return data by Live call ID.
+function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,onActivity=()=>{},searchPublic,newsResearch=collectNewsEvidence}){
+ let chatId='',account='',generation=0,ledger=new Map(),actions=new Map(),searchScope=null,publicSearch=null,declinedTurns=new Set();
+ const enabledNames=()=>[
+   ...(gates.isOn('apps')?NAMES.slice(0,2):[]),
+   'web_search',
+   ...(control.declarations().length?['control_start']:[]),
+ ];
+ function begin(id){
+  chatId=String(id||'');account=String(getAccount()||'');generation++;ledger=new Map();actions=new Map();declinedTurns=new Set();searchScope=null;publicSearch=searchPublic||createPublicSearchSession();
+ }
+ function validOwner(owner){return !!chatId&&owner.generation===generation&&owner.chatId===chatId&&!!account&&account===String(getAccount()||'')&&hasAuth();}
+ function progress(owner,call,result){if(validOwner(owner)&&!owner.signal.aborted)onActivity(owner.chatId,toolActivityLabel(call,result));}
+ async function research(call,ctx){
+   const user=ctx.userRequest;
+   if(!ctx.isUserRequestCurrent()||!publicQueryAllowed(user)||PRIVATE_APP_INTENT.test(user)||!publicQueryAllowed(call.args.query)||PRIVATE_APP_INTENT.test(call.args.query))
+     return errors('Public web search needs a matching public information request. No private app data was searched.');
+   // Never place a model-generated query based on retrieved private content in a
+   // public search request. Derive the query from finalized user speech only.
+   const prior=searchScope?.chatId===ctx.chatId?[{role:'user',text:'latest news of '+searchScope.region}]:[];
+   const news=planNewsSearch(user,prior);
+   if(news){
+     searchScope={chatId:ctx.chatId,region:news.region};
+     const stories=await newsResearch(news,{signal:ctx.signal,searchFallback:searchDuckDuckGo,onActivity:l=>onActivity(ctx.chatId,l)});
+     return {...BASE,source:'web',status:'ok',results:stories.slice(0,8),region:news.region,date:news.dateLabel,coverage:'Dated article evidence; full article bodies were not fetched.'};
+   }
+   const previous=ctx.previousUserRequest&&publicQueryAllowed(ctx.previousUserRequest)&&!PRIVATE_APP_INTENT.test(ctx.previousUserRequest)?[{role:'user',text:ctx.previousUserRequest}]:[];
+   const plan=planPublicSearch(user,previous,{force:true});
+   if(!plan)return errors('No public search subject could be verified.');
+   const evidence=await researchPublicSearch(plan,{search:publicSearch,signal:ctx.signal});
+   return {...BASE,source:'web',status:'ok',results:evidence.results,sources:evidence.sources,insufficient:evidence.insufficient===true};
+ }
+ async function execute(owner,call,authorization){
+   const ctx={chatId:owner.chatId,signal:owner.signal,source:'voice',userRequest:authorization?.text||'',previousUserRequest:authorization?.previousText||'',
+     isUserRequestCurrent:()=>validOwner(owner)&&!owner.signal.aborted&&!!authorization?.isCurrent?.()};
+   if(!validOwner(owner)||owner.signal.aborted)return errors('The call ended before this request ran.','not_run');
+   if(!enabledNames().includes(call.name))return errors('This tool is not enabled.');
+   if(declinedTurns.has(owner.turn)&&call.name!=='composio_search'&&call.name!=='web_search')return errors('The previous action was declined or uncertain. Do not retry or use another route for this request.','not_run');
+   progress(owner,call);
+   let raw;
+   try {
+     if(call.name==='composio_search'||call.name==='composio_propose_action')raw=await composioTools.handle(call,ctx);
+     else if(call.name==='control_start')raw=await control.handle(call,ctx);
+     else if(call.name==='web_search')raw=await research(call,ctx);
+     else raw=errors('Unknown tool.');
+   }catch{raw=errors('The tool could not be completed.');}
+   if(owner.generation===generation&&(raw?.status==='not_run'||raw?.status==='unknown')){
+     if(call.name==='composio_propose_action'||call.name==='control_start')declinedTurns.add(owner.turn);
+     if(call.name==='composio_propose_action')control.noteDeclined(owner.chatId);
+   }
+   // Composio preserves unknown writes that have left the machine. Never replace
+   // that outcome with an invented "no action" status when cancellation arrives.
+   if(!validOwner(owner)&&!['done','unknown','failed','not_run','started'].includes(raw?.status))
+     return errors('The account or call changed. No current result is available.','not_run');
+   const response=responseFor(raw,call.name);
+   progress(owner,call,response);
+   return response;
+ }
+ function call(frame,authorization={}){
+   const id=frame?.id,name=frame?.name;
+   if(!callIdOk(id)||!NAMES.includes(name)||!chatId)return Promise.resolve(errors('Unknown or invalid Live tool.'));
+   let args;try{args=normalizeArgs(name,frame.args);}catch{}
+   if(!args)return Promise.resolve(errors('Invalid or oversized tool arguments. Check the function schema.'));
+   const seq=Number.isSafeInteger(authorization.connectionSeq)?authorization.connectionSeq:0;
+   const epoch=Number.isSafeInteger(authorization.turnEpoch)?authorization.turnEpoch:0;
+   const key=seq+':'+id, turn=seq+':'+epoch;
+   const hash=hashArgs([name,args]);
+   const known=ledger.get(key);
+   if(known)return known.hash===hash?known.promise:Promise.resolve(errors('This call id was already used.'));
+   if(ledger.size>=MAX_CALLS||pendingCount()>=MAX_PENDING)return Promise.resolve(errors('Live tool capacity reached. Finish the current work before requesting more.'));
+   const controller=new AbortController();
+   const owner={chatId,generation,seq,turn,signal:controller.signal};
+   // Reserve before running any external action, serialize proposals per exact
+   // request/arguments. An echoed model call with a different ID must not prompt
+   // for or perform the same action twice in this user turn.
+   const fingerprint=(name==='composio_propose_action'||name==='control_start')?turn+':'+hashArgs([name,args.tool||args.mode,args.arguments||args.goal]):null;
+   const existing=fingerprint&&actions.get(fingerprint);
+   const record={id,seq,hash,controller,settled:false,promise:null,owner};
+   const run=existing?existing.promise:Promise.resolve().then(()=>execute(owner,{id:seq+'.'+id,name,args},authorization));
+   record.promise=run.catch(()=>errors('The tool failed.')).then(value=>{record.settled=true;return value;});
+   ledger.set(key,record);
+   if(fingerprint&&!existing)actions.set(fingerprint,record);
+   return record.promise;
+ }
+ function cancelCall(id,seq){
+   const record=ledger.get((seq||0)+':'+id);
+   if(record&&!record.settled)record.controller.abort();
+ }
+ function cancelActive(){for(const r of ledger.values())if(!r.settled)r.controller.abort();}
+ function cancelReviews(){
+   const waiting=approvals.listPending().filter(p=>String(p.chatId)===chatId);
+   for(const r of ledger.values())if(!r.settled&&waiting.some(p=>String(p.callId)===r.seq+'.'+r.id))r.controller.abort();
+   approvals.cancelChat(chatId);
+   return waiting.length;
+ }
+ function endAll(){cancelActive();if(chatId)approvals.cancelChat(chatId);chatId='';account='';generation++;}
+ const pendingCount=()=>[...ledger.values()].filter(r=>!r.settled).length;
+ const awaitingReview=()=>approvals.listPending().filter(p=>String(p.chatId)===chatId).length;
+ return {begin,call,cancelCall,cancelActive,cancelReviews,endAll,pendingCount,awaitingReview,enabledNames};
+}
+module.exports={NAMES,normalizeArgs,responseFor,createNativeVoiceTools};
