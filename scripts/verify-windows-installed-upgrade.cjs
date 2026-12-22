@@ -12,11 +12,17 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { load } = require('js-yaml');
 
 const exec = promisify(execFile);
-const baseline = '1.0.14';
+// Both installer identities are pinned to official published GitHub release digests.
+const baselineHashes = Object.freeze({
+  '1.0.14':'aaec1b02c52671e293dda1e99c54f54b04a7b93e2e500f3d80d34a71f4c2c379',
+  '1.0.23':'40da17c0dbdcaf86f737ddd02b8df8b2d00aa29dbc7ca8d8c74c02a23d115b4f',
+});
+const baseline = process.env.AIMAGIC_UPGRADE_BASELINE || '1.0.14';
+assert.ok(Object.hasOwn(baselineHashes,baseline), 'Approved baseline release required');
 const { version } = require('../package.json');
 const baselineName = 'AiMagic-Flow-Setup-' + baseline + '-x64.exe';
 const candidateName = 'AiMagic-Flow-Setup-' + version + '-x64.exe';
-const baselineHash = 'aaec1b02c52671e293dda1e99c54f54b04a7b93e2e500f3d80d34a71f4c2c379';
+const baselineHash = baselineHashes[baseline];
 
 async function until(fn, label, ms = 60_000) {
   const end = Date.now() + ms;
@@ -183,7 +189,7 @@ async function run() {
       server.listen(0, '127.0.0.1', ok);
     });
     await fs.writeFile(config, 'provider: generic\nurl: http://127.0.0.1:' + server.address().port +
-      '\nuseMultipleRangeRequest: false\nupdaterCacheDirName: aimagic-flow-ci-upgrade\n');
+      '\nuseMultipleRangeRequest: false\nupdaterCacheDirName: aimagic-flow-ci-upgrade-' + baseline.replace(/\./g,'-') + '\n');
 
     console.log('Launching installed baseline');
     live = await launch(exe, profile);
@@ -194,6 +200,20 @@ async function run() {
     assert.equal(resolve(first.profile).toLowerCase(), resolve(profile).toLowerCase());
     const marker = join(profile, 'upgrade-smoke-marker');
     await fs.writeFile(marker, 'retained');
+    // A disposable CI profile only: check exact existing storage keys across
+    // the latest installed release. Never read or modify real user data.
+    const storageFixture = baseline === '1.0.23' ? {
+      aimagic_flow_theme:'coatcard-light',
+      aimagic_chat_conversations_v1:JSON.stringify([{id:'upgrade-fixture',title:'Upgrade fixture',createdAt:'2026-01-01T00:00:00.000Z',updatedAt:'2026-01-01T00:00:00.000Z',messages:[{role:'user',text:'Synthetic saved conversation'}]}]),
+    } : null;
+    const probeStorage = (values,write) => {
+      const js = '(' + (function (data,writeFixture) {
+        if(writeFixture) for(const [key,value] of Object.entries(data)) localStorage.setItem(key,value);
+        return Object.fromEntries(Object.keys(data).map(key=>[key,localStorage.getItem(key)]));
+      }).toString() + ')(' + JSON.stringify(values) + ',' + JSON.stringify(write) + ')';
+      return mainExpr("const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html')); if(!w || w.webContents.isLoading()) return false; return w.webContents.executeJavaScript(" + JSON.stringify(js) + ');');
+    };
+    if(storageFixture) { const observed=await until(()=>live.observe(probeStorage(storageFixture,true),'baseline fixture preferences'),'baseline fixture preferences'); assert.deepEqual(observed,storageFixture); }
     let last;
     await until(async () => {
       const status = await live.observe(mainExpr("const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html')); return w?.webContents.executeJavaScript('window.flowApi?.settings.getUpdate()');"), 'updater status');
@@ -220,6 +240,7 @@ async function run() {
     // have finished starting before testing its ordinary tray/app quit.
     const rendererReady = mainExpr("const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html')); if(!w || w.webContents.isLoading()) return false; const state=await w.webContents.executeJavaScript('window.api?.getSessionStatus()'); return !!state && state.phase !== 'restoring';");
     await until(() => live.observe(rendererReady, 'candidate renderer and session startup'), 'candidate renderer and session startup', 60_000);
+    if(storageFixture) { const observed=await until(()=>live.observe(probeStorage(storageFixture,false),'candidate fixture preferences'),'candidate fixture preferences'); assert.deepEqual(observed,storageFixture); console.log('Theme and saved chat storage retained.'); }
     console.log('Candidate renderer is ready.');
     console.log('PASS installed ' + baseline + ' → ' + version + '; profile retained; production provider restored.');
     await live.quit('candidate');
