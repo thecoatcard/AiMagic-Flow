@@ -28,6 +28,7 @@ function setup(over = {}) {
   const apps = createFlowApps({
     request,
     getAccountKey: () => account,
+    ...(over.now && { now: over.now }),
     store: { read: (k) => disk[k] || [], write: (k, v) => { disk[k] = v; } },
   });
   return { apps, calls, disk, setAccount: (a) => { account = a; } };
@@ -165,4 +166,44 @@ test('renderer loads the primary catalog before optional featured apps', async (
   window.api.appsList = async () => { calls.push('list'); return { ok: true, items: [], cursor: null }; };
   await loadApps();
   assert.deepEqual(calls, ['list', 'list', 'featured']);
+});
+
+
+test('featured cache is short-lived and isolated from returned object mutations',async()=>{
+  let now=100;
+  const {apps,calls}=setup({now:()=>now});
+  const first=await apps.featured();
+  first[0].connected=false;
+  assert.equal((await apps.featured())[0].connected,true);
+  assert.equal(calls.length,1);
+  now+=15_001;
+  await apps.featured();
+  assert.equal(calls.length,2);
+  await apps.featured({refresh:true});
+  assert.equal(calls.length,3);
+});
+
+test('catalogue requests begun before connection mutation cannot overwrite current state',async()=>{
+  let resolveOld;
+  const {apps}=setup({request:async(path)=>{
+    if(path.startsWith('/v1/composio/toolkits')) return new Promise(resolve=>{resolveOld=resolve;});
+    if(path==='/v1/composio/disconnect-confirmed')return {outcome:'removed-confirmed-connection'};
+    throw Error('unexpected request');
+  }});
+  const old=apps.page();
+  await Promise.resolve();
+  await apps.disconnect('gmail','a'.repeat(64));
+  resolveOld({items:[{slug:'gmail',connected:true}]});
+  await assert.rejects(old,/catalogue changed/i);
+});
+
+test('round-trip account change fences the older same-account catalogue response',async()=>{
+  let release;
+  const {apps,setAccount}=setup({request:()=>new Promise(resolve=>{release=resolve;})});
+  const pending=apps.page();
+  await Promise.resolve();
+  setAccount('u2'); apps.isDisabled('gmail');
+  setAccount('u1'); apps.isDisabled('gmail');
+  release({items:[{slug:'gmail',connected:true}]});
+  await assert.rejects(pending,/catalogue changed/i);
 });

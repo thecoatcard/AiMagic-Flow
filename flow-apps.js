@@ -21,19 +21,22 @@ const safeConnectUrl = (value) => {
   }
 };
 
-function createFlowApps({ request, getAccountKey, store }) {
+const FEATURED_TTL_MS = 15_000;
+function createFlowApps({ request, getAccountKey, store, now = Date.now }) {
   // Switching accounts must never show the previous account's data.
   let cacheKey = '';
   let featuredCache = null;
+  let accountEpoch = 0, catalogueEpoch = 0;
   const pendingPages = new Map();
+  function invalidateCatalogue() { catalogueEpoch++; featuredCache = null; pendingPages.clear(); }
 
   const accountKey = () => String(getAccountKey?.() || '');
   const syncAccount = () => {
     const key = accountKey();
     if (key !== cacheKey) {
       cacheKey = key;
-      featuredCache = null;
-      pendingPages.clear();
+      accountEpoch++;
+      invalidateCatalogue();
     }
     return key;
   };
@@ -57,6 +60,7 @@ function createFlowApps({ request, getAccountKey, store }) {
   async function page({ search = '', cursor = '', slugs = null } = {}) {
     const key = syncAccount();
     if (!key) throw new Error('Sign in to AiMagic to use connected apps.');
+    const generation = catalogueEpoch;
     const query = new URLSearchParams();
     const q = String(search).trim().slice(0, 100);
     const c = String(cursor);
@@ -70,12 +74,14 @@ function createFlowApps({ request, getAccountKey, store }) {
     if (!pending) {
       pending = Promise.resolve().then(() => {
         if (key !== syncAccount()) throw new Error('The account changed. Refresh apps.');
+        if (generation !== catalogueEpoch) throw new Error('The app catalogue changed. Refresh apps.');
         return request(`/v1/composio/toolkits${qs ? `?${qs}` : ''}`);
       }).finally(() => { if (pendingPages.get(pendingKey) === pending) pendingPages.delete(pendingKey); });
       pendingPages.set(pendingKey, pending);
     }
     const res = await pending;
     if (key !== syncAccount()) throw new Error('The account changed. Refresh apps.');
+    if (generation !== catalogueEpoch) throw new Error('The account or app catalogue changed. Refresh apps.');
     const disabled = disabledSet();
     return {
       items: (Array.isArray(res?.items) ? res.items : []).filter((i) => cleanSlug(i?.slug)).map((i) => shape(i, disabled)),
@@ -86,17 +92,23 @@ function createFlowApps({ request, getAccountKey, store }) {
   // Resolve each featured slug against the provider catalog. Missing ones are skipped, never guessed.
   async function featured({ refresh = false } = {}) {
     syncAccount();
-    if (featuredCache && !refresh) {
+    const age = featuredCache ? now() - featuredCache.at : -1;
+    if (featuredCache && !refresh && age >= 0 && age < FEATURED_TTL_MS) {
       const disabled = disabledSet();
-      return featuredCache.map((i) => ({ ...i, disabled: disabled.has(i.slug) }));
+      return featuredCache.items.map((i) => ({ ...i, disabled: disabled.has(i.slug) }));
     }
     const key = syncAccount();
+    const generation = catalogueEpoch;
     try {
       const { items } = await page({ slugs: FEATURED });
-      if (key !== syncAccount()) return [];
-      featuredCache = FEATURED.map(slug => items.find(i => i.slug === slug)).filter(Boolean);
-      return featuredCache;
-    } catch { featuredCache = null; return []; }
+      if (key !== syncAccount() || generation !== catalogueEpoch) return [];
+      const featured = FEATURED.map(slug => items.find(i => i.slug === slug)).filter(Boolean);
+      featuredCache = { at: now(), items: featured.map(i => ({ ...i })) };
+      return featured;
+    } catch {
+      if (generation === catalogueEpoch) featuredCache = null;
+      return [];
+    }
   }
 
   async function connect(slugInput) {
@@ -104,12 +116,14 @@ function createFlowApps({ request, getAccountKey, store }) {
     if (!slug) throw new Error('Invalid app.');
     const owner = syncAccount();
     if (!owner) throw new Error('Sign in to AiMagic to use connected apps.');
-    const res = await request('/v1/composio/connect', { method: 'POST', body: { toolkit: slug } });
-    if (owner !== syncAccount()) throw new Error('The account changed. Refresh apps.');
-    pendingPages.clear();
+    const generation = accountEpoch;
+    invalidateCatalogue();
+    let res;
+    try { res = await request('/v1/composio/connect', { method: 'POST', body: { toolkit: slug } }); }
+    finally { if (owner === syncAccount() && generation === accountEpoch) invalidateCatalogue(); }
+    if (owner !== syncAccount() || generation !== accountEpoch) throw new Error('The account changed. Refresh apps.');
     const url = safeConnectUrl(res?.redirectUrl);
     if (!url) throw new Error('Could not start authorization for this app.');
-    featuredCache = null;
     return { url };
   }
 
@@ -121,11 +135,13 @@ function createFlowApps({ request, getAccountKey, store }) {
     const owner = syncAccount();
     if (!owner) throw new Error('Sign in to AiMagic to use connected apps.');
     if (typeof marker !== 'string' || !MARKER.test(marker)) throw new Error('Refresh apps and review this connection before disconnecting.');
-    const res = await request('/v1/composio/disconnect-confirmed', { method: 'POST', body: { toolkit: slug, disconnectMarker: marker } });
-    if (owner !== syncAccount()) throw new Error('The account changed. Refresh apps.');
+    const generation = accountEpoch;
+    invalidateCatalogue();
+    let res;
+    try { res = await request('/v1/composio/disconnect-confirmed', { method: 'POST', body: { toolkit: slug, disconnectMarker: marker } }); }
+    finally { if (owner === syncAccount() && generation === accountEpoch) invalidateCatalogue(); }
+    if (owner !== syncAccount() || generation !== accountEpoch) throw new Error('The account changed. Refresh apps.');
     if (!['removed-confirmed-connection', 'already-disconnected'].includes(res?.outcome)) throw new Error('Could not confirm disconnection. Refresh apps.');
-    pendingPages.clear();
-    featuredCache = null;
     return { disconnected: true };
   }
 
@@ -149,8 +165,8 @@ function createFlowApps({ request, getAccountKey, store }) {
   // Sign-out: drop every cached connection. The disable list stays on disk, keyed by account.
   function clear() {
     cacheKey = '';
-    featuredCache = null;
-    pendingPages.clear();
+    accountEpoch++;
+    invalidateCatalogue();
   }
 
   // One fresh preference read for a batch of synchronous discovery checks.
