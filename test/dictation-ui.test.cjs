@@ -58,6 +58,7 @@ if (!process.versions.electron) {
       'update:get': () => ({ state: 'idle' }),
       'keytest:start': () => {},
       'keytest:stop': () => {},
+      'gates:get': () => ({ ok: true, gates: {} }),
       'chat:voice-start': () => ({ ok: true }),
       'chat:voice-stop': () => ({ ok: true, text: 'Partial speech', warning: 'Review the recovered words.' }),
       'dictation:status': () => failed,

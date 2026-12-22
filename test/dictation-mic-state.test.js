@@ -323,3 +323,32 @@ test('Inserter clipboard helpers support Electron 45 async ClipboardItem API wit
   assert.equal(currentText, 'saved clipboard');
   assert.equal(cleared, false);
 });
+
+test('Dictation does not take the microphone while Live Voice owns it, and starts as soon as the call ends', async () => {
+  const { Dictation } = loadEngineExports();
+  let liveVoice = true;
+  let micStarted = 0;
+  const states = [];
+  const d = new Dictation({
+    canStart: () => !liveVoice,
+    isMicMuted: () => false,
+    newStt: () => ({ pushAudio() {}, finish: async () => ({ text: '', audioSeconds: 0, finalizeMs: 0, timedOut: false }), cancel() {} }),
+    mic: { start: async () => { micStarted++; }, stop: async () => {} },
+    overlay: (s) => states.push(s),
+    log: () => {},
+    now: () => 0,
+    inserter: { insert: async () => {} },
+    process: async (t) => ({ kind: 'insert', text: t }),
+  });
+
+  await d.keyDown();
+  await d.keyDown('ask');
+  assert.equal(d.state, 'idle');
+  assert.equal(micStarted, 0, 'dictation and Ask leave the microphone to the call');
+
+  liveVoice = false; // the call ended and released the microphone
+  await d.keyDown();
+  assert.equal(micStarted, 1);
+  assert.notEqual(d.state, 'idle');
+  d.reset();
+});

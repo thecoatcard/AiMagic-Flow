@@ -10,12 +10,19 @@ const FLOW_OPERATIONS = Object.freeze({
   CLEANUP: 'flow_cleanup',
   COMMAND: 'flow_command',
   LIVE: 'flow_live',
+  VOICE: 'flow_voice',
+  CONTROL: 'flow_control',
 });
 
 const LIVE_SUBPROTOCOL = 'aimagic-live.v1';
 const FLOW_PRODUCT = 'flow';
 const DEFAULT_TEXT_MODEL = 'text_fast';
 const DEFAULT_LIVE_MODEL = 'live_stt';
+const VOICE_LIVE_MODEL = 'live_voice';
+// Live operations a client may open. flow_live is transcription. flow_voice is the two-way spoken assistant.
+const LIVE_OPERATIONS = Object.freeze([FLOW_OPERATIONS.LIVE, FLOW_OPERATIONS.VOICE]);
+const LIVE_NAME = /^[a-z][a-z0-9_-]{0,63}$/;
+const LIVE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const DEFAULT_CONNECT_PATH = '/v1/ai/live/connect';
 
 // Connect and first-byte timeout for one HTTP attempt. Bodies and streams have no overall cap.
@@ -162,16 +169,69 @@ function clipUtf8(value, maxBytes) {
   return str.slice(0, end);
 }
 
+const TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const TOOL_JSON_MAX_BYTES = 16 * 1024;
+const FUNCTION_DECLARATION_LIMIT = 16;
+const TOOL_PROFILES = Object.freeze(['flow_apps', 'flow_control']);
+
+function jsonBytes(value) {
+  try { return Buffer.byteLength(JSON.stringify(value) ?? 'null', 'utf8'); } catch { return Infinity; }
+}
+
+// Tool calls and results are structured data. Anything oversized or malformed is dropped, never truncated mid-JSON.
+function normalizeToolCalls(calls) {
+  if (!Array.isArray(calls)) return [];
+  return calls
+    .filter((c) => c && typeof c.id === 'string' && c.id && TOOL_NAME.test(String(c.name))
+      && c.args && typeof c.args === 'object' && !Array.isArray(c.args) && jsonBytes(c.args) <= TOOL_JSON_MAX_BYTES)
+    .map((c) => ({
+      id: c.id,
+      name: c.name,
+      args: c.args,
+      ...(typeof c.thoughtSignature === 'string' && c.thoughtSignature && c.thoughtSignature.length <= 4096 && { thoughtSignature: c.thoughtSignature }),
+    }));
+}
+
+function normalizeToolResults(results) {
+  if (!Array.isArray(results)) return [];
+  return results
+    .filter((r) => r && typeof r.id === 'string' && r.id && TOOL_NAME.test(String(r.name)))
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      result: jsonBytes(r.result) <= TOOL_JSON_MAX_BYTES ? (r.result ?? null) : { truncated: true },
+    }));
+}
+
+function normalizeFunctionDeclarations(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((d) => d && TOOL_NAME.test(String(d.name)) && d.parameters && typeof d.parameters === 'object'
+      && jsonBytes(d.parameters) <= 8 * 1024)
+    .slice(0, FUNCTION_DECLARATION_LIMIT)
+    .map((d) => ({
+      name: d.name,
+      description: clipUtf8(d.description || '', 1024),
+      parameters: d.parameters,
+    }));
+}
+
 // Keeps the newest turns: at most 40 turns and 256 KiB. A single huge turn is clipped to fit.
 function normalizeHistory(history) {
   if (!Array.isArray(history)) return [];
   const out = [];
   for (const item of history) {
-    if (!item || typeof item.text !== 'string' || !item.text) continue;
-    out.push({
-      role: item.role === 'model' ? 'model' : 'user',
-      text: item.text,
-    });
+    if (!item) continue;
+    const calls = normalizeToolCalls(item.toolCalls);
+    const results = normalizeToolResults(item.toolResults);
+    const role = item.role === 'model' ? 'model' : 'user';
+    const hasTool = role === 'model' ? calls.length > 0 : results.length > 0;
+    const text = typeof item.text === 'string' ? item.text : '';
+    if (!text && !hasTool) continue;
+    const turn = { role, text };
+    if (role === 'model' && calls.length) turn.toolCalls = calls;
+    if (role === 'user' && results.length) turn.toolResults = results;
+    out.push(turn);
   }
   const recent = out.slice(-CHAT_LIMITS.historyTurns);
   const kept = [];
@@ -180,15 +240,18 @@ function normalizeHistory(history) {
     const room = CHAT_LIMITS.historyBytes - bytes;
     if (room <= 0) break;
     const turn = recent[i];
-    const size = Buffer.byteLength(turn.text, 'utf8');
+    const size = Buffer.byteLength(turn.text, 'utf8')
+      + (turn.toolCalls || turn.toolResults ? Buffer.byteLength(JSON.stringify(turn.toolCalls || turn.toolResults), 'utf8') : 0);
     if (size <= room) {
       kept.unshift(turn);
       bytes += size;
     } else {
-      if (!kept.length) kept.unshift({ role: turn.role, text: clipUtf8(turn.text, room) });
+      if (!kept.length) kept.unshift({ role: turn.role, text: clipUtf8(turn.text, Math.max(0, room)) });
       break;
     }
   }
+  // Never start with tool results whose model call was cut off.
+  while (kept.length && kept[0].toolResults) kept.shift();
   return kept;
 }
 
@@ -370,10 +433,13 @@ async function streamFlowChat({
   temperature,
   model = DEFAULT_TEXT_MODEL,
   tools = [],
+  toolProfile,
+  functionDeclarations,
   idempotencyKey,
   signal,
   onChunk,
   onEvent,
+  onToolCall,
   onUnauthorizedRefresh,
   fetchImpl = globalThis.fetch,
   freshRetry = false,
@@ -393,6 +459,15 @@ async function streamFlowChat({
   const normalizedImages = normalizeImages(images);
   if (normalizedImages.length) input.images = normalizedImages;
   if (typeof temperature === 'number') input.temperature = temperature;
+  // Opt-in structured tool calls. Absent fields leave the request exactly as before.
+  const declarations = toolProfile ? normalizeFunctionDeclarations(functionDeclarations) : [];
+  if (toolProfile) {
+    if (!TOOL_PROFILES.includes(toolProfile) || !declarations.length) {
+      throw new GatewayError('Invalid tool profile.', { code: 'INVALID_CONFIG' });
+    }
+    input.toolProfile = toolProfile;
+    input.functionDeclarations = declarations;
+  }
 
   const body = JSON.stringify({
     operation: FLOW_OPERATIONS.CHAT,
@@ -421,8 +496,8 @@ async function streamFlowChat({
     const error = await readErrorResponse(response);
     if (isUnknownReplay(error) && !idempotencyKey && !freshRetry && !signal?.aborted) {
       return streamFlowChat({
-        gatewayUrl, accessToken, text, systemInstruction, history, images, temperature, model, tools,
-        signal, onChunk, onEvent, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
+        gatewayUrl, accessToken, text, systemInstruction, history, images, temperature, model, tools, toolProfile, functionDeclarations,
+        signal, onChunk, onEvent, onToolCall, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
       });
     }
     throw error;
@@ -433,8 +508,8 @@ async function streamFlowChat({
     // A dead earlier attempt used our key. Send the request once more under a new key instead of failing.
     if (isDeadReplay(payload) && !idempotencyKey && !freshRetry && !signal?.aborted) {
       return streamFlowChat({
-        gatewayUrl, accessToken, text, systemInstruction, history, images, temperature, model, tools,
-        signal, onChunk, onEvent, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
+        gatewayUrl, accessToken, text, systemInstruction, history, images, temperature, model, tools, toolProfile, functionDeclarations,
+        signal, onChunk, onEvent, onToolCall, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
       });
     }
     throw stateOnlyError(payload, response.status);
@@ -445,6 +520,7 @@ async function streamFlowChat({
   let modelUsed = null;
   let usage = null;
   let state = null;
+  const toolCalls = [];
 
   const handleParsed = (parsed) => {
     if (!parsed) return;
@@ -461,6 +537,16 @@ async function streamFlowChat({
       if (piece) {
         accumulated += piece;
         onChunk?.(piece, data);
+      }
+      return;
+    }
+    if (event === 'tool_call') {
+      if (typeof data?.id === 'string' && data.id && TOOL_NAME.test(String(data.name))
+        && data.args && typeof data.args === 'object' && !Array.isArray(data.args)) {
+        const sig = typeof data.thought_signature === 'string' ? data.thought_signature : '';
+        const call = { id: data.id, name: data.name, args: data.args, ...(sig && { thoughtSignature: sig }) };
+        toolCalls.push(call);
+        onToolCall?.(call);
       }
       return;
     }
@@ -543,6 +629,7 @@ async function streamFlowChat({
     state: signal?.aborted ? 'CANCELLED' : (state || 'SUCCEEDED'),
     aborted: !!signal?.aborted,
     idempotencyKey: key,
+    toolCalls,
   };
 }
 
@@ -639,6 +726,36 @@ async function generateFlow({
   };
 }
 
+// Control proposals (contract section 2). Returns the parsed JSON object only. The caller validates scope.
+async function proposeControlAction({
+  gatewayUrl, accessToken, systemInstruction, text, image, signal, onUnauthorizedRefresh, fetchImpl, idempotencyKey,
+} = {}) {
+  const res = await generateFlow({
+    gatewayUrl,
+    accessToken,
+    operation: FLOW_OPERATIONS.CONTROL,
+    systemInstruction,
+    text,
+    images: image ? [{ mimeType: 'image/png', data: image }] : [],
+    temperature: 0,
+    tools: [],
+    signal,
+    onUnauthorizedRefresh,
+    idempotencyKey,
+    ...(fetchImpl ? { fetchImpl } : {}),
+  });
+  let parsed;
+  try {
+    parsed = JSON.parse(String(res.text || '').trim());
+  } catch {
+    throw new GatewayError('Control proposal was not valid JSON.', { code: 'INVALID_RESPONSE', requestId: res.requestId });
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new GatewayError('Control proposal has the wrong shape.', { code: 'INVALID_RESPONSE', requestId: res.requestId });
+  }
+  return { proposal: parsed, requestId: res.requestId, usage: res.usage };
+}
+
 async function fetchFlowCapabilities({
   gatewayUrl, accessToken, signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS), onUnauthorizedRefresh, fetchImpl = globalThis.fetch,
 }) {
@@ -729,13 +846,19 @@ async function createFlowLiveSession({
   gatewayUrl,
   accessToken,
   installationId,
-  model = DEFAULT_LIVE_MODEL,
+  operation = FLOW_OPERATIONS.LIVE,
+  model,
   tools = [],
   idempotencyKey,
   signal,
   onTranscript,
   onText,
   onTurnComplete,
+  onAudio,
+  onToolCall,
+  onToolCancel,
+  onInterrupted,
+  onAuthExpiring,
   onClosing,
   onWarning,
   onUsageCheckpoint,
@@ -757,12 +880,17 @@ async function createFlowLiveSession({
     throw new GatewayError('installationId is required for Live sessions.', { code: 'INVALID_REQUEST' });
   }
 
+  if (!LIVE_OPERATIONS.includes(operation)) {
+    throw new GatewayError(`Unsupported Live operation: ${String(operation)}`, { code: 'INVALID_REQUEST' });
+  }
+  const liveModel = model || (operation === FLOW_OPERATIONS.VOICE ? VOICE_LIVE_MODEL : DEFAULT_LIVE_MODEL);
+
   const baseUrl = normalizeGatewayUrl(gatewayUrl);
   const key = createIdempotencyKey(idempotencyKey);
 
   const sessionBody = JSON.stringify({
-    operation: FLOW_OPERATIONS.LIVE,
-    model,
+    operation,
+    model: liveModel,
     tools: Array.isArray(tools) ? tools : [],
   });
 
@@ -875,7 +1003,15 @@ async function createFlowLiveSession({
 
     addWsListener(ws, 'message', (event) => {
       const raw = event?.data !== undefined ? event.data : event;
-      if (typeof raw !== 'string') return;
+      if (typeof raw !== 'string') {
+        // Spoken reply audio (24 kHz PCM16) arrives as binary frames once the session is ready.
+        if (ready && onAudio) {
+          const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw)
+            : ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : null;
+          if (bytes && bytes.byteLength > 0) onAudio(bytes);
+        }
+        return;
+      }
       let frame;
       try {
         frame = JSON.parse(raw);
@@ -904,6 +1040,10 @@ async function createFlowLiveSession({
       if (frame.type === 'transcript') onTranscript?.(frame);
       else if (frame.type === 'text') onText?.(frame);
       else if (frame.type === 'turn_complete') onTurnComplete?.(frame);
+      else if (frame.type === 'interrupted') onInterrupted?.(frame);
+      else if (frame.type === 'tool_call') onToolCall?.(frame);
+      else if (frame.type === 'tool_cancel') onToolCancel?.(frame);
+      else if (frame.type === 'auth_expiring') onAuthExpiring?.(frame);
       else if (frame.type === 'closing') {
         closingFrame = frame;
         onClosing?.(frame);
@@ -966,6 +1106,21 @@ async function createFlowLiveSession({
     sendAudioEnd() {
       ensureOpen();
       ws.send(JSON.stringify({ type: 'audio_end' }));
+    },
+    // Answers one tool_call by id. An unknown id makes the gateway close the session, so send once per live call.
+    sendToolResult(callId, name, response) {
+      ensureOpen();
+      if (!LIVE_ID.test(String(callId ?? '')) || !LIVE_NAME.test(String(name ?? '')) ||
+          !response || typeof response !== 'object' || Array.isArray(response)) {
+        throw new GatewayError('Invalid tool result.', { code: 'INVALID_FRAME' });
+      }
+      ws.send(JSON.stringify({ type: 'tool_result', call_id: callId, name, response }));
+    },
+    sendText(text) {
+      ensureOpen();
+      const value = String(text ?? '').trim();
+      if (!value || value.length > 32_768) throw new GatewayError('Invalid text frame.', { code: 'INVALID_FRAME' });
+      ws.send(JSON.stringify({ type: 'text', text: value }));
     },
     reauth(newAccessToken) {
       ensureOpen();
@@ -1387,6 +1542,7 @@ module.exports = {
   warmUpGateway,
   streamFlowChat,
   generateFlow,
+  proposeControlAction,
   checkFlowGatewayStatus,
   fetchFlowCapabilities,
   fetchFlowRequestStatus,

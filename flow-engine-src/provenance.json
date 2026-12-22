@@ -1,8 +1,8 @@
 {
   "shippedBundle": {
     "path": "flow-dist/flow-engine.js",
-    "bytes": 1197732,
-    "sha256": "d61ef4d610988971d8e1db2c826a29aab942ab73a1827f2eec8826244481b820"
+    "bytes": 1201994,
+    "sha256": "b61cc7a0a4769f0a066b097a4178f58f4aaebe02ba048918c4254c89c50b0187"
   },
   "sdk": "@google/genai 1.52.0",
   "flowDictationRevision": "178520f (desktop 0.0.26). The shipped bundle was built from a different revision.",
@@ -146,7 +146,7 @@
     },
     {
       "file": "src/desktop/capture.js",
-      "sha256": "6b2d393b6a18420146103ec842c31eb5c1be2aeea312f6f8557c8d8e4da7813e",
+      "sha256": "fca6089f9f02525ddb4d63a673b93a6df26a354ed7c9a057bfd3d2e53b0d2357",
       "origin": "recovered",
       "bundleLines": "41904-41906, 41924-42034"
     },
@@ -276,7 +276,7 @@
     },
     {
       "file": "src/flow-entry.ts",
-      "sha256": "912aef8a87c6c0b201bd1ac4a47ac57aec04e6dcd9a3e980fe476c9d99890117",
+      "sha256": "a63dc754348241f3bb4996d96c742b6920a20a6680ac84c86f00cdd6aba3ba67",
       "origin": "rewritten"
     }
   ]

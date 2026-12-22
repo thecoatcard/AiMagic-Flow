@@ -28,11 +28,13 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 function fakeMic() {
   const ipcMain = new EventEmitter();
   const commands = [];
+  const sent = [];
   class BrowserWindow {
     webContents = new EventEmitter();
     constructor() {
-      this.webContents.send = command => {
+      this.webContents.send = (command, ...args) => {
         commands.push(command);
+        sent.push([command, ...args]);
         const e = { sender: this.webContents };
         if (command === 'audio:start') ipcMain.emit('audio:started', e);
         if (command === 'audio:stop') {
@@ -47,7 +49,7 @@ function fakeMic() {
   }
   const session = { defaultSession: { setPermissionRequestHandler(fn) { this.permission = fn; } } };
   const { MicCapture } = load('capture.js', { electron: { ipcMain, BrowserWindow, session } });
-  return { mic: new MicCapture(), ipcMain, commands, session: session.defaultSession };
+  return { mic: new MicCapture(), ipcMain, commands, sent, session: session.defaultSession };
 }
 
 test('stop during warm-up waits for start, drains the last chunk once and fences another start', async () => {
@@ -206,4 +208,44 @@ test('tap-only repeat train cannot oscillate between start and stop', () => {
   now += 400;
   h.down(23);
   assert.equal(target.state, 'idle');
+});
+
+test('Live Voice playback, flush and mute go to the hidden audio page as copies, and idle only from that page', async () => {
+  const { mic, sent, ipcMain } = fakeMic();
+  mic.play(Buffer.alloc(4)); // no page yet: nothing to send to, nothing thrown
+  mic.flush();
+  mic.setMuted(true);
+  assert.deepEqual(sent, []);
+
+  await mic.start(() => {});
+  const pooled = Buffer.from(new Int16Array([1, 2, 3, 4, 5, 6]).buffer).subarray(2, 10);
+  mic.play(pooled);
+  mic.play(Buffer.alloc(0));
+  mic.flush();
+  mic.setMuted(true);
+  mic.setMuted(false);
+  const live = sent.filter(([name]) => name !== 'audio:start');
+  assert.deepEqual(live.map(([name]) => name), ['audio:play', 'audio:flush', 'audio:mute', 'audio:mute']);
+  assert.equal(live[0][1].byteLength, 8, 'the page gets exactly the chunk, not the pool behind it');
+  assert.deepEqual([...new Int16Array(live[0][1])], [2, 3, 4, 5]);
+  assert.deepEqual([live[2][1], live[3][1]], [true, false]);
+
+  let idle = 0;
+  mic.onPlaybackIdle = () => { idle++; };
+  ipcMain.emit('audio:idle', { sender: {} });
+  assert.equal(idle, 0);
+  ipcMain.emit('audio:idle', { sender: mic.win.webContents });
+  assert.equal(idle, 1);
+  await mic.stop();
+});
+
+test('Live Voice commands after the page is destroyed do nothing', async () => {
+  const { mic, sent } = fakeMic();
+  await mic.start(() => {});
+  mic.win.destroy();
+  const before = sent.length;
+  mic.play(Buffer.alloc(4));
+  mic.flush();
+  mic.setMuted(true);
+  assert.equal(sent.length, before);
 });

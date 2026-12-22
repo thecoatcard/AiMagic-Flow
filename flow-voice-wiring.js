@@ -1,0 +1,151 @@
+'use strict';
+
+// Live Voice wiring for the main process (plan phase 3). Builds the orchestrator from the real pieces and registers the
+// `voice:` IPC channels. Spoken app requests use the SAME composio tools and approvals as text chat (flow-composio-tools.js,
+// flow-approvals.js), keyed by the voice chat ID, so the same review card appears and only a click can approve.
+
+const { createVoiceDelegate } = require('./flow-voice-delegate');
+const { createLiveVoice } = require('./flow-live-voice');
+const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
+
+const VOICE_TOOLS = Object.freeze(['flow_delegate']);
+const VOICE_NOTE = 'This request came from a spoken conversation. Answer in at most three short sentences with no Markdown, links or lists, '
+  + 'so it can be read aloud. Describe a change as made only when the tool result status is done.';
+
+function createLiveVoiceService({
+  ipcMain,
+  fromMainWindow,
+  getEngine,
+  gates,
+  approvals,
+  composioTools,
+  runToolLoop,
+  streamTurn,
+  getAuth,
+  hasAuth,
+  refreshToken,
+  createLiveSession,
+  send,
+  webSearch,
+  controlStart,
+  controlTool = null,
+  getAccount = () => 'local',
+  notes = { apps: '', final: '' },
+  retryDelaysMs,
+}) {
+  const engine = () => getEngine?.() || null;
+  // Same tool and rules as typed chat (flow-control-tool.js). main.js passes the shared instance.
+  const control = controlTool || createControlStartTool({ gates, controlStart, getAccount, requestApproval: (r) => approvals.request(r) });
+
+  const delegate = createVoiceDelegate({
+    cancelChat: (chatId) => approvals.cancelChat(chatId),
+    listPending: () => approvals.listPending(),
+    run: async ({ request, chatId, signal, scope, onOutcome }) => {
+      const useApps = gates.isOn('apps');
+      const controlDeclarations = control.declarations();
+      const useControl = controlDeclarations.length > 0;
+      const declarations = [
+        ...(useApps ? composioTools.declarations() : []),
+        webSearch.declaration,
+        ...controlDeclarations,
+      ];
+      const result = await runToolLoop({
+        prompt: request,
+        history: [],
+        images: [],
+        signal,
+        chatId,
+        sendText: () => {},
+        streamTurn: ({ text, history, images, final, signal: turnSignal }) => streamTurn({
+          text,
+          history,
+          images: images || [],
+          signal: turnSignal,
+          systemInstruction: [VOICE_NOTE, useApps ? notes.apps : '', useControl ? CONTROL_ROUTING_NOTE : '', final ? notes.final : ''].filter(Boolean).join('\n\n'),
+          functionDeclarations: declarations,
+        }),
+        handle: async (call, ctx) => {
+          if (call.name === 'web_search') return webSearch.run(call, ctx);
+          if (call.name === 'control_start') {
+            // Control has its own approvals, target choice and Stop. A start needs the user's click on the same approval card as Composio writes.
+            const res = await control.handle({ ...call, id: scope(call.id) }, { ...ctx, source: 'voice' });
+            onOutcome(res.status === 'started' ? 'started' : res.status === 'not_run' ? 'not_run' : 'error');
+            return res;
+          }
+          // Same module and approval path as text chat. The call id is scoped to this delegation so one id never runs twice.
+          const result = await composioTools.handle({ ...call, id: scope(call.id) }, ctx);
+          if (call.name === 'composio_propose_action') {
+            onOutcome(typeof result?.status === 'string' ? result.status : 'error');
+            if (result?.status === 'not_run') control.noteDeclined(ctx.chatId);
+          }
+          return result;
+        },
+      });
+      return { text: result.text, aborted: result.aborted === true };
+    },
+  });
+
+  const service = createLiveVoice({
+    delegate,
+    isGateOn: () => gates.isOn('liveVoice'),
+    isSignedIn: () => !!hasAuth(),
+    refreshToken,
+    retryDelaysMs,
+    emit: (event) => send('voice:event', event),
+    connect: async (handlers) => {
+      const auth = getAuth();
+      return createLiveSession({
+        gatewayUrl: auth.gatewayUrl,
+        accessToken: auth.accessToken,
+        installationId: auth.installationId,
+        onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
+        operation: 'flow_voice',
+        model: 'live_voice',
+        tools: [...VOICE_TOOLS],
+        ...handlers,
+      });
+    },
+    audio: {
+      start: (onChunk) => engine()?.startLiveVoice(onChunk) ?? Promise.resolve({ ok: false, error: 'Voice engine is not ready.' }),
+      stop: () => engine()?.stopLiveVoice() ?? Promise.resolve(),
+      play: (bytes) => engine()?.playLiveVoice(Buffer.from(bytes)),
+      flush: () => engine()?.interruptLiveVoice(),
+      setMuted: (muted) => engine()?.muteLiveVoice(muted),
+    },
+  });
+
+  // Turning the gate off ends the call and releases the microphone. Apps and connections stay.
+  gates.subscribe((name, on) => {
+    if (name === 'liveVoice' && !on) void service.end('gate-off', 'Live Voice was turned off.');
+  });
+
+  const guard = (fn) => (e, ...args) => {
+    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
+    try { return fn(...args); } catch { return { ok: false, error: 'Live Voice request failed.' }; }
+  };
+  ipcMain.handle('voice:start', guard(() => service.start()));
+  ipcMain.handle('voice:end', guard(async () => { await service.end('user'); return { ok: true }; }));
+  ipcMain.handle('voice:mute', guard((muted) => ({ ok: service.setMuted(muted === true) })));
+  ipcMain.handle('voice:interrupt', guard(() => ({ ok: service.interrupt() })));
+  ipcMain.handle('voice:state', guard(() => ({ ok: true, ...service.snapshot() })));
+
+  // The window went away or reloaded: nothing may keep listening.
+  function bindWindow(win) {
+    const end = () => void service.end('window-gone');
+    win.webContents.on('render-process-gone', end);
+    win.webContents.on('did-start-loading', end);
+  }
+
+  return {
+    start: () => service.start(),
+    end: (reason, message) => service.end(reason, message),
+    owns: (chatId) => service.owns(chatId),
+    refresh: () => service.refresh(),
+    playbackIdle: () => service.onPlaybackIdle(),
+    fail: (message) => service.end('mic-failure', message || 'The microphone stopped. Live Voice ended.'),
+    bindWindow,
+    active: () => service.active(),
+  };
+}
+
+module.exports = { VOICE_TOOLS, createLiveVoiceService };

@@ -18,6 +18,16 @@ contextBridge.exposeInMainWorld('api', {
   getAnnouncements: () => ipcRenderer.invoke('announcements:list'),
   getReferrals: () => ipcRenderer.invoke('referrals:get'),
   giftReferral: (params) => ipcRenderer.invoke('referrals:gift', params),
+  appsFeatured: (params) => ipcRenderer.invoke('apps:featured', params),
+  appsList: (params) => ipcRenderer.invoke('apps:list', params),
+  appsConnect: (slug) => ipcRenderer.invoke('apps:connect', slug),
+  appsDisconnect: (slug) => ipcRenderer.invoke('apps:disconnect', slug),
+  appsSetDisabled: (slug, disabled) => ipcRenderer.invoke('apps:set-disabled', slug, disabled),
+  approvalResolve: (id, decision, trust) => ipcRenderer.invoke('approval:resolve', { id, decision, trust: trust === true }),
+  approvalPending: () => ipcRenderer.invoke('approval:pending'),
+  onApproval: (cb) => on('approval:event', (evt) => { if (evt && evt.requestId === chatRequestId) cb(evt); }),
+  getGates: () => ipcRenderer.invoke('gates:get'),
+  setGate: (name, on) => ipcRenderer.invoke('gates:set', name, on === true),
   listFeedback: () => ipcRenderer.invoke('feedback:list'),
   sendFeedback: (params) => ipcRenderer.invoke('feedback:send', params),
   onSessionChanged: (cb) => on('auth:session-changed', cb),
@@ -53,6 +63,33 @@ contextBridge.exposeInMainWorld('api', {
   onChatVoiceStopping: (cb) => on('chat:voice-stopping', cb),
   onChatVoiceResult: (cb) => on('chat:voice-result', cb),
   onRevoked: (cb) => on('auth:revoked', cb),
+});
+
+// Live Voice (plan phase 3). Main owns the call, the microphone and every approval. This only sends clicks and shows state.
+contextBridge.exposeInMainWorld('voiceApi', {
+  start: () => ipcRenderer.invoke('voice:start'),
+  end: () => ipcRenderer.invoke('voice:end'),
+  mute: (muted) => ipcRenderer.invoke('voice:mute', muted === true),
+  interrupt: () => ipcRenderer.invoke('voice:interrupt'),
+  state: () => ipcRenderer.invoke('voice:state'),
+  onEvent: (cb) => on('voice:event', cb),
+  onApproval: (cb) => on('voice:approval', cb),
+});
+
+contextBridge.exposeInMainWorld('controlApi', {
+  start: (req) => ipcRenderer.invoke('control:start', req),
+  approve: (id, decision) => ipcRenderer.invoke('control:approve', id, decision),
+  pause: () => ipcRenderer.invoke('control:pause'),
+  resume: () => ipcRenderer.invoke('control:resume'),
+  takeOver: () => ipcRenderer.invoke('control:take-over'),
+  stop: () => ipcRenderer.invoke('control:stop'),
+  state: () => ipcRenderer.invoke('control:state'),
+  listWindows: () => ipcRenderer.invoke('control:list-windows'),
+  onUpdate: (cb) => on('control:update', cb),
+  onBrowserUpdate: (cb) => on('control:browser-update', cb),
+  browserStatus: () => ipcRenderer.invoke('control:browser-status'),
+  browserSelect: (mode) => ipcRenderer.invoke('control:browser-select', mode),
+  browserResetProfile: () => ipcRenderer.invoke('control:browser-reset-profile'),
 });
 
 contextBridge.exposeInMainWorld('flowApi', {

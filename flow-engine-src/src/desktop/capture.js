@@ -16,6 +16,8 @@ var MicCapture = class {
   onChunk = null;
   /** Loudness 0..1 per chunk, for the overlay and the Settings mic check. */
   onLevel = null;
+  /** Live Voice playback has played everything it was given. */
+  onPlaybackIdle = null;
   constructor() {
     import_electron.ipcMain.on("audio:chunk", (e2, buf) => {
       if (!this.onChunk || this.failure || e2.sender !== this.win?.webContents) return;
@@ -31,6 +33,9 @@ var MicCapture = class {
         return;
       }
       try { this.onLevel?.(level(chunk)); } catch { /* A closed meter must not interrupt dictation. */ }
+    });
+    import_electron.ipcMain.on("audio:idle", (event) => {
+      if (event.sender === this.win?.webContents) this.onPlaybackIdle?.();
     });
     import_electron.ipcMain.on("audio:failed", (event, channel, message) => {
       if (channel === "audio:stream" && event.sender === this.win?.webContents)
@@ -134,6 +139,27 @@ var MicCapture = class {
   /** Loads the hidden audio page without opening an input device. */
   warm() {
     void this.window().catch(() => void 0);
+  }
+  /** Live Voice: queues 24 kHz PCM16 mono audio in the hidden audio page. Fire and forget. */
+  play(pcm) {
+    const win = this.win;
+    if (!win || win.isDestroyed() || !pcm?.length) return;
+    // A copy with its own buffer, so the page never sees a slice of a larger pooled buffer.
+    const copy = new Uint8Array(pcm.length);
+    copy.set(pcm);
+    try { win.webContents.send("audio:play", copy.buffer); } catch { /* the page is gone */ }
+  }
+  /** Live Voice: stops playback at once and drops everything queued. Fire and forget. */
+  flush() {
+    const win = this.win;
+    if (!win || win.isDestroyed()) return;
+    try { win.webContents.send("audio:flush"); } catch { /* the page is gone */ }
+  }
+  /** Live Voice: turns the microphone track off or on without releasing it. */
+  setMuted(muted) {
+    const win = this.win;
+    if (!win || win.isDestroyed()) return;
+    try { win.webContents.send("audio:mute", muted === true); } catch { /* the page is gone */ }
   }
   /** Plays the start or stop tone in the hidden audio page. Fire and forget. */
   cue(kind) {

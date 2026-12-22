@@ -151,6 +151,9 @@ function createLoopbackLiveServer(onSession) {
       sendJson(obj) {
         socket.write(encodeFrame(0x1, Buffer.from(JSON.stringify(obj), 'utf8')));
       },
+      sendBinary(bytes) {
+        socket.write(encodeFrame(0x2, Buffer.from(bytes)));
+      },
       close(code = 1000) {
         const b = Buffer.alloc(2);
         b.writeUInt16BE(code, 0);
@@ -919,4 +922,193 @@ test('an OUTCOME_UNKNOWN replay under a caller-chosen key is reported, not resen
     (err) => err.code === 'OUTCOME_UNKNOWN',
   );
   assert.equal(calls, 1);
+});
+
+// ---- structured tool calls (flow_apps profile) ----
+
+const toolDeclarations = [{ name: 'composio_search', description: 'Find actions.', parameters: { type: 'object', properties: { query: { type: 'string' } } } }];
+const sseFetch = (blocks, capture) => async (url, options) => {
+  capture.body = JSON.parse(options.body);
+  return { ok: true, status: 200, body: makeSseStream(blocks) };
+};
+
+test('streamFlowChat sends toolProfile and functionDeclarations and parses tool_call events', async () => {
+  const capture = {};
+  const calls = [];
+  const result = await streamFlowChat({
+    gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'find mail',
+    toolProfile: 'flow_apps', functionDeclarations: toolDeclarations,
+    onToolCall: (c) => calls.push(c),
+    fetchImpl: sseFetch([
+      'event: started\ndata: {"request_id":"r1"}\n\n',
+      'event: delta\ndata: {"text":"Looking. "}\n\n',
+      'event: tool_call\ndata: {"id":"call-1","name":"composio_search","args":{"query":"from ravi"}}\n\n',
+      'event: completed\ndata: {"request_id":"r1","state":"SUCCEEDED"}\n\n',
+    ], capture),
+  });
+  assert.equal(capture.body.input.toolProfile, 'flow_apps');
+  assert.deepEqual(capture.body.input.functionDeclarations, toolDeclarations);
+  assert.deepEqual(capture.body.tools, []);
+  assert.deepEqual(calls, [{ id: 'call-1', name: 'composio_search', args: { query: 'from ravi' } }]);
+  assert.deepEqual(result.toolCalls, calls);
+  assert.equal(result.text, 'Looking. ');
+});
+
+test('streamFlowChat leaves the request unchanged when no tool profile is given', async () => {
+  const capture = {};
+  const result = await streamFlowChat({
+    gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi', tools: ['google_search'],
+    // Even if declarations are passed without a profile, nothing structured is sent.
+    functionDeclarations: toolDeclarations,
+    fetchImpl: sseFetch(['event: completed\ndata: {"text":"ok","state":"SUCCEEDED"}\n\n'], capture),
+  });
+  assert.equal('toolProfile' in capture.body.input, false);
+  assert.equal('functionDeclarations' in capture.body.input, false);
+  assert.deepEqual(capture.body.tools, ['google_search']);
+  assert.deepEqual(result.toolCalls, []);
+});
+
+test('streamFlowChat rejects an unknown tool profile or empty declarations before sending', async () => {
+  for (const extra of [{ toolProfile: 'bogus', functionDeclarations: toolDeclarations }, { toolProfile: 'flow_apps', functionDeclarations: [] }]) {
+    await assert.rejects(
+      streamFlowChat({ gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi', ...extra, fetchImpl: async () => { throw new Error('must not send'); } }),
+      (err) => err.code === 'INVALID_CONFIG',
+    );
+  }
+});
+
+test('streamFlowChat carries toolCalls and toolResults in history and drops malformed ones', async () => {
+  const capture = {};
+  await streamFlowChat({
+    gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: '(tool results)',
+    toolProfile: 'flow_apps', functionDeclarations: toolDeclarations,
+    history: [
+      { role: 'user', text: 'find mail' },
+      { role: 'model', text: '', toolCalls: [{ id: 'c1', name: 'composio_search', args: { query: 'q' } }, { id: '', name: 'bad name', args: {} }] },
+      { role: 'user', text: '', toolResults: [{ id: 'c1', name: 'composio_search', result: { status: 'ok' } }] },
+    ],
+    fetchImpl: sseFetch(['event: completed\ndata: {"text":"done","state":"SUCCEEDED"}\n\n'], capture),
+  });
+  assert.deepEqual(capture.body.input.history, [
+    { role: 'user', text: 'find mail' },
+    { role: 'model', text: '', toolCalls: [{ id: 'c1', name: 'composio_search', args: { query: 'q' } }] },
+    { role: 'user', text: '', toolResults: [{ id: 'c1', name: 'composio_search', result: { status: 'ok' } }] },
+  ]);
+});
+
+test('streamFlowChat replaces an oversized tool result instead of sending it', async () => {
+  const capture = {};
+  await streamFlowChat({
+    gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'x',
+    toolProfile: 'flow_apps', functionDeclarations: toolDeclarations,
+    history: [
+      { role: 'model', text: '', toolCalls: [{ id: 'c1', name: 'composio_search', args: {} }] },
+      { role: 'user', text: '', toolResults: [{ id: 'c1', name: 'composio_search', result: { big: 'x'.repeat(20 * 1024) } }] },
+    ],
+    fetchImpl: sseFetch(['event: completed\ndata: {"text":"ok","state":"SUCCEEDED"}\n\n'], capture),
+  });
+  assert.deepEqual(capture.body.input.history[1].toolResults[0].result, { truncated: true });
+});
+
+// ---- flow_voice: two-way live voice ----------------------------------------------------------------------------
+
+test('createFlowLiveSession opens flow_voice with live_voice and the delegate tool, and flow_live stays unchanged', async () => {
+  const seen = [];
+  const fetchImpl = async (url, options) => {
+    seen.push({ url, body: JSON.parse(options.body) });
+    return jsonResponse(400, { error: { code: 'INVALID_REQUEST', message: 'stop here' } });
+  };
+  const base = { gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', installationId: 'inst', fetchImpl, WebSocketImpl: function () {} };
+  await assert.rejects(createFlowLiveSession({ ...base, operation: FLOW_OPERATIONS.VOICE, tools: ['flow_delegate'] }), GatewayError);
+  await assert.rejects(createFlowLiveSession(base), GatewayError);
+  await assert.rejects(createFlowLiveSession({ ...base, operation: 'flow_chat' }), /Unsupported Live operation/);
+  assert.deepEqual(seen[0].body, { operation: 'flow_voice', model: 'live_voice', tools: ['flow_delegate'] });
+  assert.deepEqual(seen[1].body, { operation: 'flow_live', model: 'live_stt', tools: [] });
+  assert.equal(seen.length, 2, 'an unsupported operation never reaches the network');
+});
+
+test('flow_voice delivers spoken audio, tool calls, interruptions and sends tool results by call id', async () => {
+  const received = [];
+  const { server, state } = createLoopbackLiveServer((msg, bin, conn) => {
+    if (msg) received.push(msg);
+    if (msg?.type === 'hello') {
+      conn.sendJson({ type: 'ready', session_id: msg.session_id, limits: { max_session_ms: 600000 } });
+      conn.sendBinary([1, 0, 2, 0]);
+      conn.sendJson({ type: 'tool_call', call_id: 'call-1', name: 'flow_delegate', args: { request: 'check my calendar' } });
+      conn.sendJson({ type: 'interrupted' });
+      conn.sendJson({ type: 'tool_cancel', call_ids: ['call-0'] });
+      conn.sendJson({ type: 'auth_expiring', expires_at: '2026-12-01T00:30:00.000Z', grace_ms: 10000 });
+      conn.sendJson({ type: 'turn_complete' });
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const events = [];
+    const session = await createFlowLiveSession({
+      gatewayUrl: `http://127.0.0.1:${port}`,
+      accessToken: 'tok-voice',
+      installationId: 'inst-1',
+      operation: FLOW_OPERATIONS.VOICE,
+      tools: ['flow_delegate'],
+      onAudio: (bytes) => events.push(['audio', [...bytes]]),
+      onToolCall: (f) => events.push(['tool_call', f.call_id, f.name, f.args]),
+      onToolCancel: (f) => events.push(['tool_cancel', f.call_ids]),
+      onInterrupted: () => events.push(['interrupted']),
+      onAuthExpiring: () => events.push(['auth_expiring']),
+      onTurnComplete: () => events.push(['turn_complete']),
+    });
+    await new Promise((r) => setTimeout(r, 150));
+
+    assert.deepEqual(state.httpRequests[0].body, { operation: 'flow_voice', model: 'live_voice', tools: ['flow_delegate'] });
+    assert.deepEqual(events, [
+      ['audio', [1, 0, 2, 0]],
+      ['tool_call', 'call-1', 'flow_delegate', { request: 'check my calendar' }],
+      ['interrupted'],
+      ['tool_cancel', ['call-0']],
+      ['auth_expiring'],
+      ['turn_complete'],
+    ]);
+
+    session.sendToolResult('call-1', 'flow_delegate', { outcome: 'done' });
+    session.sendText('Flow update: your earlier request finished and was confirmed.');
+    assert.throws(() => session.sendToolResult('bad id', 'flow_delegate', {}), /Invalid tool result/);
+    assert.throws(() => session.sendToolResult('call-1', 'Flow Delegate', {}), /Invalid tool result/);
+    assert.throws(() => session.sendToolResult('call-1', 'flow_delegate', ['x']), /Invalid tool result/);
+    assert.throws(() => session.sendText('   '), /Invalid text frame/);
+    await new Promise((r) => setTimeout(r, 80));
+    session.close();
+    await new Promise((r) => setTimeout(r, 50));
+
+    assert.deepEqual(received.find((f) => f.type === 'tool_result'), {
+      type: 'tool_result', call_id: 'call-1', name: 'flow_delegate', response: { outcome: 'done' },
+    });
+    assert.equal(received.filter((f) => f.type === 'tool_result').length, 1);
+    assert.equal(received.find((f) => f.type === 'text').text, 'Flow update: your earlier request finished and was confirmed.');
+  } finally {
+    server.close();
+  }
+});
+
+test('flow_live ignores spoken audio callbacks it never asked for, and binary frames do not break transcription', async () => {
+  const { server } = createLoopbackLiveServer((msg, bin, conn) => {
+    if (msg?.type === 'hello') {
+      conn.sendJson({ type: 'ready', session_id: msg.session_id, limits: {} });
+      conn.sendBinary([9, 9]);
+      conn.sendJson({ type: 'transcript', role: 'input', text: 'hi', final: true });
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const transcripts = [];
+    const session = await createFlowLiveSession({
+      gatewayUrl: `http://127.0.0.1:${port}`, accessToken: 't', installationId: 'i', onTranscript: (f) => transcripts.push(f.text),
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(transcripts, ['hi']);
+    session.close();
+  } finally {
+    server.close();
+  }
 });

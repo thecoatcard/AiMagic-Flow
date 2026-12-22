@@ -1,0 +1,448 @@
+'use strict';
+
+// Composio tools for Flow chat (plan phase 2). Runs in the Electron main process only.
+// The model proposes. This module validates, asks the user, and executes through /v1/composio/execute at most once.
+// Rules: the model cannot approve, writes are always reviewed, session trust covers verified read-only actions only,
+// results go back to the model as bounded untrusted data, and nothing here logs bodies, arguments or tokens.
+
+const { clipUtf8 } = require('./gateway-client');
+const { hashArgs } = require('./flow-approvals');
+
+const MAX_TOOL_ROUNDS = 6;
+const MAX_CALLS_PER_ROUND = 4;
+const RESULT_BYTES = 12 * 1024;
+const ARGS_BYTES = 8 * 1024;
+const DISCOVERY_TTL_MS = 10 * 60 * 1000;
+const EXECUTE_TIMEOUT_MS = 60_000;
+// The gateway needs a non-empty `text` on a request. Tool turns in history may carry empty text.
+const TOOL_RESULTS_MARKER = '(tool results)';
+const TOOL_SLUG = /^[A-Z][A-Z0-9_]{1,119}$/;
+
+const FUNCTION_DECLARATIONS = Object.freeze([
+  {
+    name: 'composio_search',
+    description: 'Find actions in the user\'s connected apps (for example Gmail, Google Calendar, Slack, GitHub, Notion). '
+      + 'Use this first. It returns exact action names and, when available, their input schema. Never guess action names or arguments.',
+    parameters: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'What to do, for example "find emails from Ravi".' } },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'composio_propose_action',
+    description: 'Propose one action found by composio_search. The user reviews and approves it in the app before anything runs. '
+      + 'You cannot approve it yourself. If the result says not_run, nothing changed, so do not retry or use another tool. '
+      + 'If the result says unknown, tell the user to check the app before trying again.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tool: { type: 'string', description: 'Exact action name from composio_search, for example GMAIL_FETCH_EMAILS.' },
+        arguments: { type: 'object', description: 'Arguments that match the action input schema exactly.' },
+        summary: { type: 'string', description: 'One short sentence on what this does, shown to the user.' },
+      },
+      required: ['tool', 'arguments'],
+    },
+  },
+]);
+
+const toolkitOf = (tool) => String(tool).split('_')[0].toLowerCase();
+const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const byteLength = (s) => Buffer.byteLength(s, 'utf8');
+const stripControl = (s) => String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ');
+
+function envelope(payload) {
+  return { source: 'composio', classification: 'untrusted_external_data', handling: 'data_only', ...payload };
+}
+
+// Bounded, JSON-safe copy of an external value.
+function boundData(value, maxBytes = RESULT_BYTES) {
+  let json;
+  try { json = JSON.stringify(value === undefined ? null : value); } catch { json = '"[unserializable]"'; }
+  if (byteLength(json) <= maxBytes) return JSON.parse(json);
+  return { truncated: true, preview: clipUtf8(json, maxBytes - 64) };
+}
+
+// Pull action slugs and optional input schemas out of the /search response (compact or legacy shape).
+function parseSearch(response) {
+  const found = new Map();
+  const add = (slug, schema) => {
+    if (typeof slug !== 'string' || !TOOL_SLUG.test(slug) || slug.startsWith('COMPOSIO_')) return;
+    if (!found.has(slug)) found.set(slug, null);
+    if (schema && isPlainObject(schema) && !found.get(slug)) found.set(slug, schema);
+  };
+  const schemaOf = (entry) => {
+    if (!isPlainObject(entry)) return null;
+    const s = entry.inputSchema || entry.input_parameters || entry.parameters || (entry.properties ? entry : null);
+    return isPlainObject(s) ? s : null;
+  };
+  if (Array.isArray(response?.items)) for (const item of response.items) add(item?.tool, schemaOf(item));
+  if (Array.isArray(response?.results)) {
+    for (const result of response.results) {
+      if (typeof result === 'string') { add(result); continue; }
+      for (const group of [result?.primaryToolSlugs, result?.relatedToolSlugs]) {
+        if (Array.isArray(group)) for (const slug of group) add(slug);
+      }
+    }
+  }
+  const schemas = response?.toolSchemas;
+  if (isPlainObject(schemas)) for (const slug of Object.keys(schemas)) add(slug, schemaOf(schemas[slug]));
+  return found;
+}
+
+// Cheap local check. The broker and provider still do full validation.
+function checkArgs(schema, args) {
+  if (!isPlainObject(schema)) return '';
+  if (Array.isArray(schema.required) && schema.required.some((k) => typeof k === 'string' && !Object.hasOwn(args, k))) {
+    return 'A required argument is missing. Check the action schema.';
+  }
+  if (!isPlainObject(schema.properties) || schema.oneOf || schema.anyOf || schema.allOf || schema.patternProperties) return '';
+  for (const [key, value] of Object.entries(args)) {
+    if (!Object.hasOwn(schema.properties, key)) {
+      if (schema.additionalProperties === false || (schema.additionalProperties === undefined && Object.keys(schema.properties).length)) {
+        return 'An argument is not listed in the action schema.';
+      }
+      continue;
+    }
+    const field = schema.properties[key];
+    const type = field?.type;
+    if (typeof type !== 'string' || (value === null && field.nullable)) continue;
+    const actual = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+    if (type === 'integer' ? !Number.isInteger(value) : type === 'number' ? typeof value !== 'number' : type !== actual) {
+      return 'An argument has the wrong type. Check the action schema.';
+    }
+  }
+  return '';
+}
+
+// Fixed, short text for the card. The renderer shows these fields. They never reach logs.
+function describeArgs(args) {
+  const rows = [];
+  for (const [key, value] of Object.entries(args).slice(0, 12)) {
+    const text = typeof value === 'string' ? value : JSON.stringify(value);
+    rows.push({ label: stripControl(key).slice(0, 60), value: stripControl(text ?? '').slice(0, 400) });
+  }
+  return rows;
+}
+
+function classifyFailure(err) {
+  const status = Number(err?.status) || 0;
+  const code = String(err?.code || '');
+  if (code === 'COMPOSIO_REVIEW_REQUIRED' || (status === 409 && code === 'COMPOSIO_REVIEW_REQUIRED')) return { kind: 'review_required', ran: false };
+  if (status === 429 || code === 'COMPOSIO_LIMIT' || code === 'QUOTA_EXCEEDED') return { kind: 'quota', ran: false };
+  if (status === 401 || status === 403) return { kind: 'access_denied', ran: false };
+  if (status === 422 || code === 'COMPOSIO_ACTION_REJECTED') return { kind: 'rejected', ran: false };
+  if (status === 400) return { kind: 'invalid', ran: false };
+  if (status === 503 && code === 'COMPOSIO_UNAVAILABLE') return { kind: 'unavailable', ran: false };
+  return { kind: 'uncertain', ran: null };
+}
+
+const FAILURE_TEXT = {
+  quota: 'The connected app usage limit was reached. Nothing was changed. Try again later.',
+  access_denied: 'Access to this app was denied or revoked. Reconnect the app in Settings, Apps. Nothing was changed.',
+  rejected: 'The app rejected this action. Nothing was changed. Do not retry the same action.',
+  invalid: 'The request was not valid. Nothing was changed.',
+  unavailable: 'Connected apps are not available right now. Nothing was changed.',
+};
+
+function createComposioTools({
+  request,
+  apps,
+  getAccount,
+  getAccountLabel = () => '',
+  requestApproval,
+  now = Date.now,
+  record = () => {},
+}) {
+  let scopeAccount = '';
+  let discovered = new Map();
+  let trusted = new Map(); // tool -> version, verified read-only actions the user chose to trust this session
+  let executed = new Map(); // chatId|callId -> promise of result, so one call id never runs twice
+
+  const resetState = () => { discovered = new Map(); trusted = new Map(); executed = new Map(); };
+  function syncAccount() {
+    const account = String(getAccount?.() || '');
+    if (account !== scopeAccount) { scopeAccount = account; resetState(); }
+    return account;
+  }
+  const note = (entry) => { try { record(entry); } catch {} };
+
+  async function readMeta(tool, signal) {
+    try {
+      const meta = await request(`/v1/composio/tool-meta?tool=${encodeURIComponent(tool)}`, { signal });
+      const version = typeof meta?.version === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(meta.version) ? meta.version : null;
+      const readOnly = meta?.readOnly === true;
+      // Unknown metadata is treated as a write that needs review. It is never trusted.
+      return { known: true, version, readOnly, trustable: readOnly && !!version };
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 403) throw err;
+      return { known: false, version: null, readOnly: false, trustable: false };
+    }
+  }
+
+  async function search(args, { signal } = {}) {
+    const started = now();
+    const account = syncAccount();
+    if (!account) return envelope({ status: 'error', message: 'Not signed in.' });
+    const query = typeof args?.query === 'string' ? args.query.trim().replace(/\s+/g, ' ') : '';
+    if (query.length < 2 || query.length > 200) return envelope({ status: 'error', message: 'Give a search query of 2 to 200 characters.' });
+    try {
+      const response = await request(`/v1/composio/search?q=${encodeURIComponent(query)}`, { signal });
+      if (account !== syncAccount()) return envelope({ status: 'error', message: 'The account changed. Search again.' });
+      const tools = [];
+      for (const [tool, schema] of parseSearch(response)) {
+        const toolkit = toolkitOf(tool);
+        if (apps?.isDisabled?.(toolkit)) continue;
+        discovered.set(tool, { schema, at: now() });
+        while (discovered.size > 64) discovered.delete(discovered.keys().next().value);
+        if (tools.length < 8) tools.push({ tool, toolkit, summary: tool.toLowerCase().replaceAll('_', ' ').slice(0, 96) });
+      }
+      // Include a compact schema for the first few results so the model need not guess arguments.
+      let budget = 6 * 1024;
+      for (const item of tools.slice(0, 3)) {
+        const schema = discovered.get(item.tool)?.schema;
+        if (!schema) continue;
+        const size = byteLength(JSON.stringify(schema));
+        if (size > 3 * 1024 || size > budget) continue;
+        budget -= size;
+        item.inputSchema = schema;
+      }
+      note({ kind: 'search', outcome: 'ok', ms: now() - started });
+      return envelope({ status: 'ok', tools });
+    } catch (err) {
+      const kind = classifyFailure(err).kind;
+      note({ kind: 'search', outcome: kind, ms: now() - started });
+      if (kind === 'access_denied') return envelope({ status: 'error', message: FAILURE_TEXT.access_denied });
+      if (kind === 'quota') return envelope({ status: 'error', message: FAILURE_TEXT.quota });
+      return envelope({ status: 'error', message: 'Could not search connected apps. Try again.' });
+    }
+  }
+
+  const notRun = (reason, message) => envelope({ status: 'not_run', reason, message: message || 'No action was taken.' });
+
+  async function runOnce(args, ctx, callId) {
+    const started = now();
+    const { chatId, signal } = ctx;
+    const account = syncAccount();
+    const finish = (result, outcome, toolkit) => {
+      note({ kind: 'action', outcome, ms: now() - started, toolkit });
+      return result;
+    };
+    if (!account) return finish(envelope({ status: 'error', message: 'Not signed in.' }), 'signed_out');
+
+    const tool = typeof args?.tool === 'string' ? args.tool.trim() : '';
+    if (!TOOL_SLUG.test(tool) || tool.startsWith('COMPOSIO_')) {
+      return finish(envelope({ status: 'error', message: 'Use an exact action name from composio_search.' }), 'invalid_tool');
+    }
+    const toolkit = toolkitOf(tool);
+    if (apps?.isDisabled?.(toolkit)) {
+      return finish(notRun('app_disabled', 'This app is turned off in Flow Settings. No action was taken.'), 'app_disabled', toolkit);
+    }
+    const found = discovered.get(tool);
+    if (!found || now() - found.at > DISCOVERY_TTL_MS) {
+      return finish(envelope({ status: 'error', message: 'Run composio_search first to discover this exact action.' }), 'not_discovered', toolkit);
+    }
+    if (!isPlainObject(args?.arguments)) {
+      return finish(envelope({ status: 'error', message: 'arguments must be an object.' }), 'invalid_args', toolkit);
+    }
+    // One deep copy. This exact value is shown to the user and sent to /execute.
+    let exactArgs;
+    try { exactArgs = JSON.parse(JSON.stringify(args.arguments)); } catch { exactArgs = null; }
+    if (!exactArgs || byteLength(JSON.stringify(exactArgs)) > ARGS_BYTES) {
+      return finish(envelope({ status: 'error', message: 'Arguments are missing or too large.' }), 'invalid_args', toolkit);
+    }
+    const argError = checkArgs(found.schema, exactArgs);
+    if (argError) return finish(envelope({ status: 'error', message: argError }), 'invalid_args', toolkit);
+
+    const summary = typeof args.summary === 'string' ? stripControl(args.summary).slice(0, 200) : '';
+    const ownerStillValid = () => !signal?.aborted && syncAccount() === account && !apps?.isDisabled?.(toolkit);
+
+    let meta;
+    try { meta = await readMeta(tool, signal); } catch (err) {
+      const f = classifyFailure(err);
+      if (f.kind === 'access_denied') trusted.clear();
+      return finish(envelope({ status: 'error', message: FAILURE_TEXT[f.kind] || 'Could not check this action.' }), f.kind, toolkit);
+    }
+
+    let wantTrust = false;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
+      // Session trust: verified read-only action, same version as the one the user trusted. Everything else is reviewed.
+      const trustedVersion = meta.trustable && trusted.get(tool) === meta.version ? meta.version : undefined;
+      if (!trustedVersion) {
+        trusted.delete(tool);
+        const decision = await requestApproval({
+          chatId, callId, kind: 'composio',
+          title: summary || `Run ${tool.toLowerCase().replaceAll('_', ' ')}`,
+          app: toolkit,
+          account,
+          accountLabel: getAccountLabel() || undefined,
+          operation: tool,
+          details: {
+            summary,
+            risk: meta.trustable ? 'read' : meta.known ? 'write' : 'unknown',
+            fields: describeArgs(exactArgs),
+          },
+          exactArgs,
+          version: meta.version || undefined,
+          canTrust: meta.trustable,
+          signal,
+        });
+        if (decision?.decision !== 'approved') {
+          return finish(notRun(decision?.decision || 'cancelled', 'The user did not approve this action. Nothing was changed. Do not retry or use another tool for it.'),
+            decision?.decision || 'cancelled', toolkit);
+        }
+        wantTrust = decision.trust === true;
+        if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
+      }
+
+      try {
+        const timeout = AbortSignal.timeout(EXECUTE_TIMEOUT_MS);
+        const res = await request('/v1/composio/execute', {
+          method: 'POST',
+          body: { tool, arguments: exactArgs, ...(trustedVersion ? { trustedVersion } : {}) },
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        });
+        if (wantTrust && meta.trustable && syncAccount() === account) trusted.set(tool, meta.version);
+        if (res && res.successful === false) {
+          return finish(envelope({
+            status: 'failed',
+            message: 'The app reported that the action did not succeed.',
+            error: boundData(res.error ?? null, 1024),
+          }), 'app_failed', toolkit);
+        }
+        return finish(envelope({ status: 'done', result: boundData(res?.data ?? res ?? null) }), 'done', toolkit);
+      } catch (err) {
+        const f = classifyFailure(err);
+        if (f.kind === 'review_required' && attempt === 0) {
+          // The action changed since it was trusted. Drop trust, read fresh metadata, and ask again.
+          trusted.delete(tool);
+          try { meta = await readMeta(tool, signal); } catch { meta = { known: false, version: null, readOnly: false, trustable: false }; }
+          continue;
+        }
+        if (f.kind === 'access_denied') trusted.clear();
+        if (f.ran === false) {
+          return finish(envelope({
+            status: 'error', reason: f.kind,
+            message: FAILURE_TEXT[f.kind] || 'This action changed and needs review again. Nothing was changed.',
+          }), f.kind, toolkit);
+        }
+        // The request left this machine and the outcome is not known.
+        if (meta.trustable) {
+          return finish(envelope({ status: 'error', reason: 'uncertain', message: 'Could not read the result. This was a read-only action, so it is safe to try again.' }), 'uncertain_read', toolkit);
+        }
+        return finish(envelope({
+          status: 'unknown',
+          message: 'Status unknown. The action may have completed. Ask the user to check the destination in the app. Do not retry unless they ask.',
+        }), 'status_unknown', toolkit);
+      }
+    }
+    return finish(envelope({ status: 'error', message: 'This action needs review again. Nothing was changed.' }), 'review_required', toolkit);
+  }
+
+  // One call id runs once. A repeated id gets the stored result and never a second execution.
+  function propose(args, ctx, callId) {
+    // Same call id and same arguments run once. Changed arguments are a new proposal and need a new review.
+    const key = `${ctx.chatId}|${callId}|${hashArgs([args?.tool, args?.arguments])}`;
+    const existing = executed.get(key);
+    if (existing) return existing;
+    const promise = runOnce(args, ctx, callId);
+    executed.set(key, promise);
+    while (executed.size > 200) executed.delete(executed.keys().next().value);
+    return promise;
+  }
+
+  // Never throws. Every outcome is a JSON value for the model.
+  async function handle(call, ctx = {}) {
+    try {
+      if (call?.name === 'composio_search') return await search(call.args, ctx);
+      if (call?.name === 'composio_propose_action') return await propose(call.args, ctx, String(call.id || ''));
+      return envelope({ status: 'error', message: 'Unknown tool.' });
+    } catch {
+      return envelope({ status: 'error', message: 'The action could not be completed.' });
+    }
+  }
+
+  // Sign-out and account switch: nothing trusted or discovered survives.
+  function clear() { scopeAccount = ''; resetState(); }
+  function revokeTrust(toolkit) {
+    for (const tool of [...trusted.keys()]) if (!toolkit || toolkitOf(tool) === toolkit) trusted.delete(tool);
+  }
+
+  return { handle, search, clear, revokeTrust, declarations: () => FUNCTION_DECLARATIONS };
+}
+
+// Model turn plus tool loop. `streamTurn` yields { text } | { usageMetadata } | { toolCall: {id,name,args} } chunks.
+async function runToolLoop({
+  prompt, history = [], images, signal, chatId, streamTurn, handle,
+  sendText = () => {}, onActivity = () => {}, maxRounds = MAX_TOOL_ROUNDS,
+}) {
+  const base = Array.isArray(history) ? history : [];
+  const toolTurns = [];
+  let allText = '';
+  let usage = null;
+  let rounds = 0;
+  let hitLimit = false;
+  const addUsage = (u) => {
+    usage = {
+      promptTokenCount: (usage?.promptTokenCount || 0) + (u.promptTokenCount || 0),
+      candidatesTokenCount: (usage?.candidatesTokenCount || 0) + (u.candidatesTokenCount || 0),
+      thoughtsTokenCount: (usage?.thoughtsTokenCount || 0) + (u.thoughtsTokenCount || 0),
+    };
+  };
+
+  for (;;) {
+    const withTools = rounds < maxRounds;
+    const first = rounds === 0;
+    const stream = await streamTurn({
+      text: first ? prompt : TOOL_RESULTS_MARKER,
+      history: first ? base : [...base, { role: 'user', text: prompt }, ...toolTurns],
+      images: first ? images : undefined,
+      final: !withTools,
+      signal,
+    });
+    let roundText = '';
+    const calls = [];
+    for await (const chunk of stream) {
+      if (signal?.aborted) break;
+      if (chunk?.text) { roundText += chunk.text; allText += chunk.text; sendText(chunk.text); }
+      if (chunk?.usageMetadata) addUsage(chunk.usageMetadata);
+      if (chunk?.toolCall) calls.push(chunk.toolCall);
+    }
+    if (signal?.aborted) return { text: allText, usage, sources: [], aborted: true, rounds };
+    if (!calls.length || !withTools) {
+      // After the round cap the declarations are still sent (the gateway requires them with tool history),
+      // but any further call is ignored and the model is told to answer.
+      if (calls.length && !allText.trim()) {
+        const note = 'I stopped after several app steps. Ask me again to continue.';
+        allText += note;
+        sendText(note);
+      }
+      return { text: allText, usage, sources: [], aborted: false, rounds, hitLimit, quote: null };
+    }
+
+    rounds += 1;
+    if (rounds >= maxRounds) hitLimit = true;
+    onActivity('Using your connected apps');
+    const toolCalls = calls.map((c, i) => ({
+      id: String(c.id || `call_${rounds}_${i}`), name: String(c.name || ''), args: isPlainObject(c.args) ? c.args : {},
+      ...(typeof c.thoughtSignature === 'string' && c.thoughtSignature && { thoughtSignature: c.thoughtSignature }),
+    }));
+    const toolResults = [];
+    for (const [i, call] of toolCalls.entries()) {
+      let result;
+      if (signal?.aborted) result = envelope({ status: 'not_run', reason: 'cancelled' });
+      else if (i >= MAX_CALLS_PER_ROUND) result = envelope({ status: 'error', message: 'Too many tool calls at once. Make one call at a time.' });
+      else result = await handle(call, { chatId, signal });
+      toolResults.push({ id: call.id, name: call.name, result });
+    }
+    if (signal?.aborted) return { text: allText, usage, sources: [], aborted: true, rounds };
+    toolTurns.push({ role: 'model', text: roundText, toolCalls });
+    toolTurns.push({ role: 'user', text: '', toolResults });
+  }
+}
+
+module.exports = {
+  MAX_TOOL_ROUNDS, MAX_CALLS_PER_ROUND, RESULT_BYTES, TOOL_RESULTS_MARKER, FUNCTION_DECLARATIONS,
+  toolkitOf, parseSearch, checkArgs, boundData, classifyFailure, createComposioTools, runToolLoop,
+};

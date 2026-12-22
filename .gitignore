@@ -9,6 +9,7 @@ typing-hook.exe
 *.pfx
 *.p12
 flow-engine-src/.build/
-
+.agents/
 # Built from chat-mermaid.mjs by npm run build:renderer
 flow-dist/chat-mermaid.js
+build/

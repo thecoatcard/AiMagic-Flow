@@ -69,6 +69,7 @@ const chordFor = (id: string): any =>
 const asset = (file: string) => path.join(__dirname, '..', 'assets', file);
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
 const SIGN_IN_MSG = 'Sign in to AiMagic first.';
+const LIVE_VOICE_BUSY_MSG = 'Live Voice is on. End it to dictate.';
 
 /** Maps a gateway or microphone failure to a message that names the real cause. */
 function describeError(e: unknown, stage?: string): string {
@@ -107,6 +108,10 @@ export interface FlowEngineOptions {
   };
   onChatVoiceStopping?: (...args: any[]) => void;
   onChatVoiceResult?: (...args: any[]) => void;
+  /** Live Voice lost its microphone (unplugged, revoked, renderer gone). The call is already released. */
+  onLiveVoiceFailure?: (message: string) => void;
+  /** The speaker finished everything it was given, so the call can show Listening again. */
+  onLiveVoicePlaybackIdle?: () => void;
 }
 
 export function startFlowEngine(opts: FlowEngineOptions = {}) {
@@ -171,6 +176,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   };
   let chatVoice: any = null;
   let debugStt: any = null;
+  // Live Voice owns the microphone and the speaker while a call is on. Dictation and chat dictation cannot start.
+  let liveVoice: any = null;
   const processVoice = async (transcript: string, event: string, appId?: string, title?: string, serverCleaned?: any, signal?: AbortSignal) => {
     let fallback = false;
     const result = await processTranscript(transcript, {
@@ -298,7 +305,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     if (settings && !settings.isDestroyed()) settings.webContents.send('dictation:status', status);
   };
   const dictation: any = new Dictation({
-    canStart: () => signedIn() && !chatVoice && !debugStt,
+    canStart: () => signedIn() && !chatVoice && !debugStt && !liveVoice,
     editSelection: () => store.get().app.editSelection,
     isMicMuted,
     mic: {
@@ -375,8 +382,15 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       showStatus({ state: 'hidden' });
     }
   });
+  mic.onPlaybackIdle = () => {
+    if (liveVoice && !liveVoice.stopped) opts.onLiveVoicePlaybackIdle?.();
+  };
   mic.onError = (error: Error) => {
-    if (chatVoice && !chatVoice.stopping) {
+    if (liveVoice && !liveVoice.stopped) {
+      // The call cannot continue without its microphone. Release the speaker too, then tell the owner.
+      const message = describeError(error, 'mic');
+      void stopLiveVoice().then(() => opts.onLiveVoiceFailure?.(message));
+    } else if (chatVoice && !chatVoice.stopping) {
       chatVoice.interrupted = true;
       opts.onChatVoiceStopping?.();
       void stopChatVoice().then(result => opts.onChatVoiceResult?.(result));
@@ -406,7 +420,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   watcher.start();
 
   ipcMain.handle('debug:record', async (_e, seconds: number) => {
-    if (dictation.state !== 'idle' || chatVoice || debugStt) return { ok: false, error: 'Busy' };
+    if (dictation.state !== 'idle' || chatVoice || debugStt || liveVoice) return { ok: false, error: 'Busy' };
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
     if (isMicMuted()) return { ok: false, error: 'Microphone is muted. Unmute it in Windows settings.' };
     const stt = (debugStt = newStt());
@@ -572,6 +586,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       keyUp: () => dictation.kind === 'ask' && !chatVoice ? undefined : dictationHotkey.keyUp(),
       keyDown: async () => {
         if (chatVoice) return dictationHotkey.keyDown();
+        if (liveVoice) return showStatus({ state: 'error', message: LIVE_VOICE_BUSY_MSG });
         if (!signedIn()) {
           showStatus({ state: 'error', message: SIGN_IN_MSG });
           return openSettings();
@@ -589,6 +604,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       },
       keyUp: () => dictation.kind === 'ask' ? dictation.keyUp() : undefined,
       keyDown: async () => {
+        if (liveVoice) return showStatus({ state: 'error', message: LIVE_VOICE_BUSY_MSG });
         if (!signedIn()) {
           showStatus({ state: 'error', message: SIGN_IN_MSG });
           return openSettings();
@@ -622,7 +638,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     return true;
   };
   ipcMain.handle('keytest:start', () => {
-    if (dictation.state !== 'idle' || chatVoice || debugStt) throw new Error('Finish recording first.');
+    if (dictation.state !== 'idle' || chatVoice || debugStt || liveVoice) throw new Error('Finish recording first.');
     testingKey = null;
     keyTestUntil = Date.now() + 2e4;
   });
@@ -642,6 +658,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   overlay.refresh();
 
   async function startChatVoice() {
+    if (liveVoice) return { ok: false, error: LIVE_VOICE_BUSY_MSG };
     if (chatVoice || debugStt || dictation.state !== 'idle') {
       return { ok: false, error: 'Voice recording already in progress.' };
     }
@@ -756,8 +773,60 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     return active.stopPromise;
   }
 
+  /**
+   * Starts a Live Voice call's audio: exclusive microphone plus the speaker. `onChunk` gets 16 kHz PCM16 mono, 40 ms each,
+   * only while the call is not muted. Never starts while dictation, chat dictation or a mic test owns the microphone.
+   */
+  async function startLiveVoice(onChunk: (chunk: Buffer) => void) {
+    if (liveVoice || chatVoice || debugStt || dictation.state !== 'idle') {
+      return { ok: false, error: liveVoice ? 'Live Voice is already running.' : 'Finish dictation first, then start Live Voice.' };
+    }
+    if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
+    if (isMicMuted()) {
+      debugLog('live-voice-error', { stage: 'mic', type: 'MicMuted' });
+      return { ok: false, error: 'Microphone is muted. Unmute it in Windows settings.' };
+    }
+    const active: any = (liveVoice = { owner: account, muted: false, stopped: false });
+    try {
+      await mic.start((chunk: any) => {
+        if (active.stopped || active.muted || active.owner !== account) return;
+        onChunk(chunk);
+      }, store.get().app.micDeviceId || void 0);
+      if (active.stopped || active.owner !== account) {
+        await mic.stop().catch(() => void 0);
+        return { ok: false, error: SIGN_IN_MSG };
+      }
+      if (store.get().app.soundCues) mic.cue('start');
+      return { ok: true };
+    } catch (e) {
+      active.stopped = true;
+      if (liveVoice === active) liveVoice = null;
+      await mic.stop().catch(() => void 0);
+      const error = describeError(e, 'mic');
+      debugLog('live-voice-error', { stage: 'mic', type: (e as any)?.name });
+      return { ok: false, error, code: error === 'Mic permission denied' ? 'mic_denied' : 'mic' };
+    }
+  }
+
+  /** Releases the microphone and the speaker. Safe to call twice. Dictation can start as soon as this returns. */
+  async function stopLiveVoice() {
+    const active = liveVoice;
+    if (!active) return;
+    // Mark it gone first: a dictation started right now queues behind the release inside MicCapture.
+    liveVoice = null;
+    active.stopped = true;
+    mic.flush();
+    try {
+      await mic.stop();
+      if (active.owner === account && store.get().app.soundCues) mic.cue('stop');
+    } catch {
+      debugLog('live-voice-error', { stage: 'release' });
+    }
+  }
+
   const resetSession = () => {
     account++;
+    void stopLiveVoice();
     requests.abort();
     requests = new AbortController();
     keyTestUntil = 0;
@@ -793,6 +862,18 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     startChatVoice,
     stopChatVoice,
     isChatVoiceActive: () => !!chatVoice,
+    startLiveVoice,
+    stopLiveVoice,
+    isLiveVoiceActive: () => !!liveVoice,
+    /** Queues 24 kHz PCM16 mono spoken audio for the speaker. */
+    playLiveVoice: (pcm: Buffer) => { if (liveVoice && !liveVoice.stopped) mic.play(pcm); },
+    /** Stops playback at once and drops what was queued. The microphone stays on. */
+    interruptLiveVoice: () => { if (liveVoice && !liveVoice.stopped) mic.flush(); },
+    muteLiveVoice: (muted: boolean) => {
+      if (!liveVoice || liveVoice.stopped) return;
+      liveVoice.muted = muted === true;
+      mic.setMuted(liveVoice.muted);
+    },
     /** What the chat mic has heard so far (finals plus interim), shown live while recording. */
     getChatVoiceText: () => (chatVoice && !chatVoice.stopping ? String(chatVoice.stt.text || '') : ''),
     stop: () => {
@@ -803,6 +884,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       dictation.reset();
       chatVoice?.stt.cancel();
       debugStt?.cancel();
+      void stopLiveVoice();
       endMedia?.();
       stopSpeaking();
       uIOhook.stop();

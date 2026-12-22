@@ -313,3 +313,85 @@ test('a PNG is always decoded and re-encoded as JPEG', () => {
   assert.equal(png.calls.decoded, 1);
   assert.equal(out.base64, Buffer.from('jpeg-out').toString('base64'));
 });
+
+// ---- flow_voice resilience ------------------------------------------------------------------------------------------
+
+class FakeVoiceSocket extends EventTarget {
+  static last = null;
+  readyState = 1;
+  sent = [];
+  constructor() {
+    super();
+    FakeVoiceSocket.last = this;
+    queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: '{"type":"ready"}' })));
+  }
+  send(data) { this.sent.push(data); }
+  close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
+  emit(data) { this.dispatchEvent(new MessageEvent('message', { data })); }
+}
+
+const voiceOptions = (over = {}) => ({
+  gatewayUrl: GATEWAY, installationId: 'inst', accessToken: 'active', operation: 'flow_voice', tools: ['flow_delegate'],
+  fetchImpl: async (_, init) => (init.method === 'DELETE' ? jsonResponse({}) : jsonResponse({ session_id: 'voice-1', ticket: 'opaque' }, 201)),
+  WebSocketImpl: FakeVoiceSocket,
+  ...over,
+});
+
+test('a flow_voice session that is denied reports the real code and opens no socket', async () => {
+  FakeVoiceSocket.last = null;
+  await assert.rejects(
+    createFlowLiveSession(voiceOptions({ fetchImpl: async () => jsonResponse({ error: 'denied', code: 'CAPABILITY_DENIED' }, 403) })),
+    (err) => err.code === 'CAPABILITY_DENIED',
+  );
+  assert.equal(FakeVoiceSocket.last, null);
+});
+
+test('flow_voice sends one tool result per call and refuses to send into a closed session', async () => {
+  const session = await createFlowLiveSession(voiceOptions());
+  const ws = FakeVoiceSocket.last;
+  session.sendToolResult('c1', 'flow_delegate', { outcome: 'done' });
+  assert.equal(ws.sent.filter((f) => typeof f === 'string' && f.includes('tool_result')).length, 1);
+  ws.close();
+  assert.throws(() => session.sendToolResult('c2', 'flow_delegate', { outcome: 'done' }), (err) => err.code === 'LIVE_NOT_OPEN');
+  assert.throws(() => session.sendAudio(new Uint8Array(4)), (err) => err.code === 'LIVE_NOT_OPEN');
+});
+
+test('a dropped flow_voice socket reports the close once and the reservation is released by cancel', async () => {
+  let releases = 0;
+  const closes = [];
+  const session = await createFlowLiveSession(voiceOptions({
+    onClose: (info) => closes.push(info.code),
+    fetchImpl: async (_, init) => {
+      if (init.method === 'DELETE') { releases++; return jsonResponse({}); }
+      return jsonResponse({ session_id: 'voice-1', ticket: 'opaque' }, 201);
+    },
+  }));
+  const ws = FakeVoiceSocket.last;
+  ws.readyState = 3;
+  ws.dispatchEvent(Object.assign(new Event('close'), { code: 1006, reason: '' }));
+  assert.deepEqual(closes, [1006]);
+  await session.cancel();
+  await session.cancel();
+  assert.equal(releases, 1);
+});
+
+test('binary and tool frames that arrive before ready are ignored, not delivered', async () => {
+  const audio = [];
+  const calls = [];
+  const session = await createFlowLiveSession(voiceOptions({
+    WebSocketImpl: class extends FakeVoiceSocket {
+      constructor() {
+        super();
+        this.dispatchEvent(new MessageEvent('message', { data: new Uint8Array([1, 2]).buffer }));
+        this.dispatchEvent(new MessageEvent('message', { data: '{"type":"tool_call","call_id":"x","name":"flow_delegate","args":{}}' }));
+      }
+    },
+    onAudio: (b) => audio.push(b),
+    onToolCall: (f) => calls.push(f),
+  }));
+  assert.equal(audio.length, 0);
+  assert.equal(calls.length, 0);
+  FakeVoiceSocket.last.emit('{"type":"tool_call","call_id":"y","name":"flow_delegate","args":{}}');
+  assert.equal(calls.length, 1);
+  session.close();
+});

@@ -1,0 +1,117 @@
+'use strict';
+
+// Approvals (contract section 4). Pure and injectable: no Electron, no network, no logging.
+// A request waits for one explicit user decision. Only the main-window IPC handler may call resolveFromUser.
+// The model never gets a reference to this object, only to the `request` function through injection.
+
+const crypto = require('node:crypto');
+
+const DEFAULT_TTL_MS = 5 * 60 * 1000;
+const DECISIONS = Object.freeze(['approved', 'declined', 'expired', 'cancelled']);
+
+function canonical(value) {
+  return JSON.stringify(value, (_key, v) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]))
+    : v));
+}
+
+const hashArgs = (args) => crypto.createHash('sha256').update(canonical(args ?? null)).digest('hex');
+
+function createApprovals({
+  send = () => {},
+  now = Date.now,
+  ttlMs = DEFAULT_TTL_MS,
+  getAccount = null,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+} = {}) {
+  const pending = new Map();
+  const emit = (event) => { try { send(event); } catch {} };
+
+  function finish(entry, decision, extra = {}) {
+    if (!pending.delete(entry.id)) return false;
+    if (entry.timer) clearTimer(entry.timer);
+    if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
+    emit({ type: 'resolved', id: entry.id, chatId: entry.chatId, callId: entry.callId, decision });
+    entry.resolve({ decision, id: entry.id, ...extra });
+    return true;
+  }
+
+  function request({
+    chatId, callId, kind, title, app, account, accountLabel, operation, details, exactArgs, version, canTrust = false, signal,
+  } = {}) {
+    if (kind !== 'composio' && kind !== 'control') throw new Error('Invalid approval kind.');
+    const id = crypto.randomUUID();
+    const argsHash = hashArgs(exactArgs);
+    const bindingKey = [String(chatId), String(callId)].join('|');
+
+    // Changed arguments (or operation, version, account) for the same call need a fresh request.
+    for (const old of [...pending.values()]) {
+      if (old.bindingKey !== bindingKey) continue;
+      if (old.argsHash !== argsHash || old.operation !== operation || old.version !== (version ?? null) || old.account !== account) {
+        finish(old, 'cancelled');
+      }
+    }
+
+    return new Promise((resolve) => {
+      const entry = {
+        id, chatId: String(chatId), callId: String(callId), kind, account: String(account ?? ''),
+        operation: String(operation ?? ''), version: version ?? null, argsHash, bindingKey,
+        canTrust: !!canTrust, expiresAt: now() + ttlMs, resolve, timer: null, signal, onAbort: null,
+        view: {
+          title: String(title ?? ''), app: String(app ?? ''), account: String(accountLabel ?? account ?? ''),
+          operation: String(operation ?? ''), details: details ?? null, canTrust: !!canTrust,
+        },
+      };
+      pending.set(id, entry);
+      entry.timer = setTimer(() => { expireDue(); }, ttlMs);
+      entry.timer?.unref?.();
+      if (signal) {
+        if (signal.aborted) { finish(entry, 'cancelled'); return; }
+        entry.onAbort = () => finish(entry, 'cancelled');
+        signal.addEventListener('abort', entry.onAbort, { once: true });
+      }
+      emit({ type: 'request', id, chatId: entry.chatId, callId: entry.callId, kind, expiresAt: entry.expiresAt, ...entry.view });
+    });
+  }
+
+  // Only the IPC handler for the main window calls this. Returns true only for the first valid resolve.
+  // `ctx` is optional extra binding from the caller: when given, chatId must match.
+  function resolveFromUser(id, decision, ctx = {}) {
+    const entry = pending.get(id);
+    if (!entry) return false;
+    if (ctx.chatId !== undefined && String(ctx.chatId) !== entry.chatId) return false;
+    if (now() >= entry.expiresAt) return finish(entry, 'expired');
+    // The signed-in account changed after the card was shown. Nothing may run for the old account.
+    if (getAccount && String(getAccount() ?? '') !== entry.account) return finish(entry, 'cancelled');
+    if (decision === 'approved') return finish(entry, 'approved', entry.canTrust && ctx.trust === true ? { trust: true } : {});
+    return finish(entry, 'declined');
+  }
+
+  function expireDue() {
+    const t = now();
+    for (const entry of [...pending.values()]) if (t >= entry.expiresAt) finish(entry, 'expired');
+  }
+
+  // Sign-out, session end, mode switch, Stop. Optionally limited to one chat.
+  function cancelAll(reason) {
+    void reason;
+    for (const entry of [...pending.values()]) finish(entry, 'cancelled');
+  }
+
+  function cancelChat(chatId) {
+    for (const entry of [...pending.values()]) if (entry.chatId === String(chatId)) finish(entry, 'cancelled');
+  }
+
+  // Cards currently waiting, for a renderer that reloaded.
+  function listPending() {
+    expireDue();
+    return [...pending.values()].map((e) => ({
+      id: e.id, chatId: e.chatId, callId: e.callId, kind: e.kind, expiresAt: e.expiresAt, ...e.view,
+    }));
+  }
+
+  return { request, resolveFromUser, cancelAll, cancelChat, expireDue, listPending };
+}
+
+module.exports = { DEFAULT_TTL_MS, DECISIONS, canonical, hashArgs, createApprovals };

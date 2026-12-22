@@ -2,6 +2,8 @@
 // Hidden renderer: mic -> 16 kHz mono PCM16, 40 ms per chunk -> main process.
 (() => {
     let current = null;
+    // Live Voice mute: the track stays open (the call owns the mic) but carries silence.
+    let muted = false;
     async function getInput(deviceId) {
         const audio = (id) => ({
             deviceId: id ? { exact: id } : undefined,
@@ -38,6 +40,7 @@
             throw new Error('Microphone audio context is unavailable');
         const track = run.stream.getAudioTracks?.()[0] ?? run.stream.getTracks()[0];
         if (!track || track.readyState === 'ended') throw new Error('Microphone stream ended');
+        track.enabled = !muted;
         const node = run.node = new AudioWorkletNode(ctx, 'pcm16-chunker', {
             processorOptions: { chunkSamples: 640 },
         });
@@ -96,6 +99,56 @@
             if (run.ctx.state !== 'closed') await run.ctx.close();
         }
     }
+    // Live Voice playback: 24 kHz PCM16 mono from the gateway, scheduled back to back so replies play without gaps.
+    // flush drops everything queued at once (interruption). The context closes with the call, releasing the speaker.
+    let player = null;
+    function playChunk(buf) {
+        if (!(buf instanceof ArrayBuffer) || buf.byteLength < 2 || buf.byteLength % 2) return;
+        const run = player ??= { ctx: new AudioContext({ sampleRate: 24000 }), next: 0, sources: new Set() };
+        if (run.ctx.state === 'suspended') void run.ctx.resume();
+        const pcm = new Int16Array(buf);
+        const clip = run.ctx.createBuffer(1, pcm.length, 24000);
+        const out = clip.getChannelData(0);
+        for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 32768;
+        const src = run.ctx.createBufferSource();
+        src.buffer = clip;
+        src.connect(run.ctx.destination);
+        const at = Math.max(run.ctx.currentTime + 0.03, run.next);
+        src.start(at);
+        run.next = at + clip.duration;
+        run.sources.add(src);
+        src.onended = () => {
+            run.sources.delete(src);
+            if (!run.sources.size && player === run) flowApi.audio.idle?.();
+        };
+    }
+    function flushPlayback() {
+        const run = player;
+        if (!run) return;
+        for (const src of run.sources) {
+            src.onended = null;
+            try { src.stop(); } catch { /* already ended */ }
+        }
+        run.sources.clear();
+        run.next = 0;
+    }
+    async function closePlayback() {
+        const run = player;
+        player = null;
+        if (!run) return;
+        for (const src of run.sources) {
+            src.onended = null;
+            try { src.stop(); } catch { /* already ended */ }
+        }
+        run.sources.clear();
+        if (run.ctx.state !== 'closed') await run.ctx.close();
+    }
+    flowApi.audio.onPlay?.(playChunk);
+    flowApi.audio.onFlush?.(flushPlayback);
+    flowApi.audio.onMute?.((value) => {
+        muted = value === true;
+        current?.stream?.getTracks().forEach((track) => { track.enabled = !muted; });
+    });
     // Start and stop tones: a short two-note bell chime. Rising (G5 to D6) means "listening", falling
     // (D6 to G5) means "done". The first note is short and accented, the last slightly longer, in the
     // register where speakers are clearest, and the stop chime is a little softer than the start.
@@ -166,7 +219,15 @@
         });
     });
     flowApi.audio.onStop(() => {
-        commands = commands.then(() => stop()).then(() => flowApi.audio.stopped(), (e) => {
+        commands = commands.then(async () => {
+            try {
+                await stop();
+            }
+            finally {
+                muted = false;
+                await closePlayback().catch(() => {});
+            }
+        }).then(() => flowApi.audio.stopped(), (e) => {
             flowApi.audio.failed('audio:stopped', String(e));
         });
     });

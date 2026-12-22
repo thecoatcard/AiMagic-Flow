@@ -8,7 +8,7 @@ const source = name => fs.readFileSync(path.join(__dirname, '../flow-dist', name
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function renderer({ noFlush = false, failedDevice, delayed } = {}) {
-  const handlers = {}, messages = [], inputs = [], tracks = [], contexts = [], nodes = [];
+  const handlers = {}, messages = [], inputs = [], tracks = [], contexts = [], nodes = [], sources = [];
   let Processor;
   vm.runInNewContext(source('audio-worklet.js'), {
     Int16Array,
@@ -18,6 +18,8 @@ function renderer({ noFlush = false, failedDevice, delayed } = {}) {
   const audio = {
     onStart(fn) { handlers.start = fn; }, onStop(fn) { handlers.stop = fn; },
     onCue() {}, onList() {},
+    onPlay(fn) { handlers.play = fn; }, onFlush(fn) { handlers.flush = fn; }, onMute(fn) { handlers.mute = fn; },
+    idle: () => messages.push('idle'),
     started: () => messages.push('started'), stopped: () => messages.push('stopped'),
     failed: (channel, message) => messages.push([channel, message]),
     sendChunk: data => messages.push(new Int16Array(data)),
@@ -34,7 +36,20 @@ function renderer({ noFlush = false, failedDevice, delayed } = {}) {
     } } },
     AudioContext: class {
       state = 'running';
+      currentTime = 0;
+      destination = {};
       constructor({ sampleRate }) { this.sampleRate = sampleRate; contexts.push(this); }
+      createBuffer(_channels, length, rate) {
+        const data = new Float32Array(length);
+        return { length, duration: length / rate, getChannelData: () => data };
+      }
+      createBufferSource() {
+        const src = {
+          buffer: null, startedAt: null, stopped: false, onended: null,
+          connect() {}, start(at) { this.startedAt = at; sources.push(this); }, stop() { this.stopped = true; },
+        };
+        return src;
+      }
       audioWorklet = { addModule: async () => {} };
       createMediaStreamSource() { return { connect() {} }; }
       async close() { this.state = 'closed'; }
@@ -48,8 +63,10 @@ function renderer({ noFlush = false, failedDevice, delayed } = {}) {
       }
     },
   });
-  return { handlers, messages, inputs, tracks, contexts, nodes };
+  return { handlers, messages, inputs, tracks, contexts, nodes, sources };
 }
+const speaker = (s) => s.contexts.filter((c) => c.sampleRate === 24000).at(-1);
+const pcmBuffer = (...values) => new Int16Array(values).buffer;
 
 test('live renderer sends first 40 ms promptly, and the exact short PCM tail before stopped', async () => {
   const s = renderer();
@@ -132,4 +149,107 @@ test('a missing flush acknowledgement fails the stop instead of accepting a trun
   assert.equal(s.messages[1][0], 'audio:stopped');
   assert.match(s.messages[1][1], /flush timed out/);
   assert.equal(s.tracks[0].readyState, 'ended');
+});
+
+// ---- Live Voice playback, interruption and mute ----------------------------------------------------------------------
+
+test('spoken audio plays at 24 kHz back to back and invalid chunks are ignored', () => {
+  const s = renderer();
+  s.handlers.play(pcmBuffer(16384, -16384, 0, 8192));
+  s.handlers.play(pcmBuffer(1, 2));
+  s.handlers.play(new ArrayBuffer(3));
+  s.handlers.play(new ArrayBuffer(0));
+  s.handlers.play('not audio');
+  const ctx = speaker(s);
+  assert.equal(ctx.sampleRate, 24000);
+  assert.equal(s.sources.length, 2);
+  assert.equal(s.sources[0].buffer.getChannelData(0)[0], 0.5);
+  assert.equal(s.sources[0].buffer.getChannelData(0)[1], -0.5);
+  assert.ok(s.sources[0].startedAt > 0, 'a short lead so the first sample is not clipped');
+  assert.ok(Math.abs(s.sources[1].startedAt - (s.sources[0].startedAt + 4 / 24000)) < 1e-9, 'no gap between chunks');
+});
+
+test('interruption stops everything queued at once, reports no idle, and the next reply starts fresh', () => {
+  const s = renderer();
+  s.handlers.play(pcmBuffer(1, 2, 3, 4));
+  s.handlers.play(pcmBuffer(5, 6, 7, 8));
+  s.handlers.flush();
+  assert.ok(s.sources.every((src) => src.stopped));
+  assert.ok(s.sources.every((src) => src.onended === null), 'a stopped source cannot report idle');
+  assert.ok(!s.messages.includes('idle'));
+  s.handlers.flush(); // nothing queued: harmless
+  s.handlers.play(pcmBuffer(9, 9));
+  assert.equal(s.sources.length, 3);
+  assert.equal(s.sources[2].stopped, false);
+  assert.ok(s.sources[2].startedAt < s.sources[0].startedAt + 1, 'the queue clock restarted after the flush');
+});
+
+test('idle is reported once, when the last queued chunk finishes', () => {
+  const s = renderer();
+  s.handlers.play(pcmBuffer(1, 2));
+  s.handlers.play(pcmBuffer(3, 4));
+  s.sources[0].onended();
+  assert.ok(!s.messages.includes('idle'));
+  s.sources[1].onended();
+  assert.deepEqual(s.messages.filter((m) => m === 'idle'), ['idle']);
+});
+
+test('mute turns the live track off without releasing it, and unmute restores it', async () => {
+  const s = renderer();
+  s.handlers.start();
+  await tick();
+  s.handlers.mute(true);
+  assert.equal(s.tracks[0].enabled, false);
+  assert.equal(s.tracks[0].readyState, 'live', 'the call still owns the microphone');
+  s.handlers.mute(false);
+  assert.equal(s.tracks[0].enabled, true);
+  s.handlers.stop();
+  await tick();
+});
+
+test('a mute pressed before the microphone opens applies to it, and ending the call clears the mute', async () => {
+  const s = renderer();
+  s.handlers.mute(true);
+  s.handlers.start();
+  await tick();
+  assert.equal(s.tracks[0].enabled, false);
+  s.handlers.stop();
+  await tick();
+  s.handlers.start();
+  await tick();
+  assert.equal(s.tracks[1].enabled, true, 'the next recording starts unmuted');
+  s.handlers.stop();
+  await tick();
+});
+
+test('ending the call closes the speaker and the microphone, and dictation right after starts clean', async () => {
+  const s = renderer();
+  s.handlers.start();
+  await tick();
+  s.handlers.play(pcmBuffer(1, 2, 3, 4));
+  const firstSpeaker = speaker(s);
+  s.handlers.stop();
+  s.handlers.start(); // dictation immediately after the call
+  await tick();
+  assert.equal(firstSpeaker.state, 'closed');
+  assert.ok(s.sources[0].stopped);
+  assert.equal(s.tracks[0].readyState, 'ended');
+  assert.equal(s.tracks[1].readyState, 'live');
+  assert.deepEqual(s.messages.filter((m) => typeof m === 'string'), ['started', 'stopped', 'started']);
+  // A late reply chunk from the ended call opens a new speaker only if the page is asked to play again.
+  s.handlers.play(pcmBuffer(7, 7));
+  assert.notEqual(speaker(s), firstSpeaker);
+  s.handlers.stop();
+  await tick();
+});
+
+test('a failed stop still closes the speaker', async () => {
+  const s = renderer({ noFlush: true });
+  s.handlers.start();
+  await tick();
+  s.handlers.play(pcmBuffer(1, 2));
+  s.handlers.stop();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(speaker(s).state, 'closed');
+  assert.match(s.messages.find((m) => Array.isArray(m) && m[0] === 'audio:stopped')[1], /flush timed out/);
 });

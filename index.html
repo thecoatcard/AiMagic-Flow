@@ -170,6 +170,9 @@
             <button type="button" data-settings-page="referrals" data-nav-item title="Your referral code and gifting"><svg viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="13" rx="2" /><path d="M12 8v13M3 12h18M12 8a3 3 0 1 0-3-3c0 1.7 3 3 3 3Zm0 0a3 3 0 1 1 3-3c0 1.7-3 3-3 3Z" /></svg><span>Invite and gift</span></button>
           </div>
           <div class="subnav-group"><h3>Dictation</h3>
+            <button type="button" data-settings-page="apps" data-nav-item title="Connect Gmail, Calendar, Slack and other apps"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><path d="M17.5 14v7M14 17.5h7" /></svg><span>Apps</span></button>
+            <button type="button" data-settings-page="live-voice" data-nav-item title="Talk with Flow and hear spoken replies"><svg viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2" /></svg><span>Live Voice</span></button>
+            <button type="button" data-settings-page="control" data-nav-item title="Let Flow operate your browser and desktop apps"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /><path d="m9 9 2 2 4-4" /></svg><span>Computer control</span></button>
             <button type="button" data-settings-page="dictation" data-nav-item title="Microphone check, dictation and Ask shortcuts, listening mode, voice editing and floating icon"><svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /></svg><span>Dictation</span></button>
             <button type="button" data-settings-page="style" data-nav-item title="Auto cleanup, language and custom voice style"><svg viewBox="0 0 24 24"><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg><span>Writing style</span></button>
             <button type="button" data-settings-page="words" data-nav-item title="Personal dictionary, snippets and tone by app"><svg viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" /></svg><span>Words and tone</span></button>
@@ -264,6 +267,14 @@
                     <line x1="12" y1="19" x2="12" y2="22" />
                   </svg>
                 </button>
+                <button class="aimagic-tool-btn aimagic-live-btn" id="aiMagic-live-voice-btn" type="button" hidden
+                  title="Start Live Voice: talk with Flow and hear spoken replies" aria-label="Start Live Voice">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2" />
+                  </svg>
+                  <span class="aimagic-live-label">Live Voice</span>
+                </button>
                 <button class="btn primary aimagic-send-btn" id="aiMagic-chat-send-btn" type="button" title="Send (Enter)"
                   aria-label="Send message" disabled>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
@@ -278,6 +289,35 @@
                     <rect x="6" y="6" width="12" height="12" rx="2.5" />
                   </svg>
                 </button>
+              </div>
+              <div id="control-bar" class="control-bar" hidden>
+                <span id="control-line" class="control-line" role="status" aria-live="polite"></span>
+                <button type="button" class="btn quiet" id="control-pause" hidden>Pause</button>
+                <button type="button" class="btn quiet" id="control-take" hidden>Take over</button>
+                <button type="button" class="btn quiet" id="control-resume" hidden>Resume</button>
+                <button type="button" class="btn danger" id="control-stop" title="Stop control (Ctrl+Alt+Shift+S)">Stop</button>
+              </div>
+              <div id="voice-bar" class="control-bar" hidden>
+                <span id="voice-line" class="control-line" role="status" aria-live="polite"></span>
+                <button type="button" class="btn quiet" id="voice-interrupt" hidden>Stop speaking</button>
+                <button type="button" class="btn quiet" id="voice-mute" aria-pressed="false" hidden>Mute</button>
+                <button type="button" class="btn danger" id="voice-end" hidden>End</button>
+              </div>
+              <div id="voice-approvals" aria-live="polite"></div>
+              <div id="browser-choice" class="control-bar" hidden>
+                <span id="browser-choice-line" class="control-line" role="status" aria-live="polite"></span>
+                <button type="button" class="btn quiet" id="browser-use-tab">Use current tab</button>
+                <button type="button" class="btn quiet" id="browser-open-flow">Open Flow browser</button>
+                <button type="button" class="btn quiet" id="browser-reset" hidden>Reset Flow profile</button>
+                <input id="browser-goal" type="text" maxlength="500" placeholder="What should Flow do in the browser?" aria-label="Browser task" hidden />
+                <button type="button" class="btn quiet" id="browser-start" hidden>Control browser</button>
+              </div>
+              <div id="desktop-choice" class="control-bar" hidden>
+                <select id="desktop-window" aria-label="App window to control"></select>
+                <button type="button" class="btn quiet" id="desktop-refresh" title="Refresh the window list">Refresh</button>
+                <input id="desktop-goal" type="text" maxlength="500" placeholder="What should Flow do in this app?" aria-label="Desktop task" />
+                <button type="button" class="btn quiet" id="desktop-start">Control app</button>
+                <span id="desktop-note" class="control-line" role="status" aria-live="polite"></span>
               </div>
               <span id="aiMagic-chat-mic-status" class="aimagic-mic-status" role="status"></span>
               <button type="button" class="btn quiet" id="chat-mic-help" data-settings-page="dictation" data-settings-anchor="mic-check-title" hidden>Check microphone</button>
@@ -825,6 +865,14 @@
             </div>
             <div class="row">
               <div>
+                <div class="t">Stop computer control</div>
+                <div class="d">Stop a running browser or desktop task, from any app</div>
+              </div>
+              <div class="ctl"><kbd class="aimagic-kbd" id="sc-val-stopControl">Ctrl+Alt+Shift+S</kbd><button class="btn"
+                  type="button" data-sc-rec="stopControl">Record</button></div>
+            </div>
+            <div class="row">
+              <div>
                 <div class="t">Typing Mode</div>
                 <div class="d">Type clipboard char-by-char on any keypress</div>
               </div>
@@ -869,6 +917,77 @@
           <p class="msg" id="fb-msg" role="status"></p>
           <h2>Your requests</h2>
           <ul class="list" id="fb-list"></ul>
+        </section>
+
+        <!-- ===== Apps ===== -->
+        <section class="page" id="page-apps" hidden>
+          <header class="ph"><h1>Apps</h1><p>Connect your apps so Flow can work with them. You approve every change.</p></header>
+          <p class="msg" id="apps-msg" role="status"></p>
+          <label class="adder"><input type="checkbox" id="apps-chat-toggle" /> Let chat use my connected apps (you approve every action)</label>
+          <div class="adder">
+            <input id="apps-search" class="field-md" type="search" autocomplete="off" placeholder="Search all apps" aria-label="Search apps" />
+            <button class="btn" id="apps-refresh" type="button">Refresh</button>
+          </div>
+          <h2 id="apps-connected-title">Connected</h2>
+          <ul class="list" id="apps-connected"></ul>
+          <h2 id="apps-featured-title">Featured</h2>
+          <ul class="list" id="apps-featured"></ul>
+          <h2 id="apps-all-title">All apps</h2>
+          <ul class="list" id="apps-all"></ul>
+          <div class="adder"><button class="btn" id="apps-more" type="button" hidden>Load more</button></div>
+        </section>
+
+        <!-- ===== Live Voice ===== -->
+        <section class="page" id="page-live-voice" hidden>
+          <header class="ph"><h1>Live Voice</h1><p>Talk with Flow and hear spoken replies. You approve every change in the app.</p></header>
+          <p class="msg" id="voice-msg" role="status"></p>
+          <label class="adder"><input type="checkbox" id="voice-gate-toggle" /> Enable Live Voice</label>
+          <h2 id="voice-mic-title">Microphone</h2>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Microphone</div>
+                <div class="d">Live Voice uses the microphone you choose for dictation. Only one of them can use it at a time.</div>
+              </div>
+              <div class="ctl"><button class="btn" type="button" data-settings-page="dictation" data-settings-anchor="mic-check-title">Choose microphone</button></div>
+            </div>
+          </div>
+          <h2 id="voice-notes-title">Good to know</h2>
+          <ul class="voice-notes">
+            <li>Start Live Voice with the Live Voice button next to the chat microphone. End it with End. The microphone is released when it ends, when you sign out and when you close the window.</li>
+            <li>Speaking over Flow stops its reply. You can also use Stop speaking, or Mute to pause your microphone without ending the call.</li>
+            <li>When you ask Flow to use a connected app, the same review card as in text chat appears. Saying yes aloud never approves anything. Only your click does.</li>
+            <li>Flow only says an action was done after the app confirms it. If the result is unknown, it asks you to check the app.</li>
+            <li>Spoken requests for connected apps also need "Let chat use my connected apps" turned on under Apps. Browser and desktop control by voice need their own switches and are off for now.</li>
+            <li>Dictation and Live Voice cannot use the microphone together. End the call to dictate.</li>
+            <li>A call lasts up to 10 minutes. Audio is sent to AiMagic while a call is on and is not stored by Flow.</li>
+          </ul>
+        </section>
+
+        <!-- ===== Computer control ===== -->
+        <section class="page" id="page-control" hidden>
+          <header class="ph"><h1>Computer control</h1><p>Let Flow work in your browser and in desktop apps. You can stop it at any time.</p></header>
+          <p class="msg" id="control-msg" role="status"></p>
+          <label class="adder"><input type="checkbox" id="control-browser-toggle" /> Enable browser control</label>
+          <label class="adder"><input type="checkbox" id="control-desktop-toggle" /> Enable desktop control (Windows apps)</label>
+          <h2 id="control-stop-title">Stop</h2>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Stop control shortcut</div>
+                <div class="d">Works while another app has focus. Change it under Keyboard shortcuts.</div>
+              </div>
+              <div class="ctl"><kbd class="aimagic-kbd" id="control-stop-kbd">Ctrl+Alt+Shift+S</kbd><button class="btn" type="button" data-settings-page="app" data-settings-anchor="app-shortcuts-title">Keyboard shortcuts</button></div>
+            </div>
+          </div>
+          <h2 id="control-notes-title">Good to know</h2>
+          <ul class="voice-notes">
+            <li>Flow uses your connected apps first. It only controls a browser or desktop app when no connected app can do the job.</li>
+            <li>Browser: choose Use current tab to work in a tab you share from the Flow Chrome extension, or Open Flow browser for a separate profile. Flow never copies sign-ins between the two.</li>
+            <li>Desktop: pick one app window. Flow pauses if another window takes focus, if a dialog appears or if the app runs as administrator.</li>
+            <li>Flow asks you before any change, and pauses for sign-in pages and sensitive fields. Stop ends the task and drops anything queued.</li>
+            <li>Turning a switch off stops the running task and closes helpers. Your connected apps stay connected.</li>
+          </ul>
         </section>
 
         <!-- ===== Referrals ===== -->
@@ -982,6 +1101,7 @@
   <script src="flow-dist/settings.js"></script>
   <script src="auth-gate.js"></script>
   <script src="chat-activity.js"></script>
+  <script src="flow-approval-card.js"></script>
   <script src="renderer.js"></script>
 </body>
 

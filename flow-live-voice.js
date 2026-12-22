@@ -1,0 +1,318 @@
+'use strict';
+
+// Live Voice orchestrator (plan phase 3), main process. Pure and injectable: no Electron, no network, no logging.
+// It joins three things: the microphone and speaker (engine), the gateway `flow_voice` session, and the delegate that
+// sends spoken app requests through the same approval path as text chat. Rules it keeps:
+//  - the microphone is released on end, sign-out, window close, gate off and failure
+//  - an unapproved request never survives the call, and a dropped connection closes open reviews
+//  - a call id runs once. A late outcome is never replayed as a tool result on a new session
+//  - only confirmed outcomes are described as done
+
+const { lateNote } = require('./flow-voice-delegate');
+
+const STATES = Object.freeze(['idle', 'connecting', 'listening', 'speaking', 'waiting_approval', 'reconnecting']);
+const TERMINAL_CODES = new Set(['FORBIDDEN', 'SESSION_REVOKED', 'SESSION_LIMIT']);
+const RETRY_DELAYS_MS = Object.freeze([500, 1500, 3000]);
+const KEEPALIVE_MS = 15_000;
+
+const MSG = Object.freeze({
+  off: 'Live Voice is turned off. Turn it on in Settings, Live Voice.',
+  signedOut: 'Sign in to AiMagic first.',
+  busy: 'Live Voice is already running.',
+  start: 'Could not start Live Voice. Try again.',
+  lost: 'Connection lost. Live Voice ended.',
+  limit: 'Live Voice reached its session limit. Start it again.',
+  denied: 'Live Voice is not available for this account yet.',
+  quota: 'AiMagic usage limit reached. Try again later.',
+});
+
+function friendlyError(err) {
+  const status = Number(err?.status) || 0;
+  const code = String(err?.code || '');
+  if (status === 401 || code === 'UNAUTHORIZED') return 'Session expired. Sign in to AiMagic again.';
+  if (status === 403 || code === 'FORBIDDEN' || code === 'CAPABILITY_DENIED') return MSG.denied;
+  if (status === 429 || code === 'QUOTA_EXCEEDED' || code === 'RATE_LIMITED') return MSG.quota;
+  return MSG.start;
+}
+
+function createLiveVoice({
+  connect,
+  audio,
+  delegate,
+  isGateOn = () => true,
+  isSignedIn = () => true,
+  emit = () => {},
+  newChatId = () => `voice-${require('node:crypto').randomUUID()}`,
+  refreshToken = null,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  setInterval: setTick = setInterval,
+  clearInterval: clearTick = clearInterval,
+  retryDelaysMs = RETRY_DELAYS_MS,
+  keepAliveMs = KEEPALIVE_MS,
+} = {}) {
+  let cur = null;
+  let lastEmitted = '';
+  const owned = new Set();
+
+  const say = (event) => { try { emit(event); } catch {} };
+
+  function computeState(run) {
+    if (run.ended) return 'idle';
+    if (run.reconnecting) return 'reconnecting';
+    if (!run.session) return 'connecting';
+    if (delegate.awaitingReview() > 0) return 'waiting_approval';
+    if (run.speaking) return 'speaking';
+    return 'listening';
+  }
+
+  function publish(run, extra = {}) {
+    const state = computeState(run);
+    const event = {
+      type: 'state', state, muted: run.muted, busy: !run.ended && delegate.pendingCount() > 0,
+      chatId: run.chatId, ...extra,
+    };
+    const key = JSON.stringify([event.state, event.muted, event.busy, event.message || '', event.error || '']);
+    if (key === lastEmitted && !extra.force) return;
+    lastEmitted = key;
+    say(event);
+  }
+
+  const live = (run, seq) => cur === run && !run.ended && run.seq === seq;
+
+  function safe(fn) { try { return fn(); } catch { return undefined; } }
+
+  async function openSession(run) {
+    const seq = ++run.seq;
+    const session = await connect({
+      onAudio: (bytes) => {
+        if (!live(run, seq) || run.dropOutput) return;
+        safe(() => audio.play(bytes));
+        if (!run.speaking) { run.speaking = true; publish(run); }
+      },
+      onInterrupted: () => {
+        if (!live(run, seq)) return;
+        run.dropOutput = false;
+        safe(() => audio.flush());
+        run.speaking = false;
+        publish(run);
+      },
+      onTurnComplete: () => {
+        if (!live(run, seq)) return;
+        run.dropOutput = false;
+      },
+      onToolCall: (frame) => { if (live(run, seq)) handleToolCall(run, seq, frame); },
+      onToolCancel: (frame) => {
+        if (!live(run, seq)) return;
+        for (const id of Array.isArray(frame?.call_ids) ? frame.call_ids : []) {
+          run.cancelled.add(`${seq}:${id}`);
+          delegate.cancelCall(id);
+        }
+      },
+      onAuthExpiring: () => {
+        if (!live(run, seq) || !refreshToken) return;
+        void Promise.resolve(refreshToken()).then((token) => {
+          if (token && live(run, seq) && run.session) safe(() => run.session.reauth(token));
+        }).catch(() => {});
+      },
+      onClose: (info) => { if (live(run, seq)) void connectionLost(run, seq, info); },
+      onError: () => {},
+    });
+    if (run.ended || cur !== run) {
+      safe(() => session.close());
+      return null;
+    }
+    run.session = session;
+    run.sessionSeq = seq;
+    return session;
+  }
+
+  function handleToolCall(run, seq, frame) {
+    const key = `${seq}:${frame.call_id}`;
+    void delegate.call({ id: frame.call_id, name: frame.name, args: frame.args }).then((response) => {
+      if (cur !== run || run.ended) return;
+      if (run.cancelled.has(key)) return;
+      if (run.sent.has(key)) return;
+      if (run.seq === seq && run.session) {
+        try {
+          run.session.sendToolResult(frame.call_id, frame.name, response);
+          run.sent.add(key);
+          publish(run);
+          return;
+        } catch {
+          // The socket is closing. The outcome waits for the next session as a short note.
+        }
+      }
+      // That session is gone. A tool result for an unknown id would close the new one, so send a fixed note instead.
+      run.sent.add(key);
+      stashLate(run, response);
+      if (run.session && !run.reconnecting) flushLate(run);
+      publish(run);
+    });
+    publish(run);
+  }
+
+  function stashLate(run, response) {
+    const note = lateNote(response);
+    if (!note) return;
+    run.late.push(note);
+    say({ type: 'notice', message: note.replace(/^Flow update: /, '') });
+  }
+
+  function flushLate(run) {
+    while (run.late.length && run.session) {
+      const note = run.late.shift();
+      try { run.session.sendText(note); } catch { run.late.unshift(note); return; }
+    }
+  }
+
+  async function connectionLost(run, seq, info) {
+    if (run.reconnecting || !live(run, seq)) return;
+    const code = String(info?.closing?.code || '');
+    run.session = null;
+    safe(() => audio.flush());
+    run.speaking = false;
+    run.dropOutput = false;
+    // Reviews still open belong to a session that can no longer answer. Close them, nothing is sent.
+    delegate.cancelReviews();
+    if (TERMINAL_CODES.has(code)) {
+      return void end(code === 'SESSION_LIMIT' ? 'session-limit' : 'refused', code === 'SESSION_LIMIT' ? MSG.limit : MSG.lost);
+    }
+    run.reconnecting = true;
+    publish(run);
+    for (const delay of retryDelaysMs) {
+      await sleep(delay);
+      if (cur !== run || run.ended) return;
+      if (!isGateOn() || !isSignedIn()) return void end('gate-or-auth', !isSignedIn() ? MSG.signedOut : MSG.off);
+      try {
+        const session = await openSession(run);
+        if (!session) return;
+        run.reconnecting = false;
+        flushLate(run);
+        publish(run, { force: true });
+        return;
+      } catch (err) {
+        if (cur !== run || run.ended) return;
+        if (Number(err?.status) === 401 || Number(err?.status) === 403) break;
+      }
+    }
+    if (cur === run && !run.ended) void end('connection-lost', MSG.lost);
+  }
+
+  async function start() {
+    if (cur) return { ok: false, error: MSG.busy };
+    if (!isGateOn()) return { ok: false, error: MSG.off };
+    if (!isSignedIn()) return { ok: false, error: MSG.signedOut };
+    const run = cur = {
+      chatId: newChatId(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
+      reconnecting: false, sent: new Set(), cancelled: new Set(), late: [], tick: null, stopping: null,
+    };
+    lastEmitted = '';
+    owned.add(run.chatId);
+    if (owned.size > 20) owned.delete(owned.values().next().value);
+    delegate.begin(run.chatId);
+    publish(run, { force: true });
+
+    // The microphone first. A denied or busy mic must not open a billed session.
+    let started;
+    try {
+      started = await audio.start((chunk) => {
+        if (cur !== run || run.ended || run.muted || !run.session) return;
+        safe(() => run.session.sendAudio(chunk));
+      });
+    } catch (err) {
+      started = { ok: false, error: String(err?.message || 'Microphone unavailable') };
+    }
+    if (!started?.ok) {
+      await finish(run, '');
+      return { ok: false, error: started?.error || 'Microphone unavailable', micDenied: started?.code === 'mic_denied' };
+    }
+    if (run.ended) { await run.stopping; return { ok: false, error: MSG.start }; }
+
+    try {
+      const session = await openSession(run);
+      if (!session) { await finish(run, ''); return { ok: false, error: MSG.start }; }
+    } catch (err) {
+      const message = friendlyError(err);
+      await finish(run, message);
+      return { ok: false, error: message };
+    }
+    run.tick = setTick(() => {
+      if (cur !== run || !run.session) return;
+      safe(() => run.session.ping());
+    }, keepAliveMs);
+    run.tick?.unref?.();
+    publish(run, { force: true });
+    return { ok: true, chatId: run.chatId };
+  }
+
+  // Idempotent. Resolves after the microphone and speaker are released.
+  function finish(run, message) {
+    if (run.stopping) return run.stopping;
+    run.ended = true;
+    if (cur === run) cur = null;
+    if (run.tick) clearTick(run.tick);
+    delegate.endAll();
+    const session = run.session;
+    run.session = null;
+    run.speaking = false;
+    if (session) safe(() => session.close());
+    safe(() => audio.flush());
+    run.stopping = Promise.resolve().then(() => audio.stop()).catch(() => {}).then(() => {
+      lastEmitted = '';
+      say({ type: 'state', state: 'idle', muted: false, busy: false, chatId: run.chatId, ...(message ? { message } : {}) });
+    });
+    return run.stopping;
+  }
+
+  function end(reason, message = '') {
+    void reason;
+    const run = cur;
+    if (!run) return Promise.resolve();
+    return finish(run, message);
+  }
+
+  function interrupt() {
+    const run = cur;
+    if (!run || run.ended) return false;
+    safe(() => audio.flush());
+    // The model may still be sending this reply. Ignore it until the turn ends or the user speaks.
+    run.dropOutput = run.speaking || run.dropOutput;
+    run.speaking = false;
+    publish(run);
+    return true;
+  }
+
+  function setMuted(muted) {
+    const run = cur;
+    if (!run || run.ended) return false;
+    const next = muted === true;
+    if (run.muted === next) return true;
+    run.muted = next;
+    safe(() => audio.setMuted(next));
+    // Tell the model the user stopped talking, so words said just before muting are not left hanging.
+    if (next && run.session) safe(() => run.session.sendAudioEnd());
+    publish(run);
+    return true;
+  }
+
+  function onPlaybackIdle() {
+    const run = cur;
+    if (!run || run.ended || !run.speaking) return;
+    run.speaking = false;
+    publish(run);
+  }
+
+  // Called when an approval card opens or closes, so the state line follows the review.
+  function refresh() {
+    if (cur && !cur.ended) publish(cur);
+  }
+
+  // True for every chat ID this service created, including a call that just ended, so its cards still close in the UI.
+  const owns = (chatId) => owned.has(String(chatId));
+  const active = () => !!cur && !cur.ended;
+  const snapshot = () => (cur ? { state: computeState(cur), muted: cur.muted, busy: delegate.pendingCount() > 0, chatId: cur.chatId } : { state: 'idle', muted: false, busy: false, chatId: '' });
+
+  return { start, end, interrupt, setMuted, onPlaybackIdle, refresh, owns, active, snapshot };
+}
+
+module.exports = { STATES, MSG, friendlyError, createLiveVoice };

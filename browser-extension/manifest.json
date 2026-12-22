@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "AiMagic Flow Browser Control",
+  "version": "1.0.0",
+  "description": "Lets AiMagic Flow work in one tab that you choose. Nothing is attached until you click the toolbar button.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0ETi0WJMhjGiYdHADxBLjDYVLBMqqkgkAnqroDuRrIiutm3pRgy1i7ivUjc3S/gHCltBFy0UnufEUm+tzEs81nRamIvNkNpeWLmtDh/YEaGS5IQz+tnCu4qn5aXxE6u7iSLXQwuUnt2p7FFrij3R/USO3ZBPia50CQ/XDmV8pSdq+onF9GaL/GyRBXhocf5VrAzgfahrsRZP0xsZ0EoEs9vALnddFCFTHc1sWSO/2aeXBvvpAFVhXiiv2RBTUR7s4as5q9Z8ipqtd5F8RFuCwhfvLchCrCd9VfrTZXbSUq92SkDNoAhWEi3PNPf1vBdj50O4e6cZMf1600soKriMKwIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["debugger", "nativeMessaging", "tabs"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Let AiMagic Flow use this tab" },
+  "web_accessible_resources": []
+}
