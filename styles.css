@@ -1530,3 +1530,11 @@ nav .sidebar-chat-delete {
 .flow-voice-activity { width:100%; max-width:100%; align-self:flex-start; }
 #voice-bar { background:var(--panel); border-color:var(--line); padding:10px 12px; border-radius:var(--radius-lg); }
 #voice-bar .btn { min-height:38px; }
+
+/* Completed code blocks: preserve Copy and add a compact native Save As action. */
+.aiMagic-code-actions { display:flex; align-items:center; gap:6px; }
+.aiMagic-download-btn { background:var(--panel); color:var(--ink-2); border:1px solid var(--line); border-radius:var(--radius-sm); width:28px; height:28px; padding:0; display:inline-grid; place-items:center; cursor:pointer; }
+.aiMagic-download-btn:not(:disabled):hover { background:var(--panel-hover); border-color:var(--line-strong); color:var(--ink); }
+.aiMagic-download-btn:focus-visible { outline:2px solid var(--brand); outline-offset:2px; }
+.aiMagic-download-btn:disabled { opacity:.65; cursor:wait; }
+.aiMagic-download-btn svg[hidden] { display:none; }

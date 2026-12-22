@@ -45,6 +45,7 @@ contextBridge.exposeInMainWorld('api', {
   stopChatVoice: () => ipcRenderer.invoke('chat:voice-stop'),
   getChatVoiceText: () => ipcRenderer.invoke('chat:voice-text'),
   copyText: (text) => ipcRenderer.invoke('clipboard:write', text),
+  downloadChatAsset: (request) => ipcRenderer.invoke('chat:download-asset', { kind:request?.kind, name:request?.name, content:request?.content }),
   openExternal: (url) => ipcRenderer.invoke('links:open-external', url),
   getShortcuts: () => ipcRenderer.invoke('shortcuts:get'),
   setShortcuts: (patch) => ipcRenderer.invoke('shortcuts:set', patch),

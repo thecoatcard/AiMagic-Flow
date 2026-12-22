@@ -1,6 +1,7 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme, dialog } = require('electron');
 const { spawn } = require('child_process');
 const { showAutoConsentDialog } = require('./flow-consent-dialog');
+const { createChatAssetDownload } = require('./chat-asset-download');
 const { FOLLOWUP_RESEARCH_NOTE } = require('./flow-progress-policy');
 const fs = require('fs');
 const path = require('path');
@@ -1562,6 +1563,12 @@ app.whenReady().then(() => {
     try { return { ok: true, ...(await fn()) }; } catch (err) { return { ok: false, error: formatGatewayError(err) }; }
   };
   const fromMainWindow = (e) => !!win && e.sender === win.webContents;
+  ipcMain.handle('chat:download-asset', createChatAssetDownload({
+    getWindow: () => win, getGeneration: () => sessionGuard.current(),
+    getDownloadsPath: () => app.getPath('downloads'),
+    showSaveDialog: (parent, options) => dialog.showSaveDialog(parent, options),
+    writeFile: (file, content, encoding) => fs.promises.writeFile(file, content, encoding),
+  }));
   ipcMain.handle('apps:featured', (e, p) => fromMainWindow(e) ? appsCall(async () => ({ items: await flowApps.featured({ refresh: !!p?.refresh }) })) : { ok: false, error: 'Not allowed.' });
   ipcMain.handle('apps:list', (e, p) => fromMainWindow(e) ? appsCall(() => flowApps.page({ search: p?.search, cursor: p?.cursor })) : { ok: false, error: 'Not allowed.' });
   ipcMain.handle('apps:connect', (e, slug) => !fromMainWindow(e) ? { ok: false, error: 'Not allowed.' } : appsCall(async () => {

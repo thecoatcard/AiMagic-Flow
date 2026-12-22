@@ -63,7 +63,7 @@ const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
 }[char]));
 
 function normalizedLanguage(value = '') {
-  return value.trim().split(/[\s,{]/, 1)[0].toLowerCase();
+  return typeof value === 'string' ? value.trim().split(/[\s,{]/, 1)[0].toLowerCase() : '';
 }
 
 function encodeCode(code) {
@@ -82,6 +82,13 @@ const RICH_KINDS = new Set(['chart', 'widget', 'mermaid']);
 const RICH_LABEL = { chart: 'Chart', widget: 'Interactive content', mermaid: 'Diagram' };
 
 const PLAIN_LANGUAGE = { chart: 'json', widget: 'html' };
+const CODE_FILE_TYPES = Object.freeze({ javascript:'js',js:'js',jsx:'jsx',typescript:'ts',ts:'ts',tsx:'tsx',python:'py',py:'py',java:'java',html:'html',xml:'xml',css:'css',scss:'scss',json:'json',jsonc:'jsonc',yaml:'yaml',yml:'yaml',sql:'sql',bash:'sh',sh:'sh',shell:'sh',zsh:'zsh',powershell:'ps1',ps1:'ps1',pwsh:'ps1',c:'c',cpp:'cpp','c++':'cpp',cc:'cpp',cxx:'cpp',csharp:'cs','c#':'cs',cs:'cs',go:'go',golang:'go',rust:'rs',rs:'rs',php:'php',ruby:'rb',rb:'rb',kotlin:'kt',kt:'kt',swift:'swift',graphql:'graphql',gql:'graphql',dockerfile:'dockerfile',docker:'dockerfile',markdown:'md',md:'md' });
+function codeDownloadName(language) {
+  const key=normalizedLanguage(language);
+  // Raw SVG is source text, not a validated static diagram. Do not make it an
+  // executable SVG image through the ordinary code download path.
+  return 'code.'+(Object.hasOwn(CODE_FILE_TYPES,key)?CODE_FILE_TYPES[key]:'txt');
+}
 
 function renderPlainCode(text, kind) {
   return renderCode({ text, lang: PLAIN_LANGUAGE[kind] || '', label: kind });
@@ -104,7 +111,8 @@ function renderCode({ text, lang = '', label: forcedLabel }) {
     highlighted = escapeHtml(text);
   }
   const copyButton = streamingRender ? '' : `<button class="aiMagic-copy-btn" type="button" aria-label="Copy ${escapeHtml(label)} code" data-code="${encodeCode(text)}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
-  return `<div class="aiMagic-code-container"><div class="aiMagic-code-header"><span class="aiMagic-code-lang">${escapeHtml(label)}</span>${copyButton}</div><pre><code class="hljs${knownLanguage ? ` language-${escapeHtml(knownLanguage)}` : ''}">${highlighted}</code></pre></div>`;
+  const downloadButton = streamingRender ? '' : `<button class="aiMagic-download-btn" type="button" aria-label="Download ${escapeHtml(label)} code" title="Download code" data-file-name="${codeDownloadName(language)}"><svg data-icon="download" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg><svg data-icon="saved" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="m5 12 4 4L19 6"/></svg></button>`;
+  return `<div class="aiMagic-code-container"><div class="aiMagic-code-header"><span class="aiMagic-code-lang">${escapeHtml(label)}</span><div class="aiMagic-code-actions">${copyButton}${downloadButton}</div></div><pre><code class="hljs${knownLanguage ? ` language-${escapeHtml(knownLanguage)}` : ''}">${highlighted}</code></pre></div>`;
 }
 
 function safeHref(value, { image = false } = {}) {
@@ -297,4 +305,4 @@ if (typeof window !== 'undefined') {
   window.AiMagicMessageRenderer = { render: renderChatMarkdown, decodeCode, copyCode, hydrate };
 }
 
-export { renderChatMarkdown, decodeCode, copyCode, safeHref };
+export { renderChatMarkdown, decodeCode, copyCode, safeHref, codeDownloadName };

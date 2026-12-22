@@ -1297,6 +1297,26 @@ $('aiMagic-chat-messages').addEventListener('click', async (event) => {
     window.api.openExternal(link.href).catch(() => {});
     return;
   }
+  const download = event.target.closest('.aiMagic-download-btn');
+  if (download) {
+    if (download.disabled) return;
+    const source = download.closest('.aiMagic-code-container')?.querySelector('.aiMagic-copy-btn[data-code]');
+    if (!source || !window.api.downloadChatAsset) return window.showFlowError?.('Code download is unavailable.');
+    download.disabled = true;
+    const originalLabel = download.getAttribute('aria-label');
+    try {
+      const result = await window.api.downloadChatAsset({ kind:'code', name:download.dataset.fileName, content:window.AiMagicMessageRenderer.decodeCode(source.dataset.code) });
+      if (result?.ok) {
+        download.querySelector('[data-icon=download]')?.setAttribute('hidden','');
+        download.querySelector('[data-icon=saved]')?.removeAttribute('hidden');
+        download.setAttribute('aria-label','Code saved');
+        download.title='Code saved';
+        setTimeout(()=>{if(download.isConnected){download.querySelector('[data-icon=download]')?.removeAttribute('hidden');download.querySelector('[data-icon=saved]')?.setAttribute('hidden','');download.setAttribute('aria-label',originalLabel||'Download code');download.title='Download code';}},1800);
+      } else if (!result?.cancelled) window.showFlowError?.(result?.error || 'Could not save code.');
+    } catch { window.showFlowError?.('Could not save code.'); }
+    finally { download.disabled = false; }
+    return;
+  }
   const btn = event.target.closest('.aiMagic-copy-btn');
   if (!btn || btn.dataset.copying) return;
   btn.dataset.copying = '1';

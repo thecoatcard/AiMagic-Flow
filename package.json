@@ -19,6 +19,7 @@
     "marked": "^18.3.0",
     "marked-katex-extension": "^5.1.13",
     "playwright-core": "1.59.1",
+    "sax": "1.6.1",
     "uiohook-napi": "^1.5.5"
   },
   "devDependencies": {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderChatMarkdown, decodeCode, copyCode, safeHref } from '../chat-markdown-renderer.mjs';
+import { renderChatMarkdown, decodeCode, copyCode, safeHref, codeDownloadName } from '../chat-markdown-renderer.mjs';
 
 test('renders Markdown blocks, inline formatting, nested lists and blockquotes', () => {
   const html = renderChatMarkdown('# Heading\n\n**bold _italic_** ~~gone~~ and `code`\n\n- one\n  - nested\n\n> quote\n>\n> ## nested heading\n\n---\n\n###### last heading');
@@ -125,4 +125,17 @@ test('each chart type draws SVG, escapes text and adds tooltips', () => {
   assert.equal((donut.match(/<path/g) || []).length, 2);
   assert.match(donut, /75\.0%/);
   assert.equal(renderChartHtml(parseChartSpec('{"type":"pie","labels":["a"],"series":[{"data":[0]}]}')), null);
+});
+
+test('complete code blocks expose safe language-specific download names without duplicating or changing source',()=>{
+  for(const [lang,name] of Object.entries({python:'code.py',typescript:'code.ts',javascript:'code.js','c++':'code.cpp',csharp:'code.cs',bash:'code.sh',powershell:'code.ps1',svg:'code.txt',madeup:'code.txt',exe:'code.txt'})){
+    assert.equal(codeDownloadName(lang),name);
+    const code='  const example = "héllo";\r\n';
+    const html=renderChatMarkdown('```'+lang+'\n'+code+'\n```');
+    assert.match(html,new RegExp('data-file-name="'+name.replace('.','\\.')+'"'));
+    assert.match(html,/class="aiMagic-download-btn"[^>]*aria-label="Download/);
+    assert.match(html,/class="aiMagic-copy-btn"/);
+    assert.equal((html.match(/data-code="/g)||[]).length,1);
+  }
+  assert.doesNotMatch(renderChatMarkdown('```python\nprint(1)',{streaming:true}),/aiMagic-download-btn/);
 });
