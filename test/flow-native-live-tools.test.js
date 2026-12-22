@@ -8,6 +8,7 @@ const {createComposioTools}=require('../flow-composio-tools');
 const {createAutoApprovalPolicy}=require('../flow-auto-approval');
 const settle=async()=>{for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r));};
 const READ='GMAIL_FETCH_EMAILS', THREAD='GMAIL_GET_THREAD', SEARCH='NOTION_SEARCH', BLOCK='NOTION_LIST_BLOCK_CHILDREN', SEND='GMAIL_REPLY_TO_THREAD';
+const THREAD_ID='19aa12bb34cc56de', MESSAGE_ID='19aa12bb34cc56dd', PAGE_ID='12345678-1234-1234-1234-123456789abc', MARKER='a'.repeat(64);
 const schemas={
  [READ]:{type:'object',properties:{query:{type:'string'}},required:['query']},
  [THREAD]:{type:'object',properties:{thread_id:{type:'string'}},required:['thread_id']},
@@ -30,18 +31,18 @@ function fixture(opts={}){
    if(path.startsWith('/v1/composio/tool-meta')){
     const tool=decodeURIComponent(path.split('=')[1]);return {tool,version:'v1',readOnly:tool!==SEND,schemaStatus:'available',inputSchema:schemas[tool]};
    }
-   if(path.startsWith('/v1/composio/toolkit-status'))return {toolkit:path.split('=')[1],connectionState:'connected'};
+   if(path.startsWith('/v1/composio/toolkit-status')){const q=new URL(path,'https://fixture.invalid').searchParams;return {toolkit:q.get('toolkit'),connectionState:'connected',...(q.get('readProof')==='1'&&{readConnectionMarker:MARKER})};}
    if(path==='/v1/composio/execute'){
     executes.push(request.body);
     if(opts.execute)return opts.execute(request.body,request.signal);
     const data=({
-     [READ]:{messages:[{thread_id:'th-1',subject:'Interview schedule',sender:'Alice',snippet:'Next round'}]},
-     [THREAD]:{thread:{id:'th-1',messages:[{sender:'Alice',body:'Please attend on Friday at 10 AM.'}]}},
-     [SEARCH]:{results:[{id:'pg-1',title:'Project Atlas'}]},
+     [READ]:{messages:[{messageId:MESSAGE_ID,threadId:THREAD_ID,subject:'Interview schedule',sender:'Alice',snippet:'Next round'}]},
+     [THREAD]:{thread:{id:THREAD_ID,messages:[{sender:'Alice',body:'Please attend on Friday at 10 AM.'}]}},
+     [SEARCH]:{object:'list',results:[{object:'page',id:PAGE_ID,title:'Project Atlas'}]},
      [BLOCK]:{results:[{type:'paragraph',paragraph:{rich_text:[{plain_text:'Decision: ship Friday; owner Alex.'}]}}]},
      [SEND]:{sent:true},
     })[request.body.tool];
-    return {successful:true,resultType:'completed',data};
+    return {successful:true,resultType:'completed',data,...(request.body.tool!==SEND&&{readConnectionMarker:MARKER})};
    }
    throw Error('unexpected fixture request');
   }});
@@ -68,10 +69,9 @@ test('native session advertises only negotiated functions, Gmail discovery -> re
  h.speak('Check my Gmail unread');const tools=await h.discover();assert.equal(tools.status,'ok');assert.equal(tools.tools[0].tool,READ);
  const read=await h.action('read-1',READ,{query:'is:unread'});
  assert.equal(read.status,'done');assert.equal(read.result.messages[0].subject,'Interview schedule');assert.equal(h.cards.length,0);
- // Opaque follow-up IDs returned by the tool use the existing proof policy;
- // if the ID has not been independently proved, a real review is required.
- await h.action('detail-1',THREAD,{thread_id:'th-1'});
- if(h.cards.length){h.approvals.resolveFromUser(h.cards.at(-1).id,'approved');await settle();}
+ // Same-turn exact ID from an independently attested search is preapproved.
+ await h.action('detail-1',THREAD,{thread_id:THREAD_ID});
+ assert.equal(h.cards.length,0);
  const detail=h.session().frames.find(f=>f.id==='detail-1')?.response;
  assert.equal(detail.status,'done');assert.equal(detail.result.thread.messages[0].body,'Please attend on Friday at 10 AM.');
  assert.deepEqual(h.session().frames.map(x=>x.id),['discover','read-1','detail-1']);
@@ -80,9 +80,9 @@ test('native session advertises only negotiated functions, Gmail discovery -> re
 test('Notion native query -> page ID -> block content, no text chat fallback',async()=>{
  const h=fixture();await h.svc.start();h.speak('Read Notion Project Atlas');
  const found=await h.discover('notion-discover','Notion search and page blocks');assert.equal(found.tools[0].tool,SEARCH);
- const pages=await h.action('notion-query',SEARCH,{query:'Project Atlas'});assert.equal(pages.result.results[0].id,'pg-1');
- await h.action('notion-blocks',BLOCK,{block_id:'pg-1'});
- if(h.cards.length){h.approvals.resolveFromUser(h.cards.at(-1).id,'approved');await settle();}
+ const pages=await h.action('notion-query',SEARCH,{query:'Project Atlas'});assert.equal(pages.result.results[0].id,PAGE_ID);
+ await h.action('notion-blocks',BLOCK,{block_id:PAGE_ID});
+ assert.equal(h.cards.length,0);
  const detail=h.session().frames.find(f=>f.id==='notion-blocks')?.response;
  assert.equal(detail.status,'done');assert.match(detail.result.results[0].paragraph.rich_text[0].plain_text,/Decision: ship Friday/);
  await h.svc.end();
