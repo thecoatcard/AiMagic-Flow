@@ -40,7 +40,7 @@
           transform var(--motion-fast) var(--ease-change);
       }
       #icon:hover {
-        scale: 1.05;
+        scale: 1.02;
       }
       #icon:focus-visible {
         outline: 2px solid var(--flow-accent);
@@ -189,7 +189,8 @@
           transform 120ms ease-out;
       }
       .reminder .halo {
-        animation: nudge 3.6s var(--ease-change) infinite;
+        animation: none;
+        opacity: 0.38;
       }
       /* listening: a red ring that swells with your voice (--level is set from the mic) and breathes when quiet */
       .listening .halo {
@@ -204,13 +205,13 @@
           scale: 1;
         }
         50% {
-          scale: 1.05;
+          scale: 1.02;
         }
       }
       /* done and error: one ripple leaves the pill, and the whole pill gives a tiny pop or shake */
       .done .halo,
       .error .halo {
-        animation: ripple 720ms var(--ease-enter) both;
+        animation: ripple 360ms var(--ease-enter) both;
       }
       .done .halo {
         border-color: var(--flow-ok);
@@ -230,21 +231,21 @@
       }
       /* The pop plays on the pill's own transform, so it never fights the icon's hover and press scale. */
       #icon.done .pill {
-        animation: pop 420ms var(--ease-enter);
+        animation: pop 220ms var(--ease-enter);
       }
       @keyframes pop {
         from {
           transform: scale(1);
         }
         35% {
-          transform: scale(1.07);
+          transform: scale(1.035);
         }
         to {
           transform: scale(1);
         }
       }
       #icon.error {
-        animation: shake 360ms var(--ease-change);
+        animation: none;
       }
       @keyframes shake {
         from,
@@ -396,6 +397,7 @@
         .g-bars rect {
           transform: scaleY(0.55);
         }
+        #icon:hover, #icon:active { scale:1; }
       }
     </style>
   </head>

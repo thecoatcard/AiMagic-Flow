@@ -1,0 +1,169 @@
+
+/*
+ * Whole-app HIG refinement for Windows Electron (not macOS imitation).
+ * Apple skill: typography > Ensuring legibility, layout > Best practices,
+ * sidebars > Best practices, motion > Providing feedback, accessibility > Vision.
+ * Existing app palette, window/IPC ownership and interaction states remain intact.
+ */
+:root {
+  --hig-secondary: color-mix(in srgb,var(--ink) 78%,var(--panel));
+  --hig-divider: color-mix(in srgb,var(--line) 76%,var(--line-strong));
+  --hig-focus: var(--brand);
+  --hig-action: light-dark(color-mix(in srgb,var(--brand) 82%,black),var(--brand));
+  --hig-action-hover: light-dark(color-mix(in srgb,var(--brand-hover) 88%,black),var(--brand-hover));
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-slow: 220ms;
+  --press-scale: calc(1 - .02 * var(--motion-distance));
+  --press-scale-sm: calc(1 - .035 * var(--motion-distance));
+}
+:root[data-palette="high-contrast"] { --hig-secondary:var(--ink); --hig-divider:var(--line-strong); }
+
+/* A single, recognizable focus treatment, including secondary windows and textareas. */
+.aimagic-frame :is(textarea, a[href], summary):focus-visible,
+.qa-panel :is(button, summary, [tabindex], a[href]):focus-visible,
+.dlg :is(button, a[href], [tabindex]):focus-visible,
+.auth-gate .auth-input:focus-visible {
+  outline: 2px solid var(--hig-focus); outline-offset: 2px;
+}
+.aimagic-frame .aimagic-chat-input:focus-visible { outline:none; }
+.aimagic-frame .subnav, .aimagic-frame .rail { scrollbar-width:thin; scrollbar-color:var(--line-strong) transparent; }
+.aimagic-frame .subnav button[data-nav-item] { padding-block:7px; }
+.aimagic-frame .subnav-group h3 { margin-block:10px 5px; letter-spacing:.055em; }
+.aimagic-frame #nav > button[data-page] {
+  transition:background-color var(--motion-fast) ease,color var(--motion-fast) ease,box-shadow var(--motion-fast) ease;
+}
+.aimagic-frame .sidebar-chat-item { transition:background-color var(--motion-fast) ease; }
+.aimagic-frame #nav > button[data-page]:active,
+.aimagic-frame .subnav button[data-nav-item]:active { transform:none; }
+
+/* Standard surfaces for settings; reserve emphasis for selection and the main action. */
+.aimagic-frame .ph { margin-bottom:20px; }
+.aimagic-frame .ph h1 { text-wrap:balance; }
+.aimagic-frame .page:not(.aimagic-chat-page) h2 { font-weight:650; letter-spacing:-.015em; }
+.aimagic-frame .page :is(.hint,.d,.flow-apps-count,.flow-apps-privacy,.flow-app-detail) { color:var(--hig-secondary); }
+.aimagic-frame .page :is(.rows,.list,.guide,.upd-hero) { border-color:var(--hig-divider); }
+.aimagic-frame .row { padding-block:12px; }
+.aimagic-frame .row > * { min-width:0; }
+.aimagic-frame .row .t { overflow-wrap:anywhere; }
+.aimagic-frame .row .ctl { min-width:0; }
+.aimagic-frame .row .ctl :is(input,textarea,select) { max-width:100%; }
+.aimagic-frame .row:not(.stack):has(> .ctl > .switch:only-child) {
+  grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:16px;
+}
+.aimagic-frame .row:not(.stack):has(> .ctl > .switch:only-child) > .ctl { justify-content:flex-end; }
+/* Larger hit target without changing the visual switch size or checked semantics. */
+.aimagic-frame .switch { height:34px; background:transparent; }
+.aimagic-frame .switch::before { inset:6px 0; opacity:1; background:hsl(var(--switch-track)); }
+.aimagic-frame .switch[aria-checked="true"]::before { background:var(--hig-action); }
+.aimagic-frame .switch::after { top:9px; }
+.aimagic-frame .row .ctl .btn { max-width:100%; white-space:normal; text-wrap:pretty; }
+.aimagic-frame .auth-input::placeholder, .aimagic-frame .page :is(input,textarea)::placeholder,
+.auth-gate .auth-input::placeholder { color:var(--hig-secondary); opacity:1; }
+
+/* Chat and transient activity should read like content, not flashing decoration. */
+.aimagic-frame .aiMagic-turn-head { margin-bottom:7px; }
+.aimagic-frame .aiMagic-agent-name { color:var(--ink); }
+.aimagic-frame .aiMagic-chat-message.ai:last-child .aiMagic-msg-actions { opacity:1; }
+.aimagic-frame .aiMagic-msg-action-btn { color:var(--hig-secondary); min-height:32px; font-size:12px; }
+.aimagic-frame .aiMagic-msg-action-btn:hover { color:var(--ink); }
+.aimagic-frame .aiMagic-chat-message-content :is(h1,h2,h3) { text-wrap:balance; line-height:1.3; }
+.aimagic-frame .aiMagic-chat-message-content li + li { margin-block-start:4px; }
+.aimagic-frame .aimagic-composer { border-color:var(--hig-divider); }
+.aimagic-frame .aimagic-composer:focus-within { border-color:var(--hig-focus); }
+.aimagic-frame .flow-composer-tools .aimagic-tool-btn:not(:disabled):active { transform:scale(.98); }
+.aimagic-frame .flow-composer-tools .aimagic-send-btn:not(:disabled) { background:var(--hig-action); }
+.aimagic-frame .flow-composer-tools .aimagic-send-btn:not(:disabled):hover { background:var(--hig-action-hover); }
+.aimagic-frame .wl-text { font-weight:550; }
+.aimagic-frame .wl-step-label { overflow-wrap:anywhere; }
+.aimagic-frame .wl-panel.is-open { border-top:1px solid var(--hig-divider); }
+.aimagic-frame .wl-orb::after { animation:none; } /* Existing progress dot and text remain. */
+.aimagic-frame .wl-text.is-enter { animation-duration:180ms; }
+.aimagic-frame .flow-voice-caption { padding-inline:2px; }
+.aimagic-frame .control-bar { gap:10px; }
+.aimagic-frame .control-line { min-width:0; overflow-wrap:anywhere; }
+.aimagic-frame .control-choices { flex-wrap:wrap; }
+
+/* Review and confirmation remain unmistakable; no change to the decision paths. */
+.aiMagic-approval-card { border-color:var(--hig-divider); border-radius:12px; }
+.aiMagic-approval-head { gap:8px; flex-wrap:wrap; }
+.aiMagic-approval-head strong { min-width:0; overflow-wrap:anywhere; font-weight:650; }
+.aiMagic-approval-tag,.aiMagic-approval-meta dt,.aiMagic-approval-data dt,.aiMagic-approval-label,.aiMagic-approval-trust { color:var(--hig-secondary); }
+.aiMagic-approval-meta,.aiMagic-approval-data { grid-template-columns:minmax(64px,max-content) minmax(0,1fr); gap:5px 10px; }
+.aiMagic-approval-meta dt,.aiMagic-approval-data dt { overflow-wrap:anywhere; max-width:130px; }
+.aiMagic-approval-actions { flex-wrap:wrap; }
+.aiMagic-approval-actions button { min-height:34px; }
+.qa-panel .aiMagic-approval-btn.primary,.dlg .btn.primary { background:var(--hig-action); color:var(--brand-ink); }
+.qa-panel .aiMagic-approval-btn.primary:hover:not(:disabled),.dlg .btn.primary:hover:not(:disabled) { background:var(--hig-action-hover); }
+.dlg { background:var(--panel); border-color:var(--hig-divider); max-height:100%; overflow:auto; }
+.dlg h3 { font-weight:650; line-height:1.3; letter-spacing:-.015em; }
+.dlg p { color:var(--hig-secondary); line-height:1.6; overflow-wrap:anywhere; }
+.dlg .dlg-actions { flex-wrap:wrap; gap:9px; }
+.dlg .btn { min-height:36px; font-weight:550; }
+.dlg .btn:not(.primary):not(.danger) { box-shadow:none; }
+.scrim { background:color-mix(in srgb,var(--bg) 78%,transparent); backdrop-filter:blur(4px); }
+.dlg .btn.danger { color:var(--danger-ink); }
+
+/* Quick Ask uses the same typography, palette, control sizes and functional surfaces. */
+.qa-header strong { font-weight:650; letter-spacing:-.015em; }
+.qa-header .btn { min-height:34px; }
+.qa-status { color:var(--hig-secondary); padding:6px 8px; border:1px solid var(--hig-divider); border-radius:8px; background:var(--bg); line-height:1.45; overflow-wrap:anywhere; }
+#qa-question { color:var(--ink); font-size:13px; line-height:1.5; margin:4px 0 9px; }
+#qa-answer { font-size:13px; line-height:1.62; }
+#qa-activity { color:var(--hig-secondary); border-color:var(--hig-divider); }
+#qa-activity summary { min-height:26px; padding-block:3px; }
+#qa-steps { line-height:1.5; }
+.qa-panel .btn:not(.primary) { box-shadow:none; }
+.qa-panel .qa-icon-btn[aria-pressed="true"] { background:var(--brand-soft); border-color:var(--brand); }
+.qa-footer { border-color:var(--hig-divider); }
+.qa-content { scrollbar-width:thin; scrollbar-color:var(--line-strong) transparent; }
+
+/* Tasks remain visibly actionable at short window heights. */
+.tasks-page .tasks-header { margin-bottom:12px; }
+.tasks-page .tasks-header .tasks-eyebrow { letter-spacing:.06em; }
+.tasks-page .tasks-create { margin-block:12px 18px; }
+.tasks-page .tasks-card,.tasks-page .tasks-run,.tasks-page .tasks-create { border-color:var(--hig-divider); }
+.tasks-page .tasks-preview { border-color:var(--line-strong); }
+.tasks-page .tasks-section-heading { margin-bottom:8px; }
+.tasks-page .tasks-card-heading h3 { line-height:1.35; }
+.tasks-page .tasks-actions { gap:7px; }
+.tasks-page .tasks-badge { font-weight:650; }
+.tasks-page .tasks-example { text-decoration-thickness:1px; }
+@media(max-height:620px) {
+  .tasks-page .tasks-header .tasks-eyebrow { display:none; }
+  .tasks-page .tasks-create { padding:12px; margin-block:9px 15px; }
+  .tasks-page .tasks-create>p { margin:5px 0 9px; }
+  .tasks-page .tasks-create form { gap:6px; }
+  .tasks-page .tasks-create textarea { min-height:64px; height:70px; padding:9px 10px; }
+  .auth-gate { padding:12px; align-items:safe center; }
+  .auth-gate .auth-card { padding:22px; }
+  .auth-gate .auth-brand { margin-bottom:18px; }
+}
+@media(max-width:760px) {
+  .aimagic-frame .page:not(.aimagic-chat-page) { padding-inline:16px; }
+  .aimagic-frame .rows { padding-inline:12px; }
+  .aimagic-frame .row:not(.stack):has(> .ctl > .switch:only-child) { column-gap:10px; }
+  .aiMagic-approval-meta,.aiMagic-approval-data { grid-template-columns:minmax(60px,auto) minmax(0,1fr); }
+}
+@media(max-width:440px) {
+  .qa-panel .aiMagic-approval-meta,.qa-panel .aiMagic-approval-data { grid-template-columns:minmax(55px,auto) minmax(0,1fr); }
+  .qa-panel .aiMagic-approval-meta dt,.qa-panel .aiMagic-approval-data dt { max-width:100px; }
+}
+@media(prefers-reduced-transparency:reduce) {
+  .scrim,.flow-diagram-dialog::backdrop { backdrop-filter:none; -webkit-backdrop-filter:none; }
+  .dlg,.qa-panel { background:var(--panel); }
+}
+@media(prefers-contrast:more) {
+  :root { --hig-secondary:var(--ink); --hig-divider:var(--line-strong); }
+}
+@media(forced-colors:active) {
+  .aimagic-frame :is(textarea,a[href],summary):focus-visible,.qa-panel :is(button,summary,[tabindex],a[href]):focus-visible,.dlg :is(button,a[href],[tabindex]):focus-visible,.auth-gate .auth-input:focus-visible { outline-color:Highlight; }
+  .aimagic-frame .switch::before { border:1px solid ButtonText; }
+  .aimagic-frame .switch[aria-checked="true"]::before { background:Highlight; }
+  .aimagic-frame .switch[aria-checked="true"]::after { background:HighlightText; }
+}
+@media(prefers-reduced-motion:reduce) {
+  :root { --motion-fast:1ms; --motion-base:1ms; --motion-slow:1ms; --motion-distance:0; }
+  .aimagic-frame .flow-composer-tools .aimagic-tool-btn:not(:disabled):active { transform:none; }
+  .qa-panel *, .dlg * { scroll-behavior:auto !important; }
+}
