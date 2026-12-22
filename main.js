@@ -1601,7 +1601,7 @@ app.whenReady().then(() => {
     } finally { autoConsentPromptOpen = false; }
   });
   ipcMain.handle('approval:pending', (e) => fromMainWindow(e)
-    ? { ok: true, items: flowApprovals.listPending().map((i) => ({ ...i, requestId: chatRequestIds.get(i.chatId) })) }
+    ? { ok: true, items: flowApprovals.listPending().filter(i => !quickAsk?.owns(i.chatId) || (i.kind === 'control' && /^(desktop|browser)\./.test(i.operation || ''))).map((i) => ({ ...i, requestId: chatRequestIds.get(i.chatId) })) }
     : { ok: false, error: 'Not allowed.' });
   ipcMain.handle('gates:get', (e) => fromMainWindow(e) ? { ok: true, gates: flowGates.snapshot() } : { ok: false, error: 'Not allowed.' });
   ipcMain.handle('gates:set', (e, name, on) => {
