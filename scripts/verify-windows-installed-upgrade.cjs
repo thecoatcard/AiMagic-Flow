@@ -103,6 +103,7 @@ async function launch(exe, profile) {
     };
     const quit = async label => {
       console.log('Requesting app quit:', label);
+      await evaluate(mainExpr("for (const event of ['before-quit','will-quit','quit']) app.prependOnceListener(event,()=>process.stderr.write('UPGRADE_SMOKE_QUIT_PHASE '+event+'\\n')); return true"), label + ' install quit diagnostics');
       // Electron's updater can close the inspector before the evaluate reply
       // is delivered. Its actual process exit, not that reply, is the proof of
       // quitting. Still require exit and later prove the exact installed build.
@@ -111,7 +112,8 @@ async function launch(exe, profile) {
       const acknowledgedOrExit = await Promise.race([request, exited.then(() => null)]);
       if (acknowledgedOrExit) console.log('Quit acknowledgement unavailable:', acknowledgedOrExit.message);
       await Promise.race([exited, sleep(30_000, undefined, { ref: false }).then(() => {
-        throw new Error(label + ' did not exit' + (acknowledgedOrExit ? ': ' + acknowledgedOrExit.message : ''));
+        const phases = stderr.split(/\r?\n/).filter(line => line.includes('UPGRADE_SMOKE_QUIT_PHASE')).join(', ');
+        throw new Error(label + ' did not exit; lifecycle: ' + (phases || 'no quit event observed') + (acknowledgedOrExit ? ': ' + acknowledgedOrExit.message : ''));
       })]);
       ws.close();
       console.log('App exited:', label);
@@ -210,6 +212,12 @@ async function run() {
     const after = await until(() => live.observe(identity, 'installed candidate identity'), 'installed candidate identity');
     assert.deepEqual(after, { ...first, version });
     assert.equal(await fs.readFile(marker, 'utf8'), 'retained');
+    // app.isReady() alone only says Electron initialized. Also verify the
+    // installed candidate's actual renderer and authenticated-settings IPC
+    // have finished starting before testing its ordinary tray/app quit.
+    const rendererReady = mainExpr("const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html')); if(!w || w.webContents.isLoading()) return false; const state=await w.webContents.executeJavaScript('window.api?.getSessionStatus()'); return !!state && state.phase !== 'restoring';");
+    await until(() => live.observe(rendererReady, 'candidate renderer and session startup'), 'candidate renderer and session startup', 60_000);
+    console.log('Candidate renderer is ready.');
     console.log('PASS installed ' + baseline + ' → ' + version + '; profile retained; production provider restored.');
     await live.quit('candidate');
     live = undefined;
