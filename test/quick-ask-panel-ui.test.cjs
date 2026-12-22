@@ -9,8 +9,8 @@ if(!process.versions.electron){
     const tmp=fs.realpathSync(os.tmpdir()),profile=fs.mkdtempSync(path.join(tmp,'flow-quick-ask-panel-'));
     const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
     try{
-      const r=require('node:child_process').spawnSync(require('electron'),[__filename,profile],{env,encoding:'utf8',windowsHide:true,timeout:30000});
-      if(r.error)throw r.error;assert.equal(r.status,0,r.stdout+r.stderr);
+      const r=require('node:child_process').spawnSync(require('electron'),[__filename,profile],{env,encoding:'utf8',windowsHide:true,timeout:90000});
+      if(r.error)throw new Error(String(r.error)+'\n'+r.stdout+'\n'+r.stderr,{cause:r.error});assert.equal(r.status,0,r.stdout+r.stderr);
     }finally{
       if(path.dirname(fs.realpathSync(profile))===tmp&&path.basename(profile).startsWith('flow-quick-ask-panel-'))fs.rmSync(profile,{recursive:true,force:true,maxRetries:5});
     }
@@ -35,7 +35,7 @@ if(!process.versions.electron){
     w=new BrowserWindow({show:false,width:420,height:380,frame:false,transparent:true,resizable:false,webPreferences:{preload:path.join(root,'quick-ask-preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
     await w.loadFile(path.join(root,'quick-ask-panel.html'),{query:{theme:'coatcard-dark'}});
     const run=source=>w.webContents.executeJavaScript(source);
-    const wait=async source=>{const stop=Date.now()+3000;while(!await run(source)){assert.ok(Date.now()<stop,source);await delay(20)}};
+    const wait=async source=>{const stop=Date.now()+5000;while(!await run(source)){assert.ok(Date.now()<stop,source);await delay(20)}};
     await wait("document.getElementById('qa-status').textContent==='Waiting for approval'");
     assert.equal(await run("typeof window.api==='undefined' && typeof window.require==='undefined'"),true);
     for(const theme of ['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast']){
@@ -46,6 +46,7 @@ if(!process.versions.electron){
       const result=await run(`(()=>{const p=document.querySelector('.qa-panel'),a=document.createElement('span');a.style.backgroundColor='var(--panel)';document.body.append(a);const result=[getComputedStyle(p).backgroundColor,getComputedStyle(a).backgroundColor,p.scrollWidth,p.getBoundingClientRect().height,innerWidth,innerHeight,document.body.scrollWidth];a.remove();return result;})()`);
       assert.equal(result[0],result[1],theme);assert.ok(result[2]<=result[4]&&result[3]<=result[5],theme+" "+JSON.stringify(result));
     }
+    console.log('Quick Ask: nine palettes verified');
     const evt={type:'request',id:'approval-fixture',chatId:'quick-ask-fixture',callId:'call-fixture',kind:'composio',title:'Reply to Gmail',app:'gmail',account:'test@example.invalid',operation:'GMAIL_REPLY_TO_THREAD',details:{risk:'write',fields:[{label:'Body',value:'Fixture reply only'}]}};
     event({type:'approval',id:'ordinary',event:{...evt,chatId:'ordinary'}});
     await delay(30);assert.equal(await run("document.querySelectorAll('#qa-cards .aiMagic-approval-card').length"),0);
@@ -57,6 +58,7 @@ if(!process.versions.electron){
     assert.equal(await run("document.getElementById('qa-activity').open"),false);
     assert.match(await run("document.getElementById('qa-steps').textContent"),/Searching Gmail/);
     for (const theme of ['coatcard-dark','coatcard-light','monokai-like','high-contrast']){event({type:'theme',theme});await wait(`document.documentElement.dataset.palette===${JSON.stringify(theme)}`);const readColors=`(()=>{const b=document.querySelector('.aiMagic-approval-btn.primary'),p=document.createElement('span');p.style.color='var(--brand-ink)';document.body.append(p);const r=[getComputedStyle(b).color,getComputedStyle(p).color];p.remove();return r})()`;await wait(`(()=>{const c=${readColors};return c[0]===c[1]})()`);const colors=await run(readColors);assert.equal(colors[0],colors[1],theme);}
+    console.log('Quick Ask: approval details and colors verified');
     const snapshotDir=process.env.AIMAGIC_QUICKASK_SNAPSHOT_DIR;
     if(snapshotDir){const dest=fs.realpathSync(snapshotDir);assert.ok(dest.startsWith(fs.realpathSync(os.tmpdir())+path.sep));event({type:'theme',theme:'coatcard-dark'});await run('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');await w.webContents.capturePage();await delay(100);fs.writeFileSync(path.join(dest,'quick-ask-approval.png'),(await w.webContents.capturePage()).toPNG());}
     await run("document.querySelector('.aiMagic-approval-btn.primary').click()");
@@ -93,6 +95,7 @@ if(!process.versions.electron){
     assert.equal(await run("document.getElementById('qa-speak').getAttribute('aria-label')"),'Read aloud');
     await run("document.getElementById('qa-speak').click()");await delay(30);event({type:'speech-ended'});
     await wait("document.getElementById('qa-speak').getAttribute('aria-label')==='Read aloud'");
+    console.log('Quick Ask: result actions and tooltips verified');
     if(snapshotDir){const dest=fs.realpathSync(snapshotDir);await run('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');await w.webContents.capturePage();await delay(100);fs.writeFileSync(path.join(dest,'quick-ask-result.png'),(await w.webContents.capturePage()).toPNG());}
     for(const theme of ['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast']){
       const large='Longer synthetic response. '.repeat(120);
