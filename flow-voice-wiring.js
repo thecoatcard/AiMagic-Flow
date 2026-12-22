@@ -9,8 +9,9 @@ const { createLiveVoice } = require('./flow-live-voice');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 
 const VOICE_TOOLS = Object.freeze(['flow_delegate']);
-const VOICE_NOTE = 'This request came from a spoken conversation. Answer in at most three short sentences with no Markdown, links or lists, '
-  + 'so it can be read aloud. Describe a change as made only when the tool result status is done.';
+const VOICE_NOTE = 'This request came from a spoken conversation. Lead with the key answer or outcome; be concise by default. '
+  + 'When the user requests detail, explain the important points in natural spoken language, including reasons and next steps when useful. '
+  + 'Avoid Markdown, raw links and visual formatting. Describe a change as made only when the tool result status is done; distinguish uncertainty, failure and a task that only started.';
 
 function createLiveVoiceService({
   ipcMain,
@@ -56,6 +57,13 @@ function createLiveVoiceService({
         signal,
         chatId,
         sendText: () => {},
+        onActivity: (message) => {
+          // The loop reports fixed tool/status labels, not arguments or model reasoning.
+          // A delegate may finish after the caller has ended or another voice chat started.
+          if (!signal.aborted && service.snapshot().chatId === chatId) {
+            try { send('voice:event', { type: 'notice', chatId, message }); } catch {}
+          }
+        },
         streamTurn: ({ text, history, images, final, signal: turnSignal }) => streamTurn({
           text,
           history,

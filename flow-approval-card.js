@@ -11,12 +11,18 @@
   'use strict';
 
   const END_TEXT = {
-    approved: 'Approved.',
+    approved: 'Approved. Waiting for the action result...',
     declined: 'Cancelled. Nothing was sent.',
     cancelled: 'Closed. Nothing was sent.',
     expired: 'Expired. Nothing was sent. Ask again to review it.',
   };
 
+  const COMPLETE_TEXT = {
+    done: 'Action finished.', started: 'Control task started. See the task status.',
+    failed: 'Action failed.', error: 'Action did not finish successfully.',
+    unknown: 'Outcome could not be confirmed. Check the destination.',
+    not_run: 'Action did not run.', closed: 'Review closed. See task status.',
+  };
   const clip = (value, max) => String(value ?? '').slice(0, max);
 
   function el(doc, tag, className, text) {
@@ -27,7 +33,7 @@
   }
 
   // evt: the `request` event from main. onDecide(id, decision, trust) sends the click to main.
-  function create(doc, evt, onDecide) {
+  function create(doc, evt, onDecide, { schedule = setTimeout, cancelSchedule = clearTimeout } = {}) {
     const card = el(doc, 'div', 'aiMagic-approval-card');
     card.setAttribute('role', 'group');
     card.setAttribute('aria-label', 'Review app action');
@@ -75,6 +81,23 @@
     card.append(actions, status);
 
     let settled = false;
+    let decision = null;
+    let dismissTimer = null;
+    let removed = false;
+    const dismiss = (immediate = false) => {
+      if (removed) return;
+      if (dismissTimer !== null) {
+        if (!immediate) return;
+        cancelSchedule(dismissTimer);
+        dismissTimer = null;
+      }
+      const remove = () => { removed = true; dismissTimer = null; card.remove(); };
+      if (immediate) remove();
+      else {
+        card.classList.add('is-dismissing');
+        dismissTimer = schedule(remove, 250);
+      }
+    };
     const lock = (text) => {
       settled = true;
       approve.disabled = true;
@@ -86,14 +109,27 @@
     const decide = (decision) => {
       if (settled) return;
       lock('Sending your decision...');
-      Promise.resolve(onDecide(evt.id, decision, !!trustBox?.checked)).catch(() => {});
+      Promise.resolve().then(() => onDecide(evt.id, decision, !!trustBox?.checked)).catch(() => end('expired'));
     };
     approve.addEventListener('click', () => decide('approved'));
     cancel.addEventListener('click', () => decide('declined'));
 
-    // The main process has the final word. A resolved event ends the card whatever was clicked.
-    const end = (decision) => lock(END_TEXT[decision] || END_TEXT.cancelled);
-    return { el: card, end, id: String(evt.id), isSettled: () => settled };
+    // A review being approved is not proof an action ran. Keep it until the completion event.
+    const end = (value) => {
+      decision = Object.hasOwn(END_TEXT, value) ? value : 'cancelled';
+      lock(END_TEXT[decision]);
+      if (decision !== 'approved') dismiss();
+    };
+    const complete = (status) => {
+      if (removed || decision !== 'approved') return;
+      lock(Object.hasOwn(COMPLETE_TEXT, status) ? COMPLETE_TEXT[status] : COMPLETE_TEXT.closed);
+      dismiss();
+    };
+    return {
+      el: card, end, complete, dismiss, id: String(evt.id), chatId: String(evt.chatId ?? ''),
+      callId: String(evt.callId ?? ''), kind: evt.kind, operation: evt.operation,
+      isSettled: () => settled, isApproved: () => decision === 'approved',
+    };
   }
 
   return { create, END_TEXT };

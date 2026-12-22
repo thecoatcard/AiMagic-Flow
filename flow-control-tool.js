@@ -39,7 +39,7 @@ function buildDeclaration(modes) {
   };
 }
 
-function createControlStartTool({ gates, resolveTarget, requestApproval, controlStart, getAccount = () => '', getAccountLabel = () => '' } = {}) {
+function createControlStartTool({ gates, resolveTarget, requestApproval, controlStart, getAccount = () => '', getAccountLabel = () => '', onActionFinished = () => {} } = {}) {
   const declined = new Set(); // chat ids where a connected-app action was declined, closed or cancelled
   const open = new Set(); // abort controllers of cards waiting for a click
 
@@ -59,7 +59,7 @@ function createControlStartTool({ gates, resolveTarget, requestApproval, control
     message: 'The user did not approve browser or desktop control. Nothing was started. Do not retry or reach the same goal another way.' });
 
   // Never throws. `ctx`: { chatId, signal, source: 'text'|'voice', callId? }.
-  async function handle(call, ctx = {}) {
+  async function run(call, ctx = {}) {
     const abort = new AbortController();
     try {
       const mode = call?.args?.mode === 'desktop' ? 'desktop' : call?.args?.mode === 'browser' ? 'browser' : '';
@@ -114,6 +114,16 @@ function createControlStartTool({ gates, resolveTarget, requestApproval, control
     } finally {
       open.delete(abort);
     }
+  }
+
+  async function handle(call, ctx = {}) {
+    const result = await run(call, ctx);
+    try {
+      onActionFinished({ type: 'completed', chatId: String(ctx.chatId || ''), callId: String(call?.id || ''),
+        kind: 'control', operation: 'control_start',
+        status: ['started', 'not_run'].includes(result?.status) ? result.status : 'error' });
+    } catch {}
+    return result;
   }
 
   function cancelOpen() { for (const a of [...open]) a.abort(); open.clear(); }

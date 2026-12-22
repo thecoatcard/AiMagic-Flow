@@ -207,6 +207,10 @@
             <button class="btn primary" id="aimagic-goto-key" type="button">Sign in</button>
           </div>
 
+          <div class="aimagic-key-banner" id="auto-approval-banner" role="status" hidden>
+            <span>Auto-approval is on for connected apps.</span>
+            <button class="btn" id="auto-approval-stop" type="button">Turn off</button>
+          </div>
           <div id="aiMagic-chat-messages" class="aimagic-chat-messages">
             <div class="aiMagic-chat-welcome">
               <h2>Ask, say it, or show it.</h2>
@@ -946,16 +950,28 @@
 
         <!-- ===== Apps ===== -->
         <section class="page" id="page-apps" hidden>
-          <header class="ph"><h1>Apps</h1><p>Connect your apps so Flow can work with them. You approve every change.</p></header>
+          <header class="ph"><h1>Apps</h1><p>Connect your own apps so Flow can work with them. Approval is required by default.</p></header>
           <p class="msg" id="apps-msg" role="status"></p>
           <div class="rows">
             <div class="row">
               <div>
                 <div class="t">Let chat use my connected apps</div>
-                <div class="d" id="apps-chat-help">Flow can search and act in the apps you connect. You approve every change before it happens. While this is on, chat uses a lighter web search instead of Google Search.</div>
+                <div class="d" id="apps-chat-help">Flow can search and act in the apps you connect. While this is on, chat uses a lighter web search instead of Google Search.</div>
               </div>
               <div class="ctl">
                 <button type="button" class="switch" id="apps-chat-toggle" role="switch" aria-checked="false" aria-label="Let chat use my connected apps" aria-describedby="apps-chat-help"></button>
+              </div>
+            </div>
+          </div>
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="t">Auto-approve app actions</div>
+                <div class="d" id="auto-approval-help">Off by default. Enable for 30 minutes to automatically approve routine app reads and writes. Sensitive actions and control tasks still need approval.</div>
+                <p class="msg" id="auto-approval-status" role="status"></p>
+              </div>
+              <div class="ctl">
+                <button type="button" class="switch" id="auto-approval-toggle" role="switch" aria-checked="false" aria-label="Auto-approve connected app actions" aria-describedby="auto-approval-help"></button>
               </div>
             </div>
           </div>
@@ -974,7 +990,7 @@
 
         <!-- ===== Live Voice ===== -->
         <section class="page" id="page-live-voice" hidden>
-          <header class="ph"><h1>Live Voice</h1><p>Talk with Flow and hear spoken replies. Every change still needs your approval.</p></header>
+          <header class="ph"><h1>Live Voice</h1><p>Talk with Flow and hear spoken replies. App approvals follow your current Apps setting.</p></header>
           <p class="msg" id="voice-msg" role="status"></p>
           <div class="rows">
             <div class="row">
@@ -1171,6 +1187,7 @@
   <script src="chat-activity.js"></script>
   <script src="flow-approval-card.js"></script>
   <script src="renderer.js"></script>
+  <script src="flow-auto-approval-ui.js"></script>
 </body>
 
 </html>

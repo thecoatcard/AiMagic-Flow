@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme, dialog } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -50,6 +50,7 @@ const { registerNativeHost } = require('./control/browser-host-registration');
 const { registerBrowserIpc } = require('./control/browser-ipc');
 const { flowGates } = require('./flow-gates');
 const { createApprovals } = require('./flow-approvals');
+const { createAutoApprovalPolicy } = require('./flow-auto-approval');
 const { createComposioTools, runToolLoop } = require('./flow-composio-tools');
 const { createLiveVoiceService } = require('./flow-voice-wiring');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
@@ -290,24 +291,36 @@ function loadFlowGates() {
     for (const name of Object.keys(flowGates.snapshot())) if (saved[name] === true) flowGates.set(name, true);
   } catch {}
   flowGates.subscribe((name, on) => {
-    if (name === 'apps' && !on) { flowApprovals.cancelAll('gate-off'); composioTools.clear(); }
+    if (name === 'apps' && !on) {
+      autoConsentGeneration++;
+      autoApproval.disable();
+      sendWindowMessage('approval:auto-status', autoApproval.status());
+      flowApprovals.cancelAll('gate-off'); composioTools.clear();
+    }
     try { fs.writeFileSync(flowGatesFile(), JSON.stringify(flowGates.snapshot())); } catch {}
   });
 }
 
 // Approvals for connected-app actions. Only the main-window IPC handler resolves them.
 const chatRequestIds = new Map();
+const approvalAccount = () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '';
+let autoConsentGeneration = 0;
+const autoApproval = createAutoApprovalPolicy({
+  getAccount: approvalAccount,
+  isAvailable: () => hasGatewayAuth() && flowGates.isOn('apps'),
+});
+function sendApprovalEvent(event) {
+  if (liveVoiceService?.owns(event.chatId)) {
+    sendWindowMessage('voice:approval', event);
+    liveVoiceService.refresh();
+  } else {
+    sendWindowMessage('approval:event', { ...event, requestId: chatRequestIds.get(event.chatId) });
+  }
+}
 const flowApprovals = createApprovals({
-  getAccount: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
-  // Live Voice reviews show in the chat as the same card, on their own channel because there is no chat request.
-  send: (event) => {
-    if (liveVoiceService?.owns(event.chatId)) {
-      sendWindowMessage('voice:approval', event);
-      liveVoiceService.refresh();
-    } else {
-      sendWindowMessage('approval:event', { ...event, requestId: chatRequestIds.get(event.chatId) });
-    }
-  },
+  getAccount: approvalAccount,
+  canAutoApprove: autoApproval.shouldApprove,
+  send: sendApprovalEvent,
 });
 let liveVoiceService = null;
 // Timing and outcome only. No bodies, arguments or tokens.
@@ -317,6 +330,7 @@ const composioTools = createComposioTools({
   getAccount: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
   getAccountLabel: () => gatewayAuth.email || '',
   requestApproval: (req) => flowApprovals.request(req),
+  onActionFinished: sendApprovalEvent,
   record: (entry) => { composioStats.push({ ...entry, at: Date.now() }); if (composioStats.length > 100) composioStats.shift(); },
   request: async (apiPath, { method, body, signal } = {}) => {
     const auth = requireSignedInGatewayAuth();
@@ -407,6 +421,7 @@ const controlTool = createControlStartTool({
   },
   gates: flowGates,
   controlStart: (req) => controlController.start(req),
+  onActionFinished: sendApprovalEvent,
   requestApproval: (req) => flowApprovals.request(req),
   getAccountLabel: () => gatewayAuth.email || '',
   getAccount: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
@@ -425,6 +440,9 @@ function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   selectedWindowId = '';
   void browserMode.signOut();
   void liveVoiceService?.end('sign-out', 'Signed out. Live Voice ended.');
+  autoConsentGeneration++;
+  autoApproval.disable();
+  sendWindowMessage('approval:auto-status', autoApproval.status());
   flowApprovals.cancelAll('sign-out');
   composioTools.clear();
   controlTool.clear();
@@ -904,6 +922,8 @@ function formatGatewayError(err) {
   if (code === 'COMPOSIO_SESSION_PENDING') return 'Connected apps are being prepared. Wait a few seconds, then try Refresh.';
   if (code === 'COMPOSIO_SESSION_UNCONFIRMED') return 'Connected-app setup could not be confirmed. Contact support before reconnecting.';
   if (code === 'COMPOSIO_LIMIT') return 'The connected-app usage limit was reached. Try again when the plan resets.';
+  if (code === 'COMPOSIO_ACCOUNT_SCOPE_MISMATCH') return 'Connected-app ownership could not be verified. Contact support; do not reconnect until resolved.';
+  if (code === 'COMPOSIO_CONNECTION_REQUIRED') return 'Connect your own account for this app in Settings, Apps before trying again.';
   if (code === 'UNAUTHORIZED' || status === 401) {
     return 'Session expired or unauthorized. Please sign in again.';
   }
@@ -1490,6 +1510,35 @@ app.whenReady().then(() => {
     const id = typeof p?.id === 'string' ? p.id : '';
     const decision = p?.decision === 'approved' ? 'approved' : 'declined';
     return { ok: flowApprovals.resolveFromUser(id, decision, { trust: p?.trust === true }) };
+  });
+  let autoConsentPromptOpen = false;
+  ipcMain.handle('approval:auto-status', (e) => fromMainWindow(e) ? { ok: true, ...autoApproval.status() } : { ok: false });
+  ipcMain.handle('approval:auto-set', async (e, enabled) => {
+    if (!fromMainWindow(e)) return { ok: false };
+    if (enabled !== true) {
+      autoConsentGeneration++;
+      const status = autoApproval.disable();
+      sendWindowMessage('approval:auto-status', status);
+      return { ok: true, ...status };
+    }
+    const initial = autoApproval.status();
+    if (!initial.available || autoConsentPromptOpen) return { ok: false, ...initial };
+    if (initial.enabled) return { ok: true, ...initial };
+    const boundAccount = approvalAccount();
+    const consentGeneration = autoConsentGeneration;
+    const authGeneration = sessionGuard.current();
+    autoConsentPromptOpen = true;
+    try {
+      const answer = await dialog.showMessageBox(win, {
+        type: 'warning', title: 'Enable automatic app approvals?', message: 'Allow Flow to automatically approve routine connected-app reads and changes?',
+        detail: 'For the next 30 minutes, Flow can read and update connected apps, including sending routine messages, without showing an approval card. High-impact or sensitive actions, unknown tools, new browser/desktop access and step reviews still require your input. Turn this off at any time.',
+        buttons: ['Cancel', 'Enable for 30 minutes'], defaultId: 0, cancelId: 0, noLink: true,
+      });
+      if (answer.response === 1 && fromMainWindow(e) && autoConsentGeneration === consentGeneration && sessionGuard.isCurrent(authGeneration) && approvalAccount() === boundAccount && autoApproval.status().available) autoApproval.enable(boundAccount);
+      const status = autoApproval.status();
+      sendWindowMessage('approval:auto-status', status);
+      return { ok: true, ...status };
+    } finally { autoConsentPromptOpen = false; }
   });
   ipcMain.handle('approval:pending', (e) => fromMainWindow(e)
     ? { ok: true, items: flowApprovals.listPending().map((i) => ({ ...i, requestId: chatRequestIds.get(i.chatId) })) }

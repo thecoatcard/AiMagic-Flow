@@ -51,6 +51,14 @@ cancelAll(reason)                  // sign-out, session end, mode switch, Stop
 
 Rules: one pending id resolves once. A second resolve is a no-op. The model can never call `resolveFromUser`. Approval is bound to account, chatId, callId, operation, version and a hash of exactArgs. Changed args create a new request. Expiry default 5 minutes. Other phases receive `requestApproval` by injection and treat anything other than `approved` as no action.
 
+### 4.1 Connected-app auto-approval and live action status
+
+Auto-approval is a separate, in-memory user consent, not a persisted feature gate. It defaults off and is enabled only by a main-window setting with native confirmation. Consent is tied to the authenticated account for 30 minutes and is revoked when Apps is turned off, the account/session changes, or the user turns it off. Existing cards and previously declined actions do not become automatically approved.
+
+The main process may auto-approve new connected-app actions with a verified tool version and known read/write risk. Unknown, credential-related, destructive, financial, access-changing and other high-impact operations remain reviewed. Browser/desktop controls, target selection, and Guide/Review policies are unchanged. The model cannot enable the mode or resolve an approval.
+
+Approval events distinguish request, resolved, auto-approved, and completed. Approval is not completion; the UI retires an approved card only after the correlated action returns or the independent control step has ended. Activity updates show actual actions and outcomes without displaying hidden model reasoning, raw arguments or sensitive result contents.
+
 ## 5. Control task controller and adapters (phase 4, used by 5 and 6)
 
 File `control/task-controller.js`. Adapters live in `control/adapters/`.

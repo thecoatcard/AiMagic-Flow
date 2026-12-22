@@ -1428,6 +1428,12 @@ nav .sidebar-chat-delete {
   font-size: 13px;
 }
 .aiMagic-approval-card.is-settled { opacity: 0.85; }
+.aiMagic-approval-card.is-dismissing { opacity: 0; pointer-events: none; transition: opacity 230ms ease; }
+@media (prefers-reduced-motion: reduce) {
+  .aiMagic-approval-card.is-dismissing { transition: none; }
+}
+.wl[data-state=working] .wl-panel.is-open .wl-step { animation: none; }
+.wl[data-state=working] .wl-panel.is-open { border-left: 1px solid var(--line); margin-left: 8px; padding-left: 6px; }
 .aiMagic-approval-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .aiMagic-approval-tag { font-size: 11px; color: var(--ink-2); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
 .aiMagic-approval-meta, .aiMagic-approval-data { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 0 0 8px; }

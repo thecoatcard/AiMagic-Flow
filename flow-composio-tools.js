@@ -130,6 +130,8 @@ function classifyFailure(err) {
   const code = String(err?.code || '');
   if (code === 'COMPOSIO_REVIEW_REQUIRED' || (status === 409 && code === 'COMPOSIO_REVIEW_REQUIRED')) return { kind: 'review_required', ran: false };
   if (status === 429 || code === 'COMPOSIO_LIMIT' || code === 'QUOTA_EXCEEDED') return { kind: 'quota', ran: false };
+  if (code === 'COMPOSIO_ACCOUNT_SCOPE_MISMATCH') return { kind: 'scope_mismatch', ran: false };
+  if (code === 'COMPOSIO_CONNECTION_REQUIRED') return { kind: 'connection_required', ran: false };
   if (status === 401 || status === 403) return { kind: 'access_denied', ran: false };
   if (status === 422 || code === 'COMPOSIO_ACTION_REJECTED') return { kind: 'rejected', ran: false };
   if (status === 400) return { kind: 'invalid', ran: false };
@@ -143,6 +145,8 @@ function classifyFailure(err) {
 const FAILURE_TEXT = {
   quota: 'The connected app usage limit was reached. Nothing was changed. Try again later.',
   access_denied: 'Access to this app was denied or revoked. Reconnect the app in Settings, Apps. Nothing was changed.',
+  scope_mismatch: 'Connected-app ownership could not be verified. Nothing was changed. Contact support; do not retry automatically.',
+  connection_required: 'Connect your own account for this app in Settings, Apps. Nothing was changed.',
   rejected: 'The app rejected this action. Nothing was changed. Do not retry the same action.',
   invalid: 'The request was not valid. Nothing was changed.',
   unavailable: 'Connected apps are not available right now. Nothing was changed.',
@@ -158,6 +162,7 @@ function createComposioTools({
   requestApproval,
   now = Date.now,
   record = () => {},
+  onActionFinished = () => {},
 }) {
   let scopeAccount = '';
   let discovered = new Map();
@@ -219,7 +224,7 @@ function createComposioTools({
       note({ kind: 'search', outcome: kind, ms: now() - started });
       if (kind === 'access_denied') return envelope({ status: 'error', message: FAILURE_TEXT.access_denied });
       if (kind === 'quota') return envelope({ status: 'error', message: FAILURE_TEXT.quota });
-      if (kind === 'session_pending' || kind === 'session_unconfirmed' || kind === 'unavailable')
+      if (kind === 'session_pending' || kind === 'session_unconfirmed' || kind === 'unavailable' || kind === 'scope_mismatch' || kind === 'connection_required')
         return envelope({ status: 'error', reason: kind, message: FAILURE_TEXT[kind] });
       return envelope({ status: 'error', message: 'Could not search connected apps. Try again.' });
     }
@@ -327,7 +332,7 @@ function createComposioTools({
           try { meta = await readMeta(tool, signal); } catch { meta = { known: false, version: null, readOnly: false, trustable: false }; }
           continue;
         }
-        if (f.kind === 'access_denied') trusted.clear();
+        if (f.kind === 'access_denied' || f.kind === 'scope_mismatch' || f.kind === 'connection_required') trusted.clear();
         if (f.ran === false) {
           return finish(envelope({
             status: 'error', reason: f.kind,
@@ -353,7 +358,16 @@ function createComposioTools({
     const key = `${ctx.chatId}|${callId}|${hashArgs([args?.tool, args?.arguments])}`;
     const existing = executed.get(key);
     if (existing) return existing;
-    const promise = runOnce(args, ctx, callId);
+    const notify = (status) => {
+      // Correlation and a closed set of outcomes only, never model arguments or provider output.
+      try { onActionFinished({ type: 'completed', chatId: String(ctx.chatId || ''), callId: String(callId),
+        kind: 'composio', operation: 'composio_propose_action',
+        status: ['done', 'not_run', 'failed', 'unknown'].includes(status) ? status : 'error' }); } catch {}
+    };
+    const promise = runOnce(args, ctx, callId).then(
+      result => { notify(result?.status); return result; },
+      err => { notify('error'); throw err; },
+    );
     executed.set(key, promise);
     while (executed.size > 200) executed.delete(executed.keys().next().value);
     return promise;
@@ -379,6 +393,28 @@ function createComposioTools({
   return { handle, search, clear, revokeTrust, declarations: () => FUNCTION_DECLARATIONS };
 }
 
+// Human-facing, fixed labels. Neither call arguments, tool slugs, nor model reasoning are activity content.
+function toolActivityLabel(call, result) {
+  const name = call?.name;
+  if (result === undefined) {
+    switch (name) {
+      case 'composio_search': return 'Finding connected-app actions';
+      case 'composio_propose_action': return 'Preparing a connected-app action';
+      case 'web_search': return 'Searching the web';
+      case 'control_start': return 'Preparing browser or desktop control';
+      default: return 'Checking a tool request';
+    }
+  }
+  if (result?.status === 'unknown') return 'Action outcome unconfirmed';
+  if (result?.status === 'not_run') return 'Action was not run';
+  if (result?.status === 'error' || result?.status === 'failed') return 'Tool reported an error';
+  if (name === 'control_start' && result?.status === 'started') return 'Control task started; see task status';
+  if (name === 'composio_propose_action' && result?.status === 'done') return 'Connected-app action finished';
+  if (name === 'composio_search' && result?.status === 'ok') return 'Received connected-app search results';
+  if (name === 'web_search' && Array.isArray(result?.results)) return result.results.length ? 'Received web search results' : 'Web search found no results';
+  return 'Tool returned a response';
+}
+
 // Model turn plus tool loop. `streamTurn` yields { text } | { usageMetadata } | { toolCall: {id,name,args} } chunks.
 async function runToolLoop({
   prompt, history = [], images, signal, chatId, streamTurn, handle,
@@ -401,6 +437,7 @@ async function runToolLoop({
   for (;;) {
     const withTools = rounds < maxRounds;
     const first = rounds === 0;
+    onActivity(first ? 'Requesting an answer' : 'Preparing the next response');
     const stream = await streamTurn({
       text: first ? prompt : TOOL_RESULTS_MARKER,
       history: first ? base : [...base, { role: 'user', text: prompt }, ...toolTurns],
@@ -409,10 +446,14 @@ async function runToolLoop({
       signal,
     });
     let roundText = '';
+    let writingReported = false;
     const calls = [];
     for await (const chunk of stream) {
       if (signal?.aborted) break;
-      if (chunk?.text) { roundText += chunk.text; allText += chunk.text; sendText(chunk.text); }
+      if (chunk?.text) {
+        if (!writingReported) { writingReported = true; onActivity('Writing the response'); }
+        roundText += chunk.text; allText += chunk.text; sendText(chunk.text);
+      }
       if (chunk?.usageMetadata) addUsage(chunk.usageMetadata);
       if (chunk?.toolCall) calls.push(chunk.toolCall);
     }
@@ -430,7 +471,6 @@ async function runToolLoop({
 
     rounds += 1;
     if (rounds >= maxRounds) hitLimit = true;
-    onActivity('Using your connected apps');
     const toolCalls = calls.map((c, i) => ({
       id: String(c.id || `call_${rounds}_${i}`), name: String(c.name || ''), args: isPlainObject(c.args) ? c.args : {},
       ...(typeof c.thoughtSignature === 'string' && c.thoughtSignature && { thoughtSignature: c.thoughtSignature }),
@@ -440,7 +480,12 @@ async function runToolLoop({
       let result;
       if (signal?.aborted) result = envelope({ status: 'not_run', reason: 'cancelled' });
       else if (i >= MAX_CALLS_PER_ROUND) result = envelope({ status: 'error', message: 'Too many tool calls at once. Make one call at a time.' });
-      else result = await handle(call, { chatId, signal });
+      else {
+        onActivity(toolActivityLabel(call));
+        try { result = await handle(call, { chatId, signal }); }
+        catch { result = envelope({ status: 'error', message: 'The tool request failed.' }); }
+      }
+      onActivity(toolActivityLabel(call, result ?? null));
       toolResults.push({ id: call.id, name: call.name, result });
     }
     if (signal?.aborted) return { text: allText, usage, sources: [], aborted: true, rounds };

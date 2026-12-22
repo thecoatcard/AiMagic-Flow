@@ -821,3 +821,22 @@ test('the keepalive pings while muted so the gateway does not time the call out'
   assert.ok(frames.length >= 2);
   await voice.end('user');
 });
+
+test('voice delegates emit scoped fixed progress labels before and after a tool', async () => {
+  const h = setup();
+  await h.start();
+  h.state.rounds.push(...REPLY_FLOW());
+  h.ask(h.sessions[0], 'voice-progress', 'PRIVATE spoken request');
+  await settle();
+  const card = h.cards.at(-1);
+  assert.ok(card);
+  const notices = () => h.voiceEvents.filter(e => e.type === 'notice' && e.chatId === card.chatId);
+  assert.ok(notices().some(e => e.message === 'Finding connected-app actions'));
+  assert.ok(notices().some(e => e.message === 'Preparing a connected-app action'));
+  assert.ok(!notices().some(e => e.message === 'Connected-app action finished'));
+  h.approvals.resolveFromUser(card.id, 'approved');
+  await settle();
+  assert.ok(notices().some(e => e.message === 'Connected-app action finished'));
+  assert.ok(notices().every(e => !e.message.includes('PRIVATE') && !e.message.includes('Ravi')));
+  await h.call('voice:end');
+});

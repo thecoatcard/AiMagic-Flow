@@ -1,8 +1,10 @@
 const $ = (id) => document.getElementById(id);
 
 const CHAT_SYSTEM_INSTRUCTION =
-  'Be concise and direct by default: no preamble, no filler, no "Great question!", no restating the question, no closing remarks. ' +
-  'Match the depth to the request. A simple question gets a short answer. ' +
+  'Be direct and helpful: no filler, no "Great question!", no restating the question. ' +
+  'Lead with the answer or outcome. For substantive requests, use short headings and bold key points, explain the relevant facts, why they matter, and actionable next steps. ' +
+  'Keep a simple question short; match the detail to the task and the user request, not to a fixed length. ' +
+  'Distinguish confirmed facts or completed tool actions from inferences, failed actions, uncertain outcomes, and planned steps. Never claim to have performed an action without a verified result. ' +
   'When the user asks you to explain, teach, describe or compare something, or asks for it "in depth", "in detail" or "step by step", or for "all" of its topics, ' +
   'write a complete, thorough answer: explain every point in full, with short headings, examples and code where they help. ' +
   'Never answer such a request with only an outline, a list of topics or a table of contents. ' +
@@ -450,6 +452,8 @@ function acctApplySession(session) {
     setVoiceUi('idle');
     // An editable partial transcript and its chat context belong to the previous login.
     startNewChat(false);
+    clearApprovalCards(approvalCards);
+    endVoiceCards();
   }
   acctSession = session;
   const signedIn = !!session?.authenticated;
@@ -1003,6 +1007,7 @@ function chatStreamDone(fullText) {
   cancelPendingStreamRaf();
   setStreamingState(false);
   const finalText = (fullText ?? chatStreamBuffer) || '';
+  endAllApprovalCards('cancelled');
   if (!finalText) {
     finishChatActivity('cancelled');
     if (chatStreamEl) {
@@ -1036,6 +1041,7 @@ function chatStreamError(message) {
   cancelPendingStreamRaf();
   setStreamingState(false);
   finishChatActivity('failed');
+  endAllApprovalCards('cancelled');
   if (chatHistory[chatHistory.length - 1]?.role === 'user') {
     chatHistory.pop();
   }
@@ -1521,11 +1527,43 @@ window.api.onError(chatStreamError);
 
 // Review cards for connected-app actions. Main owns the decision. This only draws and forwards clicks.
 const approvalCards = new Map();
-function endAllApprovalCards(decision = 'cancelled') {
-  for (const card of approvalCards.values()) card.end(decision);
-  approvalCards.clear();
+const voiceCards = new Map();
+const isControlStepCard = (card) => card.kind === 'control' && /^(desktop|browser)\./.test(card.operation || '');
+function clearApprovalCards(cards, include = () => true) {
+  for (const [id, card] of cards) {
+    if (!include(card)) continue;
+    card.dismiss(true);
+    cards.delete(id);
+  }
+}
+function endAllApprovalCards() {
+  // Browser/desktop steps belong to an independent task, not the chat reply.
+  clearApprovalCards(approvalCards, card => !isControlStepCard(card));
+}
+function settleApproval(cards, evt) {
+  if (evt.type === 'resolved') {
+    const card = cards.get(evt.id);
+    if (!card) return;
+    card.end(evt.decision);
+    if (evt.decision === 'approved' && cards === approvalCards && !isControlStepCard(card))
+      chatActivity('Approval received; waiting for the action result');
+    if (evt.decision !== 'approved') cards.delete(evt.id);
+  } else if (evt.type === 'completed') {
+    // Completion carries only local correlation and status, never data or arguments.
+    for (const [id, card] of cards) {
+      if (card.chatId !== String(evt.chatId ?? '') || card.callId !== String(evt.callId ?? '') || card.kind !== evt.kind) continue;
+      if (!card.isApproved()) continue;
+      card.complete(evt.status);
+      cards.delete(id);
+    }
+  }
 }
 window.api.onApproval?.((evt) => {
+  if (!evt) return;
+  if (evt.type === 'auto-approved' && evt.kind === 'composio') {
+    chatActivity('Automatically approved a connected-app action');
+    return;
+  }
   if (evt.type === 'request') {
     const host = evt.kind === 'control' && /^(desktop|browser)\./.test(evt.operation || '')
       ? $('control-review') : chatStreamEl?.parentElement;
@@ -1533,20 +1571,16 @@ window.api.onApproval?.((evt) => {
     const card = window.FlowApprovalCard.create(document, evt, async (id, decision, trust) => {
       const res = await window.api.approvalResolve(id, decision, trust);
       // Already closed (expired, edited or signed out): the card must not stay clickable.
-      if (!res?.ok) card.end('expired');
+      if (!res?.ok) { card.end('expired'); approvalCards.delete(evt.id); }
     });
     approvalCards.set(evt.id, card);
+    if (host.id !== 'control-review') chatActivity('Waiting for your approval');
     if (host.id === 'control-review') {
       host.replaceChildren(card.el);
       document.querySelectorAll('.control-choices details').forEach(panel => { panel.open = false; });
     } else host.appendChild(card.el);
     scrollChatToBottom();
-  } else if (evt.type === 'resolved') {
-    const resolved = approvalCards.get(evt.id);
-    resolved?.end(evt.decision);
-    if (resolved?.el.parentElement === $('control-review')) resolved.el.remove();
-    approvalCards.delete(evt.id);
-  }
+  } else settleApproval(approvalCards, evt);
 });
 // Shared control: target, current action and a visible Stop. Updates come from the main process only.
 const CONTROL_STATE_TEXT = {
@@ -1558,6 +1592,17 @@ function controlUpdate(u) {
   if (!bar || !u) return;
   const state = String(u.state || '');
   const ended = state === 'stopped' || state === 'done' || state === 'failed';
+  for (const cards of [approvalCards, voiceCards]) {
+    for (const [id, card] of cards) {
+      if (!isControlStepCard(card) || !card.isApproved() || !card.callId.startsWith(String(u.taskId) + ':')) continue;
+      const cardStep = Number(card.callId.slice(String(u.taskId).length + 1));
+      if (ended || state === 'paused' || state === 'needs_user' || Number(u.step) > cardStep) {
+        // The controller has left the approved step; its own status line is the source of truth.
+        card.complete('closed');
+        cards.delete(id);
+      }
+    }
+  }
   const target = u.target?.label ? `${u.target.kind === 'desktop' ? 'App' : 'Tab'}: ${u.target.label}` : '';
   const action = u.action ? `${u.action.kind}${u.action.label ? ` ${u.action.label}` : ''}` : '';
   const mode = { guide: 'Guide', review: 'Review', drive: 'Drive' }[u.policy];
@@ -1739,10 +1784,9 @@ const VOICE_STATE_TEXT = {
 };
 const VOICE_MIC_DENIED = 'Microphone access was denied. Allow microphone access for Flow in Windows privacy settings, then try again.';
 let liveVoiceHideTimer = 0;
-const voiceCards = new Map();
-function endVoiceCards(decision = 'cancelled') {
-  for (const card of voiceCards.values()) card.end(decision);
-  voiceCards.clear();
+let liveVoiceChatId = '';
+function endVoiceCards() {
+  clearApprovalCards(voiceCards);
 }
 function drawLiveVoice(e) {
   const bar = $('voice-bar');
@@ -1751,6 +1795,7 @@ function drawLiveVoice(e) {
   clearTimeout(liveVoiceHideTimer);
   liveVoiceState = VOICE_STATE_TEXT[e.state] ? e.state : 'idle';
   const on = liveVoiceState !== 'idle';
+  liveVoiceChatId = on ? String(e.chatId || liveVoiceChatId) : '';
   const muted = e.muted === true;
   btn.classList.toggle('live-on', on);
   btn.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -1788,21 +1833,28 @@ async function syncVoiceGate() {
 if (window.voiceApi) {
   window.voiceApi.onEvent((e) => {
     if (e?.type === 'state') drawLiveVoice(e);
-    else if (e?.type === 'notice' && liveVoiceState !== 'idle') $('voice-line').textContent = String(e.message || '').slice(0, 200);
+    else if (e?.type === 'notice' && liveVoiceState !== 'idle' && (!e.chatId || e.chatId === liveVoiceChatId)) $('voice-line').textContent = String(e.message || '').slice(0, 200);
   });
   window.voiceApi.onApproval((evt) => {
-    if (evt?.type === 'request') {
+    if (!evt || !liveVoiceChatId || evt.chatId !== liveVoiceChatId) return;
+    if (evt.type === 'request') {
       const host = $('voice-approvals');
       if (!host || !window.FlowApprovalCard) return;
       const card = window.FlowApprovalCard.create(document, evt, async (id, decision, trust) => {
         const res = await window.api.approvalResolve(id, decision, trust);
-        if (!res?.ok) card.end('expired');
+        if (!res?.ok) { card.end('expired'); voiceCards.delete(evt.id); }
       });
       voiceCards.set(evt.id, card);
       host.appendChild(card.el);
-    } else if (evt?.type === 'resolved') {
-      voiceCards.get(evt.id)?.end(evt.decision);
-      voiceCards.delete(evt.id);
+    } else if (evt?.type === 'auto-approved' && evt.kind === 'composio') {
+      $('voice-line').textContent = 'Automatically approved a connected-app action';
+    } else {
+      if (evt?.type === 'completed' && evt.kind === 'composio' && liveVoiceState !== 'idle') {
+        const label = { done: 'Connected-app action finished', unknown: 'Connected-app outcome unconfirmed',
+          not_run: 'Connected-app action not run', error: 'Connected-app action failed', failed: 'Connected-app action failed' }[evt.status];
+        if (label) $('voice-line').textContent = label;
+      }
+      if (evt) settleApproval(voiceCards, evt);
     }
   });
   $('aiMagic-live-voice-btn').onclick = async () => {
@@ -1827,7 +1879,7 @@ if (window.voiceApi) {
     if (detail?.page !== 'chat' && liveVoiceState !== 'idle') void window.voiceApi.end();
     void syncVoiceGate();
   });
-  window.api.onSessionChanged(() => { endVoiceCards('cancelled'); void syncVoiceGate(); });
+  window.api.onSessionChanged((session) => { if (!session?.authenticated) endVoiceCards(); void syncVoiceGate(); });
   void syncVoiceGate();
 }
 window.api.onRevoked(() => {

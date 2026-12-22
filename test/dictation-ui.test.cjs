@@ -48,6 +48,7 @@ if (!process.versions.electron) {
     const failed = { state: 'error', message: 'Could not transcribe', canRetry: true };
     const status = (s) => win.webContents.send('dictation:status', s);
     const calls = [];
+    let auto = { available: true, enabled: false, expiresAt: null };
     const handlers = {
       'auth:session-status': () => sessionState,
       'settings:get': () => settings,
@@ -58,7 +59,15 @@ if (!process.versions.electron) {
       'update:get': () => ({ state: 'idle' }),
       'keytest:start': () => {},
       'keytest:stop': () => {},
-      'gates:get': () => ({ ok: true, gates: {} }),
+      'gates:get': () => ({ ok: true, gates: { apps: true } }),
+      'approval:auto-status': () => ({ ok: true, ...auto }),
+      'approval:auto-set': (on) => {
+        auto = { available: true, enabled: on === true, expiresAt: on === true ? Date.now() + 60000 : null };
+        win.webContents.send('approval:auto-status', auto);
+        return { ok: true, ...auto };
+      },
+      'apps:list': () => ({ ok: true, items: [], cursor: null }),
+      'apps:featured': () => ({ ok: true, items: [] }),
       'chat:voice-start': () => ({ ok: true }),
       'chat:voice-stop': () => ({ ok: true, text: 'Partial speech', warning: 'Review the recovered words.' }),
       'dictation:status': () => failed,
@@ -80,6 +89,21 @@ if (!process.versions.electron) {
     const errors = [];
     win.webContents.on('console-message', ({ level, message }) => { if (level === 'error') errors.push(message); });
     await win.loadFile(path.join(root, 'index.html'));
+    await waitFor(() => !document.getElementById('auto-approval-toggle').disabled);
+    assert.equal(await run(() => document.getElementById('auto-approval-toggle').getAttribute('aria-checked')), 'false');
+    assert.equal(calls.includes('approval:auto-set'), false);
+    await run(() => document.getElementById('settings-nav-button').click());
+    await run(() => document.querySelector('[data-settings-page="apps"]').click());
+    await waitFor(() => document.getElementById('auto-approval-toggle').checkVisibility());
+    await run(() => document.getElementById('auto-approval-toggle').click());
+    await waitFor(() => document.getElementById('auto-approval-toggle').getAttribute('aria-checked') === 'true');
+    assert.equal(auto.enabled,true);
+    await run(() => document.getElementById('subnav-back').click());
+    await waitFor(() => document.getElementById('auto-approval-banner').checkVisibility());
+    await run(() => document.getElementById('auto-approval-stop').click());
+    await waitFor(() => document.getElementById('auto-approval-banner').hidden);
+    assert.equal(auto.enabled,false);
+    assert.equal(calls.filter(c=>c==='approval:auto-set').length,2);
     await run(() => document.querySelector('[data-welcome-action="dictation"]').click());
     await waitFor(() => document.getElementById('retry-last').checkVisibility());
     assert.ok(await run(() => !document.getElementById('copy-last').checkVisibility()));

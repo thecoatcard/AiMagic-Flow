@@ -22,14 +22,20 @@ function createApprovals({
   now = Date.now,
   ttlMs = DEFAULT_TTL_MS,
   getAccount = null,
+  canAutoApprove = null,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
 } = {}) {
   const pending = new Map();
+  const declinedActions = new Set();
   const emit = (event) => { try { send(event); } catch {} };
 
   function finish(entry, decision, extra = {}) {
     if (!pending.delete(entry.id)) return false;
+    if (decision === 'declined') {
+      declinedActions.add(entry.actionKey);
+      if (declinedActions.size > 512) declinedActions.delete(declinedActions.values().next().value);
+    }
     if (entry.timer) clearTimer(entry.timer);
     if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
     emit({ type: 'resolved', id: entry.id, chatId: entry.chatId, callId: entry.callId, decision, kind: entry.kind, operation: entry.operation });
@@ -44,19 +50,35 @@ function createApprovals({
     const id = crypto.randomUUID();
     const argsHash = hashArgs(exactArgs);
     const bindingKey = [String(chatId), String(callId)].join('|');
+    const actionKey = JSON.stringify([String(chatId), String(account ?? ''), String(operation ?? ''), argsHash]);
+    let hadPending = false;
 
     // Changed arguments (or operation, version, account) for the same call need a fresh request.
     for (const old of [...pending.values()]) {
       if (old.bindingKey !== bindingKey) continue;
+      hadPending = true;
       if (old.argsHash !== argsHash || old.operation !== operation || old.version !== (version ?? null) || old.account !== account) {
         finish(old, 'cancelled');
       }
     }
 
+    // Auto-consent applies only to new, still-current actions. Never convert an
+    // existing card or a previously declined action into an automatic approval.
+    if (signal?.aborted || (getAccount && String(getAccount() ?? '') !== String(account ?? ''))) {
+      return Promise.resolve({ decision: 'cancelled', id });
+    }
+    let auto = false;
+    if (!hadPending && !declinedActions.has(actionKey)) {
+      try { auto = canAutoApprove?.({ chatId, callId, kind, account, operation, details, exactArgs, version, canTrust, signal }) === true; } catch {}
+    }
+    if (auto) {
+      emit({ type: 'auto-approved', id, chatId: String(chatId), callId: String(callId), kind, operation: String(operation), decision: 'approved' });
+      return Promise.resolve({ decision: 'approved', id, automatic: true });
+    }
     return new Promise((resolve) => {
       const entry = {
         id, chatId: String(chatId), callId: String(callId), kind, account: String(account ?? ''),
-        operation: String(operation ?? ''), version: version ?? null, argsHash, bindingKey,
+        operation: String(operation ?? ''), version: version ?? null, argsHash, bindingKey, actionKey,
         canTrust: !!canTrust, expiresAt: now() + ttlMs, resolve, timer: null, signal, onAbort: null,
         view: {
           title: String(title ?? ''), app: String(app ?? ''), account: String(accountLabel ?? account ?? ''),
@@ -95,7 +117,7 @@ function createApprovals({
 
   // Sign-out, session end, mode switch, Stop. Optionally limited to one chat.
   function cancelAll(reason) {
-    void reason;
+    if (reason === 'sign-out') declinedActions.clear();
     for (const entry of [...pending.values()]) finish(entry, 'cancelled');
   }
 

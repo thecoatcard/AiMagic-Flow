@@ -67,6 +67,7 @@ function setup(over = {}) {
     getAccountLabel: () => 'me@example.com',
     requestApproval: (r) => approvals.request(r),
     record: (e) => stats.push(e),
+    onActionFinished: over.onActionFinished,
   });
   const executes = () => calls.filter((c) => c.path === '/v1/composio/execute');
   const cards = () => events.filter((e) => e.type === 'request');
@@ -743,5 +744,82 @@ test('session setup errors mean the approved write was not executed', async () =
     assert.equal(response.reason, reason);
     assert.match(response.message, /Nothing was changed/i);
     assert.equal(t.executes().length, 1);
+  }
+});
+
+test('completed action event waits for execution and contains no private payload', async () => {
+  const completions = [];
+  let release;
+  const t = setup({ onActionFinished: e => completions.push(e),
+    executeFn: () => new Promise(resolve => { release = resolve; }) });
+  await search(t);
+  const result = propose(t, 'wait-for-result', REPLY, { thread_id: 'fixture', message_body: 'PRIVATE MESSAGE' });
+  await t.flush();
+  t.click('approved');
+  await t.flush();
+  assert.equal(completions.length, 0);
+  release({ successful: true, data: 'PRIVATE RESULT' });
+  assert.equal((await result).status, 'done');
+  assert.deepEqual(completions, [{ type: 'completed', chatId: 'chat1', callId: 'wait-for-result',
+    kind: 'composio', operation: 'composio_propose_action', status: 'done' }]);
+  await propose(t, 'wait-for-result', REPLY, { thread_id: 'fixture', message_body: 'PRIVATE MESSAGE' });
+  assert.equal(completions.length, 1, 'deduplicated execution does not emit another completion');
+});
+
+test('tool loop emits real fixed progress labels and an unknown result without private args', async () => {
+  let calls = 0, release;
+  const labels = [];
+  const result = runToolLoop({
+    prompt: 'x', chatId: 'chat1',
+    streamTurn: async () => (async function* () {
+      if (++calls === 1) yield { toolCall: { id: 'c', name: 'composio_propose_action',
+        args: { tool:'GMAIL_REPLY_TO_THREAD', summary:'PRIVATE SUMMARY', arguments:{ body:'PRIVATE BODY' } } } };
+      else yield { text: 'Finished.' };
+    })(),
+    handle: () => new Promise(resolve => { release = resolve; }),
+    onActivity: label => labels.push(label),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(labels, ['Requesting an answer', 'Preparing a connected-app action']);
+  release({ status: 'unknown', message: 'PRIVATE RESULT' });
+  await result;
+  assert.deepEqual(labels, ['Requesting an answer', 'Preparing a connected-app action', 'Action outcome unconfirmed',
+    'Preparing the next response', 'Writing the response']);
+  assert.ok(labels.every(label => !label.includes('PRIVATE')));
+});
+
+test('control start completion is reported only after start returns, not when approved', async () => {
+  let release;
+  const completions = [];
+  const ctl = createControlStartTool({
+    gates: { isOn: () => true },
+    getAccount: () => 'owner',
+    requestApproval: async () => ({ decision: 'approved' }),
+    controlStart: () => new Promise(resolve => { release = resolve; }),
+    onActionFinished: evt => completions.push(evt),
+  });
+  const result = ctl.handle({ id: 'control-1', args: { mode:'browser', goal:'PRIVATE GOAL' } }, { chatId:'chat1' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(completions, []);
+  release({ok:true});
+  assert.equal((await result).status, 'started');
+  assert.deepEqual(completions, [{ type:'completed', chatId:'chat1', callId:'control-1', kind:'control',
+    operation:'control_start', status:'started' }]);
+});
+
+test('ownership or missing private connection errors are definite not-run results', async () => {
+  for (const [code, status, reason] of [
+    ['COMPOSIO_ACCOUNT_SCOPE_MISMATCH',403,'scope_mismatch'],
+    ['COMPOSIO_CONNECTION_REQUIRED',409,'connection_required'],
+  ]) {
+    const t = setup({ executeError: err(status, code) });
+    await search(t);
+    const result=propose(t,'private-account-check',REPLY,{thread_id:'fixture',message_body:'fixture'});
+    await t.flush();t.click('approved');
+    const response=await result;
+    assert.equal(response.status,'error');
+    assert.equal(response.reason,reason);
+    assert.match(response.message,/Nothing was changed/i);
+    assert.equal(t.executes().length,1);
   }
 });

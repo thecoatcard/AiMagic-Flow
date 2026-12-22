@@ -169,7 +169,10 @@
       const text = this.model.current.label;
       this._setText(text);
       this.sr.textContent = text;
-      this._paintRows(this.model.snapshot(), false);
+      const snapshot = this.model.snapshot();
+      this._paintRows(snapshot, false);
+      // By default, show the actual steps as they happen. The user can still collapse them.
+      if (snapshot.steps.length === 2 && !this.userChangedOpen) this.setOpen(true);
     }
 
     /** Ends the log with 'done', 'failed' or 'cancelled' and returns the saved form (null if there was no step). */
@@ -184,7 +187,8 @@
       return this.model.toJSON();
     }
 
-    setOpen(open) {
+    setOpen(open, fromUser = false) {
+      if (fromUser) this.userChangedOpen = true;
       this.open = Boolean(open);
       this.head.setAttribute('aria-expanded', String(this.open));
       this.panel.classList.toggle('is-open', this.open);
@@ -209,7 +213,7 @@
       this.head.setAttribute('aria-expanded', 'false');
       this.head.setAttribute('aria-controls', this.id);
       this.head.disabled = true; // nothing to open until a step has finished
-      this.head.addEventListener('click', () => this.setOpen(!this.open));
+      this.head.addEventListener('click', () => this.setOpen(!this.open, true));
 
       const chev = make('span', 'wl-chev');
       const orb = make('span', 'wl-orb');
@@ -283,6 +287,8 @@
       this.el.dataset.state = snapshot.outcome;
       const summary = summarize(snapshot.outcome, snapshot.ms, snapshot.steps.length);
       this._paintRows(snapshot, true);
+      // Keep completed chat compact unless the user deliberately left the timeline open.
+      if (!this.userChangedOpen) this.setOpen(false);
       this._setText(summary);
       this.sr.textContent = summary;
       this.head.disabled = false;
