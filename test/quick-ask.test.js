@@ -167,3 +167,13 @@ test('main and preload route only the trusted scoped review, with an independent
   assert.match(main,/if \(quickAsk\?\.owns\(pending\?\.chatId\)\) return \{ ok: false \}/);
   assert.match(main,/createQuickAskWindow\(/);
 });
+
+test('connected Quick Ask preserves long available answers and reports a real cap',async()=>{
+  let result='Synthetic findings. '.repeat(700)+'Final detail';
+  const ask=createQuickAsk({available:()=>true,getGeneration:()=>1,runChat:async(_,ctx)=>ctx.emit('chat:done',result)});
+  assert.equal(await ask.run('check test account'),result);
+  result='x'.repeat(200000);
+  const capped=await ask.run('check test account');
+  assert.ok(capped.length<=128000);
+  assert.match(capped,/Some content is not shown/);
+});

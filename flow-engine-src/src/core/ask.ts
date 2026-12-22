@@ -26,8 +26,8 @@ import { HINDI_RULES } from './prompt';
 export const QUESTION_OPEN = '<question>';
 export const QUESTION_CLOSE = '</question>';
 
-/** Longest answer kept. The popup is for quick answers, so anything longer is cut at a sentence. */
-export const MAX_ANSWER_CHARS = 8000;
+/** Same bounded display/copy budget as the main-process Quick Ask route. */
+export const MAX_ANSWER_CHARS = 128_000;
 
 const ASK_TRIGGER = /^\s*(?:ask|hey)\s+flow\b[\s,.:;!?-]*([\s\S]+)$/i;
 
@@ -300,12 +300,8 @@ export async function askFlow(
 
 function clip(text: string): string {
   if (text.length <= MAX_ANSWER_CHARS) return text;
-  const cut = text.slice(0, MAX_ANSWER_CHARS);
-  const fences = (cut.match(/^```/gm) ?? []).length;
-  // Cut inside a code block: keep the code and close the block, so the card still draws it as code.
-  if (fences % 2 === 1) return cut.replace(/\s+$/, '') + NL_FENCE;
-  const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('\n'));
-  return (end > MAX_ANSWER_CHARS / 2 ? cut.slice(0, end + 1) : cut).trim();
+  const notice = '\n\n[Answer exceeded the Quick Ask size limit. Some content is not shown.]';
+  const cut = text.slice(0, MAX_ANSWER_CHARS - notice.length - 4).replace(/[\uD800-\uDBFF]$/, '');
+  // Preserve code formatting in older Markdown-rendering answer surfaces.
+  return cut + ((cut.match(/^```/gm) ?? []).length % 2 ? '\n```' : '') + notice;
 }
-
-const NL_FENCE = '\n```';

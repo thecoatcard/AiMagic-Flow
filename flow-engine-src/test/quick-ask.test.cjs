@@ -60,3 +60,11 @@ test('Alt+Q may follow a modifier-only dictation key: Ask takes over synchronous
     assert.deepEqual(questions,['Check Gmail']);assert.deepEqual(answers,[['Check Gmail','Answer']]);assert.deepEqual(inserted,[]);assert.equal(cleaned,0);assert.equal(prepared,0);
   }
 });
+
+test('standalone parsed Quick Ask keeps detailed responses and explicitly reports a real cap',()=>{
+  const long='Synthetic detail. '.repeat(800)+'Final evidence';
+  assert.equal(parseAskReply(JSON.stringify({action:'answer',text:long}),now).text,long);
+  const capped=parseAskReply(JSON.stringify({action:'answer',text:'x'.repeat(200000)}),now).text;
+  assert.ok(capped.length<=128000);
+  assert.match(capped,/Some content is not shown/);
+});

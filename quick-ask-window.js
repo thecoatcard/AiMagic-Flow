@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const { limitAnswer } = require('./quick-ask');
 
 const MAX_SIZE = Object.freeze({ width: 420, height: 380 });
 const MIN_SIZE = Object.freeze({ width: 280, height: 144 });
@@ -128,7 +129,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
   }
   function answer(question, text) {
     if (suppressed || typeof text !== 'string') return;
-    lastResult = { kind:'result', question:String(question || '').slice(0,8000), answer:text.slice(0,8000), status:'Done', steps: [...steps] };
+    lastResult = { kind:'result', question:String(question || '').slice(0,8000), answer:limitAnswer(text), status:'Done', steps: [...steps] };
     view = lastResult;
     notify(snapshot()); show();
   }

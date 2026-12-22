@@ -53,6 +53,13 @@ test('only the focused isolated panel can resolve an exact pending Quick Ask app
   assert.equal(layout(sender,{layoutRevision:resultRevision,width:10000,height:10000}),true);
   assert.equal(window.getBounds().width,420);assert.equal(window.getBounds().height,380);
   assert.equal(handlers.get('quick-ask-panel:copy')(sender),true);assert.equal(copy,'Fixture email only');
+  const long='Synthetic result. '.repeat(700)+'Last detail.';
+  panel.answer('Long question',long);
+  assert.equal(events.at(-1).answer,long);
+  assert.equal(handlers.get('quick-ask-panel:copy')(sender),true);assert.equal(copy,long);
+  panel.answer('Oversized result','x'.repeat(200000));
+  assert.equal(handlers.get('quick-ask-panel:copy')(sender),true);
+  assert.ok(copy.length<=128000); assert.match(copy,/Some content is not shown/);
   assert.equal(handlers.get('quick-ask-panel:close')(sender),true);
   assert.equal(cancels,0);assert.equal(panel.review(),true);
   panel.begin();assert.equal(handlers.get('quick-ask-panel:close')(sender),true);assert.equal(cancels,1);

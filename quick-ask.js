@@ -5,6 +5,14 @@
 const { randomUUID } = require('node:crypto');
 const MAX_WAIT_MS = 7 * 60_000;
 const LIMIT = 8000;
+const MAX_ANSWER_CHARS = 128_000;
+const ANSWER_LIMIT_NOTICE = '\n\n[Answer exceeded the Quick Ask size limit. Some content is not shown.]';
+function limitAnswer(value) {
+  if (typeof value !== 'string') return '';
+  if (value.length <= MAX_ANSWER_CHARS) return value;
+  const cut = value.slice(0, MAX_ANSWER_CHARS - ANSWER_LIMIT_NOTICE.length).replace(/[\uD800-\uDBFF]$/, '');
+  return cut + ANSWER_LIMIT_NOTICE;
+}
 const clean = (value) => typeof value === 'string' ? value.trim().slice(0, LIMIT) : '';
 const generic = 'Quick Ask was stopped. Check the app if an action was already in progress.';
 
@@ -73,7 +81,7 @@ function createQuickAsk({ available, getGeneration, runChat, publish = () => {},
         }
       } else if (channel === 'chat:done') {
         entry.done = true;
-        entry.answer = clean(value);
+        entry.answer = limitAnswer(typeof value === 'string' ? value.trim() : '');
       } else if (channel === 'chat:error') {
         entry.error = clean(value) || 'Quick Ask could not finish.';
       }
@@ -107,4 +115,4 @@ function createQuickAsk({ available, getGeneration, runChat, publish = () => {},
   return { run, cancel, cancelAll, getState, approval, owns: id => !!active && active.id === id };
 }
 
-module.exports = { createQuickAsk, MAX_WAIT_MS };
+module.exports = { createQuickAsk, MAX_WAIT_MS, limitAnswer, MAX_ANSWER_CHARS };
