@@ -2,6 +2,7 @@
 const {contextBridge,ipcRenderer}=require('electron');
 contextBridge.exposeInMainWorld('quickAskPanel', {
   ready: () => ipcRenderer.invoke('quick-ask-panel:ready'),
+  layout: (layoutRevision,width,height) => ipcRenderer.invoke('quick-ask-panel:layout',{layoutRevision,width,height}),
   onEvent: cb => ipcRenderer.on('quick-ask-panel:event', (_e,event)=>cb(event)),
   decide: (id,decision,trust,chatId) => ipcRenderer.invoke('quick-ask-panel:decide',{id,decision,trust:trust===true,chatId}),
   close: () => ipcRenderer.invoke('quick-ask-panel:close'),

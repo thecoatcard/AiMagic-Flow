@@ -11,7 +11,62 @@
   window.addEventListener('DOMContentLoaded', () => {
     const api=window.quickAskPanel, $=id=>document.getElementById(id), cards=new Map();
     const status=$('qa-status'), content=$('qa-content'), actions=$('qa-result-actions'), answer=$('qa-answer'), question=$('qa-question');
-    let activeId=null, revision=0, speaking=false;
+    const panel=document.querySelector('.qa-panel'), inner=$('qa-content-inner'), header=panel.querySelector('.qa-header');
+    let activeId=null, revision=0, speaking=false, layoutRevision=null, scheduled=false, lastRequested='', copiedTimer=null;
+    // Width is determined by text rather than current viewport, so height-driven
+    // resizing cannot change it back and forth. Height comes from the non-flexing
+    // inner content; the outer content area is the bounded scroll viewport.
+    const canvas=document.createElement('canvas'), context=canvas.getContext('2d');
+    function lineWidth(el) {
+      if (!el || el.hidden || !context) return 0;
+      const css=getComputedStyle(el);
+      context.font=css.font || (css.fontWeight+' '+css.fontSize+' '+css.fontFamily);
+      return String(el.textContent||'').split(/\n/).reduce((max,line)=>Math.max(max,context.measureText(line.slice(0,8000)).width),0);
+    }
+    function measure() {
+      scheduled=false;
+      if (!Number.isSafeInteger(layoutRevision)) return;
+      const reviewing=$('qa-cards').childElementCount>0, expanded=$('qa-activity').open;
+      const desiredWidth=reviewing?420:Math.ceil(Math.max(280,Math.min(420,Math.max(lineWidth(status),lineWidth(question),lineWidth(answer),expanded?lineWidth($('qa-steps')):0)+36)));
+      const css=getComputedStyle(panel), px=name=>parseFloat(css[name])||0;
+      const gap=px('rowGap'), visible=[header,status,content,...(!actions.hidden?[actions]:[])];
+      const chrome=px('paddingTop')+px('paddingBottom')+px('borderTopWidth')+px('borderBottomWidth')+gap*(visible.length-1);
+      const intrinsic=header.getBoundingClientRect().height+status.getBoundingClientRect().height+inner.getBoundingClientRect().height+(!actions.hidden?actions.getBoundingClientRect().height:0);
+      const desiredHeight=reviewing?380:Math.ceil(Math.min(380,Math.max(144,chrome+intrinsic+3)));
+      const key=layoutRevision+':'+desiredWidth+':'+desiredHeight;
+      if(key===lastRequested)return;
+      lastRequested=key;
+      void api.layout(layoutRevision,desiredWidth,desiredHeight).then(ok=>{if(!ok&&lastRequested===key)lastRequested='';}).catch(()=>{if(lastRequested===key)lastRequested='';});
+    }
+    function scheduleMeasure(){if(!scheduled){scheduled=true;requestAnimationFrame(measure);}}
+    const observer=new ResizeObserver(scheduleMeasure);
+    for(const el of [inner,header,status,actions])observer.observe(el);
+    window.addEventListener('resize',scheduleMeasure);
+    document.fonts?.ready.then(scheduleMeasure).catch(()=>{});
+    $('qa-activity').addEventListener('toggle',scheduleMeasure);
+    function setIcon(button,name,label) {
+      button.querySelectorAll('svg[data-icon]').forEach(svg=>{svg.toggleAttribute('hidden',svg.dataset.icon!==name);});
+      button.setAttribute('aria-label',label);
+      $(button.id+'-tip').textContent=label;
+    }
+    function setCopied(value) {
+      clearTimeout(copiedTimer);
+      setIcon($('qa-copy'),value?'copied':'copy',value?'Copied':'Copy answer');
+      if(value)copiedTimer=setTimeout(()=>setCopied(false),1200);
+    }
+    function setSpeaking(value) {
+      speaking=value;
+      const button=$('qa-speak'); button.setAttribute('aria-pressed',String(value));
+      setIcon(button,value?'stop':'speak',value?'Stop reading':'Read aloud');
+    }
+    for(const id of ['qa-copy','qa-speak']) {
+      const button=$(id), tip=$(id+'-tip');let timer=null, hovering=false, focused=false;
+      const refresh=()=>{clearTimeout(timer);if(hovering||focused){if(tip.hidden)timer=setTimeout(()=>{if(!button.closest('[hidden]'))tip.hidden=false;},1000);}else tip.hidden=true;};
+      button.addEventListener('mouseenter',()=>{hovering=true;refresh();});
+      button.addEventListener('mouseleave',()=>{hovering=false;refresh();});
+      button.addEventListener('focus',()=>{focused=true;refresh();});
+      button.addEventListener('blur',()=>{focused=false;refresh();});
+    }
     function renderSteps(steps) {
       const list=$('qa-steps'), values=Array.isArray(steps)?steps.slice(-12):[];
       list.replaceChildren(...values.map(value=>{const el=document.createElement('li');el.textContent=String(value).slice(0,180);return el;}));
@@ -20,7 +75,7 @@
       if(values.length<=1)$('qa-activity').open=false;
     }
     function clearCards(){for(const card of cards.values())card.dismiss(true);cards.clear();$('qa-cards').replaceChildren();}
-    function resultVisible(on){ actions.hidden=answer.hidden=question.hidden=!on; if(!on){answer.textContent=question.textContent='';}}
+    function resultVisible(on){ actions.hidden=answer.hidden=question.hidden=!on; if(!on){answer.textContent=question.textContent='';setCopied(false);setSpeaking(false);for(const tip of document.querySelectorAll('.qa-tooltip'))tip.hidden=true;}}
     function working(id,label){if(activeId!==id){clearCards();activeId=id||null;}resultVisible(false);status.textContent=String(label||'Working on Quick Ask').slice(0,240);$('qa-close').textContent='Stop';}
     function review(ev){
       if(!ev||ev.chatId!==activeId)return;
@@ -42,10 +97,13 @@
     }
     function receive(ev){
       if(!ev)return;
-      if(ev.type==='theme'){theme(ev.theme);return;}
+      if(Number.isSafeInteger(ev.layoutRevision))layoutRevision=ev.layoutRevision;
+      if(ev.type==='speech-ended'){setSpeaking(false);return;}
+      if(ev.type==='theme'){theme(ev.theme);scheduleMeasure();return;}
       if(ev.type==='snapshot'){
         theme(ev.theme);clearCards();activeId=null;renderSteps(ev.steps);
         if(ev.kind==='result'){
+          setCopied(false);setSpeaking(false);
           status.textContent='Done'; question.textContent=String(ev.question||''); answer.textContent=String(ev.answer||'');
           resultVisible(true); question.hidden=!ev.question;$('qa-close').textContent='Close';
         }else if(ev.kind==='error'){
@@ -53,13 +111,14 @@
         }else{working(ev.id,ev.status);for(const p of ev.pending||[])review({...p,type:'request'});}
       }else if(ev.type==='state'){working(ev.id,ev.status);renderSteps(ev.steps);}
       else if(ev.type==='approval'&&ev.id===activeId)review(ev.event);
+      scheduleMeasure();
     }
     api.onEvent(ev=>{revision++;receive(ev);});
     const initial=revision;
     api.ready().then(ev=>{if(initial===revision)receive(ev);}).catch(()=>{});
     $('qa-close').addEventListener('click',()=>void api.close());
     window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();void api.close();}});
-    $('qa-copy').addEventListener('click',async()=>{if(await api.copy()){$('qa-copy').textContent='Copied';setTimeout(()=>{$('qa-copy').textContent='Copy';},1000);}});
-    $('qa-speak').addEventListener('click',async()=>{if(speaking){await api.stopSpeech();speaking=false;}else speaking=await api.speak();$('qa-speak').textContent=speaking?'Stop reading':'Read aloud';});
+    $('qa-copy').addEventListener('click',async()=>{if(await api.copy())setCopied(true);});
+    $('qa-speak').addEventListener('click',async()=>{if(speaking){await api.stopSpeech();setSpeaking(false);}else setSpeaking(await api.speak()===true);});
   }, {once:true});
 })();

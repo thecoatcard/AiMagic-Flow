@@ -29894,7 +29894,7 @@ function startFlowEngine(opts = {}) {
     },
     reviewCard: async () => await answers.review() || (opts.reviewQuickAsk?.() ?? false),
     getQuickAskAnchor: () => overlay.anchor(),
-    speakQuickAskAnswer: (text) => speak(spokenText(text)),
+    speakQuickAskAnswer: (text, onEnd) => speak(spokenText(text), onEnd),
     stopQuickAskSpeech: () => stopSpeaking(),
     cancelQuickAsk: () => {
       if (dictation.kind !== "ask" || dictation.state === "idle") return false;

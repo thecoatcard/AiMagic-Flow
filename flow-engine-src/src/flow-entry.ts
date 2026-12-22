@@ -895,7 +895,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     },
     reviewCard: async () => await answers.review() || (opts.reviewQuickAsk?.() ?? false),
     getQuickAskAnchor: () => overlay.anchor(),
-    speakQuickAskAnswer: (text: string) => speak(spokenText(text)),
+    speakQuickAskAnswer: (text: string, onEnd?: () => void) => speak(spokenText(text), onEnd),
     stopQuickAskSpeech: () => stopSpeaking(),
     cancelQuickAsk: () => {
       if (dictation.kind !== 'ask' || dictation.state === 'idle') return false;

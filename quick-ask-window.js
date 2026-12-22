@@ -1,10 +1,18 @@
 'use strict';
 const path = require('node:path');
 
-function boundsFor(anchor, area) {
-  const margin = 10, gap = 28;
-  const width = Math.max(100, Math.min(420, area.width - margin * 2));
-  const height = Math.max(100, Math.min(380, area.height - margin * 2));
+const MAX_SIZE = Object.freeze({ width: 420, height: 380 });
+const MIN_SIZE = Object.freeze({ width: 280, height: 144 });
+const COMPACT_SIZE = Object.freeze({ width: 300, height: 168 });
+const clampSize = (size = MAX_SIZE) => ({
+  width: Math.ceil(Math.min(MAX_SIZE.width, Math.max(MIN_SIZE.width, Number.isFinite(size.width) ? size.width : MAX_SIZE.width))),
+  height: Math.ceil(Math.min(MAX_SIZE.height, Math.max(MIN_SIZE.height, Number.isFinite(size.height) ? size.height : MAX_SIZE.height))),
+});
+function boundsFor(anchor, area, preferred = MAX_SIZE) {
+  const margin = Math.min(10, Math.max(0, (Math.min(area.width, area.height) - 1) / 2)), gap = 28;
+  const wantedSize = clampSize(preferred);
+  const width = Math.max(1, Math.min(wantedSize.width, Math.floor(area.width - margin * 2)));
+  const height = Math.max(1, Math.min(wantedSize.height, Math.floor(area.height - margin * 2)));
   const clamp = (n, low, high) => Math.min(Math.max(n, low), Math.max(low, high));
   const above = anchor.y - area.y - gap, below = area.y + area.height - anchor.y - gap;
   return { width, height,
@@ -19,19 +27,24 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
   cancel, speak, stopSpeech, onUnavailable = () => {} }) {
   let win = null, ready = false, view = null, lastResult = null, suppressed = false, steps = [];
   const record = label => { const text = String(label || '').slice(0,180); if (text && steps.at(-1) !== text) steps = [...steps,text].slice(-12); };
-  let focusPending = false;
-  const own = e => !!win && !win.isDestroyed() && ready && win.isVisible() && win.isFocused()
+  let focusPending = false, desiredSize = COMPACT_SIZE, layoutRevision = 0;
+  const rendererOwn = e => !!win && !win.isDestroyed() && ready
     && e?.sender === win.webContents && e?.senderFrame === win.webContents.mainFrame;
-  const send = event => { if (ready && win && !win.isDestroyed()) win.webContents.send('quick-ask-panel:event', event); };
+  const own = e => rendererOwn(e) && win.isVisible() && win.isFocused();
+  const send = event => { if (ready && win && !win.isDestroyed()) win.webContents.send('quick-ask-panel:event', { ...event, layoutRevision }); };
+  const notify = event => { layoutRevision++; send(event); };
+  const preferred = () => state()?.pending?.length ? MAX_SIZE : desiredSize;
   const place = () => {
     if (!win || win.isDestroyed()) return;
     const at = anchor() || screen.getCursorScreenPoint();
-    win.setBounds(boundsFor(at, screen.getDisplayNearestPoint(at).workArea));
+    const next = boundsFor(at, screen.getDisplayNearestPoint(at).workArea, preferred());
+    const current = win.getBounds?.();
+    if (!current || ['x','y','width','height'].some(key => current[key] !== next[key])) win.setBounds(next);
   };
   function snapshot() {
     const current = state();
-    if (current) return { ...view, type: 'snapshot', theme: theme(), id: current.id, status: current.status, pending: current.pending, steps };
-    return { ...(view || { kind: 'empty' }), type: 'snapshot', theme: theme(), pending: [], steps: view?.steps || steps };
+    if (current) return { ...view, type: 'snapshot', theme: theme(), layoutRevision, id: current.id, status: current.status, pending: current.pending, steps };
+    return { ...(view || { kind: 'empty' }), type: 'snapshot', theme: theme(), layoutRevision, pending: [], steps: view?.steps || steps };
   }
   function show(focus = false) {
     if (suppressed) return;
@@ -40,7 +53,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
       ready = false;
       try {
         win = new BrowserWindow({
-          ...boundsFor(anchor() || screen.getCursorScreenPoint(), screen.getDisplayNearestPoint(anchor() || screen.getCursorScreenPoint()).workArea),
+          ...boundsFor(anchor() || screen.getCursorScreenPoint(), screen.getDisplayNearestPoint(anchor() || screen.getCursorScreenPoint()).workArea, preferred()),
           show: false, frame: false, transparent: true, resizable: false, movable: false, minimizable: false,
           maximizable: false, skipTaskbar: true, alwaysOnTop: true, focusable: true,
           backgroundColor: '#00000000',
@@ -80,10 +93,11 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
   }
   function reset() { close(); lastResult = null; steps = []; }
   function begin() {
-    suppressed = false; lastResult = null; steps = [];
+    stopSpeech?.();
+    suppressed = false; lastResult = null; steps = []; desiredSize = COMPACT_SIZE;
     record('Listening');
     view = { kind:'working', status:'Listening' };
-    send(snapshot()); show();
+    notify(snapshot()); show();
   }
   function status(s) {
     if (!s || !['listening','processing','error'].includes(s.state)) return;
@@ -91,42 +105,52 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
     if (s.state === 'error') {
       view = { kind:'error', status: String(s.message || 'Ask could not finish.') };
       record(view.status);
-      send(snapshot()); show(); return;
+      notify(snapshot()); show(); return;
     }
     if (state()) return; // the shared tool pipeline publishes its actual progress
     view = { kind:'working', status:s.state === 'listening' ? 'Listening' : String(s.message || 'Working on Quick Ask') };
     record(view.status);
-    send(snapshot()); show();
+    notify(snapshot()); show();
   }
   function event(event) {
     if (!event || suppressed) return;
     if (event.type === 'state') {
       view = { kind:'working', id:event.id, status:event.status };
       record(event.status);
-      send({ ...event, steps }); show();
+      notify({ ...event, steps }); show();
     } else if (event.type === 'approval') {
-      send(event);
+      notify(event);
+      if (event.event?.type === 'request') place();
     } else if (event.type === 'finished' && view?.id === event.id) {
       view = { kind:'working', status:'Finishing Quick Ask' };
-      send(snapshot());
+      notify(snapshot());
     }
   }
   function answer(question, text) {
     if (suppressed || typeof text !== 'string') return;
     lastResult = { kind:'result', question:String(question || '').slice(0,8000), answer:text.slice(0,8000), status:'Done', steps: [...steps] };
     view = lastResult;
-    send(snapshot()); show();
+    notify(snapshot()); show();
   }
   function review() {
     if (!lastResult) return false;
     suppressed = false;
     view = lastResult;
-    send(snapshot()); show(true);
+    notify(snapshot()); show(true);
     return true;
   }
   ipcMain.handle('quick-ask-panel:ready', e => {
     if (!win || e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) return null;
     return snapshot();
+  });
+  // Resize is a passive, scoped request. Renderer measurements never decide the
+  // approval window size or move/focus any window, and stale layouts are rejected.
+  ipcMain.handle('quick-ask-panel:layout', (e, request) => {
+    if (!rendererOwn(e) || suppressed || !view || request?.layoutRevision !== layoutRevision
+      || !Number.isFinite(request.width) || !Number.isFinite(request.height)) return false;
+    desiredSize = clampSize(request);
+    place();
+    return true;
   });
   ipcMain.handle('quick-ask-panel:decide', (e, action) => {
     if (!own(e) || !action || !['approved','declined'].includes(action.decision)) return { ok:false };
@@ -141,10 +165,11 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
   });
   ipcMain.handle('quick-ask-panel:speak', e => {
     if (!own(e) || view?.kind !== 'result') return false;
-    return !!speak?.(view.answer);
+    const result = view;
+    return !!speak?.(result.answer, () => { if (view === result && !suppressed) send({ type:'speech-ended' }); });
   });
   ipcMain.handle('quick-ask-panel:stop-speech', e => { if (!own(e)) return false; stopSpeech?.(); return true; });
-  return { begin, status, event, answer, focus: () => show(true), review, reset, themeChanged: () => send({type:'theme',theme:theme()}) };
+  return { begin, status, event, answer, focus: () => show(true), review, reset, themeChanged: () => notify({type:'theme',theme:theme()}) };
 }
 
-module.exports = { createQuickAskWindow, boundsFor };
+module.exports = { createQuickAskWindow, boundsFor, clampSize, MIN_SIZE, MAX_SIZE };

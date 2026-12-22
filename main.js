@@ -1321,7 +1321,7 @@ app.whenReady().then(() => {
     state: () => quickAsk?.getState(),
     decide: (id, decision, trust, chatId) => flowApprovals.resolveFromUser(id, decision, { chatId, trust }),
     cancel: () => { quickAsk?.cancelAll(); flowEngine?.cancelQuickAsk(); },
-    speak: answer => flowEngine?.speakQuickAskAnswer(answer),
+    speak: (answer, onEnd) => flowEngine?.speakQuickAskAnswer(answer, onEnd),
     stopSpeech: () => flowEngine?.stopQuickAskSpeech(),
     onUnavailable: () => showToast('Quick Ask window unavailable. Try again.'),
   });

@@ -16,12 +16,23 @@
   <header class="qa-header"><span class="qa-mark" aria-hidden="true"></span><strong>Quick Ask</strong><button class="btn" id="qa-close" type="button" aria-label="Close Quick Ask">Close</button></header>
   <div class="qa-status" id="qa-status" role="status">Ready</div>
   <main class="qa-content" id="qa-content">
+    <div id="qa-content-inner">
     <details id="qa-activity" hidden><summary id="qa-activity-label">Activity</summary><ol id="qa-steps"></ol></details>
     <p id="qa-question" hidden></p>
     <div id="qa-answer" hidden></div>
     <div id="qa-cards"></div>
+    </div>
   </main>
-  <footer class="qa-footer" id="qa-result-actions" hidden><button class="btn" type="button" id="qa-copy">Copy</button><button class="btn" type="button" id="qa-speak">Read aloud</button></footer>
+  <footer class="qa-footer" id="qa-result-actions" hidden>
+    <div class="qa-action"><button class="btn qa-icon-btn" type="button" id="qa-copy" aria-label="Copy answer">
+      <svg data-icon="copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+      <svg data-icon="copied" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="m5 12 4 4L19 6"/></svg>
+    </button><span class="qa-tooltip" role="tooltip" id="qa-copy-tip" hidden>Copy answer</span></div>
+    <div class="qa-action"><button class="btn qa-icon-btn" type="button" id="qa-speak" aria-label="Read aloud" aria-pressed="false">
+      <svg data-icon="speak" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4zM15 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"/></svg>
+      <svg data-icon="stop" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+    </button><span class="qa-tooltip" role="tooltip" id="qa-speak-tip" hidden>Read aloud</span></div>
+  </footer>
 </section>
 <script src="flow-approval-card.js"></script>
 </body>

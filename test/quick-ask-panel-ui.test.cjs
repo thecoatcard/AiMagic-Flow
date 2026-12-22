@@ -22,44 +22,90 @@ if(!process.versions.electron){
     session.defaultSession.setPermissionRequestHandler((_s,_p,reply)=>reply(false));
     session.defaultSession.setPermissionCheckHandler(()=>false);
     session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_r,reply)=>reply({cancel:true}));
-    const root=path.resolve(__dirname,'..'),calls=[];
-    ipcMain.handle('quick-ask-panel:ready',()=>({type:'snapshot',kind:'working',id:'quick-ask-fixture',status:'Waiting for approval',theme:'coatcard-dark',steps:['Listening','Searching Gmail','Reviewing the draft','Waiting for your approval'],pending:[]}));
+    const root=path.resolve(__dirname,'..'),calls=[],layouts=[];
+    const {clampSize}=require('../quick-ask-window');let revision=1,w;
+    const event=ev=>w.webContents.send('quick-ask-panel:event',{...ev,layoutRevision:++revision});
+    ipcMain.handle('quick-ask-panel:ready',()=>({type:'snapshot',kind:'working',id:'quick-ask-fixture',status:'Waiting for approval',theme:'coatcard-dark',layoutRevision:revision,steps:['Listening','Searching Gmail','Reviewing the draft','Waiting for your approval'],pending:[]}));
     ipcMain.handle('quick-ask-panel:decide',(_e,action)=>{calls.push(action);return {ok:true}});
     ipcMain.handle('quick-ask-panel:copy',()=>{calls.push('copy');return true});
+    ipcMain.handle('quick-ask-panel:speak',()=>{calls.push('speak');return true});
+    ipcMain.handle('quick-ask-panel:stop-speech',()=>{calls.push('stop-speech');return true});
+    ipcMain.handle('quick-ask-panel:layout',(_e,request)=>{if(request.layoutRevision!==revision)return false;const size=clampSize(request);layouts.push(size);const previous=w.getBounds();if(previous.width!==size.width||previous.height!==size.height)w.setBounds({...previous,...size});return true;});
     ipcMain.handle('quick-ask-panel:close',()=>true);
-    const w=new BrowserWindow({show:false,width:420,height:380,frame:false,transparent:true,webPreferences:{preload:path.join(root,'quick-ask-preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false}});
+    w=new BrowserWindow({show:false,width:420,height:380,frame:false,transparent:true,resizable:false,webPreferences:{preload:path.join(root,'quick-ask-preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
     await w.loadFile(path.join(root,'quick-ask-panel.html'),{query:{theme:'coatcard-dark'}});
     const run=source=>w.webContents.executeJavaScript(source);
     const wait=async source=>{const stop=Date.now()+3000;while(!await run(source)){assert.ok(Date.now()<stop,source);await delay(20)}};
     await wait("document.getElementById('qa-status').textContent==='Waiting for approval'");
     assert.equal(await run("typeof window.api==='undefined' && typeof window.require==='undefined'"),true);
     for(const theme of ['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast']){
-      w.webContents.send('quick-ask-panel:event',{type:'theme',theme});
+      event({type:'theme',theme});
       await delay(30);
       const result=await run(`(()=>{const p=document.querySelector('.qa-panel'),a=document.createElement('span');a.style.backgroundColor='var(--panel)';document.body.append(a);const result=[getComputedStyle(p).backgroundColor,getComputedStyle(a).backgroundColor,p.scrollWidth,p.getBoundingClientRect().height,innerWidth,innerHeight,document.body.scrollWidth];a.remove();return result;})()`);
       assert.equal(result[0],result[1],theme);assert.ok(result[2]<=result[4]&&result[3]<=result[5],theme+" "+JSON.stringify(result));
     }
     const evt={type:'request',id:'approval-fixture',chatId:'quick-ask-fixture',callId:'call-fixture',kind:'composio',title:'Reply to Gmail',app:'gmail',account:'test@example.invalid',operation:'GMAIL_REPLY_TO_THREAD',details:{risk:'write',fields:[{label:'Body',value:'Fixture reply only'}]}};
-    w.webContents.send('quick-ask-panel:event',{type:'approval',id:'ordinary',event:{...evt,chatId:'ordinary'}});
+    event({type:'approval',id:'ordinary',event:{...evt,chatId:'ordinary'}});
     await delay(30);assert.equal(await run("document.querySelectorAll('#qa-cards .aiMagic-approval-card').length"),0);
-    w.webContents.send('quick-ask-panel:event',{type:'approval',id:evt.chatId,event:evt});
+    event({type:'approval',id:evt.chatId,event:evt});
     await wait("document.getElementById('qa-cards').textContent.includes('Fixture reply only')");
+    for(let i=0;i<100&&(w.getBounds().width!==420||w.getBounds().height!==380);i++)await delay(20);
+    assert.equal(w.getBounds().width,420);assert.equal(w.getBounds().height,380);
     assert.equal(calls.length,0);
     assert.equal(await run("document.getElementById('qa-activity').open"),false);
     assert.match(await run("document.getElementById('qa-steps').textContent"),/Searching Gmail/);
-    for (const theme of ['coatcard-dark','coatcard-light','monokai-like','high-contrast']){w.webContents.send('quick-ask-panel:event',{type:'theme',theme});await delay(40);const colors=await run(`(()=>{const b=document.querySelector('.aiMagic-approval-btn.primary'),p=document.createElement('span');p.style.color='var(--brand-ink)';document.body.append(p);const r=[getComputedStyle(b).color,getComputedStyle(p).color];p.remove();return r})()`);assert.equal(colors[0],colors[1],theme);}
+    for (const theme of ['coatcard-dark','coatcard-light','monokai-like','high-contrast']){event({type:'theme',theme});await delay(40);const colors=await run(`(()=>{const b=document.querySelector('.aiMagic-approval-btn.primary'),p=document.createElement('span');p.style.color='var(--brand-ink)';document.body.append(p);const r=[getComputedStyle(b).color,getComputedStyle(p).color];p.remove();return r})()`);assert.equal(colors[0],colors[1],theme);}
     const snapshotDir=process.env.AIMAGIC_QUICKASK_SNAPSHOT_DIR;
-    if(snapshotDir){const dest=fs.realpathSync(snapshotDir);assert.ok(dest.startsWith(fs.realpathSync(os.tmpdir())+path.sep));w.webContents.send('quick-ask-panel:event',{type:'theme',theme:'coatcard-dark'});await run('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');await w.webContents.capturePage();await delay(100);fs.writeFileSync(path.join(dest,'quick-ask-approval.png'),(await w.webContents.capturePage()).toPNG());}
+    if(snapshotDir){const dest=fs.realpathSync(snapshotDir);assert.ok(dest.startsWith(fs.realpathSync(os.tmpdir())+path.sep));event({type:'theme',theme:'coatcard-dark'});await run('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');await w.webContents.capturePage();await delay(100);fs.writeFileSync(path.join(dest,'quick-ask-approval.png'),(await w.webContents.capturePage()).toPNG());}
     await run("document.querySelector('.aiMagic-approval-btn.primary').click()");
     await delay(30);
     assert.deepEqual(calls,[{id:'approval-fixture',decision:'approved',trust:false,chatId:'quick-ask-fixture'}]);
-    w.webContents.send('quick-ask-panel:event',{type:'approval',id:evt.chatId,event:{...evt,type:'resolved',decision:'approved'}});
-    w.webContents.send('quick-ask-panel:event',{type:'approval',id:evt.chatId,event:{...evt,type:'completed',status:'done'}});
+    event({type:'approval',id:evt.chatId,event:{...evt,type:'resolved',decision:'approved'}});
+    event({type:'approval',id:evt.chatId,event:{...evt,type:'completed',status:'done'}});
     await wait("document.querySelectorAll('#qa-cards .aiMagic-approval-card').length===0");
-    w.webContents.send('quick-ask-panel:event',{type:'snapshot',kind:'result',theme:'coatcard-dark',question:'Check Gmail',answer:'One fixture result.',steps:['Listening','Searching Gmail','Reviewing the draft','Approved','Done']});
+    event({type:'snapshot',kind:'result',theme:'coatcard-dark',question:'Check Gmail',answer:'One fixture result.',steps:['Listening','Searching Gmail','Reviewing the draft','Approved','Done']});
     await wait("document.getElementById('qa-answer').textContent==='One fixture result.'");
-    if(snapshotDir){const dest=fs.realpathSync(snapshotDir);await run('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');await w.webContents.capturePage();await delay(100);fs.writeFileSync(path.join(dest,'quick-ask-result.png'),(await w.webContents.capturePage()).toPNG());}
+    for(let i=0;i<100&&(w.getBounds().width>=420||w.getBounds().height>=380);i++)await delay(20);
+    assert.ok(w.getBounds().width<420&&w.getBounds().height<380,JSON.stringify(w.getBounds()));
+    const short={...w.getBounds()};
+    assert.equal(await run("document.getElementById('qa-copy').textContent.trim()==='' && document.getElementById('qa-speak').textContent.trim()===''"),true);
+    assert.equal(await run("document.getElementById('qa-copy').getAttribute('aria-label')"),'Copy answer');
+    assert.equal(await run("document.getElementById('qa-speak').getAttribute('aria-label')"),'Read aloud');
+    await run("document.getElementById('qa-copy').dispatchEvent(new MouseEvent('mouseenter'))");
+    await delay(800);assert.equal(await run("document.getElementById('qa-copy-tip').hidden"),true);
+    await wait("!document.getElementById('qa-copy-tip').hidden");
+    await run("document.getElementById('qa-copy').dispatchEvent(new MouseEvent('mouseleave'))");
+    assert.equal(await run("document.getElementById('qa-copy-tip').hidden"),true);
+    await run("document.getElementById('qa-speak').dispatchEvent(new FocusEvent('focus'))");
+    await delay(800);assert.equal(await run("document.getElementById('qa-speak-tip').hidden"),true);
+    await wait("!document.getElementById('qa-speak-tip').hidden");
+    await run("document.getElementById('qa-speak').dispatchEvent(new FocusEvent('blur'))");
+    assert.equal(await run("document.getElementById('qa-speak-tip').hidden"),true);
     await run("document.getElementById('qa-copy').click()");await delay(30);assert.equal(calls.at(-1),'copy');
+    assert.equal(await run("document.getElementById('qa-copy').getAttribute('aria-label')"),'Copied');
+    await wait("document.getElementById('qa-copy').getAttribute('aria-label')==='Copy answer'");
+    await run("document.getElementById('qa-speak').click()");await delay(30);assert.equal(calls.at(-1),'speak');
+    assert.equal(await run("document.getElementById('qa-speak').getAttribute('aria-label')"),'Stop reading');
+    assert.equal(await run("!document.querySelector('#qa-speak [data-icon=stop]').hasAttribute('hidden')"),true);
+    await run("document.getElementById('qa-speak').click()");await delay(30);assert.equal(calls.at(-1),'stop-speech');
+    assert.equal(await run("document.getElementById('qa-speak').getAttribute('aria-label')"),'Read aloud');
+    await run("document.getElementById('qa-speak').click()");await delay(30);event({type:'speech-ended'});
+    await wait("document.getElementById('qa-speak').getAttribute('aria-label')==='Read aloud'");
+    if(snapshotDir){const dest=fs.realpathSync(snapshotDir);await run('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');await w.webContents.capturePage();await delay(100);fs.writeFileSync(path.join(dest,'quick-ask-result.png'),(await w.webContents.capturePage()).toPNG());}
+    for(const theme of ['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast']){
+      const large='Longer synthetic response. '.repeat(120);
+      event({type:'snapshot',kind:'result',theme,question:'Summarize the fixture',answer:large,steps:['Listening','Reviewing','Done']});
+      for(let i=0;i<100&&(w.getBounds().width!==420||w.getBounds().height!==380);i++)await delay(20);
+      assert.equal(w.getBounds().width,420,theme);assert.equal(w.getBounds().height,380,theme);
+      const overflow=await run("document.getElementById('qa-content').scrollHeight>document.getElementById('qa-content').clientHeight && document.getElementById('qa-result-actions').getBoundingClientRect().bottom<=innerHeight");assert.equal(overflow,true,theme);
+      if(theme==='coatcard-dark'&&snapshotDir){const dest=fs.realpathSync(snapshotDir);await run('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');await w.webContents.capturePage();await delay(100);fs.writeFileSync(path.join(dest,'quick-ask-large.png'),(await w.webContents.capturePage()).toPNG());}
+      event({type:'snapshot',kind:'result',theme,question:'Check Gmail',answer:'One fixture result.',steps:['Listening','Done']});
+      for(let i=0;i<100&&(w.getBounds().width>=420||w.getBounds().height>=380);i++)await delay(20);
+      assert.ok(w.getBounds().width<420&&w.getBounds().height<380,theme+' compact '+JSON.stringify(w.getBounds()));
+      const fits=await run("document.getElementById('qa-content').scrollHeight<=document.getElementById('qa-content').clientHeight+1 && document.getElementById('qa-result-actions').getBoundingClientRect().bottom<=innerHeight");
+      assert.equal(fits,true,theme);
+    }
+    const before=layouts.length;await delay(250);assert.equal(layouts.length,before,'adaptive layout converges instead of resizing repeatedly');
     w.destroy();app.exit(0);
   }).catch(error=>{console.error(error);app.exit(1)});
 }
