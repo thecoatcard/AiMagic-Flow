@@ -337,8 +337,9 @@ const composioTools = createComposioTools({
 // Browser control (phase 5). Two explicit modes, selected by the user. Gate: browser.
 const browserAssetsDir = () => (app.isPackaged ? process.resourcesPath : __dirname);
 const browserBridgeFile = () => path.join(app.getPath('userData'), 'browser-bridge', 'bridge.json');
+const { installedBrowser, setupExtension } = require('./control/browser-setup');
 const browserMode = createBrowserMode({
-  runtime: createPlaywrightRuntime({ userDataDir: app.getPath('userData'), browsersPath: path.join(browserAssetsDir(), 'playwright-browsers') }),
+  runtime: createPlaywrightRuntime({ fallback: () => installedBrowser('edge') || installedBrowser('chrome') || installedBrowser('brave'), userDataDir: app.getPath('userData'), browsersPath: path.join(browserAssetsDir(), 'playwright-browsers') }),
   bridge: createBrowserBridge({ bridgeFile: browserBridgeFile() }),
   registerHost: () => registerNativeHost({
     dir: path.join(app.getPath('userData'), 'browser-bridge'),
@@ -382,9 +383,28 @@ const controlController = createTaskController({
 });
 controlController.on('update', (u) => sendWindowMessage('control:update', u));
 browserMode.on('change', (st) => { if (flowGates.isOn('browser')) sendWindowMessage('control:browser-update', { ok: true, status: st }); });
-flowGates.subscribe((name, on) => controlController.onGateChange(name, on));
+flowGates.subscribe((name, on) => {
+  controlController.onGateChange(name, on);
+  if (name === 'browser' || name === 'desktop') updateWindowPresentation();
+});
 // control_start for typed chat and live voice. One instance, so both follow the same confirmation rules.
+let selectedWindowId = '';
 const controlTool = createControlStartTool({
+  resolveTarget: async (mode, goal) => {
+    if (mode === 'desktop') {
+      const id = selectedWindowId;
+      const list = id && await desktopControl.listWindows();
+      const w = list?.windows?.find(item => String(item.id) === id && !item.elevated);
+      return w && selectedWindowId === id ? { id, label: w.title || w.process } : { error: 'Open Desktop app above the prompt and choose a window first.' };
+    }
+    const s = browserMode.status();
+    if (s.mode === 'dedicated' && !s.dedicated.available) return { error: s.dedicated.message };
+    if (s.mode === 'dedicated' && s.target) {
+      const url = goal.match(/https?:\/\/[^\s<>"']+/i)?.[0]?.replace(/[.,;!?)]+$/, '');
+      return url ? { ...s.target, label: url } : s.target;
+    }
+    return s.target ? { ...s.target, tabId: browserMode.selectedTabId() } : { error: 'Open Browser above the prompt. Share a website with the AiMagic Flow extension or select Open Flow browser.' };
+  },
   gates: flowGates,
   controlStart: (req) => controlController.start(req),
   requestApproval: (req) => flowApprovals.request(req),
@@ -402,6 +422,7 @@ function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   flowEngine?.resetSession();
   flowApps.clear();
   controlController.endSession('session_end');
+  selectedWindowId = '';
   void browserMode.signOut();
   void liveVoiceService?.end('sign-out', 'Signed out. Live Voice ended.');
   flowApprovals.cancelAll('sign-out');
@@ -759,9 +780,7 @@ function createWindow() {
     sendWindowMessage('window:maximized', false);
   });
   win.on('minimize', () => {
-    // Minimize returns the window to its tray-oriented overlay behavior.
-    win.setAlwaysOnTop(true, 'screen-saver');
-    win.setSkipTaskbar(true);
+    updateWindowPresentation();
   });
   win.on('restore', () => updateWindowPresentation());
   const syncMinimumSize = () => {
@@ -779,10 +798,10 @@ function createWindow() {
   return win;
 }
 
-// Keep compact mode as a topmost overlay, while a maximized window behaves like a regular app.
+// Keep the browser toolbar and desktop target accessible while control is enabled.
 function updateWindowPresentation() {
   if (!win || win.isDestroyed()) return;
-  if (windowMaximized) {
+  if (windowMaximized || flowGates.isOn('browser') || flowGates.isOn('desktop')) {
     win.setAlwaysOnTop(false);
     win.setSkipTaskbar(false);
   } else {
@@ -879,6 +898,12 @@ function formatGatewayError(err) {
   const code = err?.code || '';
   const status = err?.status || 0;
   const msg = err?.message || String(err || 'AiMagic gateway request failed.');
+  if (code === 'COMPOSIO_UNAVAILABLE') return 'Connected apps need setup. Ask your server administrator to configure Composio.';
+  if (code === 'COMPOSIO_AUTH') return 'The connected apps service rejected its API key. Ask your administrator to check the Composio configuration.';
+  if (code === 'COMPOSIO_ERROR') return 'Connected apps are temporarily unavailable. Try Refresh in a moment.';
+  if (code === 'COMPOSIO_SESSION_PENDING') return 'Connected apps are being prepared. Wait a few seconds, then try Refresh.';
+  if (code === 'COMPOSIO_SESSION_UNCONFIRMED') return 'Connected-app setup could not be confirmed. Contact support before reconnecting.';
+  if (code === 'COMPOSIO_LIMIT') return 'The connected-app usage limit was reached. Try again when the plan resets.';
   if (code === 'UNAUTHORIZED' || status === 401) {
     return 'Session expired or unauthorized. Please sign in again.';
   }
@@ -1476,8 +1501,11 @@ app.whenReady().then(() => {
     return { ok: true, gates: flowGates.snapshot() };
   });
   registerControlIpc({ ipcMain, fromMainWindow, controller: controlController });
+  ipcMain.handle('control:select-window', (e, id) => {
+    if (fromMainWindow(e) && flowGates.isOn('desktop')) selectedWindowId = typeof id === 'string' ? id : '';
+  });
   ipcMain.handle('control:list-windows', (e) => fromMainWindow(e) ? desktopControl.listWindows() : { ok: false, error: 'Not allowed.', windows: [] });
-  registerBrowserIpc({ ipcMain, fromMainWindow, browserMode, isGateOn: (g) => flowGates.isOn(g) });
+  registerBrowserIpc({ setup: name => setupExtension(name, browserAssetsDir(), shell), ipcMain, fromMainWindow, browserMode, isGateOn: (g) => flowGates.isOn(g) });
   ipcMain.handle('account:stats', fetchAccountStats);
   ipcMain.on('flow:open-settings', () => flowEngine?.openSettings());
   ipcMain.handle('chat:voice-start', () => flowEngine.startChatVoice());

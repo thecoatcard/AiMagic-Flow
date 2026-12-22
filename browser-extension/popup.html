@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AiMagic Flow</title>
+<style>
+  :root { color-scheme:light dark; font:14px/1.45 "Segoe UI",sans-serif }
+  body { width:304px; margin:0; padding:18px; color:CanvasText; background:Canvas }
+  header, .status { display:flex; align-items:center; gap:9px }
+  header { font-size:16px; font-weight:650; letter-spacing:-.3px }
+  svg { background:#252939; border-radius:9px; padding:6px }
+  section { margin:16px 0; padding:14px; border-radius:14px; background:color-mix(in srgb,CanvasText 6%,Canvas) }
+  .status { font-size:12px; opacity:.85 }
+  .status::before { content:""; width:8px; height:8px; border-radius:50%; background:#93959c }
+  .live::before { background:#22b66e }
+  strong { display:block; font-size:17px; overflow-wrap:anywhere; margin:5px 0 }
+  p { margin:6px 0; font-size:13px; opacity:.8 }
+  button { border:0; border-radius:10px; font:600 14px "Segoe UI"; background:#ffda44; color:#231f13; width:100%; padding:11px; cursor:pointer }
+  button:disabled { opacity:.55; cursor:default }
+  button.stop { background:#ba3040; color:white }
+  button:active { transform:scale(.985) }
+  #error:not(:empty) { margin-top:12px; font-weight:600 }
+</style>
+</head>
+<body>
+<header><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8v4M8 3v14M13 6v8M18 8v4" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round"/></svg>AiMagic Flow</header>
+<section aria-live="polite"><div id="state" class="status">Checking connection</div><strong id="site"></strong><p id="hint"></p></section>
+<button id="action" disabled>Share this tab</button>
+<p id="error" role="alert"></p>
+<script src="popup.js"></script>
+</body></html>

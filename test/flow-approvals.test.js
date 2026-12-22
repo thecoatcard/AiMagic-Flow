@@ -148,3 +148,26 @@ test('the module exposes no way for model text to resolve a request', () => {
   assert.deepEqual(Object.keys(approvals).sort(), ['cancelAll', 'cancelChat', 'expireDue', 'listPending', 'request', 'resolveFromUser']);
   assert.throws(() => approvals.request({ ...{}, kind: 'other' }), /Invalid approval kind/);
 });
+
+test('desktop and browser step reviews reach preload without an active chat request', async () => {
+  const { EventEmitter } = require('node:events');
+  const ipcRenderer = new EventEmitter();
+  const exposed = {};
+  const contextBridge = { exposeInMainWorld: (key, value) => { exposed[key] = value; } };
+  const code = require('node:fs').readFileSync(require.resolve('../preload'), 'utf8');
+  require('node:vm').runInNewContext(code, { require: () => ({ ipcRenderer, contextBridge }) });
+  const received = [];
+  exposed.api.onApproval(event => received.push(event));
+  const { approvals, base } = setup({ send: evt => ipcRenderer.emit('approval:event', {}, evt) });
+  for (const operation of ['desktop.type', 'browser.fill']) {
+    const pending = approvals.request({ ...base, chatId: '', operation, kind: 'control' });
+    const event = received.at(-1);
+    assert.equal(event.operation, operation);
+    assert.equal(event.type, 'request');
+    approvals.resolveFromUser(event.id, 'approved');
+    assert.equal((await pending).decision, 'approved');
+    assert.equal(received.at(-1).type, 'resolved');
+  }
+  ipcRenderer.emit('approval:event', {}, { ...base, type: 'request', requestId: 99 });
+  assert.equal(received.length, 4);
+});

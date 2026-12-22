@@ -788,6 +788,9 @@ test('formatGatewayError names the real cause instead of one generic outage mess
   assert.match(denied, /not enabled/i);
   assert.match(outage, /temporarily unavailable/);
   assert.match(offline, /Cannot reach/);
+  assert.match(formatGatewayError({ status: 503, code: 'COMPOSIO_SESSION_PENDING' }), /being prepared/i);
+  assert.match(formatGatewayError({ status: 503, code: 'COMPOSIO_SESSION_UNCONFIRMED' }), /contact support before reconnecting/i);
+  assert.match(formatGatewayError({ status: 429, code: 'COMPOSIO_LIMIT' }), /connected-app usage limit/i);
   assert.equal(new Set([signedOut, quota, denied, outage, offline]).size, 5);
   // A 401 or 429 carrying the outage code is still reported by status.
   assert.match(formatGatewayError({ status: 401, code: 'GATEWAY_UNAVAILABLE', message: 'x' }), /sign in again/i);

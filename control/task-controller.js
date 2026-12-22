@@ -47,7 +47,7 @@ function createTaskController({
       taskId: task.id,
       state: task.state,
       target: task.target ? { kind: task.mode, label: task.target.label, targetId: task.target.targetId } : null,
-      step: task.step,
+      step: task.step, policy: task.policy,
     };
     if (action) payload.action = action;
     else if (task.lastAction) payload.action = task.lastAction;
@@ -132,9 +132,9 @@ function createTaskController({
         if (red.signIn) return interrupt('needs_user', 'Sign-in needed. Take over, then resume.');
 
         setState('proposing', 'Choosing the next action.');
-        const note = t.queue.splice(0).join('\n');
+        const note = [t.guidance, ...t.queue.splice(0)].filter(Boolean).join('\n');
         const res = await proposeNext({
-          goal: note ? `${t.goal}\nUser note: ${note}` : t.goal,
+          goal: note ? `${t.goal}\nUser note: ${note.slice(0, 425)}` : t.goal,
           observation: obs,
           history: t.history,
           mode: t.mode,
@@ -143,7 +143,11 @@ function createTaskController({
         });
         if (stale()) return;
         if (!res || !res.ok) {
-          if (failure(t, token, res?.code || 'proposal_failed', 'The proposed action was not usable.')) return;
+          const message = res?.code === 'gateway'
+            ? 'Could not get a valid action from AiMagic' + (res.status ? ' (HTTP ' + res.status + ')' : '') + '. Check your connection and resume.'
+            : res?.code === 'out_of_scope' ? 'The proposed target is outside the current selection. Check the page and resume.'
+            : 'The proposed action was not usable.';
+          if (failure(t, token, res?.code || 'proposal_failed', message)) return;
           continue;
         }
 
@@ -153,26 +157,39 @@ function createTaskController({
         if (action.kind === 'ask_user') return interrupt('needs_user', reason || 'Flow needs your input.');
         if (risk === 'sensitive') return interrupt('needs_user', 'A sensitive field needs you. Take over, then resume.');
 
+        if (t.policy === 'guide') {
+          const detail = action.keys || action.url || action.text || '';
+          const hint = [action.kind, summary.label, detail].filter(Boolean).join(' ');
+          t.lastAction = null;
+          return interrupt('needs_user', 'Try this yourself: ' + hint.slice(0, 300) + '. ' + (reason || ''));
+        }
+
         // A declined action stays declined. No other route to the same effect.
-        if (risk !== 'read' && t.rejected.has(targetKey(action, control))) {
+        if (t.rejected.has(targetKey(action, control))) {
           t.history.push({ step: t.step, kind: action.kind, target: targetKey(action, control), outcome: 'blocked_declined' });
           if (failure(t, token, 'blocked_declined', 'That action was declined, so Flow will not retry it.')) return;
           continue;
         }
 
-        if (risk === 'write') {
+        if (risk === 'write' || (t.policy === 'review' && action.kind !== 'wait')) {
           setState('awaiting_approval', 'Waiting for your approval.', summary);
           let decision = 'cancelled';
           try {
             const r = await requestApproval({
-              chatId: t.chatId,
+              // Text chat can finish before a later step needs review. Keep its lifetime independent.
+              chatId: t.source === 'voice' ? t.chatId : 'control:' + t.id,
               callId: `${t.id}:${t.step}`,
-              kind: 'control',
+              kind: 'control', signal: t.abort.signal,
               title: `Allow ${action.kind} on ${t.target.label}?`,
               app: t.target.label,
               account: getAccount ? getAccount() : '',
               operation: `${t.mode}.${action.kind}`,
-              details: { ...summary, reason: String(reason || '').slice(0, 200), targetId: t.target.targetId },
+              details: { ...summary, risk, fields: [
+                { label: 'Target', value: summary.label || t.target.label },
+                ...(action.text ? [{ label: 'Text', value: action.text }] : []),
+                ...(action.keys ? [{ label: 'Keys', value: action.keys }] : []),
+                ...(action.url ? [{ label: 'URL', value: action.url }] : []),
+              ], reason: String(reason || '').slice(0, 200), targetId: t.target.targetId },
               exactArgs: { targetId: t.target.targetId, stateHash: obs.stateHash, action },
               version: obs.stateHash,
             });
@@ -223,17 +240,23 @@ function createTaskController({
     }
   }
 
-  async function start({ mode, target, goal, source = 'text', chatId = '' } = {}) {
+  async function start({ mode, target, goal, policy = 'drive', source = 'text', chatId = '' } = {}) {
     if (isActive()) return { ok: false, error: 'A control task is already running.' };
     if (mode !== 'browser' && mode !== 'desktop') return { ok: false, error: 'Unknown control mode.' };
     if (typeof goal !== 'string' || !goal.trim()) return { ok: false, error: 'A goal is required.' };
     if (isGateOn && !isGateOn(mode)) return { ok: false, error: 'This control mode is not available yet.' };
 
+    if (!['guide', 'review', 'drive'].includes(policy)) return { ok: false, error: 'Unknown task mode.' };
+    // In Review, the initial navigation is itself a step requiring confirmation.
+    if (policy === 'review' && mode === 'browser' && target?.id === 'flow-browser')
+      target = { ...target, label: 'Flow browser' };
+    if (policy === 'guide' && mode === 'browser' && target?.id !== 'existing-tab')
+      return { ok: false, error: 'Guide needs a shared tab. Choose Use current tab first.' };
     epoch += 1;
     const token = epoch;
     taskCounter += 1;
     const t = {
-      id: `task-${taskCounter}`, mode, goal: goal.slice(0, 1000), source, chatId: String(chatId || ''),
+      id: `task-${taskCounter}`, mode, policy, goal: goal.slice(0, 1000), source, chatId: String(chatId || ''),
       state: 'observing', step: 0, failures: 0, history: [], rejected: new Set(), queue: [],
       startedAt: now(), abort: new AbortController(), adapter: null, target: null, scope: {}, timer: null, lastAction: null,
     };
@@ -288,8 +311,9 @@ function createTaskController({
     return true;
   }
 
-  function resume() {
+  function resume(note = '') {
     if (!task || (task.state !== 'paused' && task.state !== 'needs_user')) return false;
+    if (typeof note === 'string' && note.trim()) task.guidance = note.trim().slice(0, 400);
     epoch += 1;
     task.failures = 0;
     task.abort = new AbortController();

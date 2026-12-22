@@ -39,7 +39,7 @@ function buildDeclaration(modes) {
   };
 }
 
-function createControlStartTool({ gates, requestApproval, controlStart, getAccount = () => '', getAccountLabel = () => '' } = {}) {
+function createControlStartTool({ gates, resolveTarget, requestApproval, controlStart, getAccount = () => '', getAccountLabel = () => '' } = {}) {
   const declined = new Set(); // chat ids where a connected-app action was declined, closed or cancelled
   const open = new Set(); // abort controllers of cards waiting for a click
 
@@ -76,6 +76,9 @@ function createControlStartTool({ gates, requestApproval, controlStart, getAccou
       const account = String(getAccount() || '');
       if (!account) return { ...BASE, status: 'error', message: 'Not signed in.' };
 
+      const target = resolveTarget ? await resolveTarget(mode, goal) : {};
+      if (ctx.signal?.aborted || !gates.isOn(mode) || String(getAccount() || '') !== account) return notRun('cancelled');
+      if (target.error) return { ...BASE, status: 'error', message: target.error };
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, abort.signal]) : abort.signal;
       open.add(abort);
       const decision = await requestApproval({
@@ -88,9 +91,9 @@ function createControlStartTool({ gates, requestApproval, controlStart, getAccou
         details: {
           summary: 'Flow will look at the screen and act step by step. You can stop it at any time.',
           risk: 'write',
-          fields: [{ label: 'Mode', value: mode }, { label: 'Goal', value: goal }],
+          fields: [...(target.label ? [{ label: 'Target', value: target.label }] : []), { label: 'Mode', value: mode }, { label: 'Goal', value: goal }],
         },
-        exactArgs: { mode, goal },
+        exactArgs: { mode, goal, ...(target.id ? { target } : {}) },
         canTrust: false,
         signal,
       });
@@ -100,7 +103,9 @@ function createControlStartTool({ gates, requestApproval, controlStart, getAccou
         return notRun(decision?.decision || 'cancelled');
       }
       // Control has its own approvals, target choice and Stop. This only asks it to begin.
-      const res = await controlStart({ mode, target: {}, goal, source, chatId });
+      const current = resolveTarget ? await resolveTarget(mode, goal) : {};
+      if (JSON.stringify(current) !== JSON.stringify(target) || signal.aborted || !gates.isOn(mode) || String(getAccount() || '') !== account) return notRun('target_changed');
+      const res = await controlStart({ mode, target, goal, source, chatId });
       return res?.ok
         ? { ...BASE, status: 'started', message: 'The control task started. Progress and any approval show in the app. Do not say it finished.' }
         : { ...BASE, status: 'error', message: String(res?.error || 'Control could not start.').slice(0, 200) };

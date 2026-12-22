@@ -1527,7 +1527,8 @@ function endAllApprovalCards(decision = 'cancelled') {
 }
 window.api.onApproval?.((evt) => {
   if (evt.type === 'request') {
-    const host = chatStreamEl?.parentElement;
+    const host = evt.kind === 'control' && /^(desktop|browser)\./.test(evt.operation || '')
+      ? $('control-review') : chatStreamEl?.parentElement;
     if (!host || !window.FlowApprovalCard) return;
     const card = window.FlowApprovalCard.create(document, evt, async (id, decision, trust) => {
       const res = await window.api.approvalResolve(id, decision, trust);
@@ -1535,10 +1536,15 @@ window.api.onApproval?.((evt) => {
       if (!res?.ok) card.end('expired');
     });
     approvalCards.set(evt.id, card);
-    host.appendChild(card.el);
+    if (host.id === 'control-review') {
+      host.replaceChildren(card.el);
+      document.querySelectorAll('.control-choices details').forEach(panel => { panel.open = false; });
+    } else host.appendChild(card.el);
     scrollChatToBottom();
   } else if (evt.type === 'resolved') {
-    approvalCards.get(evt.id)?.end(evt.decision);
+    const resolved = approvalCards.get(evt.id);
+    resolved?.end(evt.decision);
+    if (resolved?.el.parentElement === $('control-review')) resolved.el.remove();
     approvalCards.delete(evt.id);
   }
 });
@@ -1554,13 +1560,19 @@ function controlUpdate(u) {
   const ended = state === 'stopped' || state === 'done' || state === 'failed';
   const target = u.target?.label ? `${u.target.kind === 'desktop' ? 'App' : 'Tab'}: ${u.target.label}` : '';
   const action = u.action ? `${u.action.kind}${u.action.label ? ` ${u.action.label}` : ''}` : '';
-  const parts = [CONTROL_STATE_TEXT[state] || state, target, action, u.message].filter(Boolean);
-  $('control-line').textContent = parts.join(' | ');
+  const mode = { guide: 'Guide', review: 'Review', drive: 'Drive' }[u.policy];
+  const parts = [mode, u.step ? 'Step ' + u.step : '', CONTROL_STATE_TEXT[state] || state, target, action, u.message].filter(Boolean);
+  $('control-resume').textContent = u.policy === 'guide' ? 'Next hint' : 'Resume';
+  $('control-line').dataset.state = state;
+  $('control-line').textContent = parts.join(' · ');
   bar.hidden = false;
   $('control-stop').hidden = ended;
   $('control-pause').hidden = !['observing', 'proposing', 'executing', 'verifying'].includes(state);
   $('control-take').hidden = !['observing', 'proposing', 'executing', 'verifying', 'paused'].includes(state);
   $('control-resume').hidden = !(state === 'paused' || state === 'needs_user');
+  $('control-guidance').hidden = $('control-resume').hidden;
+  if (ended || bar.dataset.task !== u.taskId) $('control-guidance').value = '';
+  bar.dataset.task = u.taskId;
   if (ended) setTimeout(() => { if ($('control-stop').hidden) bar.hidden = true; }, 6000);
 }
 if (window.controlApi) {
@@ -1568,8 +1580,18 @@ if (window.controlApi) {
   $('control-stop').onclick = () => void window.controlApi.stop();
   $('control-pause').onclick = () => void window.controlApi.pause();
   $('control-take').onclick = () => void window.controlApi.takeOver();
-  $('control-resume').onclick = () => void window.controlApi.resume();
-  void syncControlGates();
+  $('control-resume').onclick = async () => {
+    const input = $('control-guidance');
+    const result = await window.controlApi.resume(input.value);
+    if (result?.ok) input.value = '';
+  };
+  $('control-guidance').onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      $('control-resume').click();
+    }
+  };
 }
 // Computer control choices. Handlers bind once. The gates decide what is visible and are re-read on every change.
 var controlChoicesBound = false;
@@ -1579,7 +1601,8 @@ function bindDesktopChoice() {
   const note = (t) => { $('desktop-note').textContent = t; };
   const refresh = async () => {
     const res = await window.controlApi.listWindows().catch(() => null);
-    select.textContent = '';
+    const previous = select.value;
+    select.replaceChildren(new Option('Choose a window', ''));
     for (const w of res?.windows || []) {
       const opt = document.createElement('option');
       opt.value = w.id;
@@ -1587,14 +1610,17 @@ function bindDesktopChoice() {
       opt.textContent = `${w.title || w.process}${w.process ? ` (${w.process})` : ''}${w.elevated ? ' - needs admin, not supported' : ''}`;
       select.appendChild(opt);
     }
+    select.value = Array.from(select.options).some(o => !o.disabled && o.value === previous) ? previous : '';
+    select.onchange();
     note(res?.ok ? '' : (res?.error || 'Could not list windows.'));
   };
+  select.onchange = () => void window.controlApi.selectWindow(select.value);
   $('desktop-refresh').onclick = () => void refresh();
   $('desktop-start').onclick = async () => {
     const goal = $('desktop-goal').value.trim();
     const opt = select.selectedOptions[0];
-    if (!opt || !goal) return note('Pick a window and describe the task.');
-    const res = await window.controlApi.start({ mode: 'desktop', goal, target: { id: opt.value, label: opt.textContent }, source: 'text', chatId: '' }).catch(() => null);
+    if (!opt?.value || opt.disabled || !goal) return note('Pick a window and describe the task.');
+    const res = await window.controlApi.start({ mode: 'desktop', policy: $('desktop-policy').value, goal, target: { id: opt.value, label: opt.textContent }, source: 'text', chatId: '' }).catch(() => null);
     note(res?.ok ? '' : (res?.error || 'Could not start.'));
   };
   return refresh;
@@ -1610,18 +1636,30 @@ function bindBrowserChoice() {
     let line = 'Browser access: not selected.';
     if (s.mode === 'existing') {
       line = s.target ? `Using your current tab: ${s.target.label}` : (s.existing.registered
-        ? 'Using your current tab. Click the Flow extension on that tab to share it.'
+        ? 'Waiting for a tab. Open AiMagic Flow in your browser toolbar and choose Share this tab.'
         : 'Chrome extension is not ready. Reinstall Flow or use the Flow browser.');
     } else if (s.mode === 'dedicated') {
       line = s.dedicated.available ? 'Using the Flow browser (separate profile).' : s.dedicated.message;
     }
+    $('extension-setup').hidden = s.mode !== 'existing' || !!s.target;
+    $('browser-use-tab').setAttribute('aria-pressed', String(s.mode === 'existing'));
+    $('browser-open-flow').setAttribute('aria-pressed', String(s.mode === 'dedicated'));
     $('browser-choice-line').textContent = line;
     $('browser-reset').hidden = s.mode !== 'dedicated';
     const ready = (s.mode === 'existing' && !!s.target) || (s.mode === 'dedicated' && s.dedicated.available);
+    const policy = $('browser-policy');
+    policy.hidden = !ready;
+    policy.querySelector('[value="guide"]').disabled = s.mode !== 'existing';
     $('browser-goal').hidden = !ready;
     $('browser-start').hidden = !ready;
   };
   const pick = async (mode) => draw(await window.controlApi.browserSelect(mode).then((r) => ({ ok: r.ok, status: r.status })));
+  $('extension-open').onclick = async () => {
+    const result = await window.controlApi.setupExtension($('extension-browser').value);
+    $('browser-choice-line').textContent = result.ok
+      ? 'If a new tab opened, go to ' + $('extension-browser').value + '://extensions/ and choose Load unpacked.'
+      : result.error;
+  };
   $('browser-use-tab').onclick = () => void pick('existing');
   $('browser-open-flow').onclick = () => void pick('dedicated');
   $('browser-reset').onclick = async () => {
@@ -1633,9 +1671,13 @@ function bindBrowserChoice() {
     const goal = $('browser-goal').value.trim();
     const s = browserStatusNow;
     if (!goal || !s) return;
+    if (s.mode === 'dedicated' && $('browser-policy').value === 'guide') {
+      $('browser-choice-line').textContent = 'Guide needs a shared tab. Choose Use current tab or select another task mode.';
+      return;
+    }
     const url = /https?:\/\/\S+/.exec(goal)?.[0] || '';
     const target = s.mode === 'existing' ? { id: s.target?.id || 'existing-tab', label: s.target?.label || 'Current tab' } : { id: 'flow-browser', label: url || 'Flow browser' };
-    const res = await window.controlApi.start({ mode: 'browser', goal, target, source: 'text', chatId: '' }).catch(() => null);
+    const res = await window.controlApi.start({ mode: 'browser', policy: $('browser-policy').value, goal, target, source: 'text', chatId: '' }).catch(() => null);
     $('browser-choice-line').textContent = res?.ok ? $('browser-choice-line').textContent : (res?.error || 'Could not start.');
   };
   window.controlApi.onBrowserUpdate(draw);
@@ -1648,13 +1690,15 @@ function bindControlChoices() {
   controlChoicesBound = true;
   refreshDesktopList = bindDesktopChoice();
   refreshBrowserStatus = bindBrowserChoice();
-  $('control-browser-toggle').onchange = () => void setControlGate('browser', $('control-browser-toggle').checked);
-  $('control-desktop-toggle').onchange = () => void setControlGate('desktop', $('control-desktop-toggle').checked);
+  bindGateSwitch($('control-browser-toggle'), 'browser', { message: $('control-msg'), after: () => void syncControlGates() });
+  bindGateSwitch($('control-desktop-toggle'), 'desktop', { message: $('control-msg'), after: () => void syncControlGates() });
 }
-async function setControlGate(name, on) {
-  const res = await window.api.setGate(name, on).catch(() => null);
-  $('control-msg').textContent = res?.ok ? '' : 'Could not change this setting.';
-  void syncControlGates();
+function drawControlChip(id, show, ok, text) {
+  const chip = $(`control-${id}-chip`);
+  chip.hidden = !show;
+  chip.classList.toggle('ok', show && ok);
+  chip.classList.toggle('bad', show && !ok);
+  $(`control-${id}-chip-text`).textContent = text;
 }
 async function syncControlGates() {
   if (!window.controlApi) return;
@@ -1662,15 +1706,30 @@ async function syncControlGates() {
   const res = await window.api.getGates?.().catch(() => null);
   if (!res?.ok) return;
   const { browser, desktop } = res.gates || {};
-  $('control-browser-toggle').checked = browser === true;
-  $('control-desktop-toggle').checked = desktop === true;
+  setSwitch($('control-browser-toggle'), browser === true);
+  setSwitch($('control-desktop-toggle'), desktop === true);
   if (browser === true) await refreshBrowserStatus();
   else { $('browser-choice').hidden = true; browserStatusNow = null; }
   $('desktop-choice').hidden = desktop !== true;
   if (desktop === true) await refreshDesktopList();
+  // Say plainly whether each mode can run right now.
+  const s = browserStatusNow;
+  if (browser !== true) { drawControlChip('browser', false, false, ''); $('control-browser-detail').textContent = ''; }
+  else if (!s) { drawControlChip('browser', true, false, 'Unavailable'); $('control-browser-detail').textContent = 'Browser control could not start. Try again.'; }
+  else {
+    const ready = s.mode === 'existing' ? !!s.target : !!s.dedicated?.available;
+    drawControlChip('browser', true, ready, ready ? 'Ready' : 'Needs setup');
+    const notes = [];
+    if (s.mode === 'existing' && !s.target) notes.push('Open Browser above the prompt to set up the extension and share a tab.');
+    else if (!s.mode) notes.push('Choose Browser above the prompt to share a tab or use a separate profile.');
+    if (s.mode !== 'existing' && !s.dedicated?.available) notes.push(s.dedicated?.message || 'The Flow browser is not installed.');
+    $('control-browser-detail').textContent = notes.join(' ');
+  }
+  drawControlChip('desktop', desktop === true, true, 'Ready');
 }
 async function initDesktopChoice() { return syncControlGates(); }
 async function initBrowserChoice() { return syncControlGates(); }
+void syncControlGates();
 window.addEventListener('focus', () => void syncControlGates());
 document.addEventListener('flow-page-change', () => void syncControlGates());
 // Live Voice. Main owns the call, the microphone and every approval. This draws state and forwards clicks.
@@ -1722,7 +1781,7 @@ async function syncVoiceGate() {
   const res = await window.api.getGates?.().catch(() => null);
   if (!res?.ok) return;
   const on = res.gates?.liveVoice === true;
-  $('voice-gate-toggle').checked = on;
+  setSwitch($('voice-gate-toggle'), on);
   $('aiMagic-live-voice-btn').hidden = !on;
   if (!on && liveVoiceState !== 'idle') void window.voiceApi?.end();
 }
@@ -1761,11 +1820,7 @@ if (window.voiceApi) {
   $('voice-mute').onclick = () => void window.voiceApi.mute($('voice-mute').getAttribute('aria-pressed') !== 'true');
   $('voice-interrupt').onclick = () => void window.voiceApi.interrupt();
   $('voice-end').onclick = () => void window.voiceApi.end();
-  $('voice-gate-toggle').onchange = async () => {
-    const res = await window.api.setGate('liveVoice', $('voice-gate-toggle').checked).catch(() => null);
-    $('voice-msg').textContent = res?.ok ? '' : 'Could not change this setting.';
-    void syncVoiceGate();
-  };
+  bindGateSwitch($('voice-gate-toggle'), 'liveVoice', { message: $('voice-msg'), after: () => void syncVoiceGate() });
   window.addEventListener('beforeunload', () => void window.voiceApi.end());
   window.addEventListener('focus', () => void syncVoiceGate());
   document.addEventListener('flow-page-change', ({ detail }) => {
@@ -1833,6 +1888,29 @@ try {
 }
 
 // ── Help and community: announcements, feedback, referrals ───────────────────
+
+// Gate switches use the same .switch button as Dictation. The state lives in aria-checked.
+function switchOn(el) { return el.getAttribute('aria-checked') === 'true'; }
+function setSwitch(el, on) { el.setAttribute('aria-checked', on ? 'true' : 'false'); }
+// Flip at once so it feels instant, ask main to save, then settle on what main reports. Roll back if it fails.
+function bindGateSwitch(el, gate, { message, after } = {}) {
+  el.addEventListener('click', async () => {
+    if (el.disabled) return;
+    const next = !switchOn(el);
+    setSwitch(el, next);
+    el.disabled = true;
+    const res = await window.api.setGate(gate, next).catch(() => null);
+    el.disabled = false;
+    if (res?.ok) {
+      setSwitch(el, res.gates?.[gate] === true);
+      if (message) message.textContent = '';
+    } else {
+      setSwitch(el, !next);
+      if (message) message.textContent = 'Could not change this setting. Try again.';
+    }
+    after?.();
+  });
+}
 
 function helpSay(id, text, isError = false) {
   const el = $(id);
@@ -2074,15 +2152,14 @@ const appsState = { search: '', cursor: null, all: [], featured: [], seq: 0, pol
 
 function appRow(item) {
   const li = document.createElement('li');
-  const box = document.createElement('div');
+  const row = document.createElement('div');
   const name = document.createElement('div');
   name.className = 'name';
   name.textContent = item.name;
-  const hint = document.createElement('div');
-  hint.className = 'hint';
-  hint.textContent = !item.connected ? 'Not connected' : item.disabled ? 'Connected, disabled in Flow' : 'Connected';
-  box.append(name, hint);
-  li.appendChild(box);
+  const status = document.createElement('small');
+  status.textContent = !item.connected ? 'Not connected' : item.disabled ? 'Connected, turned off in Flow' : 'Connected';
+  name.appendChild(status);
+  row.appendChild(name);
   const actions = document.createElement('div');
   actions.className = 'ctl';
   const add = (label, handler) => {
@@ -2096,10 +2173,11 @@ function appRow(item) {
   if (!item.connected) {
     add('Connect', () => connectApp(item));
   } else {
-    add(item.disabled ? 'Enable in Flow' : 'Disable in Flow', () => toggleApp(item));
+    add(item.disabled ? 'Turn on in Flow' : 'Turn off in Flow', () => toggleApp(item));
     add('Disconnect', () => disconnectApp(item));
   }
-  li.appendChild(actions);
+  row.appendChild(actions);
+  li.appendChild(row);
   return li;
 }
 
@@ -2122,17 +2200,21 @@ async function loadApps({ more = false, refresh = false } = {}) {
   const seq = ++appsState.seq;
   void syncAppsGate();
   helpSay('apps-msg', 'Loading...');
-  const [feat, list] = await Promise.all([
-    more ? null : window.api.appsFeatured({ refresh }).catch(() => null),
-    window.api.appsList({ search: appsState.search, cursor: more ? appsState.cursor : '' }).catch(() => null),
-  ]);
+  // Confirm the catalog is available before optional featured lookups.
+  const list = await window.api.appsList({ search: appsState.search, cursor: more ? appsState.cursor : '' }).catch(() => null);
   if (seq !== appsState.seq) return;
   if (!list?.ok) return helpSay('apps-msg', list?.error || 'Could not load apps.', true);
   helpSay('apps-msg', '');
-  if (feat?.ok) appsState.featured = feat.items;
   appsState.all = more ? [...appsState.all, ...list.items] : list.items;
   appsState.cursor = list.cursor;
   renderApps();
+  if (more) return;
+  const feat = await window.api.appsFeatured({ refresh }).catch(() => null);
+  if (seq !== appsState.seq) return;
+  if (feat?.ok) {
+    appsState.featured = feat.items;
+    renderApps();
+  }
 }
 
 // After the browser authorization we cannot see the result, so poll for a short time and on window focus.
@@ -2181,12 +2263,9 @@ $('apps-search').addEventListener('input', () => {
 $('apps-refresh').onclick = () => void loadApps({ refresh: true });
 const syncAppsGate = async () => {
   const res = await window.api.getGates?.().catch(() => null);
-  if (res?.ok) $('apps-chat-toggle').checked = res.gates?.apps === true;
+  if (res?.ok) setSwitch($('apps-chat-toggle'), res.gates?.apps === true);
 };
-$('apps-chat-toggle').onchange = async () => {
-  const res = await window.api.setGate('apps', $('apps-chat-toggle').checked).catch(() => null);
-  if (res?.ok) $('apps-chat-toggle').checked = res.gates?.apps === true;
-};
+bindGateSwitch($('apps-chat-toggle'), 'apps', { message: $('apps-msg') });
 void syncAppsGate();
 $('apps-more').onclick = () => void loadApps({ more: true });
 window.addEventListener('focus', () => { if (pageIsActive('apps')) void loadApps({ refresh: true }); });

@@ -11,7 +11,7 @@
   'use strict';
 
   const END_TEXT = {
-    approved: 'Approved. Running now.',
+    approved: 'Approved.',
     declined: 'Cancelled. Nothing was sent.',
     cancelled: 'Closed. Nothing was sent.',
     expired: 'Expired. Nothing was sent. Ask again to review it.',

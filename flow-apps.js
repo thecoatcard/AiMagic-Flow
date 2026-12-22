@@ -49,7 +49,8 @@ function createFlowApps({ request, getAccountKey, store }) {
   });
 
   async function page({ search = '', cursor = '' } = {}) {
-    if (!syncAccount()) throw new Error('Sign in to AiMagic to use connected apps.');
+    const key = syncAccount();
+    if (!key) throw new Error('Sign in to AiMagic to use connected apps.');
     const query = new URLSearchParams();
     const q = String(search).trim().slice(0, 100);
     const c = String(cursor).slice(0, 300);
@@ -57,6 +58,7 @@ function createFlowApps({ request, getAccountKey, store }) {
     if (c) query.set('cursor', c);
     const qs = query.toString();
     const res = await request(`/v1/composio/toolkits${qs ? `?${qs}` : ''}`);
+    if (key !== syncAccount()) throw new Error('The account changed. Refresh apps.');
     const disabled = disabledSet();
     return {
       items: (Array.isArray(res?.items) ? res.items : []).filter((i) => cleanSlug(i?.slug)).map((i) => shape(i, disabled)),
@@ -71,15 +73,19 @@ function createFlowApps({ request, getAccountKey, store }) {
       const disabled = disabledSet();
       return featuredCache.map((i) => ({ ...i, disabled: disabled.has(i.slug) }));
     }
-    const found = await Promise.all(FEATURED.map(async (slug) => {
-      try {
-        const { items } = await page({ search: slug });
-        return items.find((i) => i.slug === slug) || null;
-      } catch {
-        return null;
-      }
+    const key = syncAccount();
+    const results = await Promise.allSettled(FEATURED.map(async (slug) => {
+      const { items } = await page({ search: slug });
+      return items.find((i) => i.slug === slug) || null;
     }));
-    featuredCache = found.filter(Boolean);
+    if (key !== syncAccount()) return [];
+    const found = results.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value);
+    // A temporary failure is not evidence that featured apps are missing.
+    if (results.some((r) => r.status === 'rejected')) {
+      featuredCache = null;
+      return found;
+    }
+    featuredCache = found;
     return featuredCache;
   }
 

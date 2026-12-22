@@ -88,7 +88,7 @@ function createBrowserMode({
     if (!mode) throw Object.assign(new Error('Choose a browser first.'), { code: 'mode_not_selected' });
     if (!wanted || wanted !== mode) throw Object.assign(new Error('That browser is not the selected one.'), { code: 'mode_mismatch' });
     if (mode === 'existing') {
-      if (!bridge.getSelection()) throw Object.assign(new Error('Pick a tab with the Flow extension first.'), { code: 'no_selection' });
+      if (!bridge.getSelection() || (target.tabId != null && target.tabId !== bridge.getSelection().tabId)) throw Object.assign(new Error('Pick a tab with the Flow extension first.'), { code: 'no_selection' });
       return makeAdapter(makeExtensionDriver(bridge), adapterOptions);
     }
     const context = await runtime.getContext(getAccount ? getAccount() : '');
@@ -112,6 +112,7 @@ function createBrowserMode({
   }
 
   return {
+    selectedTabId: () => bridge?.getSelection?.()?.tabId,
     status, select, createAdapter, resetProfile, signOut, TARGET_IDS,
     on: (n, fn) => { events.on(n, fn); return () => events.off(n, fn); },
   };

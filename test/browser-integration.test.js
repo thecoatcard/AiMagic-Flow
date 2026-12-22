@@ -59,3 +59,21 @@ test('real Chromium: find a record, fill, submit once, stay on the origin', { sk
     await sites.close();
   }
 });
+
+test('page agent prioritizes the viewport and refuses obscured click targets', { skip: !enabled }, async () => {
+  const browser = await require('playwright-core').chromium.launch({ executablePath: process.env.AIMAGIC_FLOW_CHROMIUM || undefined });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<div style="height:5000px">' + '<a href="#">Earlier result</a><br>'.repeat(180) +
+      '</div><input aria-label="Find"><button>Next page</button>');
+    await page.addScriptTag({ path: path.join(__dirname, '../browser-extension/page-agent.js') });
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+    const names = await page.evaluate(() => __flowAgent.snapshot().controls.slice(0, 10).map(c => c.name));
+    assert.ok(names.includes('Next page'));
+    assert.ok(names.includes('Find'));
+    const locate = () => page.evaluate(() => __flowAgent.locate('button', 'Next page', 0));
+    assert.ok(await locate());
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0;z-index:99"></div>'));
+    assert.equal(await locate(), null);
+  } finally { await browser.close(); }
+});

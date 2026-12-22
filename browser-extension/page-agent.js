@@ -75,6 +75,7 @@
   function collect() {
     const seen = new Map();
     const out = [];
+    // Keep stable occurrence numbers even when the user scrolls a long results page.
     for (const el of document.querySelectorAll(SELECTOR)) {
       const role = roleOf(el);
       if (!role || !visible(el)) continue;
@@ -83,10 +84,21 @@
       const key = role + '|' + name;
       const nth = seen.get(key) || 0;
       seen.set(key, nth + 1);
-      out.push({ el, role, name, nth });
-      if (out.length >= MAX_CONTROLS) break;
+      const rect = el.getBoundingClientRect();
+      const inView = rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth;
+      const rank = (inView ? 0 : 4) + (['searchbox', 'textbox', 'password'].includes(role) ? 0
+        : role === 'button' || role === 'heading' ? 1 : INTERACTIVE.has(role) ? 2 : 3);
+      out.push({ el, role, name, nth, rank });
     }
-    return out;
+    return out.sort((a, b) => a.rank - b.rank).slice(0, MAX_CONTROLS);
+  }
+
+  function highlight(el) {
+    if (!el.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    el.animate([
+      { outline: '3px solid #ffbf00', outlineOffset: '2px' },
+      { outline: '3px solid transparent', outlineOffset: '6px' },
+    ], { duration: 750 });
   }
 
   globalThis.__flowAgent = {
@@ -112,7 +124,11 @@
       if (!el) return null;
       el.scrollIntoView({ block: 'center', inline: 'center' });
       const r = el.getBoundingClientRect();
-      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      const x = Math.floor((Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2);
+      const y = Math.floor((Math.max(0, r.top) + Math.min(innerHeight, r.bottom)) / 2);
+      if (!el.contains(document.elementFromPoint(x, y))) return null;
+      highlight(el);
+      return { x, y };
     },
     // For the extension: focus the field and select its text. Returns 'select', 'text' or null.
     prepareFill(role, name, nth) {
@@ -120,6 +136,8 @@
       if (!el) return null;
       el.scrollIntoView({ block: 'center', inline: 'center' });
       el.focus();
+      if (document.activeElement !== el) return null;
+      highlight(el);
       if (el.tagName === 'SELECT') return 'select';
       if (typeof el.select === 'function') el.select();
       return 'text';

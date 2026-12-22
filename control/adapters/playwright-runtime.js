@@ -24,6 +24,7 @@ function createPlaywrightRuntime({
   load = () => require('playwright-core'),
   headless = false,
   executablePath = process.env.AIMAGIC_FLOW_CHROMIUM || '',
+  fallback = () => '',
   exists = fs.existsSync,
   rmDir = (p) => fs.rmSync(p, { recursive: true, force: true }),
 } = {}) {
@@ -46,6 +47,7 @@ function createPlaywrightRuntime({
     if (!exe) {
       try { exe = chromium.executablePath(); } catch { exe = ''; }
     }
+    if (!executablePath && (!exe || !exists(exe))) exe = fallback();
     if (!exe || !exists(exe)) throw new RuntimeError('browser_missing', MESSAGES.browser_missing);
     return { chromium, exe };
   }

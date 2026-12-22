@@ -30,12 +30,13 @@ function post(msg) {
 
 async function detachAll(reason, notify) {
   const current = sel;
+  const previousPort = port;
   sel = null;
   badge(false);
   if (current) {
     try { await chrome.debugger.detach({ tabId: current.tabId }); } catch (e) { log(e); }
   }
-  if (notify && port) post({ type: 'lost', reason });
+  if (notify && port && port === previousPort) post({ type: 'lost', reason });
 }
 
 function disconnectPort() {
@@ -69,9 +70,12 @@ async function select(tab) {
   disconnectPort();
   let origin;
   try { origin = new URL(tab.url).origin; } catch { return; }
-  port = chrome.runtime.connectNative(HOST_NAME);
-  port.onMessage.addListener(onMessage);
+  const connection = chrome.runtime.connectNative(HOST_NAME);
+  port = connection;
+  port.onMessage.addListener(msg => { if (port === connection) void onMessage(msg); });
   port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    if (port !== connection) return;
     port = null;
     detachAll('host_disconnected', false);
   });
@@ -82,12 +86,45 @@ async function select(tab) {
     disconnectPort();
     return;
   }
+  if (connection !== port) {
+    await chrome.debugger.detach({ tabId: tab.id }).catch(() => {});
+    return;
+  }
   sel = { tabId: tab.id, origin };
   badge(true);
   post({ type: 'selected', tabId: tab.id, url: tab.url, title: String(tab.title || '').slice(0, 160) });
 }
 
-chrome.action.onClicked.addListener((tab) => { void select(tab); });
+let changing = false;
+let pendingActions = 0;
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (sender.url !== chrome.runtime.getURL('popup.html')) return false;
+  const state = () => ({ tabId: sel?.tabId, origin: sel?.origin, changing });
+  if (msg?.cmd === 'status') { respond(state()); return false; }
+  if (changing || !['share', 'stop'].includes(msg?.cmd)) {
+    respond({ ...state(), error: 'Please wait for the current request.' });
+    return false;
+  }
+  changing = true;
+  (async () => {
+    if (msg.cmd === 'stop') {
+      await detachAll('user_stopped', true);
+      disconnectPort();
+      return;
+    }
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (tab?.id !== msg.tabId || tab.url !== msg.url || !/^https?:/.test(tab.url))
+      throw new Error('The page changed. Reopen the extension on a website.');
+    if (pendingActions) throw new Error('The previous action is ending. Try again shortly.');
+    if (sel) throw new Error('Stop sharing the previous tab first.');
+    await select(tab);
+    if (!sel) throw new Error('Open Flow, select Use current tab and close any other debugger.');
+  })().then(() => null, err => err.message).then(error => {
+    changing = false;
+    respond({ ...state(), error });
+  });
+  return true;
+});
 
 chrome.debugger.onDetach.addListener((source) => {
   if (sel && source.tabId === sel.tabId) void detachAll('debugger_detached', true);
@@ -118,6 +155,8 @@ async function click(loc) {
   if (!pt) throw new Error('target_not_found');
   const base = { x: pt.x, y: pt.y, button: 'left', clickCount: 1 };
   await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+  const check = await evalPage(`__flowAgent.locate(${q(loc.role)},${q(loc.name)},${loc.nth | 0})`);
+  if (!check || check.x !== pt.x || check.y !== pt.y) throw new Error('target_changed');
   await cdp('Input.dispatchMouseEvent', { ...base, type: 'mousePressed' });
   await cdp('Input.dispatchMouseEvent', { ...base, type: 'mouseReleased' });
 }
@@ -165,13 +204,23 @@ async function perform(args) {
 
 async function onMessage(msg) {
   if (!msg || typeof msg.id !== 'number' || typeof msg.cmd !== 'string') return;
-  const reply = (body) => post({ id: msg.id, ...body });
+  const connection = port;
+  const selected = sel;
+  pendingActions++;
+  const reply = (body) => { if (port === connection) post({ id: msg.id, ...body }); };
   try {
     if (msg.cmd === 'detach') {
       await detachAll('requested', false);
-      return reply({ ok: true });
+      reply({ ok: true });
+      if (port === connection) {
+        post({ type: 'lost', reason: 'requested' });
+        disconnectPort();
+      }
+      return;
     }
-    if (!(await verify())) {
+    const valid = await verify();
+    if (connection !== port || selected !== sel) return reply({ error: 'lost' });
+    if (!valid) {
       await detachAll('tab_changed', true);
       return reply({ error: 'lost' });
     }
@@ -186,5 +235,7 @@ async function onMessage(msg) {
     return reply({ error: 'unknown_command' });
   } catch (e) {
     return reply({ error: String(e && e.message || 'failed').slice(0, 60) });
+  } finally {
+    pendingActions--;
   }
 }

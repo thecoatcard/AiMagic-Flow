@@ -39,3 +39,15 @@ test('retries once after a 401 refresh', async () => {
 test('rejects a path that is not absolute', async () => {
   await assert.rejects(() => requestFlowApi({ ...base, path: 'v1/x', fetchImpl: okJson({}) }), /Invalid request path/);
 });
+
+test('preserves the broker session code without retrying the 503', async () => {
+  for (const code of ['COMPOSIO_SESSION_PENDING', 'COMPOSIO_SESSION_UNCONFIRMED']) {
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls++;
+      return new Response(JSON.stringify({ code, error: 'Fixture error' }), { status: 503 });
+    };
+    await assert.rejects(() => requestFlowApi({ ...base, path: '/v1/composio/toolkits', fetchImpl }), { status: 503, code });
+    assert.equal(calls, 1);
+  }
+});

@@ -32,7 +32,7 @@ function createApprovals({
     if (!pending.delete(entry.id)) return false;
     if (entry.timer) clearTimer(entry.timer);
     if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
-    emit({ type: 'resolved', id: entry.id, chatId: entry.chatId, callId: entry.callId, decision });
+    emit({ type: 'resolved', id: entry.id, chatId: entry.chatId, callId: entry.callId, decision, kind: entry.kind, operation: entry.operation });
     entry.resolve({ decision, id: entry.id, ...extra });
     return true;
   }

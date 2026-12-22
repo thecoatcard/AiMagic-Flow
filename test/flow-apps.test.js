@@ -101,3 +101,44 @@ test('disconnect posts to server', async () => {
   assert.equal(calls.at(-1).path, '/v1/composio/disconnect');
   assert.deepEqual(calls.at(-1).body, { toolkit: 'gmail' });
 });
+
+test('temporary featured failures are not cached as missing apps', async () => {
+  let fail = true;
+  const { apps } = setup({ request: async () => {
+    if (fail) throw Object.assign(new Error('unavailable'), { status: 503 });
+    return { items: [{ slug: 'gmail', name: 'Gmail', connected: true }] };
+  } });
+  assert.deepEqual(await apps.featured(), []);
+  fail = false;
+  assert.deepEqual((await apps.featured()).map(i => i.slug), ['gmail']);
+});
+test('an in-flight catalog request cannot expose previous account data', async () => {
+  let release;
+  const { apps, setAccount } = setup({ request: () => new Promise(resolve => { release = resolve; }) });
+  const pending = apps.page();
+  setAccount('u2');
+  release({ items: [{ slug: 'gmail', name: 'Gmail', connected: true }] });
+  await assert.rejects(pending, /account changed/i);
+});
+test('renderer loads the primary catalog before optional featured apps', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const source = fs.readFileSync(path.join(__dirname, '../renderer.js'), 'utf8');
+  const start = source.indexOf('async function loadApps(');
+  const end = source.indexOf('// After the browser authorization', start);
+  assert.ok(start >= 0 && end > start);
+  const appsState = { seq: 0, search: '', cursor: null, all: [], featured: [] };
+  const calls = [], messages = [];
+  const window = { api: {
+    appsList: async () => { calls.push('list'); return { ok: false, error: 'setup unconfirmed' }; },
+    appsFeatured: async () => { calls.push('featured'); return { ok: true, items: [] }; },
+  } };
+  const loadApps = new Function('appsState', 'window', 'syncAppsGate', 'helpSay', 'renderApps',
+    source.slice(start, end) + '\nreturn loadApps;')(appsState, window, () => {}, (_id, msg) => messages.push(msg), () => {});
+  await loadApps();
+  assert.deepEqual(calls, ['list']);
+  assert.equal(messages.at(-1), 'setup unconfirmed');
+  window.api.appsList = async () => { calls.push('list'); return { ok: true, items: [], cursor: null }; };
+  await loadApps();
+  assert.deepEqual(calls, ['list', 'list', 'featured']);
+});

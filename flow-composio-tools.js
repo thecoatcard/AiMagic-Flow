@@ -134,6 +134,9 @@ function classifyFailure(err) {
   if (status === 422 || code === 'COMPOSIO_ACTION_REJECTED') return { kind: 'rejected', ran: false };
   if (status === 400) return { kind: 'invalid', ran: false };
   if (status === 503 && code === 'COMPOSIO_UNAVAILABLE') return { kind: 'unavailable', ran: false };
+  // These broker errors occur before the action executes.
+  if (status === 503 && code === 'COMPOSIO_SESSION_PENDING') return { kind: 'session_pending', ran: false };
+  if (status === 503 && code === 'COMPOSIO_SESSION_UNCONFIRMED') return { kind: 'session_unconfirmed', ran: false };
   return { kind: 'uncertain', ran: null };
 }
 
@@ -143,6 +146,8 @@ const FAILURE_TEXT = {
   rejected: 'The app rejected this action. Nothing was changed. Do not retry the same action.',
   invalid: 'The request was not valid. Nothing was changed.',
   unavailable: 'Connected apps are not available right now. Nothing was changed.',
+  session_pending: 'Connected apps are being prepared. Nothing was changed. Wait a few seconds, then try again.',
+  session_unconfirmed: 'Connected-app setup could not be confirmed. Nothing was changed. Contact support before reconnecting; do not retry automatically.',
 };
 
 function createComposioTools({
@@ -214,6 +219,8 @@ function createComposioTools({
       note({ kind: 'search', outcome: kind, ms: now() - started });
       if (kind === 'access_denied') return envelope({ status: 'error', message: FAILURE_TEXT.access_denied });
       if (kind === 'quota') return envelope({ status: 'error', message: FAILURE_TEXT.quota });
+      if (kind === 'session_pending' || kind === 'session_unconfirmed' || kind === 'unavailable')
+        return envelope({ status: 'error', reason: kind, message: FAILURE_TEXT[kind] });
       return envelope({ status: 'error', message: 'Could not search connected apps. Try again.' });
     }
   }

@@ -37,7 +37,10 @@ function setup(over = {}) {
 
   const request = async (path, opts = {}) => {
     calls.push({ path, ...opts });
-    if (path.startsWith('/v1/composio/search')) return over.search || SEARCH_RESPONSE;
+    if (path.startsWith('/v1/composio/search')) {
+      if (over.searchError) throw over.searchError;
+      return over.search || SEARCH_RESPONSE;
+    }
     if (path.startsWith('/v1/composio/tool-meta')) {
       const tool = new URL(`http://x${path}`).searchParams.get('tool');
       if (over.metaError) throw over.metaError;
@@ -688,4 +691,57 @@ test('typed chat wires control_start behind the gates with the routing note', ()
   assert.match(main, /controlTool\.noteDeclined\(ctx\.chatId\)/);
   assert.match(main, /controlTool\.clear\(\)/);
   assert.match(main, /controlTool\.onGateChange\(name, on\)/);
+});
+
+test('control approval binds the selected tab and rejects a switch before start', async () => {
+  let tabId = 10;
+  let change = false;
+  const started = [];
+  const ctl = createControlStartTool({
+    gates: createFlowGates({ initial: { browser: true } }),
+    getAccount: () => 'u1',
+    resolveTarget: () => ({ id: 'existing-tab', label: 'example.org', tabId }),
+    requestApproval: async request => {
+      assert.equal(request.details.fields[0].value, 'example.org');
+      if (change) tabId++;
+      return { decision: 'approved' };
+    },
+    controlStart: async request => { started.push(request.target); return { ok: true }; },
+  });
+  const run = () => ctl.handle({ name: 'control_start', args: { mode: 'browser', goal: 'Read page' } }, { chatId: 'chat' });
+  assert.equal((await run()).status, 'started');
+  change = true;
+  assert.equal((await run()).status, 'not_run');
+  assert.deepEqual(started, [{ id: 'existing-tab', label: 'example.org', tabId: 10 }]);
+});
+
+test('session setup errors during discovery describe the blocker without retrying', async () => {
+  for (const [code, reason, expected] of [
+    ['COMPOSIO_SESSION_PENDING', 'session_pending', /being prepared/i],
+    ['COMPOSIO_SESSION_UNCONFIRMED', 'session_unconfirmed', /contact support/i],
+  ]) {
+    const t = setup({ searchError: err(503, code) });
+    const result = await search(t);
+    assert.equal(result.status, 'error');
+    assert.equal(result.reason, reason);
+    assert.match(result.message, expected);
+    assert.equal(t.calls.length, 1);
+  }
+});
+test('session setup errors mean the approved write was not executed', async () => {
+  for (const [code, reason] of [
+    ['COMPOSIO_SESSION_PENDING', 'session_pending'],
+    ['COMPOSIO_SESSION_UNCONFIRMED', 'session_unconfirmed'],
+  ]) {
+    const t = setup({ executeError: err(503, code) });
+    await search(t);
+    const result = propose(t, 'session-write', REPLY, { thread_id: 'fixture', message_body: 'fixture' });
+    await t.flush();
+    t.click('approved');
+    const response = await result;
+    assert.equal(response.status, 'error');
+    assert.equal(response.reason, reason);
+    assert.match(response.message, /Nothing was changed/i);
+    assert.equal(t.executes().length, 1);
+  }
 });

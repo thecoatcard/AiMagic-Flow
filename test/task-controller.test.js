@@ -397,3 +397,50 @@ runAdapterConformance({
   target: { label: 'Tab' },
   safeAction: { kind: 'wait' },
 });
+
+test('Guide suggests a step without requesting approval or executing it', async () => {
+  const { c, adapter, updates, approvals } = setup({ proposals: [
+    ok('click', { targetRef: 'b1' }, 'read', BTN), ok('done')
+  ] });
+  await c.start({ ...START, target: { id: 'existing-tab' }, policy: 'guide' });
+  await c.whenIdle();
+  assert.equal(c.getState().state, 'needs_user');
+  assert.match(updates.at(-1).message, /Next/);
+  assert.equal(c.resume(), true);
+  await c.whenIdle();
+  assert.equal(c.getState().state, 'done');
+  assert.equal(adapter.executed.length, 0);
+  assert.equal(approvals.length, 0);
+});
+
+test('Review asks before a read action in a desktop window', async () => {
+  const { c, adapter, approvals } = setup({
+    proposals: [ok('click', { targetRef: 'b1' }, 'read', BTN)],
+    approval: async () => ({ decision: 'declined' }),
+  });
+  await c.start({ ...START, mode: 'desktop', policy: 'review' });
+  await c.whenIdle();
+  assert.equal(approvals.length, 1);
+  assert.equal(adapter.executed.length, 0);
+  c.stop();
+});
+
+test('Guide refuses a dedicated browser before it can navigate', async () => {
+  const { c } = setup();
+  const response = await c.start({ ...START, policy: 'guide', target: { id: 'flow-browser', label: 'https://example.org' } });
+  assert.equal(response.ok, false);
+  assert.equal(c.getState().state, 'idle');
+});
+
+test('resuming with guidance keeps the original goal and the updated instructions', async () => {
+  const { c, proposeCalls } = setup({ proposals: [ok('ask_user'), ok('click', { targetRef:'b1' }, 'read', BTN), ok('done')] });
+  await c.start(START);
+  await c.whenIdle();
+  assert.equal(c.resume('Use the second result'), true);
+  await c.whenIdle();
+  for (const call of proposeCalls.slice(1)) {
+    assert.match(call.goal, /do it/);
+    assert.match(call.goal, /Use the second result/);
+  }
+  assert.equal(proposeCalls.length, 3);
+});
