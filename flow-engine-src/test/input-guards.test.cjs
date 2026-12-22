@@ -232,10 +232,19 @@ test('Live Voice playback, flush and mute go to the hidden audio page as copies,
 
   let idle = 0;
   mic.onPlaybackIdle = () => { idle++; };
-  ipcMain.emit('audio:idle', { sender: {} });
-  assert.equal(idle, 0);
+  const staleEpoch=live[0][2];
+  assert.ok(Number.isSafeInteger(staleEpoch));
+  ipcMain.emit('audio:idle', { sender: mic.win.webContents },staleEpoch);
+  assert.equal(idle,0,'flush invalidates the previous playback epoch');
+  mic.play(pooled);
+  const currentEpoch=sent.at(-1)[2];
+  assert.ok(currentEpoch>staleEpoch);
+  ipcMain.emit('audio:idle', { sender: {} },currentEpoch);
   ipcMain.emit('audio:idle', { sender: mic.win.webContents });
-  assert.equal(idle, 1);
+  assert.equal(idle,0,'foreign sender and missing epoch are ignored');
+  ipcMain.emit('audio:idle', { sender: mic.win.webContents },currentEpoch);
+  ipcMain.emit('audio:idle', { sender: mic.win.webContents },currentEpoch);
+  assert.equal(idle,1,'exact current epoch reports idle once');
   await mic.stop();
 });
 
