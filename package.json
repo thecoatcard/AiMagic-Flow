@@ -1,6 +1,6 @@
 {
   "name": "aimagic-flow",
-  "version": "1.0.26",
+  "version": "1.0.27",
   "description": "AiMagic Flow desktop assistant",
   "main": "main.js",
   "scripts": {
@@ -41,6 +41,7 @@
       "!test/**",
       "!scripts/**",
       "!docs/dictation-reliability.md",
+      "!docs/chat-stream-performance.md",
       "!dist/**",
       "!.github/**",
       "!.agents/**",
