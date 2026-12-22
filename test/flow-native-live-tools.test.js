@@ -8,6 +8,7 @@ const {createComposioTools}=require('../flow-composio-tools');
 const {createAutoApprovalPolicy}=require('../flow-auto-approval');
 const settle=async()=>{for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r));};
 const READ='GMAIL_FETCH_EMAILS', THREAD='GMAIL_GET_THREAD', SEARCH='NOTION_SEARCH', BLOCK='NOTION_LIST_BLOCK_CHILDREN', SEND='GMAIL_REPLY_TO_THREAD';
+const SHEET='GOOGLESHEETS_GET_VALUES', DRIVE='GOOGLEDRIVE_LIST_FILES', SHEET_ID='fixture-sheet-id';
 const THREAD_ID='19aa12bb34cc56de', MESSAGE_ID='19aa12bb34cc56dd', PAGE_ID='12345678-1234-1234-1234-123456789abc', MARKER='a'.repeat(64);
 const schemas={
  [READ]:{type:'object',properties:{query:{type:'string'}},required:['query']},
@@ -15,6 +16,8 @@ const schemas={
  [SEARCH]:{type:'object',properties:{query:{type:'string'}},required:['query']},
  [BLOCK]:{type:'object',properties:{block_id:{type:'string'}},required:['block_id']},
  [SEND]:{type:'object',properties:{thread_id:{type:'string'},message_body:{type:'string'}},required:['thread_id','message_body']},
+ [SHEET]:{type:'object',properties:{spreadsheet_id:{type:'string'},range:{type:'string'}},required:['spreadsheet_id','range']},
+ [DRIVE]:{type:'object',properties:{query:{type:'string'}},required:['query']},
 };
 function fixture(opts={}){
  const gates=createFlowGates({initial:{liveVoice:true,apps:opts.apps!==false,browser:opts.browser===true}}),cards=[],executes=[],calls=[],sessions=[],events=[],controlCalls=[],requests=[];
@@ -26,11 +29,12 @@ function fixture(opts={}){
    requests.push({path,request});
    if(opts.beforeRequest) await opts.beforeRequest(path,request);
    if(path.startsWith('/v1/composio/search')){
-    const notion=path.toLowerCase().includes('notion');const slugs=notion?[SEARCH,BLOCK]:[READ,THREAD,SEND];
+    const notion=path.toLowerCase().includes('notion'),sheets=path.toLowerCase().includes('sheets');const slugs=sheets?[READ,SHEET,DRIVE]:notion?[SEARCH,BLOCK]:[READ,THREAD,SEND];
+    if(opts.compact)return {status:'available',items:slugs.map(tool=>({tool,summary:tool.toLowerCase()})),resultCount:slugs.length,matchCount:slugs.length,truncated:false};
     return {results:[{primaryToolSlugs:slugs}],toolSchemas:Object.fromEntries(slugs.map(tool=>[tool,{inputSchema:schemas[tool]}]))};
    }
    if(path.startsWith('/v1/composio/tool-meta')){
-    const tool=decodeURIComponent(path.split('=')[1]);return {tool,version:'v1',readOnly:tool!==SEND,schemaStatus:'available',inputSchema:schemas[tool]};
+    const tool=decodeURIComponent(path.split('=')[1]);if(opts.metaOverride)return opts.metaOverride(tool);return {tool,version:'v1',readOnly:tool!==SEND,schemaStatus:'available',inputSchema:schemas[tool]};
    }
    if(path.startsWith('/v1/composio/toolkit-status')){const q=new URL(path,'https://fixture.invalid').searchParams;return {toolkit:q.get('toolkit'),connectionState:'connected',...(q.get('readProof')==='1'&&{readConnectionMarker:MARKER})};}
    if(path==='/v1/composio/execute'){
@@ -42,8 +46,10 @@ function fixture(opts={}){
      [SEARCH]:{object:'list',results:[{object:'page',id:PAGE_ID,title:'Project Atlas'}]},
      [BLOCK]:{results:[{type:'paragraph',paragraph:{rich_text:[{plain_text:'Decision: ship Friday; owner Alex.'}]}}]},
      [SEND]:{sent:true},
+     [DRIVE]:{files:[{id:SHEET_ID,name:'Budget',mimeType:'application/vnd.google-apps.spreadsheet'}]},
+     [SHEET]:{range:'Budget!A1:B3',values:[['Category','Amount'],['Travel','420'],['Total','420']]},
     })[request.body.tool];
-    return {successful:true,resultType:'completed',data,...(request.body.tool!==SEND&&{readConnectionMarker:MARKER})};
+    return {successful:true,resultType:'completed',data,...([READ,THREAD,SEARCH,BLOCK].includes(request.body.tool)&&{readConnectionMarker:MARKER})};
    }
    throw Error('unexpected fixture request');
   }});
@@ -78,6 +84,50 @@ test('native session advertises only negotiated functions, Gmail discovery -> re
  assert.deepEqual(h.session().frames.map(x=>x.id),['discover','read-1','detail-1']);
  assert.equal(h.session().frames.some(f=>f.name==='flow_delegate'),false);await h.svc.end();
 });
+test('production-shaped compact Gmail discovery hydrates exact schema and immediately enables native read',async()=>{
+ const h=fixture({compact:true});await h.svc.start();h.speak('Check my Gmail unread');
+ const found=await h.discover('compact-gmail','Gmail unread messages');
+ assert.equal(found.status,'ok');assert.equal(found.discoveryStatus,'ready');assert.equal(found.outcome,'actions_discovered');assert.equal(found.confirmed,false);
+ const action=found.tools.find(item=>item.tool===READ);assert.equal(action.schemaStatus,'available');assert.deepEqual(action.inputSchema,schemas[READ]);
+ assert.equal(h.requests.filter(r=>r.path.startsWith('/v1/composio/tool-meta')).length,3);
+ assert.equal(h.executes.length,0);assert.equal(h.cards.length,0);
+ const result=await h.action('compact-read',action.tool,{query:'is:unread'});
+ assert.equal(result.status,'done');assert.equal(result.confirmed,true);assert.equal(result.result.messages[0].subject,'Interview schedule');
+ assert.equal(h.requests.filter(r=>r.path.startsWith('/v1/composio/tool-meta')&&r.path.includes(READ)).length,2);
+ assert.equal(h.executes.length,1);assert.equal(h.cards.length,0);
+ await h.svc.end();
+});
+
+test('Google Sheets compact discovery prioritizes exact app, finds sheet via Drive, reads actual structured rows with existing review',async()=>{
+ const h=fixture({compact:true});await h.svc.start();h.speak('Read my Google Sheets spreadsheet named Budget using the Drive search');
+ const discovery=await h.discover('sheets-discover','Google Sheets find spreadsheet and read values');
+ assert.equal(discovery.discoveryStatus,'ready');assert.equal(discovery.tools[0].tool,SHEET);
+ assert.equal(discovery.tools[0].schemaStatus,'available');assert.deepEqual(discovery.tools[0].inputSchema,schemas[SHEET]);
+ const drive=discovery.tools.find(item=>item.tool===DRIVE);assert.equal(drive.schemaStatus,'available');
+ let found=await h.action('find-sheet',drive.tool,{query:'Budget'});
+ if(!found){assert.equal(h.cards.length,1);h.approvals.resolveFromUser(h.cards[0].id,'approved');await settle();found=h.session().frames.find(f=>f.id==='find-sheet').response;}
+ assert.equal(found.status,'done');assert.equal(found.result.files[0].id,SHEET_ID);
+ const readArgs={spreadsheet_id:found.result.files[0].id,range:'Budget!A1:B3'};
+ let result=await h.action('read-sheet',discovery.tools[0].tool,readArgs);
+ if(!result){const card=h.cards.at(-1);assert.equal(h.executes.length,1);h.approvals.resolveFromUser(card.id,'approved');await settle();result=h.session().frames.find(f=>f.id==='read-sheet').response;}
+ assert.equal(result.status,'done');assert.equal(result.confirmed,true);
+ assert.deepEqual(result.result.values,[['Category','Amount'],['Travel','420'],['Total','420']]);
+ assert.deepEqual(h.executes.map(x=>x.tool),[DRIVE,SHEET]);assert.equal(h.session().frames.some(f=>f.name==='flow_delegate'),false);
+ await h.svc.end();
+});
+
+test('unavailable and mismatched metadata cannot create an actionable schema or claim discovery is a connection error',async()=>{
+ const h=fixture({compact:true,metaOverride:tool=>({tool:tool===READ?'GMAIL_DIFFERENT_TOOL':tool,version:'v1',readOnly:true,
+   schemaStatus:tool===READ?'available':'unsupported',inputSchema:schemas[tool]})});
+ await h.svc.start();h.speak('Check my Gmail');
+ const found=await h.discover();assert.equal(found.status,'ok');assert.equal(found.discoveryStatus,'needs_narrower_search');
+ assert.equal(found.outcome,'discovery_incomplete');assert.equal(found.confirmed,false);
+ assert.equal(found.tools.some(item=>item.inputSchema||item.schemaStatus==='available'),false);
+ assert.equal(h.executes.length,0);assert.equal(h.cards.length,0);
+ const rejected=await h.action('wrong-meta-action',READ,{query:'is:unread'});assert.equal(rejected.status,'error');
+ assert.equal(h.executes.length,0);assert.equal(h.cards.length,0);await h.svc.end();
+});
+
 test('Notion native query -> page ID -> block content, no text chat fallback',async()=>{
  const h=fixture();await h.svc.start();h.speak('Read Notion Project Atlas');
  const found=await h.discover('notion-discover','Notion search and page blocks');assert.equal(found.tools[0].tool,SEARCH);
@@ -188,4 +238,10 @@ test('private personal speech is not sent to public search, and unrelated speech
  h.session().h.onTurnComplete();h.speak('My salary is private');assert.equal((await h.call('private','web_search',{query:'public salary information'})).status,'error');
  h.session().h.onTurnComplete();h.speak('What about today?');assert.equal((await h.call('stale-news','web_search',{query:'today'})).status,'error');
  assert.deepEqual(news,['India']);assert.equal(queries.length,0);await h.svc.end();
+});
+test('private Google Sheets speech cannot be redirected into public web search',async()=>{
+ const queried=[];const h=fixture({searchPublic:async q=>{queried.push(q);return [];}});
+ await h.svc.start();h.speak('Read my Google Sheets spreadsheet');
+ const rejected=await h.call('private-sheets-web','web_search',{query:'private spreadsheet title'});
+ assert.equal(rejected.status,'error');assert.equal(queried.length,0);assert.equal(h.executes.length,0);await h.svc.end();
 });

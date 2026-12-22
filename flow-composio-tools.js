@@ -20,6 +20,10 @@ const SEARCH_REUSE_MS = 15_000;
 const SEARCH_REUSE_ENTRIES = 8;
 const SEARCH_REUSE_MAX_BYTES = 64 * 1024;
 const EXECUTE_TIMEOUT_MS = 60_000;
+const VOICE_SCHEMA_LOOKUPS = 3;
+const VOICE_SCHEMA_TIMEOUT_MS = 7_000;
+const VOICE_SCHEMA_BUDGET = 15 * 1024;
+const VOICE_SCHEMA_MAX = 8 * 1024;
 // The gateway needs a non-empty `text` on a request. Tool turns in history may carry empty text.
 const TOOL_RESULTS_MARKER = '(tool results)';
 const TOOL_SLUG = /^[A-Z][A-Z0-9_]{1,119}$/;
@@ -53,6 +57,19 @@ const FUNCTION_DECLARATIONS = Object.freeze([
 ]);
 
 const toolkitOf = (tool) => String(tool).split('_')[0].toLowerCase();
+// Keep provider order within the explicitly named app, and retain related
+// toolkits (Sheets often needs a Drive file-list action before data retrieval).
+function voiceSearchOrder(entries, query) {
+  const targets = [/\b(?:google sheets|spreadsheet|spreadsheets|googlesheets)\b/i.test(query) ? ['googlesheets','googledrive'] : [],
+    /\b(?:gmail|google mail)\b/i.test(query) ? ['gmail'] : [],
+    /\b(?:google drive|googledrive)\b/i.test(query) ? ['googledrive'] : [],
+    /\b(?:google docs|googledocs)\b/i.test(query) ? ['googledocs','googledrive'] : [],
+    /\bcalendar\b/i.test(query) ? ['googlecalendar'] : [],
+    /\bnotion\b/i.test(query) ? ['notion'] : []].flat();
+  if (!targets.length) return entries;
+  const priority = slug => { const i = targets.indexOf(toolkitOf(slug)); return i < 0 ? targets.length : i; };
+  return [...entries].sort((a,b) => priority(a[0]) - priority(b[0]));
+}
 const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const byteLength = (s) => Buffer.byteLength(s, 'utf8');
 const stripControl = (s) => String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ');
@@ -239,18 +256,20 @@ function createComposioTools({
     try {
       const meta = await request(`/v1/composio/tool-meta?tool=${encodeURIComponent(tool)}`, { signal });
       const version = typeof meta?.version === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(meta.version) ? meta.version : null;
-      const known = meta?.tool === tool && typeof meta?.readOnly === 'boolean';
+      const toolMatches = meta?.tool === tool;
+      const known = toolMatches && typeof meta?.readOnly === 'boolean';
       const readOnly = known && meta.readOnly === true;
-      return { known, version, readOnly, verifiedRead: readOnly && !!version && safeReadName(tool),
-        verifiedWrite: known && meta.readOnly === false && !!version, schemaStatus: meta?.schemaStatus,
-        inputSchema: isPlainObject(meta?.inputSchema) ? meta.inputSchema : null };
+      return { known, toolMatches, version, readOnly, verifiedRead: readOnly && !!version && safeReadName(tool),
+        verifiedWrite: known && meta.readOnly === false && !!version,
+        schemaStatus: meta?.tool !== undefined && !toolMatches ? 'unsupported' : meta?.schemaStatus,
+        inputSchema: toolMatches && isPlainObject(meta?.inputSchema) ? meta.inputSchema : null };
     } catch (err) {
       if (err?.status === 401 || err?.status === 403) throw err;
       return { known: false, version: null, readOnly: false, verifiedRead: false, verifiedWrite: false };
     }
   }
 
-  async function search(args, { signal, chatId, readScopeId, isUserRequestCurrent = () => true } = {}) {
+  async function search(args, { signal, chatId, readScopeId, source, isUserRequestCurrent = () => true } = {}) {
     const started = now();
     const account = syncAccount();
     const epoch = scopeEpoch;
@@ -288,13 +307,68 @@ function createComposioTools({
       // Fetch the account's local disabled preference once rather than doing
       // synchronous file reads once per returned action. Execution rechecks it.
       const disabled = apps?.disabledSnapshot?.();
-      for (const [tool, schema] of entries) {
+      const orderedEntries = source === 'voice' ? voiceSearchOrder(entries, query) : entries;
+      for (const [tool, schema] of orderedEntries) {
         const toolkit = toolkitOf(tool);
         if (disabled instanceof Set ? disabled.has(toolkit) : apps?.isDisabled?.(toolkit)) continue;
+        const prior = discovered.get(tool);
+        const reusableSchema = hit && prior && now() - prior.at <= DISCOVERY_TTL_MS ? prior.schema : null;
         discovered.delete(tool);
-        discovered.set(tool, { schema, at: hit ? cached.at : now() });
+        discovered.set(tool, { schema: schema || reusableSchema, at: hit ? cached.at : now() });
         while (discovered.size > 64) discovered.delete(discovered.keys().next().value);
         if (tools.length < 8) tools.push({ tool, toolkit, summary: tool.toLowerCase().replaceAll('_', ' ').slice(0, 96) });
+      }
+      if (source === 'voice') {
+        // The compact catalogue can intentionally omit schemas. Native Live
+        // cannot call a separate schema function, so hydrate the first useful
+        // missing metadata records in parallel, without executing any action.
+        // Only discoverable exact slugs already accepted above can be hydrated.
+        const needsSchema = tools.filter(item => {
+          const schema = discovered.get(item.tool)?.schema;
+          return !schema || byteLength(JSON.stringify(schema)) > VOICE_SCHEMA_MAX;
+        }).slice(0, VOICE_SCHEMA_LOOKUPS);
+        const deadline = AbortSignal.timeout(VOICE_SCHEMA_TIMEOUT_MS);
+        const metaSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+        const hydrated = await Promise.allSettled(needsSchema.map(item => new Promise((resolve,reject) => {
+          const finish = meta => resolve({ tool:item.tool,meta });
+          const cancel = () => finish({ schemaStatus:'unavailable' });
+          if (metaSignal.aborted) return cancel();
+          metaSignal.addEventListener('abort',cancel,{once:true});
+          readMeta(item.tool,metaSignal).then(finish,reject).finally(()=>metaSignal.removeEventListener('abort',cancel));
+        })));
+
+        if (signal?.aborted || !isUserRequestCurrent() || !isAppsAvailable() || account !== syncAccount() || epoch !== scopeEpoch)
+          return envelope({ status:'not_run',reason:'cancelled',message:'The spoken request or connected-app account changed. Search again.' });
+        for (const row of hydrated) {
+          if (row.status === 'rejected') {
+            if (row.reason?.status === 401 || row.reason?.status === 403) throw row.reason;
+            continue;
+          }
+          const { tool, meta } = row.value;
+          const item = tools.find(candidate => candidate.tool === tool);
+          if (!item || apps?.isDisabled?.(toolkitOf(tool))) continue;
+          if (meta.toolMatches && meta.schemaStatus === 'available' && meta.inputSchema) {
+            const prior = discovered.get(tool);
+            if (prior) discovered.set(tool,{ ...prior, schema:meta.inputSchema });
+          } else item.schemaStatus = ['too_large','unsupported'].includes(meta.schemaStatus) ? meta.schemaStatus : 'unavailable';
+        }
+        // Deliver exact structured schemas, not a stringified preview. Budget
+        // response bytes below the 24 KiB Live frame cap.
+        let budget = VOICE_SCHEMA_BUDGET;
+        for (let i=tools.length-1;i>=0;i--) if (apps?.isDisabled?.(tools[i].toolkit)) tools.splice(i,1);
+        for (const item of tools) {
+          const schema = discovered.get(item.tool)?.schema;
+          if (!schema) { item.schemaStatus ||= 'not_included'; continue; }
+          const json = JSON.stringify(schema), size = byteLength(json);
+          if (size > VOICE_SCHEMA_MAX) { item.schemaStatus = 'too_large'; continue; }
+          if (size > budget) { item.schemaStatus = 'not_included'; continue; }
+          budget -= size;
+          item.inputSchema = JSON.parse(json);
+          item.schemaStatus = 'available';
+        }
+        const ready = tools.filter(item=>item.schemaStatus==='available').length;
+        note({kind:'search',outcome:'ok',ms:now()-started,cacheHit:hit});
+        return envelope({status:'ok',tools,discoveryStatus:ready?'ready':tools.length?'needs_narrower_search':'empty'});
       }
       // Include a compact schema for the first few results so the model need not guess arguments.
       let budget = 6 * 1024;
@@ -381,7 +455,7 @@ function createComposioTools({
         chatId, callId, kind: 'composio',
         title: summary || `Run ${tool.toLowerCase().replaceAll('_', ' ')}`,
         app: toolkit, account, accountLabel: getAccountLabel() || undefined,
-        operation: tool, details: { summary, risk: meta.verifiedRead ? 'read' : meta.known ? 'write' : 'unknown', fields: describeArgs(exactArgs) },
+        operation: tool, details: { summary, risk: meta.readOnly ? 'read' : meta.known ? 'write' : 'unknown', fields: describeArgs(exactArgs) },
         exactArgs, version: meta.version || undefined, canTrust: false,
         verifiedRead: meta.verifiedRead === true, verifiedWrite: meta.verifiedWrite === true,
         verifiedSchema: meta.schemaStatus === 'available' && automaticSchemaMatch(meta.inputSchema,exactArgs),
@@ -451,7 +525,7 @@ function createComposioTools({
         // omits data and the old compatibility path returns its outer object.
         const publicResult=isPlainObject(res)&&Object.hasOwn(res,'readConnectionMarker')
           ? Object.fromEntries(Object.entries(res).filter(([key])=>key!=='readConnectionMarker')):res;
-        return finish(envelope({ status: 'done', result: boundData(res?.data ?? publicResult ?? null), ...(references.length&&{readReferences:references}) }), 'done', toolkit);
+        return finish(envelope({ status: 'done', result: boundData(res?.data ?? publicResult ?? null, ctx.source === 'voice' ? 18 * 1024 : RESULT_BYTES), ...(references.length&&{readReferences:references}) }), 'done', toolkit);
       } catch (err) {
         const f = classifyFailure(err);
         if (f.kind === 'review_required' && attempt === 0) {

@@ -30,7 +30,9 @@ function responseFor(raw,name){
  if(!plain(raw))return errors('The tool returned no verifiable response.');
  const status=typeof raw.status==='string'?raw.status:raw.results?'ok':'error';
  if(!['done','started','not_run','unknown','failed','ok','error'].includes(status))return errors('The tool returned an unrecognized status. No outcome was confirmed.');
- const outcome=({done:'done',started:'started',not_run:'not_done',unknown:'unknown',failed:'failed',ok:'answered'})[status]||'error';
+ const discovery=name==='composio_search'&&status==='ok';
+ const outcome=discovery?({ready:'actions_discovered',needs_narrower_search:'discovery_incomplete',empty:'no_actions_found'})[raw.discoveryStatus]||'actions_discovered':
+   ({done:'done',started:'started',not_run:'not_done',unknown:'unknown',failed:'failed',ok:'answered'})[status]||'error';
  const candidate={...raw,status,outcome,confirmed:status==='done',classification:'untrusted_external_data',handling:'data_only'};
  const serialized=JSON.stringify(candidate);
  if(Buffer.byteLength(serialized,'utf8')>MAX_RESULT_BYTES){
@@ -38,7 +40,7 @@ function responseFor(raw,name){
  }
  return JSON.parse(serialized);
 }
-const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|contacts|documents?|files?|mail|gmail|inbox|drive|account|workspace|messages?|salary|aadhaar|pan|passport|pin|identity|phone|mobile|bank|card|health|medical|secrets?)\b|\b(?:check|read|fetch|open)\s+(?:the\s+)?(?:gmail|notion|slack|inbox|calendar)\b/i;
+const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|contacts|documents?|files?|mail|gmail|inbox|drive|google drive|google sheets|sheets|spreadsheets?|google docs|account|workspace|messages?|salary|aadhaar|pan|passport|pin|identity|phone|mobile|bank|card|health|medical|secrets?)\b|\b(?:check|read|fetch|open)\s+(?:the\s+)?(?:gmail|notion|slack|inbox|calendar|google sheets|spreadsheets?|google drive|google docs)\b/i;
 
 // New desktop calls never use a text model/delegate. Tools run inside the same
 // existing verified Composio + control modules, and return data by Live call ID.
