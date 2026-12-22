@@ -273,7 +273,7 @@ test('confirmed scoped Gmail result authorizes only exact opaque detail IDs on s
     await search(t);
     const p=await propose(t,'source',FETCH,{query:'WANotifier'});
     assert.equal(t.cards().length,0,scenario);
-    if(scenario==='same')assert.deepEqual(p.readReferences,[{kind:'gmail-message',id}]);
+    if(scenario==='same'){assert.deepEqual(p.readReferences,[{kind:'gmail-message',id}]);assert.equal(JSON.stringify(p).includes(marker),false);}
     if(scenario==='new-turn')t.ctx.readScopeId='turn-2';
     if(scenario==='new-chat')t.ctx.chatId='chat2';
     if(scenario==='account'){t.setAccount('u2');await search(t);}

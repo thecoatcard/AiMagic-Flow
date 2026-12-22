@@ -364,7 +364,11 @@ function createComposioTools({
         // proves the very same connection was used for the successful read.
         const references=res?.resultType==='completed'&&decision.automatic===true&&meta.verifiedRead&&proof.verifiedSchema&&proof.verifiedConnection&&readConnectionMarker&&res?.readConnectionMarker===readConnectionMarker&&(PROVENANCE_SEARCH.has(tool)||(PROVENANCE_BLOCKS.has(tool)&&derivedMarker===readConnectionMarker))
           ? provenance.record(readScope,tool,res.data,readConnectionMarker,ctx):[];
-        return finish(envelope({ status: 'done', result: boundData(res?.data ?? res ?? null), ...(references.length&&{readReferences:references}) }), 'done', toolkit);
+        // The connection receipt is transport-only, even when the provider
+        // omits data and the old compatibility path returns its outer object.
+        const publicResult=isPlainObject(res)&&Object.hasOwn(res,'readConnectionMarker')
+          ? Object.fromEntries(Object.entries(res).filter(([key])=>key!=='readConnectionMarker')):res;
+        return finish(envelope({ status: 'done', result: boundData(res?.data ?? publicResult ?? null), ...(references.length&&{readReferences:references}) }), 'done', toolkit);
       } catch (err) {
         const f = classifyFailure(err);
         if (f.kind === 'review_required' && attempt === 0) {
