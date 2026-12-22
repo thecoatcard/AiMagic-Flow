@@ -15,7 +15,7 @@ if (!process.versions.electron) {
     delete env.ELECTRON_RUN_AS_NODE;
     try {
       const result = require('node:child_process').spawnSync(require('electron'), [__filename, profile], {
-        env, encoding: 'utf8', windowsHide: true, timeout: 30000,
+        env, encoding: 'utf8', windowsHide: true, timeout: 60000,
       });
       if (result.error) throw result.error;
       assert.equal(result.status, 0, result.stderr + result.stdout);
@@ -59,15 +59,15 @@ if (!process.versions.electron) {
       'update:get': () => ({ state: 'idle' }),
       'keytest:start': () => {},
       'keytest:stop': () => {},
-      'gates:get': () => ({ ok: true, gates: { apps: true } }),
+      'gates:get': () => ({ ok: true, gates: { apps: true, liveVoice: true } }),
       'approval:auto-status': () => ({ ok: true, ...auto }),
       'approval:auto-set': (on) => {
         auto = { available: true, enabled: on === true, expiresAt: on === true ? Date.now() + 60000 : null };
         win.webContents.send('approval:auto-status', auto);
         return { ok: true, ...auto };
       },
-      'apps:list': () => ({ ok: true, items: [], cursor: null }),
-      'apps:featured': () => ({ ok: true, items: [] }),
+      'apps:list': () => ({ ok: true, items: [{ slug:'gmail',name:'Gmail',connected:true,connectionState:'connected',connectionLabel:'123abc',disconnectMarker:'a'.repeat(64) },{slug:'notion',name:'Notion',connected:false,connectionState:'unknown'}], cursor: null }),
+      'apps:featured': () => ({ ok: true, items: [{slug:'googlecalendar',name:'Calendar',connected:false,connectionState:'pending'},{slug:'slack',name:'Slack',connected:false,connectionState:'disconnected'}] }),
       'chat:voice-start': () => ({ ok: true }),
       'chat:voice-stop': () => ({ ok: true, text: 'Partial speech', warning: 'Review the recovered words.' }),
       'dictation:status': () => failed,
@@ -92,6 +92,50 @@ if (!process.versions.electron) {
     await waitFor(() => !document.getElementById('auto-approval-toggle').disabled);
     assert.equal(await run(() => document.getElementById('auto-approval-toggle').getAttribute('aria-checked')), 'false');
     assert.equal(calls.includes('approval:auto-set'), false);
+    await waitFor(() => document.getElementById('aiMagic-chat-input').checkVisibility());
+    assert.ok(await run(() => document.getElementById('flow-setup-banner').hidden));
+    await waitFor(() => document.getElementById('aiMagic-live-voice-btn').checkVisibility());
+    const groups=await run(()=>{const previous=conversations;const prevActive=activeConversationId;const now=new Date(),y=new Date(),old=new Date();y.setDate(y.getDate()-1);old.setDate(old.getDate()-10);conversations=[{id:'today-test',title:'Today test',updatedAt:now.toISOString()},{id:'yesterday-test',title:'Yesterday test',updatedAt:y.toISOString()},{id:'old-test',title:'Older test',updatedAt:old.toISOString()}];activeConversationId='yesterday-test';renderSidebarHistory();const result={groups:[...document.querySelectorAll('.flow-history-group')].map(el=>el.textContent),current:document.querySelector('.sidebar-chat-open[aria-current="page"]')?.textContent};conversations=previous;activeConversationId=prevActive;renderSidebarHistory();return result;});
+    assert.deepEqual(groups,{groups:['Today','Yesterday','Older'],current:'Yesterday test'});
+    // Check each installed palette through the actual theme-change handler.
+    await run(() => {const style=document.createElement('style');style.id='test-theme-motion-off';style.textContent='*, *::before, *::after { transition: none !important; animation: none !important; }';document.head.appendChild(style);});
+    const themes = ['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast'];
+    const snapshotDir = process.env.AIMAGIC_UI_SNAPSHOT_DIR;
+    if (snapshotDir) { const dest = fs.realpathSync(snapshotDir); const temp = fs.realpathSync(os.tmpdir()); assert.ok(dest.startsWith(temp + path.sep), 'snapshot directory must be under temp'); }
+    const readTheme = (theme) => win.webContents.executeJavaScript(`(async()=>{const selector=document.getElementById('theme-select');selector.value=${JSON.stringify(theme)};selector.dispatchEvent(new Event('change'));await new Promise(requestAnimationFrame);const frame=document.querySelector('.aimagic-frame');const composer=document.querySelector('.aimagic-composer');const tool=document.querySelector('.flow-composer-tools');const probe=document.createElement('div');probe.style.backgroundColor='var(--panel)';probe.style.color='var(--brand-ink)';frame.appendChild(probe);const expected={panel:getComputedStyle(probe).backgroundColor,ink:getComputedStyle(probe).color};probe.remove();const css=getComputedStyle(composer);const send=getComputedStyle(document.getElementById('aiMagic-chat-send-btn'));const duplicates=[...document.querySelectorAll('[id]')].map(el=>el.id).filter((id,i,a)=>a.indexOf(id)!==i);return {theme:document.documentElement.dataset.palette||'',panel:css.backgroundColor,expectedPanel:expected.panel,sendInk:send.color,expectedInk:expected.ink,toolFits:tool.scrollWidth<=tool.clientWidth+1,composerVisible:composer.checkVisibility(),duplicates};})()`);
+    const backgrounds=new Set();
+    for(const size of [[720,500],[1440,900]]){
+      win.setSize(...size); await delay(70);
+      if(snapshotDir && size[0]===1440) await run(()=>{
+        const chat=document.getElementById('aiMagic-chat-messages');
+        chat.dataset.previewWelcome=chat.innerHTML;
+        chatAppendBubble('user','Check the latest application updates.');
+        const activity={v:1,outcome:'done',ms:18000,steps:[{label:'Search messages',ms:6000,status:'done'},{label:'Review updates',ms:8000,status:'done'},{label:'Prepare summary',ms:4000,status:'done'}]};
+        const answer=chatAppendBubble('assistant','## Application updates summary\n- Two new application updates were found.\n- A follow-up draft is ready for your review.',false,[],null,activity);
+        answer.querySelector('.wl-head')?.click();
+        const preview=FlowApprovalCard.create(document,{id:'fixture-only',chatId:'fixture',title:'Review status update email',app:'Gmail',account:'example@example.invalid',operation:'Send email',details:{risk:'write',fields:[{label:'To',value:'team@example.invalid'},{label:'Subject',value:'Application status update'}]}},()=>{});
+        answer.append(preview.el);
+      });
+      for(const theme of themes){
+        const m=await readTheme(theme);
+        assert.equal(m.panel,m.expectedPanel,'composer uses current theme surface: '+theme);
+        assert.equal(m.sendInk,m.expectedInk,'send text uses current theme primary foreground: '+theme);
+        assert.ok(m.composerVisible && m.toolFits,'composer visible without toolbar clipping: '+theme+' / '+size);
+        assert.deepEqual(m.duplicates,[],'unique DOM IDs');
+        backgrounds.add(m.panel);
+        if(snapshotDir && size[0]===1440 && ['coatcard-dark','coatcard-light','monokai-like','high-contrast'].includes(theme)){win.webContents.invalidate();await delay(180);await win.webContents.capturePage();await delay(120);const png=await win.webContents.capturePage();fs.writeFileSync(path.join(snapshotDir,'chat-'+theme+'.png'),png.toPNG());}
+      }
+    }
+    if(snapshotDir) await run(()=>{const c=document.getElementById('aiMagic-chat-messages');if(c.dataset.previewWelcome){c.innerHTML=c.dataset.previewWelcome;delete c.dataset.previewWelcome;}});
+    assert.ok(backgrounds.size>=4,'themes must not collapse to a hardcoded surface');
+    win.setSize(720,500);await readTheme('dark');
+    await run(()=>document.getElementById('test-theme-motion-off').remove());
+    await run(() => document.getElementById('composer-apps').click());
+    await waitFor(() => document.getElementById('apps-connected').textContent.includes('Gmail'));
+    assert.ok(await run(() => document.getElementById('apps-connected').textContent.includes('Connection ending 123abc')));
+    assert.equal(await run(() => [...document.querySelectorAll('#apps-connected button')].filter(b=>b.textContent==='Disconnect').length),1);
+    assert.equal(await run(() => [...document.querySelectorAll('#apps-featured li')].find(li=>li.textContent.includes('Authorization pending')).querySelectorAll('button').length),0);
+    await run(() => document.getElementById('subnav-back').click());
     await run(() => document.getElementById('settings-nav-button').click());
     await run(() => document.querySelector('[data-settings-page="apps"]').click());
     await waitFor(() => document.getElementById('auto-approval-toggle').checkVisibility());
@@ -106,6 +150,11 @@ if (!process.versions.electron) {
     assert.equal(calls.filter(c=>c==='approval:auto-set').length,2);
     await run(() => document.querySelector('[data-welcome-action="dictation"]').click());
     await waitFor(() => document.getElementById('retry-last').checkVisibility());
+    await run(() => document.getElementById('guideshow').click());
+    await waitFor(() => !document.getElementById('guide').hidden);
+    assert.ok(await run(() => !document.getElementById('flow-setup-banner').hidden));
+    await run(() => document.getElementById('guidehide').click());
+    await waitFor(() => document.getElementById('guide').hidden && document.getElementById('flow-setup-banner').hidden);
     assert.ok(await run(() => !document.getElementById('copy-last').checkVisibility()));
     assert.ok(await run(() => document.querySelector('#mode [data-v="hold"]').disabled));
     assert.match(await run(() => document.getElementById('dictation-instructions').textContent), /Tap Copilot/);

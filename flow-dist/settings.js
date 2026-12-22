@@ -996,6 +996,8 @@
     const guideSteps = $('guidesteps');
     function renderGuide() {
         const s = latest;
+        const banner = $('flow-setup-banner');
+        if (banner) banner.hidden = !s?.signedIn || s.app.guideDismissed === true;
         if (!s || s.app.guideDismissed) {
             guide.hidden = true;
             return;
@@ -1051,15 +1053,18 @@
             },
         ];
         const finished = steps.filter((x) => x.done).length;
+        const nextStep = steps.findIndex((x) => !x.done);
+        if (banner && nextStep < 0) banner.hidden = true;
         $('guidesub').textContent =
             finished === steps.length
                 ? "You're all set."
                 : `${finished} of ${steps.length} setup steps complete`;
-        $('guidehide').textContent = finished === steps.length ? 'Done' : 'Hide guide';
+        $('guidehide').textContent = finished === steps.length ? 'Done' : 'Skip for now';
         const focusedStep = Array.from(guideSteps.children).findIndex((li) => li.contains(document.activeElement));
         guideSteps.replaceChildren(...steps.map((st, i) => {
             const li = document.createElement('li');
             li.classList.toggle('done', st.done);
+            if (i === nextStep) li.setAttribute('aria-current', 'step');
             const tick = document.createElement('span');
             tick.className = 'tick';
             if (st.done)
@@ -1124,6 +1129,8 @@
         .catch(() => {
         /* Setup can still be used if the usage summary is unavailable. */
     });
+    const setupSkip = $('flow-setup-skip');
+    if (setupSkip) setupSkip.addEventListener('click', () => $('guidehide').click());
     on('guidehide', 'click', () => void api
         .set({ guideDismissed: true })
         .then((state) => {

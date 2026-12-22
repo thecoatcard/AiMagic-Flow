@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="flow-dist/settings.css" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="auth-gate.css" />
+  <link rel="stylesheet" href="premium-ux.css" />
 </head>
 
 <body>
@@ -142,12 +143,13 @@
             <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.2 4.2" /></svg>
             <span>Search chats</span>
           </button>
-          <div class="sidebar-history-heading">Recent</div>
+          <div class="sidebar-history-heading">Chats</div>
           <div class="sidebar-chat-list" id="sidebar-chat-list" aria-label="Recent conversations"></div>
           <div class="rail-footer">
             <button class="rail-foot" type="button" data-settings-page="dictation" title="Open dictation controls">
               <span class="dot" id="raildot"></span><span id="railtext">Checking dictation…</span>
             </button>
+            <button class="rail-foot flow-notes-link" type="button" data-settings-page="memory" title="Open device-local notes and reminders"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg><span>Notes and reminders</span></button>
             <button class="rail-settings" data-page="settings" id="settings-nav-button">
               <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></svg>
               <span>Settings</span>
@@ -211,6 +213,10 @@
             <span>Auto-approval is on for connected apps.</span>
             <button class="btn" id="auto-approval-stop" type="button">Turn off</button>
           </div>
+          <div class="flow-first-run" id="flow-setup-banner" hidden>
+            <div><strong>Make Flow yours</strong><span>Set up your shortcut, check the microphone and explore optional app connections.</span></div>
+            <div class="flow-setup-actions"><button type="button" class="btn quiet" id="flow-setup-skip">Skip for now</button><button type="button" class="btn primary" data-settings-page="dictation" data-settings-anchor="guide-title">Get started</button></div>
+          </div>
           <div id="aiMagic-chat-messages" class="aimagic-chat-messages">
             <div class="aiMagic-chat-welcome">
               <h2>Ask, say it, or show it.</h2>
@@ -237,21 +243,6 @@
 
           <div class="aimagic-composer-wrap">
             <div class="aimagic-composer-inner">
-              <div id="aiMagic-chat-screenshot-preview" class="aimagic-screenshot-strip" style="display: none;">
-                <img id="aiMagic-chat-preview-img" alt="Screenshot" />
-                <div class="aimagic-preview-meta">
-                  <span class="aiMagic-chat-preview-label">Screenshot attached</span>
-                  <span class="aimagic-preview-hint">Ready to send with prompt</span>
-                </div>
-                <button class="aimagic-icon-btn" id="aiMagic-chat-preview-remove" title="Remove screenshot"
-                  aria-label="Remove screenshot">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                    stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M18 6L6 18" />
-                    <path d="M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
               <div id="control-review" aria-live="polite"></div>
               <div id="control-bar" class="control-bar" hidden>
                 <span id="control-line" class="control-line" role="status" aria-live="polite"></span>
@@ -307,7 +298,25 @@
               <span id="aiMagic-chat-mic-status" class="aimagic-mic-status" role="status"></span>
               <button type="button" class="btn quiet" id="chat-mic-help" data-settings-page="dictation" data-settings-anchor="mic-check-title" hidden>Check microphone</button>
               <div class="aimagic-composer">
-                <button class="aimagic-tool-btn" id="aiMagic-chat-camera-btn" type="button" title="Capture screenshot"
+              <div id="aiMagic-chat-screenshot-preview" class="aimagic-screenshot-strip" style="display: none;">
+                <img id="aiMagic-chat-preview-img" alt="Screenshot" />
+                <div class="aimagic-preview-meta">
+                  <span class="aiMagic-chat-preview-label">Screenshot attached</span>
+                  <span class="aimagic-preview-hint">Ready to send with prompt</span>
+                </div>
+                <button class="aimagic-icon-btn" id="aiMagic-chat-preview-remove" title="Remove screenshot"
+                  aria-label="Remove screenshot">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M18 6L6 18" />
+                    <path d="M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+                <textarea id="aiMagic-chat-input" class="aimagic-chat-input"
+                  placeholder="Ask anything…" aria-label="Chat message" rows="1"></textarea>
+                <div class="flow-composer-tools">
+                <button class="aimagic-tool-btn flow-labelled-tool" id="aiMagic-chat-camera-btn" type="button" title="Capture screenshot"
                   aria-label="Capture screenshot">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -315,9 +324,10 @@
                       d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
                     <circle cx="12" cy="13" r="3" />
                   </svg>
+                  <span>Screenshot</span>
                 </button>
-                <textarea id="aiMagic-chat-input" class="aimagic-chat-input"
-                  placeholder="Ask anything… (Shift+Enter for new line)" aria-label="Chat message" rows="1"></textarea>
+                <button type="button" class="aimagic-tool-btn flow-labelled-tool" id="composer-apps" data-settings-page="apps" title="Open connected app settings" aria-label="Open connected app settings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Apps</span></button>
+                <span class="flow-composer-spacer"></span>
                 <button class="aimagic-tool-btn aimagic-mic-btn" id="aiMagic-chat-mic-btn" type="button"
                   title="Dictate a chat message" aria-label="Dictate a chat message">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -350,6 +360,8 @@
                   </svg>
                 </button>
               </div>
+              </div>
+              <p class="flow-composer-hint">Enter to send · Shift+Enter for a new line</p>
             </div>
           </div>
         </section>
@@ -391,12 +403,12 @@
           <section class="guide" id="guide" aria-labelledby="guide-title" hidden>
             <div class="guide-h">
               <div>
-                <h2 id="guide-title">Welcome to AiMagic Flow</h2>
+                <div class="flow-guide-kicker">Getting started</div><h2 id="guide-title">Make Flow yours</h2>
                 <div class="d" id="guidesub" role="status"></div>
               </div>
               <button class="btn quiet" id="guidehide" type="button">Hide</button>
             </div>
-            <ol id="guidesteps"></ol>
+            <div class="flow-guide-layout"><ol id="guidesteps"></ol><aside class="flow-guide-preview" aria-label="Desktop assistant preview"><div class="flow-guide-kicker">Desktop preview</div><div class="flow-guide-pill"><img src="assets/icon-32.webp" width="22" height="22" alt="" /><span>Ask Flow anything</span></div><p>Flow stays out of your way until you use your configured shortcut.</p><button type="button" class="btn" data-settings-page="apps">Explore optional connections</button><p class="hint">Connect apps individually when you are ready. Permissions and approvals stay under your control.</p></aside></div>
           </section>
 
 
@@ -950,7 +962,7 @@
 
         <!-- ===== Apps ===== -->
         <section class="page" id="page-apps" hidden>
-          <header class="ph"><h1>Apps</h1><p>Connect your own apps so Flow can work with them. Approval is required by default.</p></header>
+          <header class="ph flow-apps-header"><h1>Connected apps</h1><p>Connect your own apps so Flow can work with them. Approval is required by default.</p></header>
           <p class="msg" id="apps-msg" role="status"></p>
           <div class="rows">
             <div class="row">
@@ -979,13 +991,14 @@
             <input id="apps-search" class="field-md" type="search" autocomplete="off" placeholder="Search all apps" aria-label="Search apps" />
             <button class="btn" id="apps-refresh" type="button">Refresh</button>
           </div>
-          <h2 id="apps-connected-title">Connected</h2>
+          <div class="flow-apps-section-title"><h2 id="apps-connected-title">Connected</h2><span id="apps-connected-count" class="flow-apps-count" aria-live="polite"></span></div>
           <ul class="list" id="apps-connected"></ul>
           <h2 id="apps-featured-title">Featured</h2>
           <ul class="list" id="apps-featured"></ul>
           <h2 id="apps-all-title">All apps</h2>
           <ul class="list" id="apps-all"></ul>
           <div class="adder"><button class="btn" id="apps-more" type="button" hidden>Load more</button></div>
+          <p class="flow-apps-privacy"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/></svg> Each AiMagic account can access only its own verified connections.</p>
         </section>
 
         <!-- ===== Live Voice ===== -->

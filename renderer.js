@@ -880,7 +880,21 @@ function renderSidebarHistory() {
     list.replaceChildren(empty);
     return;
   }
-  list.replaceChildren(...conversations.map((conversation) => {
+  const fragment = document.createDocumentFragment();
+  let lastGroup = null;
+  const today = new Date(); today.setHours(0,0,0,0);
+  const yesterday = new Date(today); yesterday.setDate(yesterday.getDate()-1);
+  const week = new Date(today); week.setDate(week.getDate()-7);
+  for (const conversation of conversations) {
+    const date = new Date(conversation.updatedAt || conversation.createdAt);
+    const group = Number.isFinite(date.getTime()) && date >= today ? 'Today'
+      : Number.isFinite(date.getTime()) && date >= yesterday ? 'Yesterday'
+      : Number.isFinite(date.getTime()) && date >= week ? 'Previous 7 days' : 'Older';
+    if (group !== lastGroup) {
+      const heading = document.createElement('div');
+      heading.className = 'flow-history-group'; heading.textContent = group;
+      fragment.append(heading); lastGroup = group;
+    }
     const row = document.createElement('div');
     row.className = 'sidebar-chat-item';
     row.dataset.active = String(conversation.id === activeConversationId);
@@ -898,15 +912,16 @@ function renderSidebarHistory() {
     remove.title = 'Delete conversation';
     remove.setAttribute('aria-label', `Delete conversation ${conversation.title || ''}`);
     remove.addEventListener('click', async () => {
-      const index = Array.from(list.children).indexOf(row);
+      const index = Array.from(list.children).filter(el => el.classList.contains('sidebar-chat-item')).indexOf(row);
       if (await deleteConversation(conversation.id)) {
         renderChatHistory();
         focusAfterConversationDelete(list, index, '.sidebar-chat-open');
       }
     });
     row.append(open, remove);
-    return row;
-  }));
+    fragment.append(row);
+  }
+  list.replaceChildren(fragment);
 }
 
 function openConversation(id) {
@@ -2205,19 +2220,30 @@ const appsState = { search: '', cursor: null, all: [], featured: [], seq: 0, pol
 function appRow(item) {
   const li = document.createElement('li');
   const row = document.createElement('div');
+  row.className = 'flow-app-row';
+  const icon = document.createElement('span');
+  icon.className = 'flow-app-icon'; icon.setAttribute('aria-hidden', 'true');
+  const glyphs = { gmail: '✉', googledrive: '▱', github: '⌘', slack: '#', googlecalendar: '▦', notion: 'N' };
+  icon.textContent = glyphs[item.slug] || String(item.name || item.slug || '?').slice(0, 1).toUpperCase();
   const name = document.createElement('div');
   name.className = 'name';
-  name.textContent = item.name;
+  const title = document.createElement('span'); title.className = 'flow-app-name'; title.textContent = item.name;
+  name.appendChild(title);
   const status = document.createElement('small');
+  status.className = 'flow-app-badge';
+  status.dataset.state = item.noAuth ? 'available' : item.connectionState === 'pending' ? 'pending' : item.connectionState === 'unknown' ? 'unknown' : item.connected && !item.disabled ? 'connected' : 'inactive';
   status.textContent = item.noAuth ? 'No account needed' : item.connectionState === 'pending' ? 'Authorization pending' : item.connectionState === 'unknown' ? 'Connection unverified — refresh' : !item.connected ? 'Not connected' : item.disabled ? 'Connected, turned off in Flow' : 'Connected';
   name.appendChild(status);
-  row.appendChild(name);
+  if (item.connected && item.connectionLabel) {
+    const label = document.createElement('small'); label.className = 'flow-app-connection-label'; label.textContent = 'Connection ending ' + item.connectionLabel; name.appendChild(label);
+  }
+  row.append(icon, name);
   const actions = document.createElement('div');
   actions.className = 'ctl';
   const add = (label, handler) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'btn';
+    b.className = label === 'Connect' ? 'btn primary' : label === 'Disconnect' ? 'btn quiet' : 'btn';
     b.textContent = label;
     b.onclick = async () => { b.disabled = true; try { await handler(); } finally { b.disabled = false; } };
     actions.appendChild(b);
@@ -2245,7 +2271,8 @@ function renderApps() {
     for (const i of items) list.appendChild(appRow(i));
   };
   fill('apps-connected', [...connected.values()], 'Nothing connected yet.');
-  fill('apps-featured', appsState.featured, 'Featured apps are not available right now.');
+  const count = $('apps-connected-count'); if (count) count.textContent = connected.size ? connected.size + ' shown' : '';
+  fill('apps-featured', appsState.featured.filter(i => !i.connected), 'No additional featured apps right now.');
   fill('apps-all', appsState.all, appsState.search ? 'No apps match this search.' : 'No apps found.');
   $('apps-more').hidden = !appsState.cursor;
 }
@@ -2317,11 +2344,18 @@ $('apps-search').addEventListener('input', () => {
   appsSearchTimer = setTimeout(() => { appsState.search = $('apps-search').value.trim(); void loadApps(); }, 300);
 });
 $('apps-refresh').onclick = () => void loadApps({ refresh: true });
+let appsGateSequence = 0;
 const syncAppsGate = async () => {
+  const sequence = ++appsGateSequence;
   const res = await window.api.getGates?.().catch(() => null);
-  if (res?.ok) setSwitch($('apps-chat-toggle'), res.gates?.apps === true);
+  if (sequence !== appsGateSequence) return;
+  const shortcut = $('composer-apps');
+  if (res?.ok) {
+    const enabled = res.gates?.apps === true; setSwitch($('apps-chat-toggle'), enabled);
+    if (shortcut) { shortcut.dataset.enabled = String(enabled); shortcut.title = enabled ? 'Connected app tools enabled — manage apps' : 'Connected app tools off — manage apps'; shortcut.setAttribute('aria-label', shortcut.title); }
+  } else if (shortcut) { delete shortcut.dataset.enabled; shortcut.title = 'Open connected app settings'; shortcut.setAttribute('aria-label', shortcut.title); }
 };
-bindGateSwitch($('apps-chat-toggle'), 'apps', { message: $('apps-msg') });
+bindGateSwitch($('apps-chat-toggle'), 'apps', { message: $('apps-msg'), after: syncAppsGate });
 void syncAppsGate();
 $('apps-more').onclick = () => void loadApps({ more: true });
 window.addEventListener('focus', () => { if (pageIsActive('apps')) void loadApps({ refresh: true }); });
@@ -2329,6 +2363,9 @@ window.api.onSessionChanged(() => {
   clearInterval(appsState.pollTimer);
   Object.assign(appsState, { search: '', cursor: null, all: [], featured: [], seq: appsState.seq + 1 });
   $('apps-search').value = '';
+  const count = $('apps-connected-count'); if (count) count.textContent = '';
+  const shortcut = $('composer-apps'); if (shortcut) { delete shortcut.dataset.enabled; shortcut.title = 'Open connected app settings'; shortcut.setAttribute('aria-label', shortcut.title); }
+  void syncAppsGate();
   for (const id of ['apps-connected', 'apps-featured', 'apps-all']) $(id).replaceChildren();
 });
 
