@@ -16,6 +16,19 @@
     const IDLE_FADE_MS = 5000;
     let state = 'idle';
     let fadeTimer;
+    let activeSince = null;
+    let elapsedTimer;
+    let activeLabel = '';
+    let doneLabel = null;
+    const running = s => s === 'listening' || s === 'processing';
+    const elapsedText = () => {
+        const sec = Math.max(0, Math.floor((Date.now() - activeSince) / 1000));
+        return sec < 60 ? sec + 's' : Math.floor(sec / 60) + 'm ' + (sec % 60) + 's';
+    };
+    const paintElapsed = () => {
+        if (!running(state) || activeSince === null || !activeLabel || /no mic audio|mic is muted/i.test(activeLabel)) return;
+        fitLabel(activeLabel + ' · ' + elapsedText(), false);
+    };
     function scheduleFade() {
         clearTimeout(fadeTimer);
         if (state !== 'idle' || icon.matches(':hover') || document.activeElement === icon || start)
@@ -43,13 +56,16 @@
     const labelClearance = 50;
     let pillWidth = dotWidth;
     let resize;
-    function fitLabel(text) {
+    function fitLabel(text, animateText = true) {
         if (label.textContent === text)
             return;
-        const value = document.createElement('span');
-        value.className = 'label-in';
-        value.textContent = text;
-        label.replaceChildren(value);
+        if (!animateText && label.firstElementChild) label.firstElementChild.textContent = text;
+        else {
+            const value = document.createElement('span');
+            value.className = 'label-in';
+            value.textContent = text;
+            label.replaceChildren(value);
+        }
         icon.classList.toggle('open', text !== '');
         // Measure only when the message changes. Animate the rendered shell from its current size.
         const nextWidth = text ? label.offsetWidth + labelClearance : dotWidth;
@@ -78,9 +94,21 @@
             icon.classList.remove(...STATES);
             icon.classList.add(state);
         }
-        const text = state === 'idle' ? '' : (s.message ?? LABEL[state] ?? '');
-        fitLabel(text);
-        const announcement = state === 'reminder' ? (text ? `${text} reminders due` : 'One reminder due') : text;
+        const text = state === 'idle' ? 'Flow settings' : (s.message ?? LABEL[state] ?? '');
+        if (running(state)) {
+            if (!running(previous) || activeSince === null) activeSince = Date.now();
+            activeLabel = text;
+            fitLabel(/no mic audio|mic is muted/i.test(text) ? text : text + ' · ' + elapsedText());
+            if (!elapsedTimer) elapsedTimer = setInterval(paintElapsed, 1000);
+        } else {
+            clearInterval(elapsedTimer); elapsedTimer = undefined;
+            const completed = state === 'done' && running(previous) && activeSince !== null;
+            if (completed && text) doneLabel = { base:text, label:text + ' · ' + elapsedText() };
+            else if (state !== 'done' || previous !== 'done' || doneLabel?.base !== text) doneLabel = null;
+            fitLabel(doneLabel?.label ?? text);
+            activeSince = null; activeLabel = '';
+        }
+        const announcement = state === 'idle' ? '' : state === 'reminder' ? (text ? `${text} reminders due` : 'One reminder due') : text;
         if (status.textContent !== announcement)
             status.textContent = announcement;
         if (previous === 'listening' && state !== 'listening')

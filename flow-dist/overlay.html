@@ -74,7 +74,7 @@
         position: absolute;
         width: var(--pill-width, 40px);
         height: 40px;
-        border-radius: var(--flow-radius-float);
+        border-radius: var(--radius-pill);
         background: var(--flow-glass);
         box-shadow: var(--flow-ring), var(--flow-shadow);
         pointer-events: auto;
@@ -139,6 +139,7 @@
         position: absolute;
         width: max-content;
         max-width: 180px;
+        font-variant-numeric: tabular-nums;
         line-height: 1.3;
         transform: translateX(12px);
         pointer-events: none;
@@ -177,7 +178,7 @@
         width: var(--pill-width, 40px);
         height: 40px;
         border: 1px solid var(--flow-red);
-        border-radius: var(--flow-radius-float);
+        border-radius: var(--radius-pill);
         box-sizing: border-box;
         opacity: 0;
       }
@@ -301,7 +302,7 @@
         border-color: var(--flow-warn);
       }
       .g-bars rect {
-        fill: var(--flow-red);
+        fill: var(--flow-accent);
         transform-origin: center;
         transform: scaleY(0.24);
         transition: transform var(--motion-fast) var(--ease-change);
