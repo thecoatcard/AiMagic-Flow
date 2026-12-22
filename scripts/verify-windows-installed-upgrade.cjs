@@ -111,11 +111,14 @@ async function launch(exe, profile) {
         .then(() => null, error => error);
       const acknowledgedOrExit = await Promise.race([request, exited.then(() => null)]);
       if (acknowledgedOrExit) console.log('Quit acknowledgement unavailable:', acknowledgedOrExit.message);
+      // Node/Electron may wait for the attached inspector after emitting quit.
+      // Always detach before waiting for actual process exit, even if the quit
+      // evaluation acknowledgement got lost during shutdown.
+      ws.close();
       await Promise.race([exited, sleep(30_000, undefined, { ref: false }).then(() => {
-        const phases = stderr.split(/\r?\n/).filter(line => line.includes('UPGRADE_SMOKE_QUIT_PHASE')).join(', ');
+        const phases = stderr.split(/\r?\n/).filter(line => line.includes('UPGRADE_SMOKE_QUIT_PHASE') || line.includes('Waiting for the debugger to disconnect')).join(', ');
         throw new Error(label + ' did not exit; lifecycle: ' + (phases || 'no quit event observed') + (acknowledgedOrExit ? ': ' + acknowledgedOrExit.message : ''));
       })]);
-      ws.close();
       console.log('App exited:', label);
     };
     return { evaluate, observe, quit, kill: () => { ws.close(); proc.kill(); } };
