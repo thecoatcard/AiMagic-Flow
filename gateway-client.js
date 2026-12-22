@@ -1005,6 +1005,7 @@ async function createFlowLiveSession({
     });
 
     addWsListener(ws, 'message', (event) => {
+      if(closed)return;
       const raw = event?.data !== undefined ? event.data : event;
       if (typeof raw !== 'string') {
         // Spoken reply audio (24 kHz PCM16) arrives as binary frames once the session is ready.

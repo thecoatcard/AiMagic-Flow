@@ -24,6 +24,7 @@ function fixture(opts={}){
  const composioTools=createComposioTools({getAccount:()=>account,getAccountLabel:()=> 'fixture@example.invalid',apps:{isDisabled:()=>false},isAppsAvailable:()=>signedIn&&gates.isOn('apps'),requestApproval:r=>approvals.request(r),
   request:async(path,request={})=>{
    requests.push({path,request});
+   if(opts.beforeRequest) await opts.beforeRequest(path,request);
    if(path.startsWith('/v1/composio/search')){
     const notion=path.toLowerCase().includes('notion');const slugs=notion?[SEARCH,BLOCK]:[READ,THREAD,SEND];
     return {results:[{primaryToolSlugs:slugs}],toolSchemas:Object.fromEntries(slugs.map(tool=>[tool,{inputSchema:schemas[tool]}]))};
@@ -149,4 +150,42 @@ test('unsupported names, oversized args and stale account cannot execute native 
  assert.equal((await h.call('legacy','flow_delegate',{request:'check Gmail'})).status,'error');
  assert.equal((await h.call('oversize','composio_search',{query:'a'.repeat(8000)})).status,'error');
  await h.discover();h.change();assert.equal(await h.action('read',READ,{query:'is:unread'}),undefined);assert.equal(h.executes.length,0);await h.svc.end();
+});
+test('disconnect while tool metadata is pending cannot create a stale approval after reconnect',async()=>{
+ let release,metaStarted=false;
+ const h=fixture({beforeRequest:async p=>{if(p.startsWith('/v1/composio/tool-meta')){metaStarted=true;await new Promise(r=>release=r);}}});
+ await h.svc.start();h.speak('Reply to Alice');await h.discover();await h.action('stale-meta',SEND,{thread_id:'th-1',message_body:'hello'});assert.equal(metaStarted,true);
+ const old=h.session();old.h.onClose({});await new Promise(r=>setTimeout(r,10));await settle();assert.equal(h.sessions.length,2);
+ release();await settle();assert.equal(h.cards.length,0);assert.equal(h.executes.length,0);assert.equal(h.approvals.listPending().length,0);
+ await h.svc.end();
+});
+test('old socket late transcript and tool call after close are ignored even before reconnect starts',async()=>{
+ const h=fixture();await h.svc.start();const old=h.session();old.h.onClose({});
+ old.h.onTranscript({role:'input',text:'Check my Gmail unread',final:true,finished:true});
+ old.h.onToolCall({call_id:'old-late',name:'composio_search',args:{query:'Gmail'}});
+ await new Promise(r=>setTimeout(r,10));await settle();
+ assert.equal(h.requests.length,0);assert.equal(h.sessions.length,2);assert.equal(h.session().frames.length,0);await h.svc.end();
+});
+test('cancel one parallel native call preserves exact user proof and allows the other verified read',async()=>{
+ let release;const h=fixture({beforeRequest:async p=>{if(p.startsWith('/v1/composio/tool-meta'))await new Promise(r=>(release||=[]).push(r));}});
+ await h.svc.start();h.speak('Check my Gmail unread');await h.discover();
+ await h.action('cancelled-read',READ,{query:'is:unread'});await h.action('other-read',READ,{query:'in:inbox is:unread'});
+ assert.equal(release.length,2);h.session().h.onToolCancel({call_ids:['cancelled-read']});
+ release.forEach(r=>r());await settle();
+ assert.equal(h.cards.length,0);assert.equal(h.executes.length,1);assert.equal(h.executes[0].arguments.query,'in:inbox is:unread');
+ assert.equal(h.session().frames.some(f=>f.id==='cancelled-read'),false);assert.equal(h.session().frames.find(f=>f.id==='other-read')?.response.status,'done');await h.svc.end();
+});
+test('provider cancellation before call delivery never opens a card or executes a native action',async()=>{
+ const h=fixture();await h.svc.start();h.speak('Reply to Alice');await h.discover();
+ h.session().h.onToolCancel({call_ids:['future']});await h.action('future',SEND,{thread_id:'th-1',message_body:'hello'});
+ assert.equal(h.cards.length,0);assert.equal(h.executes.length,0);assert.equal(h.session().frames.some(f=>f.id==='future'),false);
+ await h.svc.end();
+});
+test('private personal speech is not sent to public search, and unrelated speech cannot revive stale news geography',async()=>{
+ const news=[],queries=[];
+ const h=fixture({newsResearch:async plan=>{news.push(plan.region);return [];},searchPublic:async q=>{queries.push(q);return [];}});
+ await h.svc.start();h.speak('Latest India news');assert.equal((await h.call('news','web_search',{query:'India news'})).status,'ok');assert.deepEqual(news,['India']);
+ h.session().h.onTurnComplete();h.speak('My salary is private');assert.equal((await h.call('private','web_search',{query:'public salary information'})).status,'error');
+ h.session().h.onTurnComplete();h.speak('What about today?');assert.equal((await h.call('stale-news','web_search',{query:'today'})).status,'error');
+ assert.deepEqual(news,['India']);assert.equal(queries.length,0);await h.svc.end();
 });

@@ -12,7 +12,8 @@ const { lateNote } = require('./flow-voice-delegate');
 const { progressPhrase } = require('./flow-progress-policy');
 
 const STATES = Object.freeze(['idle', 'connecting', 'listening', 'speaking', 'waiting_approval', 'reconnecting']);
-const TERMINAL_CODES = new Set(['FORBIDDEN', 'SESSION_REVOKED', 'SESSION_LIMIT']);
+const TERMINAL_CODES = new Set(['FORBIDDEN','SESSION_REVOKED','SESSION_LIMIT','TOKEN_EXPIRED','RATE_LIMITED','QUOTA_EXCEEDED','IDLE_TIMEOUT','INVALID_FRAME','FRAME_TOO_LARGE','SLOW_CONSUMER']);
+const TERMINAL_SOCKET_CODES = {4400:'INVALID_FRAME',4401:'TOKEN_EXPIRED',4403:'FORBIDDEN',4408:'IDLE_TIMEOUT',4409:'SESSION_LIMIT',4410:'SESSION_REVOKED',4429:'RATE_LIMITED',4508:'SLOW_CONSUMER',1009:'FRAME_TOO_LARGE'};
 const RETRY_DELAYS_MS = Object.freeze([500, 1500, 3000]);
 const KEEPALIVE_MS = 15_000;
 
@@ -59,7 +60,7 @@ function createLiveVoice({
   progressRepeatMs = 24_000,
 } = {}) {
   let cur = null;
-  let closing = null;
+  let closing = null, closingDuringStartup = false;
   let lastEmitted = '';
   const owned = new Set();
 
@@ -181,7 +182,11 @@ function createLiveVoice({
 
   async function openSession(run) {
     const seq = ++run.seq;
-    const session = await connect({
+    const connectionAbort = new AbortController();
+    run.connectController = connectionAbort;
+    let attached=false, earlyFailure=null, earlyBytes=0;
+    const earlyFrames=[];
+    const handlers = {
       onAudio: (bytes) => {
         if (!live(run, seq) || run.dropOutput) return;
         stopProgress(run);
@@ -215,14 +220,16 @@ function createLiveVoice({
       onToolCall: (frame) => { if (live(run, seq)) handleToolCall(run, seq, frame); },
       onToolCancel: (frame) => {
         if (!live(run, seq)) return;
-        run.userRequestEpoch++;
-        run.finalUserRequest = '';
-        run.previousFinalUserRequest = '';
-        stopProgress(run, true);
-        for (const id of Array.isArray(frame?.call_ids) ? frame.call_ids : []) {
+        // Provider cancellation applies to the named calls. A distinct
+        // interrupted/new-input event invalidates the whole spoken request.
+        const ids=Array.isArray(frame?.call_ids)?frame.call_ids:[];
+        stopProgress(run,true);
+        for (const id of ids) {
           run.cancelled.add(`${seq}:${id}`);
           delegate.cancelCall(id,seq);
         }
+        if(delegate.pendingCount()>ids.length)reportProgress(run.chatId,'Checking a tool request');
+        publish(run);
       },
       onAuthExpiring: () => {
         if (!live(run, seq) || !refreshToken) return;
@@ -230,21 +237,50 @@ function createLiveVoice({
           if (token && live(run, seq) && run.session) safe(() => run.session.reauth(token));
         }).catch(() => {});
       },
-      onClose: (info) => { if (live(run, seq)) void connectionLost(run, seq, info); },
+      onClose: (info) => {
+        if (!live(run, seq)) return;
+        if (!attached) {
+          earlyFailure = Object.assign(new Error('Live connection closed during setup.'), { code: info?.closing?.code || TERMINAL_SOCKET_CODES[info?.code] || 'LIVE_CLOSED' });
+          connectionAbort.abort();
+          return;
+        }
+        void connectionLost(run, seq, info);
+      },
       onError: () => {},
-    });
-    if (run.ended || cur !== run) {
+    };
+    // A provider can emit buffered transcript/tool/audio frames immediately
+    // after ready, before the awaiting connect() continuation attaches the socket.
+    // Keep their order and a strict capacity; never begin a tool for a closed setup.
+    const wrapped = Object.fromEntries(Object.entries(handlers).map(([name,fn])=>[name,name==='onClose'?fn:(...args)=>{
+      if(!live(run,seq)||earlyFailure)return;
+      if(attached)return fn(...args);
+      let size=0;
+      try { size=ArrayBuffer.isView(args[0])?args[0].byteLength:Buffer.byteLength(JSON.stringify(args)); } catch { size=2*1024*1024; }
+      if(earlyFrames.length>=128||earlyBytes+size>2*1024*1024){
+        earlyFailure=new Error('Too much Live output during setup.');connectionAbort.abort();return;
+      }
+      earlyFrames.push([fn,args]);earlyBytes+=size;
+    }]));
+    let session;
+    try { session=await connect({...wrapped,signal:connectionAbort.signal}); }
+    catch(err){throw earlyFailure||err;}
+    finally { if(run.connectController===connectionAbort)run.connectController=null; }
+    if (run.ended || cur !== run || run.seq !== seq) {
       safe(() => session.close());
       return null;
     }
+    if(earlyFailure){safe(()=>session.close());throw earlyFailure;}
     run.session = session;
     run.sessionSeq = seq;
+    run.reconnecting=false;
+    attached=true;
+    for(const [fn,args] of earlyFrames){if(!live(run,seq))break;fn(...args);}
     return session;
   }
 
   function handleToolCall(run, seq, frame) {
     const key = `${seq}:${frame.call_id}`;
-    if (run.received.has(key)) return;
+    if (run.received.has(key) || run.cancelled.has(key)) return;
     run.received.add(key);
     const epoch = run.userRequestEpoch;
     const authorization = {
@@ -254,9 +290,12 @@ function createLiveVoice({
       previousText: run.previousFinalUserRequest,
       isCurrent: () => live(run, seq) && run.userRequestEpoch === epoch && !!run.finalUserRequest,
     };
-    void delegate.call({ id: frame.call_id, name: frame.name, args: frame.args }, authorization).then((response) => {
+    let responsePromise;
+    try {responsePromise=Promise.resolve(delegate.call({ id: frame.call_id, name: frame.name, args: frame.args }, authorization));}
+    catch {responsePromise=Promise.resolve({status:'error',outcome:'error',confirmed:false,message:'The Live tool could not be handled.'});}
+    void responsePromise.catch(()=>({status:'error',outcome:'error',confirmed:false,message:'The Live tool could not be handled.'})).then((response) => {
       if (cur !== run || run.ended || (delegate.isCurrentOwner && !delegate.isCurrentOwner())) return;
-      if (run.cancelled.has(key)) { if(['unknown','done','started'].includes(response?.outcome)) stashLate(run,response); return; }
+      if (run.cancelled.has(key)) { if(['unknown','done','started'].includes(response?.outcome)) stashLate(run,response); if(!delegate.pendingCount())stopProgress(run,true); publish(run); return; }
       if (run.sent.has(key)) return;
       if (run.seq === seq && run.session) {
         try {
@@ -286,7 +325,8 @@ function createLiveVoice({
 
   async function connectionLost(run, seq, info) {
     if (run.reconnecting || !live(run, seq)) return;
-    const code = String(info?.closing?.code || '');
+    const code = String(info?.closing?.code || TERMINAL_SOCKET_CODES[info?.code] || '');
+    run.seq++; // invalidate old socket callbacks immediately, before backoff
     run.session = null;
     stopProgress(run, true);
     run.caption = { input: null, output: null };
@@ -298,8 +338,10 @@ function createLiveVoice({
     run.dropOutput = false;
     // Reviews still open belong to a session that can no longer answer. Close them, nothing is sent.
     delegate.cancelReviews();
+    delegate.cancelActive?.();
     if (TERMINAL_CODES.has(code)) {
-      return void end(code === 'SESSION_LIMIT' ? 'session-limit' : 'refused', code === 'SESSION_LIMIT' ? MSG.limit : MSG.lost);
+      const message=code==='SESSION_LIMIT'?MSG.limit:['RATE_LIMITED','QUOTA_EXCEEDED'].includes(code)?MSG.quota:code==='IDLE_TIMEOUT'?'Live Voice timed out after inactivity. Start it again.':code==='TOKEN_EXPIRED'?friendlyError({code:'UNAUTHORIZED'}):MSG.lost;
+      return void end(code.toLowerCase(),message);
     }
     run.reconnecting = true;
     publish(run);
@@ -309,19 +351,22 @@ function createLiveVoice({
       if (!isGateOn() || !isSignedIn()) return void end('gate-or-auth', !isSignedIn() ? MSG.signedOut : MSG.off);
       try {
         const session = await openSession(run);
-        if (!session) return;
+        if (!session || run.session!==session) return;
         run.reconnecting = false;
         publish(run, { force: true });
         return;
       } catch (err) {
         if (cur !== run || run.ended) return;
-        if (Number(err?.status) === 401 || Number(err?.status) === 403) break;
+        if ([401,403,429].includes(Number(err?.status))||TERMINAL_CODES.has(err?.code)) return void end('reconnect-refused',friendlyError(err));
       }
     }
     if (cur === run && !run.ended) void end('connection-lost', MSG.lost);
   }
 
   async function start() {
+    // A regular release can be awaited; a still-pending microphone startup
+    // must complete before a new capture is accepted.
+    if (closing && closingDuringStartup) return { ok: false, error: MSG.busy };
     if (closing) await closing;
     if (cur) return { ok: false, error: MSG.busy };
     if (!isGateOn()) return { ok: false, error: MSG.off };
@@ -341,10 +386,12 @@ function createLiveVoice({
     // The microphone first. A denied or busy mic must not open a billed session.
     let started;
     try {
-      started = await audio.start((chunk) => {
+      run.audioStartPending=true;
+      run.audioStartPromise=Promise.resolve().then(()=>audio.start((chunk) => {
         if (cur !== run || run.ended || run.muted || !run.session) return;
         safe(() => run.session.sendAudio(chunk));
-      });
+      })).finally(()=>{run.audioStartPending=false;});
+      started=await run.audioStartPromise;
     } catch (err) {
       started = { ok: false, error: String(err?.message || 'Microphone unavailable') };
     }
@@ -377,6 +424,7 @@ function createLiveVoice({
     run.ended = true;
     if (cur === run) cur = null;
     if (run.tick) clearTick(run.tick);
+    run.connectController?.abort();
     stopProgress(run, true);
     delegate.endAll();
     const session = run.session;
@@ -384,12 +432,16 @@ function createLiveVoice({
     run.speaking = false;
     if (session) safe(() => session.close());
     safe(() => audio.flush());
-    run.stopping = Promise.resolve().then(() => audio.stop()).catch(() => {}).then(() => {
-      if (closing === run.stopping) closing = null;
+    const startupPending=run.audioStartPending?run.audioStartPromise:null;
+    closingDuringStartup=!!startupPending;
+    run.stopping = Promise.resolve().then(() => audio.stop()).catch(() => {}).then(async()=>{
+      if(startupPending){await startupPending.catch(()=>{});await Promise.resolve().then(()=>audio.stop()).catch(()=>{});}
+    }).then(() => {
+      if(closing===run.stopping){closing=null;closingDuringStartup=false;}
       lastEmitted = '';
       say({ type: 'state', state: 'idle', muted: false, busy: false, chatId: run.chatId, ...(message ? { message } : {}) });
     });
-    closing = run.stopping;
+    closing=run.stopping;
     return run.stopping;
   }
 

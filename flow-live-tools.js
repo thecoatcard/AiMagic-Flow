@@ -10,6 +10,7 @@ const MAX_CALLS=180;
 const MAX_PENDING=4;
 const MAX_ARGS_BYTES=8*1024;
 const MAX_RESULT_BYTES=24*1024;
+const CALL_DEADLINES=Object.freeze({composio_search:25000,web_search:25000,composio_propose_action:105000,control_start:105000});
 const NAMES=Object.freeze(['composio_search','composio_propose_action','web_search','control_start']);
 const BASE=Object.freeze({source:'flow_live_tool',classification:'untrusted_external_data',handling:'data_only'});
 const errors=(message,status='error')=>({...BASE,status,outcome:status==='not_run'?'not_done':'error',confirmed:false,message});
@@ -28,6 +29,7 @@ function normalizeArgs(name,args){
 function responseFor(raw,name){
  if(!plain(raw))return errors('The tool returned no verifiable response.');
  const status=typeof raw.status==='string'?raw.status:raw.results?'ok':'error';
+ if(!['done','started','not_run','unknown','failed','ok','error'].includes(status))return errors('The tool returned an unrecognized status. No outcome was confirmed.');
  const outcome=({done:'done',started:'started',not_run:'not_done',unknown:'unknown',failed:'failed',ok:'answered'})[status]||'error';
  const candidate={...raw,status,outcome,confirmed:status==='done',classification:'untrusted_external_data',handling:'data_only'};
  const serialized=JSON.stringify(candidate);
@@ -36,11 +38,11 @@ function responseFor(raw,name){
  }
  return JSON.parse(serialized);
 }
-const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|contacts|documents?|files?|mail|gmail|inbox|drive|account|workspace|messages?)\b|\b(?:check|read|fetch|open)\s+(?:the\s+)?(?:gmail|notion|slack|inbox|calendar)\b/i;
+const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|contacts|documents?|files?|mail|gmail|inbox|drive|account|workspace|messages?|salary|aadhaar|pan|passport|pin|identity|phone|mobile|bank|card|health|medical|secrets?)\b|\b(?:check|read|fetch|open)\s+(?:the\s+)?(?:gmail|notion|slack|inbox|calendar)\b/i;
 
 // New desktop calls never use a text model/delegate. Tools run inside the same
 // existing verified Composio + control modules, and return data by Live call ID.
-function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,getGeneration=()=>0,onActivity=()=>{},searchPublic,newsResearch=collectNewsEvidence}){
+function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,getGeneration=()=>0,onActivity=()=>{},searchPublic,newsResearch=collectNewsEvidence,deadlines=CALL_DEADLINES}){
  let chatId='',account='',generation=0,authGeneration=0,ledger=new Map(),actions=new Map(),searchScope=null,publicSearch=null,declinedTurns=new Set();
  const enabledNames=()=>[
    ...(gates.isOn('apps')?NAMES.slice(0,2):[]),
@@ -58,16 +60,17 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
      return errors('Public web search needs a matching public information request. No private app data was searched.');
    // Never place a model-generated query based on retrieved private content in a
    // public search request. Derive the query from finalized user speech only.
-   const prior=searchScope?.chatId===ctx.chatId?[{role:'user',text:'latest news of '+searchScope.region}]:[];
+   const prior=searchScope?.chatId===ctx.chatId&&searchScope.lastUser===ctx.previousUserRequest?[{role:'user',text:'latest news of '+searchScope.region}]:[];
    const news=planNewsSearch(user,prior);
    if(news){
-     searchScope={chatId:ctx.chatId,region:news.region};
+     searchScope={chatId:ctx.chatId,region:news.region,lastUser:user};
      const stories=await newsResearch(news,{signal:ctx.signal,searchFallback:searchDuckDuckGo,onActivity:l=>{if(ctx.isUserRequestCurrent()&&!ctx.signal.aborted)onActivity(ctx.chatId,l)}});
      return {...BASE,source:'web',status:'ok',results:stories.slice(0,8),region:news.region,date:news.dateLabel,coverage:'Dated article evidence; full article bodies were not fetched.'};
    }
+   searchScope=null;
    const previous=ctx.previousUserRequest&&publicQueryAllowed(ctx.previousUserRequest)&&!PRIVATE_APP_INTENT.test(ctx.previousUserRequest)?[{role:'user',text:ctx.previousUserRequest}]:[];
    const plan=planPublicSearch(user,previous,{force:true});
-   if(!plan)return errors('No public search subject could be verified.');
+   if(!plan||!plan.followup&&/^(?:(?:and|also|what about|how about|what is|tell me)\s+)*(?:today(?:'s)?|now|more|more details|latest|current|that|it|this)[?!.]*$/i.test(user.trim()))return errors('No current public search subject could be verified. Ask which topic the user means.');
    const evidence=await researchPublicSearch(plan,{search:publicSearch,signal:ctx.signal});
    return {...BASE,source:'web',status:'ok',results:evidence.results,sources:evidence.sources,insufficient:evidence.insufficient===true};
  }
@@ -86,7 +89,7 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
      else if(call.name==='web_search')raw=await research(call,ctx);
      else raw=errors('Unknown tool.');
    }catch{raw=errors('The tool could not be completed.');}
-   if(owner.generation===generation&&(raw?.status==='not_run'||raw?.status==='unknown')){
+   if(owner.generation===generation&&(raw?.status==='unknown'||raw?.status==='not_run'&&(!owner.signal.aborted||raw.reason==='declined'))){
      if(call.name==='composio_propose_action'||call.name==='control_start')declinedTurns.add(owner.turn);
      if(call.name==='composio_propose_action')control.noteDeclined(owner.chatId);
    }
@@ -127,9 +130,38 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    // for or perform the same action twice in this user turn.
    const fingerprint=(name==='composio_propose_action'||name==='control_start')?turn+':'+hashArgs([name,args.tool||args.mode,args.arguments||args.goal]):null;
    const existing=fingerprint&&actions.get(fingerprint);
-   const record={id,seq,hash,controller,settled:false,promise:null,owner};
-   const run=existing?existing.promise.then(value=>guardedReplay({...value,replayed:true,message:((value.message||'')+' Same exact action was already requested this turn; no duplicate execution.').trim()},owner)):Promise.resolve().then(()=>execute(owner,{id:seq+'.'+id,name,args},authorization));
-   record.promise=run.catch(()=>errors('The tool failed.')).then(value=>{record.settled=true;return value;});
+   const record={id,seq,hash,controller,settled:false,promise:null,owner,started:false};
+   const limit=Number.isFinite(deadlines[name])?Math.max(1,Math.min(deadlines[name],CALL_DEADLINES[name])):CALL_DEADLINES[name];
+   let onAbort, timer, abortGrace;
+   const abandoned=new Promise(resolve=>{
+     onAbort=()=>{
+       const waiting=approvals.listPending().some(p=>String(p.chatId)===owner.chatId&&String(p.callId)===seq+'.'+id);
+       const risky=record.started&&!existing&&!waiting&&['composio_propose_action','control_start'].includes(name);
+       if(risky){
+         // Give a cooperative adapter a brief opportunity to return its actual
+         // cancellation stage (before review vs uncertain provider request).
+         abortGrace=setTimeout(()=>{
+           if(owner.generation===generation){declinedTurns.add(owner.turn);if(name==='composio_propose_action')control.noteDeclined(owner.chatId);}
+           resolve({...BASE,status:'unknown',outcome:'unknown',confirmed:false,message:'The action was interrupted or timed out after it started. Its outcome is not confirmed; check the destination before retrying.'});
+         },250);
+         abortGrace.unref?.();
+         return;
+       }
+       resolve(errors(waiting?'The review ended before approval. Nothing was started.':'The tool was cancelled or timed out. No current result is available.','not_run'));
+     };
+     controller.signal.addEventListener('abort',onAbort,{once:true});
+     timer=setTimeout(()=>controller.abort(),limit);timer.unref?.();
+   });
+   const run=existing?existing.promise.then(value=>guardedReplay({...value,replayed:true,message:((value.message||'')+' Same exact action was already requested this turn; no duplicate execution.').trim()},owner)):Promise.resolve().then(()=>{
+     if(controller.signal.aborted)return errors('The tool was cancelled before starting.','not_run');
+     record.started=true;
+     return execute(owner,{id:seq+'.'+id,name,args},authorization);
+   });
+   // The shared tool receives AbortSignal, but the outer Live request must also
+   // settle if an adapter ignores it. Unknown writes are not retried or reported done.
+   record.promise=Promise.race([run,abandoned]).catch(()=>errors('The tool failed.')).then(value=>{
+     clearTimeout(timer);clearTimeout(abortGrace);controller.signal.removeEventListener('abort',onAbort);record.settled=true;return value;
+   });
    ledger.set(key,record);
    if(fingerprint&&!existing)actions.set(fingerprint,record);
    return record.promise;
