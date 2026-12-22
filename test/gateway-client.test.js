@@ -11,6 +11,8 @@ const {
   FLOW_OPERATIONS,
   LIVE_SUBPROTOCOL,
   GatewayError,
+  fetchWithRetry,
+  isBareChatGreeting,
   streamFlowChat,
   generateFlow,
   checkFlowGatewayStatus,
@@ -888,28 +890,49 @@ test('a FAILED replay under a caller-chosen key is reported, not resent', async 
   assert.equal(calls, 1);
 });
 
-test('an OUTCOME_UNKNOWN replay (409) is sent again once under a new Idempotency-Key', async () => {
+test('chat reports an ambiguous provider outcome without creating a fresh billable request', async () => {
   const keys = [];
-  const fetchImpl = async (_url, init) => {
-    keys.push(init.headers['Idempotency-Key']);
-    if (keys.length === 1) {
-      return new Response(JSON.stringify({ code: 'OUTCOME_UNKNOWN', error: 'The original request outcome is unknown', state: 'UNRESOLVED' }), {
-        status: 409, headers: { 'content-type': 'application/json' },
-      });
-    }
-    return {
-      ok: true, status: 200,
-      headers: { get: () => 'text/event-stream' },
-      body: makeSseStream([
-        'event: delta\ndata: {"text":"hello"}\n\n',
-        'event: completed\ndata: {"state":"SUCCEEDED","model_used":"m"}\n\n',
-      ]),
-    };
-  };
-  const res = await streamFlowChat({ gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi', fetchImpl });
-  assert.equal(res.text, 'hello');
-  assert.equal(keys.length, 2);
-  assert.notEqual(keys[0], keys[1]);
+  await assert.rejects(streamFlowChat({
+    gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi',
+    fetchImpl: async (_url, init) => {
+      keys.push(init.headers['Idempotency-Key']);
+      return Response.json({ code: 'OUTCOME_UNKNOWN', error: 'Unknown', request_id: 'r1' }, { status: 409 });
+    },
+  }), err => err.code === 'OUTCOME_UNKNOWN' && err.requestId === 'r1');
+  assert.equal(keys.length, 1);
+});
+
+test('chat first-byte timeout stops after a single attempt even with retry delays', async () => {
+  let calls = 0;
+  await assert.rejects(streamFlowChat({
+    gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi',
+    firstByteDeadlineAt: performance.now() + 75,
+    fetchImpl: async (_url, init) => {
+      calls++;
+      return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+    },
+  }), err => err.code === 'TIMEOUT');
+  assert.equal(calls, 1);
+});
+
+test('transient retry cannot restart the total first-byte deadline', async () => {
+  let calls = 0;
+  await assert.rejects(fetchWithRetry(async (_url, init) => {
+    calls++;
+    if (calls === 1) return new Response(null, { status: 503 });
+    return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+  }, 'https://gateway.aimagic.test', {}, { timeoutMs: 1000, totalTimeoutMs: 90, delaysMs: [5, 5], retryTimeout: false }),
+  err => err.code === 'TIMEOUT');
+  assert.equal(calls, 2);
+});
+
+test('concurrency denial is distinct from a daily usage limit', async () => {
+  let calls = 0;
+  await assert.rejects(streamFlowChat({
+    gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi',
+    fetchImpl: async () => { calls++; return Response.json({code:'QUOTA_EXCEEDED',quota_reason:'concurrent'}, {status:429}); },
+  }), err => err.status === 429 && err.quotaReason === 'concurrent');
+  assert.equal(calls, 1);
 });
 
 test('an OUTCOME_UNKNOWN replay under a caller-chosen key is reported, not resent', async () => {
@@ -1114,4 +1137,20 @@ test('flow_live ignores spoken audio callbacks it never asked for, and binary fr
   } finally {
     server.close();
   }
+});
+
+test('only a standalone greeting skips the connected-tool path', () => {
+  for (const text of ['hi', 'Hello!', ' good morning ', 'Namaste']) assert.equal(isBareChatGreeting({text}), true);
+  for (const options of [{text:'hi check email'}, {text:'hi', history:[{}]}, {text:'hi',images:[{}]}, {text:'hi',files:[{}]}]) {
+    assert.equal(isBareChatGreeting(options), false);
+  }
+});
+
+test('server-declared first-output timeout is surfaced without retrying', async () => {
+  let calls = 0;
+  await assert.rejects(streamFlowChat({
+    gatewayUrl:'https://gateway.aimagic.test',accessToken:'tok',text:'hi',
+    fetchImpl: async () => {calls++;return Response.json({code:'GATEWAY_START_TIMEOUT',error:'Model not ready'}, {status:504});},
+  }), e => e.code === 'GATEWAY_START_TIMEOUT');
+  assert.equal(calls,1);
 });

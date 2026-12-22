@@ -11,7 +11,7 @@ const path = require('path');
 const {
   FLOW_OPERATIONS,
   normalizeGatewayUrl,
-  streamFlowChat,
+  streamFlowChat, isBareChatGreeting,
   generateFlow,
   proposeControlAction,
   checkFlowGatewayStatus,
@@ -964,6 +964,9 @@ function formatGatewayError(err) {
   if (code === 'CAPABILITY_DENIED' || code === 'FORBIDDEN' || status === 403) {
     return 'This AI capability is not enabled for your account.';
   }
+  if (status === 429 && err?.quotaReason === 'concurrent') {
+    return 'Another AI request is still running. Wait for it to finish or stop it, then try again.';
+  }
   if (code === 'QUOTA_EXCEEDED' || code === 'RATE_LIMITED' || status === 429) {
     return 'Rate limit or quota exceeded. Please wait and try again.';
   }
@@ -1200,7 +1203,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     // control_start is declared only while the browser or desktop gate is on. Either one moves chat onto the tool path.
     const controlDeclarations = documentAttachments ? [] : controlTool.declarations();
     const directNews = !documentAttachments && !images.length && publicQueryAllowed(prompt) && planNewsSearch(prompt, normalizedHistory);
-    const useToolChat = !directNews && (useApps || controlDeclarations.length > 0);
+    const plainGreeting = !documentAttachments && isBareChatGreeting({ text: prompt, history: normalizedHistory, images });
+    const useToolChat = !directNews && !plainGreeting && (useApps || controlDeclarations.length > 0);
     if (useToolChat) {
       appsChatId = quick?.id || `chat-${requestId}-${require('crypto').randomUUID()}`;
       if (!quick) chatRequestIds.set(appsChatId, requestId);

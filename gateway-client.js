@@ -27,6 +27,14 @@ const DEFAULT_CONNECT_PATH = '/v1/ai/live/connect';
 
 // Connect and first-byte timeout for one HTTP attempt. Bodies and streams have no overall cap.
 const FIRST_BYTE_TIMEOUT_MS = 20_000;
+// One bounded first-byte budget for interactive chat, including any retry.
+// Long streams are still allowed after the first visible output.
+const CHAT_FIRST_BYTE_BUDGET_MS = 45_000;
+const GREETING_FIRST_BYTE_BUDGET_MS = 20_000;
+function isBareChatGreeting({ text, history, images, files }) {
+  return !history?.length && !images?.length && !files?.length &&
+    /^(?:hi|hello|hey|namaste|good morning|good afternoon|good evening)[!.\s]*$/i.test(String(text ?? '').trim());
+}
 // Waits before retry 1 and retry 2. A cold Render start can fail the first calls with 502, 503 or 504.
 const RETRY_DELAYS_MS = Object.freeze([400, 1500]);
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
@@ -43,13 +51,14 @@ const CHAT_LIMITS = Object.freeze({
 const SHORT_LIMITS = Object.freeze({ systemInstruction: 8 * 1024, text: 16 * 1024 });
 
 class GatewayError extends Error {
-  constructor(message, { status = 0, code = 'GATEWAY_ERROR', requestId = null, state = null, partialText = '' } = {}) {
+  constructor(message, { status = 0, code = 'GATEWAY_ERROR', requestId = null, state = null, partialText = '', quotaReason = null } = {}) {
     super(message);
     this.name = 'GatewayError';
     this.status = status;
     this.code = code;
     this.requestId = requestId;
     this.state = state;
+    if (quotaReason === 'concurrent') this.quotaReason = quotaReason;
     if (partialText) this.partialText = partialText;
   }
 }
@@ -293,6 +302,7 @@ async function readErrorResponse(response) {
     code,
     requestId: payload?.request_id || null,
     state: payload?.state || null,
+    quotaReason: payload?.quota_reason || null,
   });
 }
 
@@ -301,34 +311,42 @@ async function readErrorResponse(response) {
 async function fetchWithRetry(fetchImpl, url, init = {}, {
   timeoutMs = FIRST_BYTE_TIMEOUT_MS,
   delaysMs = RETRY_DELAYS_MS,
+  totalTimeoutMs = Infinity,
+  retryTimeout = true,
+  retryJsonErrors = true,
 } = {}) {
   const outer = init.signal;
+  const deadline = performance.now() + totalTimeoutMs;
+  const timeoutError = () => new GatewayError('The AiMagic server did not respond in time.', { code: 'TIMEOUT' });
   for (let attempt = 0; ; attempt += 1) {
+    const remaining = Math.min(timeoutMs, deadline - performance.now());
+    if (remaining <= 0) throw timeoutError();
     const controller = new AbortController();
     let timedOut = false;
     const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, timeoutMs);
+    }, remaining);
     try {
       const response = await fetchImpl(url, { ...init, signal });
-      if (RETRYABLE_STATUSES.has(response.status) && attempt < delaysMs.length) {
+      if (RETRYABLE_STATUSES.has(response.status) && attempt < delaysMs.length &&
+          (retryJsonErrors || !response.headers?.get?.('content-type')?.includes('application/json'))) {
         try { await response.body?.cancel?.(); } catch {}
       } else {
         return response;
       }
     } catch (err) {
       if (outer?.aborted) throw err;
+      if (timedOut && !retryTimeout) throw timeoutError();
       if (attempt >= delaysMs.length) {
-        if (timedOut) {
-          throw new GatewayError('The AiMagic server did not respond in time.', { code: 'TIMEOUT' });
-        }
+        if (timedOut) throw timeoutError();
         throw err;
       }
     } finally {
       clearTimeout(timer);
     }
+    if (deadline - performance.now() <= delaysMs[attempt]) throw timeoutError();
     await sleep(delaysMs[attempt], undefined, { signal: outer ?? undefined });
   }
 }
@@ -444,6 +462,8 @@ async function streamFlowChat({
   onUnauthorizedRefresh,
   fetchImpl = globalThis.fetch,
   freshRetry = false,
+  firstByteDeadlineAt = performance.now() + (isBareChatGreeting({text,history,images,files})
+    ? GREETING_FIRST_BYTE_BUDGET_MS : CHAT_FIRST_BYTE_BUDGET_MS),
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -492,27 +512,22 @@ async function streamFlowChat({
       }),
       body,
       signal,
-    }),
+    }, { timeoutMs: CHAT_FIRST_BYTE_BUDGET_MS, totalTimeoutMs: Math.max(0, firstByteDeadlineAt - performance.now()), delaysMs: [400], retryTimeout: false, retryJsonErrors: false }),
   });
 
   if (!response.ok) {
     const error = await readErrorResponse(response);
-    if (isUnknownReplay(error) && !idempotencyKey && !freshRetry && !signal?.aborted) {
-      return streamFlowChat({
-        gatewayUrl, accessToken, text, systemInstruction, history, images, files, temperature, model, tools, toolProfile, functionDeclarations,
-        signal, onChunk, onEvent, onToolCall, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
-      });
-    }
+    // Ambiguous provider outcome is not permission to dispatch a new billable request.
     throw error;
   }
 
   if (response.headers?.get?.('content-type')?.includes('application/json')) {
     const payload = await response.json();
-    // A dead earlier attempt used our key. Send the request once more under a new key instead of failing.
-    if (isDeadReplay(payload) && !idempotencyKey && !freshRetry && !signal?.aborted) {
+    // Only a confirmed failed/cancelled replay may be resubmitted, within the original budget.
+    if (['FAILED', 'CANCELLED'].includes(payload?.state) && !idempotencyKey && !freshRetry && !signal?.aborted && performance.now() < firstByteDeadlineAt) {
       return streamFlowChat({
         gatewayUrl, accessToken, text, systemInstruction, history, images, files, temperature, model, tools, toolProfile, functionDeclarations,
-        signal, onChunk, onEvent, onToolCall, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
+        signal, onChunk, onEvent, onToolCall, onUnauthorizedRefresh, fetchImpl, freshRetry: true, firstByteDeadlineAt,
       });
     }
     throw stateOnlyError(payload, response.status);
@@ -1545,6 +1560,7 @@ module.exports = {
   fetchWithRetry,
   warmUpGateway,
   streamFlowChat,
+  isBareChatGreeting,
   generateFlow,
   proposeControlAction,
   checkFlowGatewayStatus,
