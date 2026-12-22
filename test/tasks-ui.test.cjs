@@ -1,0 +1,141 @@
+
+'use strict';
+const assert=require('node:assert/strict'), fs=require('node:fs'), os=require('node:os'), path=require('node:path');
+const {setTimeout:delay}=require('node:timers/promises');
+if (!process.versions.electron) {
+  require('node:test')('scheduled tasks actual Electron renderer: preview confirmation, task controls, history, unread, isolation and nine themes',{skip:process.platform!=='win32'},()=>{
+    const tmp=fs.realpathSync(os.tmpdir()),profile=fs.mkdtempSync(path.join(tmp,'flow-tasks-fixture-'));
+    const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
+    try {
+      const r=require('node:child_process').spawnSync(require('electron'),[__filename,profile],{env,encoding:'utf8',windowsHide:true,timeout:90000});
+      if(r.error)throw r.error;assert.equal(r.status,0,r.stdout+r.stderr);console.log(r.stdout);
+    }finally{
+      if(path.dirname(fs.realpathSync(profile))===tmp&&path.basename(profile).startsWith('flow-tasks-fixture-'))
+        fs.rmSync(profile,{recursive:true,force:true,maxRetries:5});
+    }
+  });
+} else {
+  const {app,BrowserWindow,ipcMain,session}=require('electron');
+  app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('disable-background-networking');
+  app.whenReady().then(async()=>{
+    session.defaultSession.setPermissionRequestHandler((_w,_p,reply)=>reply(false));session.defaultSession.setPermissionCheckHandler(()=>false);
+    let external=0;session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>{external++;reply({cancel:true});});
+    const root=path.resolve(__dirname,'..');
+    // Independent UI branch can run before the production bridge is merged. After merge
+    // the actual preload is used directly rather than fixture injection.
+    let preload=path.join(root,'preload.js');
+    if(!/\btasks\s*:/.test(fs.readFileSync(preload,'utf8'))) {
+      const source=fs.readFileSync(preload,'utf8').replace("contextBridge.exposeInMainWorld('api', {",`contextBridge.exposeInMainWorld('api', {
+        tasks: {list:()=>ipcRenderer.invoke('tasks:list'),preview:p=>ipcRenderer.invoke('tasks:preview',p),create:p=>ipcRenderer.invoke('tasks:create',p),
+          runs:p=>ipcRenderer.invoke('tasks:runs',p),pause:p=>ipcRenderer.invoke('tasks:pause',p),resume:p=>ipcRenderer.invoke('tasks:resume',p),
+          runNow:p=>ipcRenderer.invoke('tasks:run-now',p),markRead:p=>ipcRenderer.invoke('tasks:mark-read',p),
+          reviewDevice:p=>ipcRenderer.invoke('tasks:review-device',p),onUpdated:cb=>on('tasks:updated',cb)},`);
+      preload=path.join(process.argv[2],'mock-task-preload.js');fs.writeFileSync(preload,source);
+    }
+    const win=new BrowserWindow({show:false,width:1100,height:800,useContentSize:true,webPreferences:{preload,sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
+    let auth={authenticated:true,phase:'authenticated',email:'fixture@example.invalid'};
+    const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
+    const calls=[],tasks=[],runs=[];
+    const preview={title:'Job application email check',instruction:'Check my job application emails every day at 8 PM',timezone:'Asia/Kolkata',
+      schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'search',resource:'Job application emails'},nextRunAt:'2026-12-24T14:30:00.000Z',warnings:['Only read-only checks are permitted.']};
+    let offline=false,delayPreview=null;
+    const handlers={
+      'auth:session-status':()=>auth,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:[]}),
+      'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
+      'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false,expiresAt:null}),
+      'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>offline?{ok:false,error:'Tasks temporarily unavailable'}:{ok:true,items:tasks},
+      'tasks:preview':async p=>{if(delayPreview)await delayPreview;return offline?{ok:false,error:'Tasks temporarily unavailable'}:{ok:true,preview:{...preview,instruction:p.instruction}};},
+      'tasks:create':p=>{assert.equal(p.confirmed,true);assert.ok(p.clientRequestId);tasks.push({...preview,id:'task-1',status:'active',unreadCount:0});return {ok:true,item:tasks[0]};},
+      'tasks:pause':p=>{assert.equal(p.id,'task-1');tasks[0].status='paused';return {ok:true,item:tasks[0]};},
+      'tasks:resume':p=>{assert.equal(p.id,'task-1');tasks[0].status='active';return {ok:true,item:tasks[0]};},
+      'tasks:runs':p=>({ok:true,items:runs.filter(r=>r.taskId===p.id)}),
+      'tasks:run-now':p=>{assert.equal(p.id,'task-1');assert.ok(p.clientRequestId);runs.push({id:'run-1',taskId:'task-1',scheduledAt:preview.nextRunAt,status:'succeeded',summary:'Synthetic result: no application updates',unread:true,finishedAt:preview.nextRunAt});tasks[0].unreadCount=1;return {ok:true,run:runs[0]};},
+      'tasks:mark-read':p=>{assert.deepEqual(p,{id:'task-1',runId:'run-1'});runs[0].unread=false;tasks[0].unreadCount=0;return {ok:true};},
+      'tasks:review-device':p=>{assert.deepEqual(p,{id:'device-1',runId:'run-device'});runs.find(x=>x.id===p.runId).status='handed_off';return {ok:true,manualReview:true,instruction:'Review synthetic desktop checklist',status:'handed_off'};}
+    };
+    for(const [ch,fn] of Object.entries(handlers))ipcMain.handle(ch,(_e,...args)=>{calls.push({ch,args});return fn(...args)});
+    const run=fn=>win.webContents.executeJavaScript('('+fn.toString()+')()');
+    const waitFor=async fn=>{const end=Date.now()+8000;while(!await run(fn)){assert.ok(Date.now()<end,'Timed out: '+fn);await delay(20)}};
+    const shot=async name=>{
+      const dir=process.env.AIMAGIC_TASKS_SNAPSHOT_DIR;if(!dir)return;
+      const resolved=fs.realpathSync(dir),tmp=fs.realpathSync(os.tmpdir());assert.ok(resolved.startsWith(tmp+path.sep)&&path.basename(resolved).startsWith('flow-tasks-snapshots-'));
+      await delay(270);const pending=new Promise(resolve=>win.webContents.once('paint',(_e,_dirty,img)=>resolve(img)));win.webContents.invalidate();
+      const img=await Promise.race([pending,delay(1200).then(()=>win.webContents.capturePage())]);assert.ok(!img.isEmpty());fs.writeFileSync(path.join(resolved,name+'.png'),img.toPNG());
+    };
+    let normalChat=0;ipcMain.on('chat:start',()=>{normalChat++});
+    await win.loadFile(path.join(root,'index.html'));
+    await waitFor(()=>document.getElementById('aiMagic-chat-input').checkVisibility()&&!document.getElementById('auth-gate').checkVisibility());
+    await waitFor(()=>!document.getElementById('tasks-instruction').disabled);
+    await run(()=>document.getElementById('tasks-nav').click());
+    await waitFor(()=>document.getElementById('page-tasks').checkVisibility()&&document.getElementById('tasks-nav').getAttribute('aria-current')==='page');
+    await run(()=>{document.getElementById('tasks-example').click();document.getElementById('tasks-preview-button').click();});
+    await waitFor(()=>document.getElementById('tasks-preview').checkVisibility());
+    assert.equal(calls.filter(x=>x.ch==='tasks:create').length,0);
+    await shot('preview-dark');
+    await run(()=>document.getElementById('tasks-cancel').click());
+    await waitFor(()=>document.getElementById('tasks-preview').hidden);
+    assert.equal(calls.filter(x=>x.ch==='tasks:create').length,0);
+    await run(()=>document.getElementById('tasks-preview-button').click());
+    await waitFor(()=>!document.getElementById('tasks-confirm').disabled);
+    await run(()=>{const i=document.getElementById('tasks-instruction');i.value='changed request';i.dispatchEvent(new Event('input'));});
+    assert.ok(await run(()=>document.getElementById('tasks-preview').hidden&&document.getElementById('tasks-confirm').disabled));
+    assert.equal(calls.filter(x=>x.ch==='tasks:create').length,0);
+    await run(()=>{document.querySelector('[data-page="chat"]').click();const input=document.getElementById('aiMagic-chat-input');input.value='/task Check my job application emails every day at 8 PM';input.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click()});
+    await waitFor(()=>document.getElementById('tasks-preview').checkVisibility());
+    assert.equal(normalChat,0);
+    await run(()=>{document.getElementById('tasks-confirm').click();document.getElementById('tasks-confirm').click();});
+    await waitFor(()=>document.querySelector('.tasks-card')?.textContent.includes('Active'));
+    assert.equal(calls.filter(x=>x.ch==='tasks:create').length,1);
+    await run(()=>[...document.querySelectorAll('.tasks-card button')].find(b=>b.textContent==='Pause').click());
+    await waitFor(()=>document.querySelector('.tasks-card')?.textContent.includes('Paused'));
+    await run(()=>[...document.querySelectorAll('.tasks-card button')].find(b=>b.textContent==='Resume').click());
+    await waitFor(()=>document.querySelector('.tasks-card')?.textContent.includes('Active'));
+    await run(()=>[...document.querySelectorAll('.tasks-card button')].find(b=>b.textContent==='Run now').click());
+    await waitFor(()=>!document.getElementById('tasks-nav-unread').hidden);
+    await run(()=>[...document.querySelectorAll('.tasks-card button')].find(b=>b.textContent==='View history').click());
+    await waitFor(()=>document.getElementById('tasks-runs').textContent.includes('Synthetic result'));
+    await shot('history-dark');
+    await run(()=>[...document.querySelectorAll('.tasks-run button')].find(b=>b.textContent==='Mark read').click());
+    await waitFor(()=>document.getElementById('tasks-nav-unread').hidden);
+    const palettes=['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast'];
+    for(const [width,height] of [[720,500],[1440,900]]) {
+      win.setContentSize(width,height);await delay(100);
+      for(const palette of palettes) {
+        await win.webContents.executeJavaScript('applyTheme('+JSON.stringify(palette)+')');await delay(230);
+        const m=await run(()=>{
+          const p=document.getElementById('page-tasks'),main=document.getElementById('settings-main'),card=p.querySelector('.tasks-card'),inp=document.getElementById('tasks-instruction'),cs=getComputedStyle;
+          const cv=document.createElement('canvas');cv.width=cv.height=1;const ctx=cv.getContext('2d',{willReadFrequently:true});
+          const lum=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0)};
+          const ratio=(a,b)=>{const v=[lum(a),lum(b)].sort((x,y)=>x-y);return (v[1]+.05)/(v[0]+.05)};
+          return {overflow:p.scrollWidth>p.clientWidth+2||main.scrollWidth>main.clientWidth+2,body:ratio(cs(inp).color,cs(inp).backgroundColor),hint:ratio(cs(card.querySelector('dd')).color,cs(card).backgroundColor),btn:Math.min(...[...p.querySelectorAll('button')].filter(e=>e.checkVisibility()).map(e=>e.getBoundingClientRect().height))};
+        });
+        assert.equal(m.overflow,false,palette+' overflow '+width);assert.ok(m.body>=4.5&&m.hint>=4.5,palette+' contrast '+JSON.stringify(m));assert.ok(m.btn>=32,palette+' control target');
+        if(['coatcard-dark','coatcard-light','high-contrast'].includes(palette))await shot(width+'-'+palette);
+      }
+    }
+    tasks.push({...preview,id:'device-1',title:'Desktop review',scope:{kind:'device',app:'device',operation:'review_handoff'},status:'active',unreadCount:0});
+    runs.push({id:'run-device',taskId:'device-1',scheduledAt:preview.nextRunAt,status:'waiting_device',unread:false});
+    win.webContents.send('tasks:updated',{});
+    await waitFor(()=>document.getElementById('tasks-list').textContent.includes('Desktop review'));
+    await run(()=>{const card=[...document.querySelectorAll('.tasks-card')].find(e=>e.textContent.includes('Desktop review'));[...card.querySelectorAll('button')].find(b=>b.textContent==='View history').click()});
+    await waitFor(()=>document.getElementById('tasks-runs').textContent.includes('Waiting for device'));
+    await run(()=>[...document.querySelectorAll('.tasks-run button')].find(b=>b.textContent==='Review on this device').click());
+    await waitFor(()=>document.getElementById('tasks-runs').textContent.includes('Handed off · not executed'));
+    await run(()=>[...document.querySelectorAll('.tasks-run button')].find(b=>b.textContent==='Open draft in chat').click());
+    await waitFor(()=>document.getElementById('aiMagic-chat-input').value==='Review synthetic desktop checklist');
+    assert.equal(normalChat,0);
+    await run(()=>document.getElementById('tasks-nav').click());
+    offline=true;
+    await run(()=>document.getElementById('tasks-refresh').click());await waitFor(()=>document.getElementById('tasks-status').textContent.includes('temporarily unavailable'));
+    offline=false;let release;delayPreview=new Promise(resolve=>release=resolve);
+    await run(()=>{document.getElementById('tasks-example').click();document.getElementById('tasks-preview-button').click()});
+    auth={authenticated:false,phase:'signed-out'};win.webContents.send('auth:session-changed',auth);
+    await waitFor(()=>document.getElementById('tasks-instruction').disabled&&!document.getElementById('tasks-list').textContent.includes('Job application'));
+    release();await delay(200);
+    assert.ok(await run(()=>document.getElementById('tasks-preview').hidden&&document.getElementById('tasks-history').hidden&&document.getElementById('tasks-nav-unread').hidden));
+    assert.equal(external,0);assert.equal(normalChat,0);
+    console.log('Verified 18 actual Electron layout/theme combinations, preview confirmation, mutations, notifications, offline, account reset.');
+    win.destroy();app.exit(0);
+  }).catch(e=>{console.error(e);app.exit(1)});
+}

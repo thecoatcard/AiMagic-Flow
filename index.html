@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="premium-ux.css" />
   <link rel="stylesheet" href="chat-attachments.css" />
   <link rel="stylesheet" href="apple-design-polish.css" />
+  <link rel="stylesheet" href="tasks-ui.css" />
 </head>
 
 <body>
@@ -144,6 +145,10 @@
           <button data-page="chat-history">
             <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.2 4.2" /></svg>
             <span>Search chats</span>
+          </button>
+          <button data-page="tasks" id="tasks-nav" title="Scheduled tasks">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4M17 3v4M3 10h18M12 13v3l2 1"/></svg>
+            <span>Tasks</span><span id="tasks-nav-unread" class="tasks-nav-unread" hidden aria-hidden="true"></span>
           </button>
           <div class="sidebar-history-heading">Chats</div>
           <div class="sidebar-chat-list" id="sidebar-chat-list" aria-label="Recent conversations"></div>
@@ -786,6 +791,36 @@
           <ul class="list" id="histlist"></ul>
         </section>
 
+        <section class="page tasks-page" id="page-tasks" hidden>
+          <header class="ph tasks-header">
+            <div><p class="tasks-eyebrow">WORK ON YOUR SCHEDULE</p><h1>Tasks</h1><p>Schedule recurring checks, track results and stay in control.</p></div>
+            <button class="btn" id="tasks-refresh" type="button" aria-label="Refresh tasks">Refresh</button>
+          </header>
+          <p class="tasks-message" id="tasks-status" role="status" aria-live="polite"></p>
+          <div class="tasks-create">
+            <h2>Schedule something</h2>
+            <p>Describe a check in plain language. Review its schedule and access before creating it. In chat, use /task followed by your instruction.</p>
+            <form id="tasks-form">
+              <label for="tasks-instruction">What should Flow do?</label>
+              <textarea id="tasks-instruction" rows="3" maxlength="1500" placeholder="Check my job application emails every day at 8 PM"></textarea>
+              <div class="tasks-example-row"><button type="button" class="tasks-example" id="tasks-example">Try the email example</button><span id="tasks-zone"></span></div>
+              <div class="tasks-actions"><button class="btn primary" id="tasks-preview-button" type="submit">Preview schedule</button></div>
+            </form>
+            <section class="tasks-preview" id="tasks-preview" hidden aria-labelledby="tasks-preview-title">
+              <h3 id="tasks-preview-title">Review before scheduling</h3><div id="tasks-preview-detail"></div>
+              <p class="tasks-note">Nothing is scheduled until you confirm. Connected-app checks are read-only.</p>
+              <div class="tasks-actions"><button type="button" class="btn" id="tasks-cancel">Cancel</button><button type="button" class="btn primary" id="tasks-confirm">Confirm &amp; create</button></div>
+            </section>
+          </div>
+          <section class="tasks-list-section" aria-labelledby="tasks-list-title">
+            <div class="tasks-section-heading"><h2 id="tasks-list-title">Your tasks</h2><span id="tasks-count"></span></div>
+            <div id="tasks-list" aria-live="polite"></div>
+          </section>
+          <section id="tasks-history" class="tasks-list-section" hidden aria-labelledby="tasks-history-title">
+            <div class="tasks-section-heading"><h2 id="tasks-history-title">Run history</h2><button class="btn" id="tasks-history-close" type="button">Close history</button></div>
+            <p id="tasks-history-name" class="tasks-note"></p><div id="tasks-runs"></div>
+          </section>
+        </section>
         <!-- ===== Notes and reminders ===== -->
         <section class="page" id="page-memory" hidden>
           <header class="ph">
@@ -1207,6 +1242,7 @@
   <script src="chat-attachments.js"></script>
   <script src="renderer.js"></script>
   <script src="flow-auto-approval-ui.js"></script>
+  <script src="tasks-ui.js"></script>
 </body>
 
 </html>

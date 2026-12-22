@@ -584,6 +584,14 @@ async function chatSend() {
   const inputEl = $('aiMagic-chat-input');
   const rawPrompt = inputEl.value.trim();
   if (!rawPrompt && !chatAttachedImage && !fileComposer.count) return;
+  // Explicit command only: ordinary chat prompts are not interpreted as scheduling consent.
+  if (!chatAttachedImage && !fileComposer.count && acctSession?.authenticated &&
+      liveVoiceState === 'idle' && /^\/task(?:\s|$)/i.test(rawPrompt) && window.FlowTasks?.openDraft) {
+    if (window.FlowTasks.openDraft(rawPrompt.replace(/^\/task\s*/i, ''))) {
+      inputEl.value = ''; resizeChatInput();
+    }
+    return;
+  }
   let attachments = null;
   const revision = composerRevision;
   const attachedImage = chatAttachedImage;
