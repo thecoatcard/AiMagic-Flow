@@ -1,0 +1,18 @@
+html, body { background: transparent; }
+.scrim {
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  backdrop-filter: blur(6px);
+}
+.dlg {
+  width: min(460px, 100%);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  max-height: 100%;
+  overflow: auto;
+}
+.dlg h3 { font-size: 18px; margin-bottom: 9px; }
+.dlg-actions { flex-wrap: wrap; }
+.btn.primary { background: var(--brand); color: var(--brand-ink); border-color: transparent; }
+.btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .scrim, .dlg { animation: none; } }

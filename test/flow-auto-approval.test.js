@@ -62,14 +62,13 @@ test('abort or stale account cancels before automatic approval', async () => {
   assert.equal(t.events.length,0);
 });
 
-test('main-window auto setting requires native confirmation and binds account generation', () => {
+test('main-window auto setting requires isolated confirmation and binds account generation', () => {
   const fs = require('node:fs');
   const source = fs.readFileSync(require.resolve('../main'), 'utf8');
   const handler = source.slice(source.indexOf("ipcMain.handle('approval:auto-set'"), source.indexOf("ipcMain.handle('approval:pending'"));
   assert.match(handler, /if \(!fromMainWindow\(e\)\)/);
-  assert.match(handler, /dialog\.showMessageBox/);
-  assert.match(handler, /defaultId: 0, cancelId: 0/);
-  assert.match(handler, /answer\.response === 1/);
+  assert.match(handler, /showAutoConsentDialog/);
+  assert.match(handler, /accepted === true/);
   assert.match(handler, /sessionGuard\.isCurrent\(authGeneration\)/);
   assert.match(handler, /autoConsentGeneration === consentGeneration/);
   assert.match(handler, /approvalAccount\(\) === boundAccount/);

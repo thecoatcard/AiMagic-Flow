@@ -1723,7 +1723,7 @@ function bindBrowserChoice() {
   $('browser-use-tab').onclick = () => void pick('existing');
   $('browser-open-flow').onclick = () => void pick('dedicated');
   $('browser-reset').onclick = async () => {
-    if (!window.confirm('Delete the Flow browser profile? Sign-ins saved in the Flow browser will be removed.')) return;
+    if (!await window.confirmFlowAction('Delete the Flow browser profile?', 'Sign-ins saved in the Flow browser will be removed.', 'Delete profile')) return;
     const r = await window.controlApi.browserResetProfile();
     draw({ ok: r.ok, status: r.status });
   };
@@ -2331,7 +2331,7 @@ async function toggleApp(item) {
 async function disconnectApp(item) {
   if (!item.disconnectMarker) return helpSay('apps-msg', 'Refresh apps before reviewing this connection.', true);
   const connection = item.connectionLabel ? ` (connection ending ${item.connectionLabel})` : '';
-  const ok = window.confirm(`Disconnect ${item.name}${connection} from your whole AiMagic account? This also disconnects it in CoatCard. To stop only Flow from using it, choose Turn off in Flow instead.`);
+  const ok = await window.confirmFlowAction(`Disconnect ${item.name}${connection}?`, 'This disconnects the app from your whole AiMagic account, including CoatCard. To stop only Flow from using it, choose Turn off in Flow instead.', 'Disconnect');
   if (!ok) return;
   const res = await window.api.appsDisconnect(item.slug, item.disconnectMarker).catch(() => null);
   if (!res?.ok) return helpSay('apps-msg', res?.error || 'Could not disconnect.', true);

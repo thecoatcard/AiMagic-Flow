@@ -66,6 +66,8 @@ if (!process.versions.electron) {
         win.webContents.send('approval:auto-status', auto);
         return { ok: true, ...auto };
       },
+      'control:browser-reset-profile': () => ({ok:true}),
+      'apps:disconnect': (slug,marker) => { assert.equal(slug,'gmail');assert.equal(marker,'a'.repeat(64));return {ok:true}; },
       'apps:list': () => ({ ok: true, items: [{ slug:'gmail',name:'Gmail',connected:true,connectionState:'connected',connectionLabel:'123abc',disconnectMarker:'a'.repeat(64) },{slug:'notion',name:'Notion',connected:false,connectionState:'unknown'}], cursor: null }),
       'apps:featured': () => ({ ok: true, items: [{slug:'googlecalendar',name:'Calendar',connected:false,connectionState:'pending'},{slug:'slack',name:'Slack',connected:false,connectionState:'disconnected'}] }),
       'chat:voice-start': () => ({ ok: true }),
@@ -76,7 +78,7 @@ if (!process.versions.electron) {
       'dictation:discard-retry': () => status({ state: 'hidden' }),
     };
     for (const [channel, handler] of Object.entries(handlers)) {
-      ipcMain.handle(channel, (_event, arg) => { calls.push(channel); return handler(arg); });
+      ipcMain.handle(channel, (_event, ...args) => { calls.push(channel); return handler(...args); });
     }
     const run = (fn) => win.webContents.executeJavaScript('(' + fn.toString() + ')()');
     const waitFor = async (fn) => {
@@ -134,6 +136,18 @@ if (!process.versions.electron) {
     await waitFor(() => document.getElementById('apps-connected').textContent.includes('Gmail'));
     assert.ok(await run(() => document.getElementById('apps-connected').textContent.includes('Connection ending 123abc')));
     assert.equal(await run(() => [...document.querySelectorAll('#apps-connected button')].filter(b=>b.textContent==='Disconnect').length),1);
+    await run(()=>[...document.querySelectorAll('#apps-connected button')].find(b=>b.textContent==='Disconnect').click());
+    await waitFor(()=>!document.getElementById('dialog').hidden);
+    assert.match(await run(()=>document.getElementById('dlgtitle').textContent),/Gmail.*123abc/);
+    assert.match(await run(()=>document.getElementById('dlgbody').textContent),/CoatCard/);
+    assert.equal(calls.includes('apps:disconnect'),false);
+    await run(()=>document.getElementById('dlgcancel').click());
+    await waitFor(()=>document.getElementById('dialog').hidden);
+    assert.equal(calls.includes('apps:disconnect'),false);
+    await run(()=>[...document.querySelectorAll('#apps-connected button')].find(b=>b.textContent==='Disconnect').click());
+    await run(()=>document.getElementById('dlgok').click());
+    await waitFor(()=>document.getElementById('dialog').hidden);
+    await delay(150);assert.equal(calls.filter(c=>c==='apps:disconnect').length,1);
     assert.equal(await run(() => [...document.querySelectorAll('#apps-featured li')].find(li=>li.textContent.includes('Authorization pending')).querySelectorAll('button').length),0);
     await run(() => document.getElementById('subnav-back').click());
     await run(() => document.getElementById('settings-nav-button').click());
@@ -148,6 +162,17 @@ if (!process.versions.electron) {
     await waitFor(() => document.getElementById('auto-approval-banner').hidden);
     assert.equal(auto.enabled,false);
     assert.equal(calls.filter(c=>c==='approval:auto-set').length,2);
+    await run(()=>document.getElementById('browser-reset').click());
+    await waitFor(()=>!document.getElementById('dialog').hidden);
+    assert.match(await run(()=>document.getElementById('dlgbody').textContent),/Sign-ins/);
+    assert.equal(calls.includes('control:browser-reset-profile'),false);
+    await run(()=>document.getElementById('dlgcancel').click());
+    await waitFor(()=>document.getElementById('dialog').hidden);
+    assert.equal(calls.includes('control:browser-reset-profile'),false);
+    await run(()=>document.getElementById('browser-reset').click());
+    await run(()=>document.getElementById('dlgok').click());
+    await waitFor(()=>document.getElementById('dialog').hidden);
+    await delay(100); assert.equal(calls.filter(c=>c==='control:browser-reset-profile').length,1);
     await run(() => document.querySelector('[data-welcome-action="dictation"]').click());
     await waitFor(() => document.getElementById('retry-last').checkVisibility());
     await run(() => document.getElementById('guideshow').click());

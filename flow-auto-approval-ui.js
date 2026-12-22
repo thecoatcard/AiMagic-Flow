@@ -5,6 +5,7 @@
   const banner = document.getElementById('auto-approval-banner');
   const stop = document.getElementById('auto-approval-stop');
   if (!toggle || !window.api?.autoApprovalStatus) return;
+  window.api.onConsentBackdrop?.(open => document.documentElement.classList.toggle('consent-dialog-open', open === true));
   let current = { enabled: false, available: false, expiresAt: null };
   let busy = false, serial = 0, disposed = false;
   function paint(value) {

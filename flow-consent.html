@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Enable automatic app approvals?</title>
+  <link rel="stylesheet" href="flow-dist/theme.css">
+  <link rel="stylesheet" href="flow-dist/settings.css">
+  <link rel="stylesheet" href="flow-consent.css">
+</head>
+<body>
+  <div class="scrim" id="consent-scrim">
+    <section class="dlg" role="alertdialog" aria-modal="true" aria-labelledby="consent-title" aria-describedby="consent-detail">
+      <h3 id="consent-title">Enable automatic app approvals?</h3>
+      <p id="consent-detail">Allow Flow to automatically approve routine connected-app reads and changes? For the next 30 minutes, Flow can read and update connected apps, including sending routine messages, without showing an approval card. High-impact or sensitive actions, unknown tools, new browser/desktop access and step reviews still require your input. Turn this off at any time.</p>
+      <div class="dlg-actions">
+        <button class="btn" type="button" id="cancel" autofocus>Cancel</button>
+        <button class="btn primary" type="button" id="enable">Enable for 30 minutes</button>
+      </div>
+    </section>
+  </div>
+  <script src="flow-consent-renderer.js"></script>
+</body>
+</html>

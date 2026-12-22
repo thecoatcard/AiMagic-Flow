@@ -191,3 +191,6 @@
 .flow-setup-actions { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
 #guide li[aria-current="step"] .tick { border-color:var(--flow-ui-accent); background:var(--flow-ui-selection); color:var(--flow-ui-text); }
 @media(max-height:570px){.flow-first-run{margin-top:5px;padding:7px 10px}.flow-first-run span{font-size:11px}.flow-setup-actions .btn{font-size:11px;padding:4px 8px}}
+
+/* The trusted modal is a separate window; blur only the underlying main view. */
+:root.consent-dialog-open .aimagic-frame { filter: blur(6px); }

@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('api', {
   autoApprovalStatus: () => ipcRenderer.invoke('approval:auto-status'),
   autoApprovalSet: (enabled) => ipcRenderer.invoke('approval:auto-set', enabled === true),
   onAutoApprovalStatus: (cb) => on('approval:auto-status', cb),
+  onConsentBackdrop: (cb) => on('consent:backdrop', cb),
   onApproval: (cb) => on('approval:event', (evt) => { if (evt && (evt.requestId === chatRequestId || (evt.kind === 'control' && /^(desktop|browser)\./.test(evt.operation)))) cb(evt); }),
   getGates: () => ipcRenderer.invoke('gates:get'),
   setGate: (name, on) => ipcRenderer.invoke('gates:set', name, on === true),

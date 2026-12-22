@@ -1,5 +1,6 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme, dialog } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme } = require('electron');
 const { spawn } = require('child_process');
+const { showAutoConsentDialog } = require('./flow-consent-dialog');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -1529,12 +1530,8 @@ app.whenReady().then(() => {
     const authGeneration = sessionGuard.current();
     autoConsentPromptOpen = true;
     try {
-      const answer = await dialog.showMessageBox(win, {
-        type: 'warning', title: 'Enable automatic app approvals?', message: 'Allow Flow to automatically approve routine connected-app reads and changes?',
-        detail: 'For the next 30 minutes, Flow can read and update connected apps, including sending routine messages, without showing an approval card. High-impact or sensitive actions, unknown tools, new browser/desktop access and step reviews still require your input. Turn this off at any time.',
-        buttons: ['Cancel', 'Enable for 30 minutes'], defaultId: 0, cancelId: 0, noLink: true,
-      });
-      if (answer.response === 1 && fromMainWindow(e) && autoConsentGeneration === consentGeneration && sessionGuard.isCurrent(authGeneration) && approvalAccount() === boundAccount && autoApproval.status().available) autoApproval.enable(boundAccount);
+      const accepted = await showAutoConsentDialog({ BrowserWindow, ipcMain, parent: win, theme: loadSavedTheme() });
+      if (accepted === true && fromMainWindow(e) && autoConsentGeneration === consentGeneration && sessionGuard.isCurrent(authGeneration) && approvalAccount() === boundAccount && autoApproval.status().available) autoApproval.enable(boundAccount);
       const status = autoApproval.status();
       sendWindowMessage('approval:auto-status', status);
       return { ok: true, ...status };

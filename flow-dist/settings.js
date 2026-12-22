@@ -1158,6 +1158,7 @@
     /** Asks before something destructive. Cancel has focus, Esc cancels, Tab stays inside the dialog. */
     function confirmDialog(title, message, okLabel, danger = true) {
         const dlg = $('dialog');
+        if (!dlg.hidden) return Promise.resolve(false);
         const ok = $('dlgok');
         const cancel = $('dlgcancel');
         $('dlgtitle').textContent = title;
