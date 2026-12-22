@@ -1,0 +1,165 @@
+/*
+ * Flow desktop polish — local HIG principles translated to Windows, not macOS chrome.
+ * References: accessibility.md > Vision, layout.md > Best practices,
+ * typography.md > Best practices, materials.md > Standard materials,
+ * buttons.md > Best practices, motion.md > Providing feedback.
+ * The established palette, component geometry and state owners are unchanged.
+ */
+.aimagic-frame {
+  --polish-label: var(--ink);
+  --polish-secondary: color-mix(in srgb, var(--ink) 78%, var(--panel));
+  --polish-divider: color-mix(in srgb, var(--line) 75%, var(--line-strong));
+  --polish-card: var(--panel);
+  --polish-hover: var(--panel-hover);
+  --polish-focus: var(--brand);
+  --flow-ui-secondary: var(--polish-secondary);
+  --flow-ui-border: var(--polish-divider);
+  --flow-ui-navigation: color-mix(in srgb, var(--rail) 92%, var(--bg));
+}
+.aimagic-topbar-title { font-weight: 650; letter-spacing: -.015em; }
+.aimagic-topbar { padding-inline: 12px; }
+.aimagic-shell .rail, .aimagic-shell .subnav { padding-top: 12px; }
+#nav { gap: 4px; }
+#nav > button[data-new-chat] { letter-spacing: -.01em; box-shadow: var(--shadow-xs); }
+.sidebar-history-heading { color: var(--polish-secondary); opacity: 1; font-size: .72rem; }
+.flow-history-group { padding-top: 14px; font-size: .73rem; }
+.sidebar-chat-item { min-height: 34px; }
+.sidebar-chat-open { color: var(--polish-secondary); line-height: 1.4; }
+.sidebar-chat-item[data-active="true"] .sidebar-chat-open { color: var(--polish-label); font-weight: 550; }
+.subnav-title { font-size: 1.02rem; font-weight: 650; letter-spacing: -.015em; }
+.subnav-group h3 { color: var(--polish-secondary); }
+.subnav .subnav-group { gap: 3px; }
+.subnav [data-nav-item] { min-height: 34px; }
+.aimagic-frame .ph h1 { font-size: clamp(1.35rem, 2vw, 1.75rem); font-weight: 650; letter-spacing: -.026em; }
+.aimagic-frame .ph p { max-width: 68ch; color: var(--polish-secondary); line-height: 1.55; }
+.aimagic-frame .page:not(.aimagic-chat-page) { padding-block: 24px; }
+.aimagic-frame .rows, .aimagic-frame .list, .aimagic-frame .guide { box-shadow: none; }
+.aimagic-frame .row .t { font-weight: 600; }
+.aimagic-frame .row .d { color: var(--polish-secondary); line-height: 1.5; }
+.aimagic-frame .btn { min-height: 34px; font-weight: 550; }
+.aimagic-frame .btn:not(.primary):not(.danger) { box-shadow: none; }
+.aimagic-frame .btn.primary { color: var(--brand-ink); }
+.aimagic-frame .btn.quiet { color: var(--polish-secondary); }
+.aimagic-frame .btn.quiet:hover:not(:disabled) { color: var(--polish-label); background: var(--polish-hover); }
+.aimagic-chat-messages { gap: 24px; padding-block: 28px 21px; }
+.aiMagic-chat-message-content { font-size: .91rem; line-height: 1.68; overflow-wrap: anywhere; }
+.aiMagic-chat-message.user .aiMagic-chat-message-content {
+  border-radius: 15px 15px 5px 15px;
+  padding: 10px 14px;
+  box-shadow: none;
+}
+.aiMagic-chat-message.ai .aiMagic-chat-message-content { padding-block: 4px 0; }
+.aiMagic-agent-name { font-size: .84rem; letter-spacing: -.015em; font-weight: 650; }
+.aiMagic-chat-welcome h2 { font-size: clamp(1.65rem, 3.2vw, 2.1rem); font-weight: 600; letter-spacing: -.035em; }
+.aiMagic-chat-welcome > p { color: var(--polish-secondary); }
+.welcome-list button { border: 1px solid var(--polish-divider); box-shadow: none; background: var(--polish-card); }
+.welcome-list button:hover, .welcome-list button:focus-visible { background: var(--polish-hover); }
+.welcome-list button > * { transform: none; }
+.aimagic-composer { padding: 10px 12px; gap: 7px; background: var(--polish-card); box-shadow: var(--shadow-sm); }
+.aimagic-composer:focus-within { box-shadow: 0 0 0 2px var(--flow-ui-selection), var(--shadow-sm); }
+.aimagic-chat-input { font-size: .91rem; line-height: 1.52; padding-block: 7px; }
+.aimagic-chat-input::placeholder { color: var(--polish-secondary); opacity: 1; }
+.flow-composer-tools { gap: 6px; padding-top: 7px; flex-wrap: wrap; }
+.flow-composer-tools .aimagic-tool-btn,
+.flow-composer-tools .aimagic-send-btn,
+.flow-composer-tools .aimagic-stop-btn { min-height: 36px; min-width: 36px; }
+.flow-composer-tools .flow-labelled-tool { font-size: .76rem; font-weight: 550; }
+.flow-composer-tools .aimagic-tool-btn:not(.recording):not(.starting):not(.transcribing) { color: var(--polish-secondary); }
+.flow-composer-tools .aimagic-tool-btn[data-enabled="true"] { color: var(--polish-label); }
+.flow-composer-tools .aimagic-tool-btn:hover:not(:disabled) { color: var(--polish-label); }
+.flow-composer-hint { font-size: .72rem; }
+.flow-attachment-list { gap: 7px; padding: 2px 2px 4px; }
+.flow-attachment-chip { padding: 3px 5px 3px 8px; min-height: 34px; font-size: .78rem; }
+.flow-attachment-chip small, .flow-attachment-status, .flow-attachment-sent { color: var(--polish-secondary); }
+.flow-attachment-status.is-error { color: var(--danger); }
+.flow-attachment-chip button { min-width: 28px; min-height: 28px; }
+.aimagic-screenshot-strip { padding: 5px 7px; }
+.aimagic-screenshot-strip .aimagic-icon-btn { width: 30px; height: 30px; }
+.wl[data-state="working"], .wl:has(.wl-panel.is-open) { box-shadow: none; }
+.wl-head { min-height: 38px; font-weight: 550; }
+.wl-panel.is-open, .wl[data-state="working"] .wl-panel.is-open { padding: 8px 12px 11px; }
+.wl-step-label { color: var(--polish-secondary); }
+.wl-step[data-status="active"] .wl-step-label { color: var(--polish-label); }
+.wl-step-time { color: var(--polish-secondary); }
+.aiMagic-approval-card { padding: 14px 15px; box-shadow: none; }
+.aiMagic-approval-head { gap: 10px; flex-wrap: wrap; }
+.aiMagic-approval-head strong { font-weight: 650; }
+.aiMagic-approval-btn { min-height: 36px; }
+.aiMagic-approval-actions { gap: 8px; }
+#voice-bar, #control-bar { border-radius: 13px; background: var(--polish-card); box-shadow: var(--shadow-xs); }
+#voice-bar .btn { min-height: 38px; }
+.flow-voice-caption { font-size: .91rem; line-height: 1.6; }
+.flow-voice-activity { margin-block: 3px 0; }
+#page-apps .adder { margin-block: 14px 16px; }
+#page-apps .flow-app-row { gap: 10px; padding: 13px 14px; }
+#page-apps .flow-app-badge { font-weight: 550; }
+#page-apps #apps-featured { gap: 12px; }
+.flow-first-run { border-radius: 13px; }
+.auth-gate { background: var(--bg); }
+.auth-card { background: var(--panel); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: var(--shadow-md); }
+.auth-gate .auth-btn { min-height: 42px; }
+.aimagic-frame :is(button, a[href], input, select, summary, [tabindex]):focus-visible,
+.auth-gate :is(button, input, a[href]):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.aimagic-frame .aimagic-chat-input:focus-visible { outline: none; }
+.aimagic-frame .aimagic-composer:has(.aimagic-chat-input:focus-visible) {
+  outline: 2px solid var(--polish-focus); outline-offset: 2px;
+}
+@media (max-width: 760px) {
+  .aimagic-chat-messages { gap: 16px; padding-block: 15px 12px; }
+  .aimagic-composer { padding: 8px 9px; gap: 4px; }
+  .flow-composer-tools { gap: 4px; }
+  .flow-composer-tools .flow-labelled-tool { padding-inline: 7px; }
+  .aimagic-frame .page:not(.aimagic-chat-page) { padding-block: 18px; }
+  .flow-history-group { padding-top: 10px; }
+}
+@media (max-width: 600px) {
+  .aimagic-shell:not(.rail-collapsed) { grid-template-columns: minmax(142px, 27vw) minmax(0,1fr); }
+  .aimagic-shell .rail, .aimagic-shell .subnav { padding-inline: 7px; }
+  .flow-composer-spacer { min-width: 0; }
+  .flow-attachment-name { max-width: 115px; }
+  .aimagic-chat-welcome { padding-inline: 4px; }
+}
+@media (max-height: 570px) {
+  .aimagic-composer { padding-block: 7px; gap: 4px; }
+  .flow-composer-tools { padding-top: 5px; }
+  .aimagic-chat-input { min-height: 32px; }
+  .flow-attachment-list { max-height: 72px; }
+  .flow-history-group { padding-top: 9px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aimagic-frame :is(.welcome-list button, .sidebar-chat-item, .btn, .aimagic-tool-btn, .wl-head),
+  .auth-card { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto; }
+  .aimagic-frame :is(.welcome-list button, .btn, .aimagic-tool-btn):active { transform: none; }
+}
+@media (prefers-contrast: more) {
+  .aimagic-frame { --polish-divider: var(--line-strong); --polish-secondary: var(--ink); }
+}
+:root[data-palette="high-contrast"] .aimagic-frame {
+  --polish-divider: var(--line-strong); --polish-secondary: var(--ink);
+}
+@media (forced-colors: active) {
+  .aimagic-frame :is(button, a[href], input, select, summary, [tabindex]):focus-visible,
+  .auth-gate :is(button, input, a[href]):focus-visible,
+  .aimagic-frame .aimagic-composer:has(.aimagic-chat-input:focus-visible) { outline-color: Highlight; }
+}
+/* A filled control's label needs stronger contrast than a decorative accent.
+ * Keep palette hue; deepen only the functional fill in light appearances. */
+.aimagic-frame, .auth-gate {
+  --polish-action: light-dark(color-mix(in srgb, var(--brand) 82%, black), var(--brand));
+  --polish-action-hover: light-dark(color-mix(in srgb, var(--brand-hover) 88%, black), var(--brand-hover));
+}
+.aimagic-frame .btn.primary,
+.aimagic-frame .aiMagic-approval-btn.primary,
+.auth-gate .auth-btn {
+  background: var(--polish-action);
+  border-color: transparent;
+  color: var(--brand-ink);
+}
+.aimagic-frame .btn.primary:hover:not(:disabled),
+.aimagic-frame .aiMagic-approval-btn.primary:hover:not(:disabled),
+.auth-gate .auth-btn:hover:not(:disabled) {
+  background: var(--polish-action-hover);
+}
