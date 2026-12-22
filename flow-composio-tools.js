@@ -23,7 +23,7 @@ const FUNCTION_DECLARATIONS = Object.freeze([
   {
     name: 'composio_search',
     description: 'Find actions in the user\'s connected apps (for example Gmail, Google Calendar, Slack, GitHub, Notion). '
-      + 'Use this first. It returns exact action names and, when available, their input schema. Never guess action names or arguments.',
+      + 'Use this first. It returns exact action names and, when available, their input schema. Never guess action names or arguments. For email, documents and research, look for actions that retrieve relevant content as well as list/search actions.',
     parameters: {
       type: 'object',
       properties: { query: { type: 'string', description: 'What to do, for example "find emails from Ravi".' } },
@@ -33,7 +33,7 @@ const FUNCTION_DECLARATIONS = Object.freeze([
   {
     name: 'composio_propose_action',
     description: 'Propose one action found by composio_search, only for the current user request. The app may pre-approve verified reads and explicitly enabled routine writes; other actions require user review. '
-      + 'You cannot approve it yourself. If the result says not_run, nothing changed, so do not retry or use another tool. '
+      + 'You cannot approve it yourself. If the result says not_run, nothing changed, so do not retry or use another tool. Prefer focused reads of the relevant latest contents; if a listing or count cannot answer the question, retrieve the necessary details in scope. '
       + 'If the result says unknown, tell the user to check the app before trying again.',
     parameters: {
       type: 'object',

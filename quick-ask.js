@@ -83,7 +83,7 @@ function createQuickAsk({ available, getGeneration, runChat, publish = () => {},
       onActivity?.('Working on Quick Ask');
       post({ type: 'state', id: entry.id, status: entry.status });
       // The caller invokes the ordinary chat pipeline, not a duplicate executor.
-      await runChat({ prompt, systemInstruction: 'Answer this spoken Quick Ask concisely. Use the enabled tools only for the user’s request. Never claim an action succeeded until its result confirms success. If declined or cancelled, say it did not run. Do not repeat an action when its result is uncertain.' },
+      await runChat({ prompt, systemInstruction: 'Answer this spoken Quick Ask with useful substance. Keep simple answers short; for app or research requests, explain the key findings, priorities and next steps from retrieved evidence. Use the enabled tools only for the user’s request. Never claim an action succeeded until its result confirms success. If declined or cancelled, say it did not run. Do not repeat an action when its result is uncertain.' },
         { id: entry.id, controller, emit });
       if (getGeneration() !== entry.generation || signal?.aborted) return null;
       if (controller.signal.aborted) return generic;
