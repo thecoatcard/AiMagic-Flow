@@ -55,30 +55,68 @@ async function launch(exe, profile) {
       sleep(5000, undefined, { ref: false }).then(() => { throw new Error('Inspector connect timeout'); }),
     ]);
     let next = 0;
-    const evaluate = expression => new Promise((ok, no) => {
+    const evaluate = (expression, label = 'evaluation') => new Promise((ok, no) => {
       const id = ++next;
-      const timer = setTimeout(() => {
+      let settled = false;
+      const finish = (error, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         ws.removeEventListener('message', receive);
-        no(new Error('Inspector evaluation timeout'));
+        ws.removeEventListener('close', closed);
+        ws.removeEventListener('error', closed);
+        if (error) no(error); else ok(value);
+      };
+      const timer = setTimeout(() => {
+        finish(Object.assign(new Error('Inspector evaluation timeout: ' + label), { code: 'INSPECTOR_TIMEOUT' }));
       }, 8000);
+      function closed() {
+        finish(Object.assign(new Error('Inspector disconnected during ' + label + '; app exit code: ' + proc.exitCode), { code: 'INSPECTOR_CLOSED' }));
+      }
       function receive({ data }) {
         const reply = JSON.parse(data);
         if (reply.id !== id) return;
-        clearTimeout(timer);
-        ws.removeEventListener('message', receive);
         if (reply.error || reply.result?.exceptionDetails) {
-          no(new Error(JSON.stringify(reply.error || reply.result.exceptionDetails)));
-        } else ok(reply.result?.result?.value);
+          finish(new Error(label + ': ' + JSON.stringify(reply.error || reply.result.exceptionDetails)));
+        } else finish(null, reply.result?.result?.value);
       }
       ws.addEventListener('message', receive);
-      ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+      ws.addEventListener('close', closed);
+      ws.addEventListener('error', closed);
+      if (ws.readyState !== WebSocket.OPEN) return closed();
+      try {
+        ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+      } catch (error) { finish(error); }
     });
-    const quit = async () => {
-      await evaluate(mainExpr('setTimeout(()=>app.quit(),250); return true'));
-      ws.close();
-      await Promise.race([exited, sleep(30_000, undefined, { ref: false }).then(() => { throw new Error('App did not exit'); })]);
+    // Read-only startup probes may time out while the new process is busy.
+    // Retry those observations within the existing until() deadline, never
+    // classify the candidate as installed until its exact identity is proven.
+    const observe = async (expression, label) => {
+      try { return await evaluate(expression, label); }
+      catch (error) {
+        if (error.code === 'INSPECTOR_TIMEOUT' && proc.exitCode === null && ws.readyState === WebSocket.OPEN) {
+          console.log('Inspector busy:', label, '- waiting for app');
+          return null;
+        }
+        throw error;
+      }
     };
-    return { evaluate, quit, kill: () => { ws.close(); proc.kill(); } };
+    const quit = async label => {
+      console.log('Requesting app quit:', label);
+      // Electron's updater can close the inspector before the evaluate reply
+      // is delivered. Its actual process exit, not that reply, is the proof of
+      // quitting. Still require exit and later prove the exact installed build.
+      const request = evaluate(mainExpr('setTimeout(()=>app.quit(),250); return true'), label + ' quit request')
+        .then(() => null, error => error);
+      const acknowledgedOrExit = await Promise.race([request, exited.then(() => null)]);
+      if (acknowledgedOrExit) console.log('Quit acknowledgement unavailable:', acknowledgedOrExit.message);
+      await Promise.race([exited, sleep(30_000, undefined, { ref: false }).then(() => {
+        throw new Error(label + ' did not exit' + (acknowledgedOrExit ? ': ' + acknowledgedOrExit.message : ''));
+      })]);
+      ws.close();
+      console.log('App exited:', label);
+    };
+    return { evaluate, observe, quit, kill: () => { ws.close(); proc.kill(); } };
   } catch (error) {
     ws?.close();
     proc.kill();
@@ -142,9 +180,10 @@ async function run() {
     await fs.writeFile(config, 'provider: generic\nurl: http://127.0.0.1:' + server.address().port +
       '\nuseMultipleRangeRequest: false\nupdaterCacheDirName: aimagic-flow-ci-upgrade\n');
 
+    console.log('Launching installed baseline');
     live = await launch(exe, profile);
     const identity = mainExpr('return {version:app.getVersion(), profile:app.getPath("userData"), packaged:app.isPackaged};');
-    const first = await until(() => live.evaluate(identity), 'installed baseline identity');
+    const first = await until(() => live.observe(identity, 'installed baseline identity'), 'installed baseline identity');
     assert.equal(first.version, baseline);
     assert.equal(first.packaged, true);
     assert.equal(resolve(first.profile).toLowerCase(), resolve(profile).toLowerCase());
@@ -152,7 +191,7 @@ async function run() {
     await fs.writeFile(marker, 'retained');
     let last;
     await until(async () => {
-      const status = await live.evaluate(mainExpr("const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html')); return w?.webContents.executeJavaScript('window.flowApi?.settings.getUpdate()');"));
+      const status = await live.observe(mainExpr("const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html')); return w?.webContents.executeJavaScript('window.flowApi?.settings.getUpdate()');"), 'updater status');
       if (!status) return false;
       if (status.state !== last) console.log('Updater:', status.state, status.version, status.latest);
       last = status.state;
@@ -161,16 +200,18 @@ async function run() {
     }, 'exact downloaded candidate', 150_000);
     assert.ok(requests.has('GET latest.yml') && requests.has('GET ' + candidateName));
 
-    await live.quit();
+    await live.quit('baseline');
     live = undefined;
+    console.log('Waiting for candidate production feed');
     await until(() => provider().then(value => value === 'github', () => false), 'candidate restoring GitHub feed', 150_000);
+    console.log('Production feed restored; launching installed candidate');
     await sleep(3000);
     live = await launch(exe, profile);
-    const after = await until(() => live.evaluate(identity), 'installed candidate identity');
+    const after = await until(() => live.observe(identity, 'installed candidate identity'), 'installed candidate identity');
     assert.deepEqual(after, { ...first, version });
     assert.equal(await fs.readFile(marker, 'utf8'), 'retained');
     console.log('PASS installed ' + baseline + ' → ' + version + '; profile retained; production provider restored.');
-    await live.quit();
+    await live.quit('candidate');
     live = undefined;
   } finally {
     console.log('Loopback requests:', [...requests].join(', ') || '(none)');
