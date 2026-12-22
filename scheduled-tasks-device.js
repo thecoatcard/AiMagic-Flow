@@ -122,7 +122,7 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
       let acknowledged=false, displayed=false;
       try {
         if(!visible(e))return ERROR('Open the app to review the reminder.');
-        acknowledged=await confirmReminder(getWindow(),draft,{handoff})===true; displayed=true;
+        const answer=await confirmReminder(getWindow(),draft,{handoff,cancelSignal}); acknowledged=answer===true; displayed=answer===true||answer===false;
       } catch {}
       if(!valid() || Date.parse(c.expiresAt)<=now())return ERROR('The review expired. Refresh to check the reminder status.');
       const status=acknowledged?(handoff?'handed_off':'succeeded'):displayed?'cancelled':'unknown';

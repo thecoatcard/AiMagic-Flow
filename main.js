@@ -3,6 +3,7 @@ const { spawn } = require('child_process');
 const { showAutoConsentDialog } = require('./flow-consent-dialog');
 const { createChatAssetDownload } = require('./chat-asset-download');
 const { createScheduledTasks } = require('./scheduled-tasks-device');
+const { showTaskReviewDialog } = require('./flow-task-review-dialog');
 const { FOLLOWUP_RESEARCH_NOTE } = require('./flow-progress-policy');
 const fs = require('fs');
 const path = require('path');
@@ -1323,11 +1324,7 @@ app.whenReady().then(() => {
       refresh: sessionGuard.bindRefresh(() => gatewayAuth.accessToken, refreshGatewayAccessToken) } : null,
     isCurrent: generation => sessionGuard.isCurrent(generation) && !signingOut && !isQuitting,
     isDeviceEnabled: () => flowGates.isOn('desktop'), getWindow: () => win,
-    confirmReminder: async (parent, instruction, {handoff} = {}) => {
-      const answer = await dialog.showMessageBox(parent, { type:'info', title:handoff?'Scheduled desktop task':'Scheduled reminder', message:handoff?'Review this desktop instruction':'Review this reminder',
-        detail: instruction, buttons:['Dismiss',handoff?'Prepare draft':'Acknowledge'], defaultId:0, cancelId:0, noLink:true });
-      return answer.response === 1;
-    },
+    confirmReminder: (parent, instruction, {handoff,cancelSignal} = {}) => showTaskReviewDialog({ BrowserWindow, ipcMain, parent, instruction, handoff, signal:cancelSignal, theme:loadSavedTheme() }),
     onUpdated: () => sendWindowMessage('tasks:updated', {}),
     notify: () => { if (!Notification.isSupported()) return; const reminder = new Notification({ title:'AiMagic Flow', body:'A scheduled reminder is waiting for your review.' }); reminder.on('click', () => showWindow()); reminder.show(); },
   });
@@ -1454,6 +1451,7 @@ app.whenReady().then(() => {
         await logoutFlowSession({ gatewayUrl: res.gatewayUrl, refreshToken: res.refreshToken, installationId: res.installationId }).catch(() => {});
         throw saveErr;
       }
+      scheduledTasks?.stop();
       sessionGuard.bump();
       quickAsk?.cancelAll();
       quickAskPanel?.reset();

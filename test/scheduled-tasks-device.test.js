@@ -98,7 +98,7 @@ test('reconnect starts current device heartbeat immediately, aborts old account 
  await new Promise(r=>setImmediate(r));assert.equal(f.notices(),1);
  f.tasks.stop();assert.equal(pending[1].req.signal.aborted,true);
 });
-test('native review display error is unknown, never acknowledged',async()=>{
+test('review display error is unknown, never acknowledged',async()=>{
  const f=fixture({confirm:async()=>{throw Error('dialog failed');},fetch:async(url)=>url.endsWith('claim')?json(claim):json({ok:true})});
  assert.equal((await f.tasks.reviewDevice(f.e,{id:'t1',runId:'r1'})).ok,false);
  assert.equal(JSON.parse(f.calls[1].body).status,'unknown');
