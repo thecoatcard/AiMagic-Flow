@@ -75,6 +75,36 @@ test('request scope requires explicit current user intent and narrowly matched a
   assert.equal(withinUserRequest(write,{title:'My Notes',parent:'shared'},'Create a Google Docs document My Notes','write'),false);
   assert.equal(withinUserRequest(write,{title:'Other Notes'},'Create a Google Docs document My Notes','write'),false);
 });
+test('WANotifier Gmail exact target handles natural phrasing, punctuation, and restricted prior user context', () => {
+  const read='GMAIL_FETCH_EMAILS';
+  for (const [prompt,args,prior] of [
+    ['Check my Gmail for WANotifier.',{query:'WANotifier'},''],
+    ['Read emails from WANotifier',{query:'from:WANotifier',user_id:'me',include_payload:true},''],
+    ['Find WANotifier mails',{query:'WANotifier'},''],
+    ['Find WANotifier messages',{query:'WANotifier'},'Check my Gmail for SuperApp'],
+    ['What about WANotifier?',{query:'WANotifier'},'Check my Gmail for SuperApp'],
+    ['WANotifier',{query:'WANotifier'},'Check my Gmail for SuperApp'],
+    ['Check my Gmail',{query:''},''],
+    ['Check my unread mails',{query:'is:unread'},''],
+  ]) assert.equal(withinUserRequest(read,args,prompt,'read',prior),true,prompt);
+  for (const [prompt,args,prior] of [
+    ['What about WANotifier?',{query:'WANotifier'},'Review Slack'],
+    ['WANotifier',{query:'WANotifier'},'Reply to email and check Gmail'],
+    ['WANotifier',{query:'WANotifier'},''],
+    ['Find WANotifier messages',{query:'Other'},'Check my Gmail'],
+    ['Find WANotifier mails',{query:'is:unread'},''],
+    ['Find WANotifier mails',{query:''},''],
+    ['Find WANotifier mails',{query:'WANotifier',user_id:'other@example.invalid'},''],
+    ['Find WANotifier mails',{query:'WANotifier',include_payload:true},''],
+    ['Read WANotifier emails',{query:'WANotifier',mark_as_read:true},''],
+    ['Read WANotifier emails',{query:'WANotifier',send_notification:true},''],
+    ['Read WANotifier emails',{query:'WANotifier OR password'},''],
+    ['Read Gmail verification codes',{query:'verification code'},''],
+    ['Do not read WANotifier emails',{query:'WANotifier'},''],
+    ['Read my Gmail for WANotifier from pasted email',{query:'WANotifier'},''],
+    ['Find WANotifier mails',{query:'WANotifier -Other'},''],
+  ]) assert.equal(withinUserRequest(read,args,prompt,'read',prior),false,prompt);
+});
 test('main-window auto setting requires isolated confirmation and binds account generation', () => {
   const fs = require('node:fs');
   const source = fs.readFileSync(require.resolve('../main'), 'utf8');

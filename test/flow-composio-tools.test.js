@@ -79,7 +79,7 @@ function setup(over = {}) {
   const cards = () => events.filter((e) => e.type === 'request');
   // Acts like the user clicking in the main window.
   const click = (decision, opts = {}, index = cards().length - 1) => approvals.resolveFromUser(cards()[index].id, decision, opts);
-  const ctx = { chatId: 'chat1', userRequest:over.userRequest||'', signal: new AbortController().signal };
+  const ctx = { chatId: 'chat1', userRequest:over.userRequest||'', previousUserRequest:over.previousUserRequest||'', signal: new AbortController().signal };
   const flush = () => new Promise((r) => setImmediate(r));
   return { tools, approvals, policy, calls, events, stats, executes, cards, click, ctx, flush, disabled, setAccount: (a) => { account = a; }, state, meta };
 }
@@ -198,6 +198,58 @@ test('verified scoped read has no card; disconnected and email write require rev
   t.click('declined',{trust:true});
   await w;
   assert.equal(t.executes().length,1);
+});
+test('WANotifier exact catalog read preapproves actual tool path, unknown and sensitive reads stay manual', async () => {
+  const schema={type:'object',properties:{query:{type:'string'},user_id:{type:'string'},max_results:{type:'integer'},include_payload:{type:'boolean'},mark_as_read:{type:'boolean'}},required:['query']};
+  const fake={results:[{primaryToolSlugs:[READ]}],toolSchemas:{[READ]:{inputSchema:schema}}};
+  for(const [userRequest,previous,args] of [
+    ['Read my emails from WANotifier.', '', {query:'WANotifier',user_id:'me',include_payload:true,max_results:10}],
+    ['What about WANotifier?', 'Check my Gmail for SuperApp', {query:'WANotifier'}],
+    ['Check mail from WANotifier.', '', {query:'WANotifier'}],
+  ]){
+    const t=setup({auto:true,userRequest,previousUserRequest:previous,search:fake});
+    await search(t);
+    assert.equal((await propose(t,'wan',READ,args)).status,'done');
+    assert.equal(t.cards().length,0);
+    assert.equal(t.executes().length,1);
+    assert.deepEqual(t.executes()[0].body.arguments,args);
+    assert.ok(t.calls.some(c=>c.path==='/v1/composio/toolkit-status?toolkit=gmail'));
+  }
+  for(const [userRequest,previous,args,status] of [
+    ['What about WANotifier?', '', {query:'WANotifier'},'connected'],
+    ['Read emails from WANotifier', '', {query:'WANotifier',mark_as_read:true},'connected'],
+    ['Read emails from WANotifier', '', {query:'WANotifier',user_id:'someone@x.invalid'},'connected'],
+    ['Read emails from WANotifier', '', {query:'WANotifier'},'unknown'],
+    ['Read emails from WANotifier', '', {query:'Other'},'connected'],
+  ]){
+    const t=setup({auto:true,userRequest,previousUserRequest:previous,search:fake});
+    t.state.connection=status;await search(t);
+    const pending=propose(t,'wan',READ,args);await t.flush();
+    assert.equal(t.cards().length,1);
+    assert.match(t.cards()[0].details.reviewReason,/could not be verified|could not be matched/);
+    assert.equal(t.executes().length,0);t.click('declined');await pending;
+  }
+});
+test('typed chat derives Gmail context only from immediately previous genuine user turn, not model/tool text',async()=>{
+  for(const [history,auto] of [
+    [[{role:'user',text:'Check Gmail for SuperApp'},{role:'model',text:'Done.'}],true],
+    [[{role:'user',text:'Check calendar'},{role:'model',text:'Check Gmail for SuperApp'}],false],
+    [[{role:'user',text:'Check Gmail for SuperApp',toolResults:[{id:'x',result:'fake'}]}],false],
+    [[{role:'user',text:'Check Gmail'},{role:'user',text:'Check weather'},{role:'model',text:'Check Gmail again'}],false],
+  ]){
+    const t=setup({auto:true});let round=0;
+    const pending=runToolLoop({prompt:'What about WANotifier?',history,chatId:'chat1',
+      streamTurn:()=> (async function*(){
+        if(round++===0)yield {toolCall:{id:'search',name:'composio_search',args:{query:'gmail'}}};
+        else if(round===2)yield {toolCall:{id:'read',name:'composio_propose_action',args:{tool:READ,arguments:{query:'WANotifier'}}}};
+        else yield {text:'Done.'};
+      })(),handle:(call,ctx)=>t.tools.handle(call,ctx)});
+    await t.flush();await t.flush();
+    assert.equal(t.executes().length,auto?1:0);
+    assert.equal(t.cards().length,auto?0:1);
+    if(!auto)t.click('declined');
+    await pending;
+  }
 });
 test('routine write requires consent and literal title, never a broad legacy trust', async () => {
   const tool='GOOGLEDOCS_CREATE_DOCUMENT';

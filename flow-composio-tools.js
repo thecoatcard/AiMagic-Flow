@@ -241,7 +241,7 @@ function createComposioTools({
 
   async function runOnce(args, ctx, callId) {
     const started = now();
-    const { chatId, signal, userRequest, isUserRequestCurrent = () => true } = ctx;
+    const { chatId, signal, userRequest, previousUserRequest, isUserRequestCurrent = () => true } = ctx;
     const account = syncAccount();
     const epoch = scopeEpoch;
     const finish = (result, outcome, toolkit) => {
@@ -301,7 +301,7 @@ function createComposioTools({
           isPlainObject(meta.inputSchema?.properties) && !meta.inputSchema.oneOf && !meta.inputSchema.anyOf && !meta.inputSchema.allOf && !meta.inputSchema.patternProperties &&
           Object.keys(exactArgs).every(key => Object.hasOwn(meta.inputSchema.properties,key)),
         verifiedConnection: false,
-        withinUserRequest: isUserRequestCurrent() && withinUserRequest(tool, exactArgs, userRequest, meta.verifiedRead ? 'read' : 'write'),
+        withinUserRequest: isUserRequestCurrent() && withinUserRequest(tool, exactArgs, userRequest, meta.verifiedRead ? 'read' : 'write', previousUserRequest),
         forceManual: attempt !== 0, signal,
       };
       // A catalogue flag or model-provided account ID is never ownership
@@ -313,6 +313,13 @@ function createComposioTools({
           proof.verifiedConnection = status?.toolkit === toolkit && status?.connectionState === 'connected';
         } catch {}
         proof.withinUserRequest = proof.withinUserRequest && isUserRequestCurrent();
+      }
+      if (meta.verifiedRead && !preApprovalKind(proof)) {
+        proof.details.reviewReason = attempt !== 0 ? 'The app requested a new review.'
+          : !proof.verifiedSchema ? 'The exact read arguments could not be verified.'
+          : !proof.withinUserRequest ? 'The read could not be matched to your current request.'
+          : !proof.verifiedConnection ? 'The personal app connection could not be verified.'
+          : 'This read requires review.';
       }
       if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
       const decision = await requestApproval(proof);
@@ -437,9 +444,14 @@ function toolActivityLabel(call, result) {
 async function runToolLoop({
   prompt, history = [], images, signal, chatId, streamTurn, handle,
   sendText = () => {}, onActivity = () => {}, maxRounds = MAX_TOOL_ROUNDS,
-  userRequest = prompt, isUserRequestCurrent = () => !signal?.aborted,
+  userRequest = prompt, previousUserRequest, isUserRequestCurrent = () => !signal?.aborted,
 }) {
   const base = Array.isArray(history) ? history : [];
+  // Only a prior user-authored chat turn can provide app context. The model's
+  // output or external tool result may never supply authorization.
+  const recentUserTurn=[...base].reverse().find(turn=>turn?.role==='user');
+  const prior=typeof previousUserRequest==='string'?previousUserRequest:
+    (userRequest===prompt && !recentUserTurn?.toolResults && !recentUserTurn?.toolCalls && typeof recentUserTurn?.text==='string' ? recentUserTurn.text : '');
   const toolTurns = [];
   let allText = '';
   let usage = null;
@@ -501,7 +513,7 @@ async function runToolLoop({
       else if (i >= MAX_CALLS_PER_ROUND) result = envelope({ status: 'error', message: 'Too many tool calls at once. Make one call at a time.' });
       else {
         onActivity(toolActivityLabel(call));
-        try { result = await handle(call, { chatId, signal, userRequest, isUserRequestCurrent }); }
+        try { result = await handle(call, { chatId, signal, userRequest, previousUserRequest:prior, isUserRequestCurrent }); }
         catch { result = envelope({ status: 'error', message: 'The tool request failed.' }); }
       }
       onActivity(toolActivityLabel(call, result ?? null));

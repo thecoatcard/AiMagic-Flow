@@ -51,7 +51,7 @@ function createLiveVoiceService({
   const delegate = createVoiceDelegate({
     cancelChat: (chatId) => approvals.cancelChat(chatId),
     listPending: () => approvals.listPending(),
-    run: async ({ request, userRequest, isUserRequestCurrent, chatId, signal, scope, onOutcome }) => {
+    run: async ({ request, userRequest, previousUserRequest, isUserRequestCurrent, chatId, signal, scope, onOutcome }) => {
       // Pure public news needs no app permissions, tool loop or model guesses.
       if(newsScope?.chatId!==chatId)newsScope=null;
       const priorNewsScope = newsScope ? [{role:'user',text:'latest news of '+newsScope.region}] : [];
@@ -73,6 +73,7 @@ function createLiveVoiceService({
       const result = await runToolLoop({
         prompt: request,
         userRequest,
+        previousUserRequest,
         isUserRequestCurrent,
         history: [],
         images: [],

@@ -98,6 +98,7 @@ function createVoiceDelegate({ run, cancelChat = () => {}, listPending = () => [
         const out = await run({
           request,
           userRequest: authorization?.text || '',
+          previousUserRequest: authorization?.previousText || '',
           isUserRequestCurrent: authorization?.isCurrent || (() => false),
           chatId,
           callId,

@@ -187,6 +187,7 @@ function createLiveVoice({
         stopProgress(run);
         run.lastInputAt = now();
         run.caption.output = null;
+        run.previousFinalUserRequest = '';
         run.userRequestEpoch++;
         run.finalUserRequest = '';
         safe(() => audio.flush());
@@ -197,6 +198,7 @@ function createLiveVoice({
         if (!live(run, seq)) return;
         run.dropOutput = false;
         run.caption = { input: null, output: null };
+        run.previousFinalUserRequest = run.finalUserRequest;
         run.userRequestEpoch++;
         run.finalUserRequest = '';
       },
@@ -206,6 +208,7 @@ function createLiveVoice({
         if (!live(run, seq)) return;
         run.userRequestEpoch++;
         run.finalUserRequest = '';
+        run.previousFinalUserRequest = '';
         stopProgress(run, true);
         for (const id of Array.isArray(frame?.call_ids) ? frame.call_ids : []) {
           run.cancelled.add(`${seq}:${id}`);
@@ -235,6 +238,7 @@ function createLiveVoice({
     const epoch = run.userRequestEpoch;
     const authorization = {
       text: run.finalUserRequest,
+      previousText: run.previousFinalUserRequest,
       isCurrent: () => live(run, seq) && run.userRequestEpoch === epoch && !!run.finalUserRequest,
     };
     void delegate.call({ id: frame.call_id, name: frame.name, args: frame.args }, authorization).then((response) => {
@@ -284,6 +288,7 @@ function createLiveVoice({
     run.caption = { input: null, output: null };
     run.userRequestEpoch++;
     run.finalUserRequest = '';
+    run.previousFinalUserRequest = '';
     safe(() => audio.flush());
     run.speaking = false;
     run.dropOutput = false;
@@ -320,7 +325,7 @@ function createLiveVoice({
     const run = cur = {
       chatId: newChatId(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
       reconnecting: false, sent: new Set(), cancelled: new Set(), late: [], tick: null, stopping: null,
-      caption: { input: null, output: null }, captionId: 0, userRequestEpoch: 0, finalUserRequest: '',
+      caption: { input: null, output: null }, captionId: 0, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '',
       progressLabel: '', progressTimer: null, progressAbort: null, progressPlaying: false, lastProgressAt: -Infinity, lastProgressLabel: '', progressRepeats: 0, lastInputAt: -Infinity,
     };
     lastEmitted = '';
@@ -396,6 +401,7 @@ function createLiveVoice({
     run.lastInputAt = now();
     run.userRequestEpoch++;
     run.finalUserRequest = '';
+    run.previousFinalUserRequest = '';
     safe(() => audio.flush());
     // The model may still be sending this reply. Ignore it until the turn ends or the user speaks.
     run.dropOutput = run.speaking || run.dropOutput;

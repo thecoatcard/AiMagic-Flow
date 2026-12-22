@@ -53,6 +53,7 @@
     row('Account', evt.account);
     row('Operation', evt.operation);
     card.append(meta);
+    if (evt.details?.reviewReason) card.append(el(doc, 'div', 'aiMagic-approval-status', clip(evt.details.reviewReason, 180)));
 
     const fields = Array.isArray(evt.details?.fields) ? evt.details.fields.slice(0, 12) : [];
     if (fields.length) {

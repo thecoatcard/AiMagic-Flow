@@ -1127,7 +1127,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   const allTurns = [];
   if (Array.isArray(history)) {
     for (const item of history) {
-      if (!item || !item.text) continue;
+      if (!item || !item.text || !['user','model'].includes(item.role)) continue;
       allTurns.push({
         role: item.role === 'model' ? 'model' : 'user',
         text: String(item.text),

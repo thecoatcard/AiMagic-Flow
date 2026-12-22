@@ -53,7 +53,7 @@ function fixture({ auto = false, providerResult = { successful: true, data: { ok
         onActivity: message => context.emit('chat:activity', { message }),
         streamTurn: () => (async function* () {
           if (round === 0) yield { toolCall: { id: 'search', name: 'composio_search', args: { query: 'Gmail latest messages' } } };
-          else if (round === 1) yield { toolCall: { id: 'read', name: 'composio_propose_action', args: { tool: READ, arguments: { query: 'is:unread' } } } };
+          else if (round === 1) yield { toolCall: { id: 'read', name: 'composio_propose_action', args: { tool: READ, arguments: { query: /WANotifier/i.test(request.prompt)?'WANotifier':'is:unread' } } } };
           else if (round === 2 && write) yield { toolCall: { id: 'reply', name: 'composio_propose_action', args: { tool: WRITE, arguments: { thread_id: 'thread-fixture', message_body: 'Thanks, fixture.' } } } };
           else yield { text: write ? 'Reply sent.' : 'One test message.' };
           round++;
@@ -145,6 +145,12 @@ test('background verified read never foregrounds Flow and unavailable apps execu
   t.gateOff();
   assert.match(await t.quick.run('check Gmail'),/unavailable/);
   assert.equal(t.runs,1);
+});
+test('Quick Ask ordinary WANotifier mail search preapproves without foregrounding review', async () => {
+  const t=fixture({auto:true});
+  assert.equal(await t.quick.run('Check mail from WANotifier.'),'One test message.');
+  assert.equal(t.shows,0);assert.equal(t.executes.length,1);
+  assert.deepEqual(t.executes[0].arguments,{query:'WANotifier'});
 });
 test('uncertain provider result is not reported as a success', async () => {
   const t=fixture({auto:true,providerResult:{data:{maybe:true}}});

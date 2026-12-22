@@ -156,6 +156,20 @@ test('voice preapproves scoped read only from finalized user input, never delega
     await h.call('voice:end');
   }
 });
+test('voice contextual Gmail target uses only prior completed user input and current finalized target', async () => {
+  const h=setup({reads:true});await h.start();const session=h.sessions[0];
+  session.opts.onTranscript({role:'input',text:'Check my Gmail for SuperApp',final:true,finished:true});
+  session.opts.onTurnComplete();
+  session.opts.onTranscript({role:'input',text:'What about WANotifier?',final:true,finished:true});
+  h.state.rounds=[
+    [{toolCall:{id:'s-read',name:'composio_search',args:{query:'gmail'}}}],
+    [{toolCall:{id:'r-read',name:'composio_propose_action',args:{tool:READ,arguments:{query:'WANotifier'}}}}],
+    [{text:'Read complete.'}]
+  ];
+  h.ask(session,'read-call','Check Gmail for WANotifier');
+  await settle();assert.equal(h.executes.length,1);assert.equal(h.cards.length,0);
+  await h.call('voice:end');
+});
 // ---- starting and the microphone -------------------------------------------------------------------------------------
 
 test('a denied microphone reports a clear error, opens no session and releases audio', async () => {
