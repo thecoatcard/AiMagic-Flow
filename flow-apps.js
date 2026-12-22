@@ -153,7 +153,9 @@ function createFlowApps({ request, getAccountKey, store }) {
     pendingPages.clear();
   }
 
-  return { page, featured, connect, disconnect, setDisabled, isDisabled, clear };
+  // One fresh preference read for a batch of synchronous discovery checks.
+  // Mutating actions continue to recheck isDisabled before execution.
+  return { page, featured, connect, disconnect, setDisabled, isDisabled, disabledSnapshot: disabledSet, clear };
 }
 
 module.exports = { FEATURED, cleanSlug, safeConnectUrl, createFlowApps };

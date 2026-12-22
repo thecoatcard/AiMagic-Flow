@@ -16,6 +16,9 @@ const MAX_CALLS_PER_ROUND = 4;
 const RESULT_BYTES = 12 * 1024;
 const ARGS_BYTES = 8 * 1024;
 const DISCOVERY_TTL_MS = 10 * 60 * 1000;
+const SEARCH_REUSE_MS = 15_000;
+const SEARCH_REUSE_ENTRIES = 8;
+const SEARCH_REUSE_MAX_BYTES = 64 * 1024;
 const EXECUTE_TIMEOUT_MS = 60_000;
 // The gateway needs a non-empty `text` on a request. Tool turns in history may carry empty text.
 const TOOL_RESULTS_MARKER = '(tool results)';
@@ -220,10 +223,11 @@ function createComposioTools({
   let scopeAccount = '';
   let scopeEpoch = 0;
   let discovered = new Map();
+  let searchReuse = new Map();
   let executed = new Map(); // chatId|callId -> promise of result, so one call id never runs twice
 
   const provenance=createReadProvenance({now});
-  const resetState = () => { scopeEpoch++; discovered = new Map(); executed = new Map(); provenance.clear(); };
+  const resetState = () => { scopeEpoch++; discovered = new Map(); searchReuse = new Map(); executed = new Map(); provenance.clear(); };
   function syncAccount() {
     const account = String(getAccount?.() || '');
     if (account !== scopeAccount) { scopeAccount = account; resetState(); }
@@ -246,7 +250,7 @@ function createComposioTools({
     }
   }
 
-  async function search(args, { signal } = {}) {
+  async function search(args, { signal, chatId, readScopeId, isUserRequestCurrent = () => true } = {}) {
     const started = now();
     const account = syncAccount();
     const epoch = scopeEpoch;
@@ -255,14 +259,41 @@ function createComposioTools({
     const query = typeof args?.query === 'string' ? args.query.trim().replace(/\s+/g, ' ') : '';
     if (query.length < 2 || query.length > 200) return envelope({ status: 'error', message: 'Give a search query of 2 to 200 characters.' });
     try {
-      const response = await request(`/v1/composio/search?q=${encodeURIComponent(query)}&view=flow`, { signal });
-      if (response?.status === 'unavailable') return envelope({ status: 'error', message: 'The app search could not be completed. Try again.' });
-      if (signal?.aborted || !isAppsAvailable() || account !== syncAccount() || epoch !== scopeEpoch) return envelope({ status: 'not_run', reason: 'cancelled', message: 'The account or connected-app setting changed. Search again.' });
+      // Only reusable action names/schemas, never an action result or an
+      // authorization verdict. Scope to the exact current chat turn and owner;
+      // hash the query so raw private search text is not retained in this cache.
+      const key = typeof chatId === 'string' && chatId && typeof readScopeId === 'string' && readScopeId
+        ? hashArgs([chatId, readScopeId, query]) : null;
+      if (!isUserRequestCurrent()) return envelope({ status: 'not_run', reason: 'cancelled', message: 'The request changed. Search again.' });
+      const cacheGeneration = searchReuse;
+      const cached = key && cacheGeneration.get(key);
+      const hit = !!cached && now() - cached.at >= 0 && now() - cached.at < SEARCH_REUSE_MS;
+      let entries;
+      if (hit) {
+        entries = JSON.parse(cached.json);
+      } else {
+        const response = await request(`/v1/composio/search?q=${encodeURIComponent(query)}&view=flow`, { signal });
+        if (response?.status === 'unavailable') return envelope({ status: 'error', message: 'The app search could not be completed. Try again.' });
+        entries = [...parseSearch(response)];
+      }
+      if (signal?.aborted || !isAppsAvailable() || account !== syncAccount() || epoch !== scopeEpoch || !isUserRequestCurrent()) return envelope({ status: 'not_run', reason: 'cancelled', message: 'The account or connected-app setting changed. Search again.' });
+      if (!hit && key && cacheGeneration === searchReuse && entries.length && entries.length <= 64) {
+        const json = JSON.stringify(entries);
+        if (byteLength(json) <= SEARCH_REUSE_MAX_BYTES) {
+          searchReuse.delete(key);
+          searchReuse.set(key, { at: now(), json });
+          while (searchReuse.size > SEARCH_REUSE_ENTRIES) searchReuse.delete(searchReuse.keys().next().value);
+        }
+      }
       const tools = [];
-      for (const [tool, schema] of parseSearch(response)) {
+      // Fetch the account's local disabled preference once rather than doing
+      // synchronous file reads once per returned action. Execution rechecks it.
+      const disabled = apps?.disabledSnapshot?.();
+      for (const [tool, schema] of entries) {
         const toolkit = toolkitOf(tool);
-        if (apps?.isDisabled?.(toolkit)) continue;
-        discovered.set(tool, { schema, at: now() });
+        if (disabled instanceof Set ? disabled.has(toolkit) : apps?.isDisabled?.(toolkit)) continue;
+        discovered.delete(tool);
+        discovered.set(tool, { schema, at: hit ? cached.at : now() });
         while (discovered.size > 64) discovered.delete(discovered.keys().next().value);
         if (tools.length < 8) tools.push({ tool, toolkit, summary: tool.toLowerCase().replaceAll('_', ' ').slice(0, 96) });
       }
@@ -271,12 +302,13 @@ function createComposioTools({
       for (const item of tools.slice(0, 3)) {
         const schema = discovered.get(item.tool)?.schema;
         if (!schema) continue;
-        const size = byteLength(JSON.stringify(schema));
+        const json = JSON.stringify(schema);
+        const size = byteLength(json);
         if (size > 3 * 1024 || size > budget) continue;
         budget -= size;
-        item.inputSchema = schema;
+        item.inputSchema = JSON.parse(json);
       }
-      note({ kind: 'search', outcome: 'ok', ms: now() - started });
+      note({ kind: 'search', outcome: 'ok', ms: now() - started, cacheHit: hit });
       return envelope({ status: 'ok', tools });
     } catch (err) {
       const kind = classifyFailure(err).kind;
@@ -484,7 +516,7 @@ function createComposioTools({
   function clear() { scopeAccount = ''; resetState(); }
   // Kept as a compatibility hook for disabling apps. No persisted or
   // per-tool trust exists: each automatic approval proves its scope afresh.
-  function revokeTrust() {}
+  function revokeTrust() { searchReuse = new Map(); }
 
   return { handle, search, clear, revokeTrust, declarations: () => FUNCTION_DECLARATIONS };
 }

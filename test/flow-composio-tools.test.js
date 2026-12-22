@@ -68,7 +68,8 @@ function setup(over = {}) {
   const tools = createComposioTools({
     request,
     isAppsAvailable:()=>state.available,
-    apps: { isDisabled: (slug) => disabled.has(slug) },
+    apps: { isDisabled: (slug) => disabled.has(slug), ...(over.disabledSnapshot && { disabledSnapshot: () => over.disabledSnapshot(disabled) }) },
+    ...(over.now && { now: over.now }),
     getAccount: () => account,
     getAccountLabel: () => 'me@example.com',
     requestApproval: (r) => approvals.request(r),
@@ -1006,4 +1007,68 @@ test('ownership or missing private connection errors are definite not-run result
     assert.match(response.message,/Nothing was changed/i);
     assert.equal(t.executes().length,1);
   }
+});
+
+
+test('repeat discovery reuses only bounded metadata within the exact current turn', async () => {
+  let now = 1000;
+  let snapshots = 0;
+  const t = setup({ now: () => now, disabledSnapshot: set => { snapshots++; return new Set(set); } });
+  t.ctx.readScopeId = 'one-turn';
+  const n = () => t.calls.filter(c => c.path.startsWith('/v1/composio/search')).length;
+  const first = await search(t);
+  assert.equal(first.status, 'ok');
+  assert.equal(n(), 1);
+  assert.equal(snapshots, 1);
+  // UI/controller or another consumer cannot corrupt the cached copy.
+  first.tools[0].inputSchema.required.push('fake_field');
+  const second = await search(t);
+  assert.equal(n(), 1);
+  assert.equal(snapshots, 2);
+  assert.deepEqual(second.tools[0].inputSchema.required, ['query']);
+  assert.equal(t.stats.at(-1).cacheHit, true);
+  // Disabled preferences are fresh even on a hit, as are the execution guards.
+  t.disabled.add('gmail');
+  const filtered = await search(t);
+  assert.ok(filtered.tools.every(tool => tool.toolkit !== 'gmail'));
+  assert.equal(n(), 1);
+  t.disabled.clear();
+  t.ctx.readScopeId = 'other-turn';
+  await search(t);
+  assert.equal(n(), 2);
+  now += 15_001;
+  await search(t);
+  assert.equal(n(), 3);
+  t.tools.revokeTrust('gmail');
+  await search(t);
+  assert.equal(n(), 4);
+  t.setAccount('u2');
+  await search(t);
+  assert.equal(n(), 5);
+  assert.equal(t.executes().length, 0);
+});
+
+test('unscoped, empty and stale discoveries are not reused', async () => {
+  const t = setup({ search: { results: [] } });
+  await search(t); await search(t);
+  t.ctx.readScopeId = 'a';
+  await search(t); await search(t);
+  assert.equal(t.calls.filter(c => c.path.startsWith('/v1/composio/search')).length, 4);
+  t.ctx.isUserRequestCurrent = () => false;
+  const cancelled = await search(t);
+  assert.equal(cancelled.status,'not_run');
+  assert.equal(t.calls.filter(c => c.path.startsWith('/v1/composio/search')).length, 4);
+});
+
+test('catalog cache never replaces fresh approval metadata or execution', async () => {
+  const t = setup({ auto: true, userRequest:'Check mail from WANotifier.' });
+  t.ctx.readScopeId='a';
+  await search(t); await search(t);
+  assert.equal(t.calls.filter(c => c.path.startsWith('/v1/composio/search')).length,1);
+  const res=await propose(t,'first',READ,{query:'WANotifier'});
+  assert.equal(res.status,'done');
+  await propose(t,'second',READ,{query:'WANotifier'});
+  assert.equal(t.calls.filter(c => c.path.startsWith('/v1/composio/tool-meta')).length,2);
+  assert.equal(t.calls.filter(c => c.path.startsWith('/v1/composio/toolkit-status')).length,2);
+  assert.equal(t.executes().length,2);
 });
