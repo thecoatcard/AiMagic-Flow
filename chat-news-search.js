@@ -18,6 +18,7 @@ const TODAY = /\b(?:today(?:['’]s|s)?|this morning|this evening)\b/i;
 const FRESH = /\b(?:today(?:['’]s|s)?|latest|current|currently|breaking|recent|now|this morning|this evening)\b/i;
 const PRIVATE_OR_ACTION = /\b(?:gmail|outlook|inbox|my emails?|my mails?|my messages?|my files?|my notes?|my documents?|my drafts?|attached|attachment|uploaded|screenshot|my company|my account|my contacts?|send|reply|forward|post|publish|draft|schedule|delete|edit|write (?:a|an|the) (?:mail|email|message)|subscribe|book|buy)\b/i;
 const HISTORICAL = /\b(?:yesterday|last week|last month|last year|in 20\d{2}|on \d{1,2} (?:january|february|march|april|may|june|july|august|september|october|november|december))\b/i;
+const NEWS_FILLER=new Set(("i want you to get me please can could would tell show give find fetch bring what is are the a an in of from for about on as and or with at how today todays latest current currently recent breaking news headlines briefing roundup daily coverage comprehensive top stories morning evening this now national politics political policy policies affairs government updates update details detailed full summary india indian").split(' '));
 const clean = (s, max=300) => String(s||'').replace(/\s+/g,' ').trim().slice(0,max);
 function calendarDay(time, zone) {
   const parts = new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(time));
@@ -39,13 +40,19 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   // alone is a stable question and should not run a latest-headlines search.
   if (!FRESH.test(text) && !/\b(?:news|headlines|current affairs|top stories|daily briefing)\b/i.test(text)) return null;
   const national=/\b(?:national politics|policy|policies|current affairs|political|government)\b/i.test(text);
-  const explicitTopic = /\b(?:sports?|cricket|football|technology|tech|entertainment|bollywood|stock market|weather|business|science|health|climate|election results|war|ukraine|gaza)\b/i.test(text);
+  // Preserve named subjects instead of forcing every country query into
+  // generic politics/policy buckets. Exclude only the words used to request
+  // a broad briefing, not the actual news topic.
+  const subject = text.replace(country.re || /$^/g,' ').toLowerCase()
+    .match(/[a-z0-9][a-z0-9-]{1,}/g)?.filter(w=>!NEWS_FILLER.has(w))||[];
+  const topicTerms=[...new Set(subject)];
+  const explicitTopic=topicTerms.length>0;
   const queryScope=country.name==='World'?'world':country.name;
   const topics=country!==DEFAULT_COUNTRY&&!explicitTopic?[
     { name:'National politics', query:queryScope+' national politics parliament', terms:/\b(?:politic|political|parliament|election|government|minist(?:er|ry)|cabinet|congress|bjp|senate|president|prime minister|modi|party|assembly|opposition|vote|coalition|court)\b/i },
     { name:'Policy and economy', query:queryScope+' government policy economy', terms:/\b(?:policy|policies|economy|economic|budget|tax|regulation|bill|legislation|law|court|scheme|cabinet|minist(?:er|ry)|government|rbi|trade|finance|inflation|jobs|investment)\b/i },
     { name:'National current affairs', query:queryScope+' latest national news', terms:null },
-  ]:[{ name: national?'Politics and current affairs':'Top stories', query:clean(text.replace(/\b(?:i want you to|get me|please|comprehensive coverage of|today(?:['’]s|s)?|latest)\b/gi,' '),160)||queryScope+' top news', terms:null }];
+  ]:[{ name: national?'Politics and current affairs':'Top stories', query:clean(text.replace(/\b(?:i want you to|get me|please|comprehensive coverage of|today(?:['’]s|s)?|latest)\b/gi,' '),160)||queryScope+' top news', terms:null, topicTerms }];
   const day=calendarDay(now,country.zone);
   return { topic:clean(text,180), region:country.name, zone:country.zone, hl:country.hl, gl:country.gl, ceid:country.ceid,
     day, dateLabel:dateLabel(now,country.zone), exactToday, now, topics:topics.slice(0,MAX_SEARCHES) };
@@ -96,6 +103,12 @@ function dateIsValid(ms,plan) {
 function relevantStory(title, snippet, topic, plan, publisher) {
   const text=title+' '+snippet;
   if(topic.terms&&!topic.terms.test(text))return false;
+  if(topic.topicTerms?.length){
+    const stem=w=>w.replace(/(?:ies)$/,'y').replace(/(?:s)$/,'');
+    const words=new Set(text.toLowerCase().match(/[a-z0-9][a-z0-9-]{1,}/g)?.map(stem)||[]);
+    const required=topic.topicTerms.map(stem);
+    if(!required.some(w=>words.has(w)))return false;
+  }
   // A national India briefing requires explicit Indian context in the article
   // evidence. A locally based publisher may also cover unrelated foreign news.
   if(plan.region==='India'){
@@ -156,7 +169,7 @@ function duplicateStory(a,b){
   // Same-day coverage often paraphrases a single event across publishers.
   // Avoid filling one category with repeated specific issues; retain different
   // subjects that merely mention the same common institution.
-  return a.topic===b.topic&&[...issuePairs(a.title)].some(p=>issuePairs(b.title).has(p));
+  return a.topic===b.topic&&same>=3&&same/Math.max(x.size,y.size)>=0.5&&[...issuePairs(a.title)].some(p=>issuePairs(b.title).has(p));
 }
 function headlinePriority(title){
   // Prefer concrete developments over explainers, calendars and opinion pieces.

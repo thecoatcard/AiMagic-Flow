@@ -65,3 +65,15 @@ test('generic app/voice public searches consume a shared physical request budget
   await search('latest Python release');assert.equal(calls,3);
   await assert.rejects(search('latest Java release'),/search limit/);
 });
+
+test('alternate search recovers richer evidence for an identical canonical URL',async()=>{
+  const plan=planPublicSearch('latest Node.js release');
+  const calls=[];
+  const response=await researchPublicSearch(plan,{search:async q=>{
+    calls.push(q);
+    return [article('Node.js 25 release','https://nodejs.org/en/blog/release/v25?utm_source='+calls.length,calls.length===1?'':'Version 25 now available')];
+  }});
+  assert.equal(calls.length,2);
+  assert.equal(response.insufficient,false);
+  assert.equal(response.results[0].snippet,'Version 25 now available');
+});

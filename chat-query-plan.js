@@ -66,9 +66,9 @@ function specificPage(url){
   }catch{return false;}
 }
 function rankPublicEvidence(raw,query,max=8){
-  const subject=tokens(query),seen=new Set(),rows=[];
+  const subject=tokens(query),byUrl=new Map();
   for(const item of Array.isArray(raw)?raw:[]){
-    const url=canonical(item?.url);if(!url||seen.has(url))continue;
+    const url=canonical(item?.url);if(!url)continue;
     const title=String(item?.title||'').trim().slice(0,240),snippet=String(item?.snippet||'').trim().slice(0,700);
     if(!title)continue;
     const terms=tokens(title+' '+snippet),match=[...subject].filter(t=>terms.has(t)).length;
@@ -77,9 +77,12 @@ function rankPublicEvidence(raw,query,max=8){
     // actual content. Homepages may provide context but cannot be evidence
     // of a current fact without supporting details.
     const specific=specificPage(url),score=match*4+(specific?4:0)+(snippet?2:0)+(/\b(?:official|documentation|release notes|research paper|government)\b/i.test(title)?1:0);
-    seen.add(url);rows.push({title,url,snippet,score,specific,host:new URL(url).hostname.replace(/^www\./,'')});
+    const row={title,url,snippet,score,specific,host:new URL(url).hostname.replace(/^www\./,'')};
+    const prior=byUrl.get(url);
+    // Alternate searches may recover the same article with an actual snippet.
+    if(!prior||(!prior.snippet&&snippet)||!!prior.snippet===!!snippet&&(score>prior.score||score===prior.score&&snippet.length>prior.snippet.length))byUrl.set(url,row);
   }
-  rows.sort((a,b)=>b.score-a.score);
+  const rows=[...byUrl.values()];rows.sort((a,b)=>b.score-a.score);
   const out=[],counts=new Map(),titles=new Set();
   for(const row of rows){
     const key=row.title.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();

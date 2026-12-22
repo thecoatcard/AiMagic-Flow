@@ -134,3 +134,20 @@ test('typed chat and Quick Ask share current-news routing without app/control ca
   assert.match(src,/runChat: \(request, context\) => startChat\(request, context\)/);
   assert.match(src,/allowPublicNews: !images\.length/);
 });
+
+test('specific subjects survive country planning and unrelated headlines are excluded',()=>{
+  const railway=planNewsSearch('latest India news about railway accident',[],{now:NOW});
+  assert.equal(railway.topics.length,1);
+  assert.match(railway.topics[0].query,/railway accident/);
+  const rows=[item({title:'India Parliament debates policy',url:link(1)}),item({title:'Indian railway accident prompts safety review',url:link(2)})];
+  assert.deepEqual(parseNewsFeed(rss(rows),railway,railway.topics[0]).map(x=>x.title),['Indian railway accident prompts safety review']);
+  const tech=planNewsSearch('latest technology news in India',[],{now:NOW});
+  assert.equal(tech.topics.length,1);
+  assert.deepEqual(parseNewsFeed(rss([item({title:'India launches technology research hub',url:link(3)}),...rows]),tech,tech.topics[0]).map(x=>x.title),['India launches technology research hub']);
+});
+
+test('shared subject phrase alone does not collapse distinct developments',()=>{
+  const base={topic:'National current affairs',publishedAt:new Date(NOW).toISOString()};
+  const rows=[{...base,url:link(1),publisherHost:'one.example',title:'Maharashtra schools reopen after heavy rain'},{...base,url:link(2),publisherHost:'two.example',title:'Maharashtra schools receive new funding'}];
+  assert.equal(diversify([rows]).length,2);
+});
