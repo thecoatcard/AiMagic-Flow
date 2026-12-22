@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {contrast,makeDiagramPalette,makeThemeVariables,rgbToHex,isSafeDiagramSource} from '../chat-diagram-theme.mjs';
+
+test('diagram role text/edge contrast and pie values remain readable',()=>{
+  for(const config of [
+    {surface:'#101629',ink:'#edf1fc',muted:'#9ca9c8',brand:'#8e96ff'},
+    {surface:'#ffffff',ink:'#172032',muted:'#536176',brand:'#4b53e3'},
+    {surface:'#04353f',ink:'#eee8d5',muted:'#93a1a1',brand:'#00aad7'},
+    {surface:'#2b2c26',ink:'#f8f8f2',muted:'#c2bfae',brand:'#a6e22e'},
+    {surface:'#080808',ink:'#ffffff',muted:'#ffffff',brand:'#ffd700',highContrast:true},
+  ]){
+    const p=makeDiagramPalette(config),v=makeThemeVariables(p);
+    for(const color of [p.primary,p.decision,p.terminal,p.storage,p.neutral]) assert.ok(contrast(p.ink,color)>=4.5);
+    for(const [stroke,fill] of [[p.primaryBorder,p.primary],[p.decisionBorder,p.decision],[p.terminalBorder,p.terminal],[p.storageBorder,p.storage]]) assert.ok(contrast(stroke,fill)>=3);
+    for(const color of p.pieColors) assert.ok(contrast(p.pieText,color)>=4.5);
+    assert.ok(contrast(p.edge,p.surface)>=4.5);
+    assert.equal(v.primaryColor,p.primary);assert.equal(v.background,p.surface);assert.equal(v.useGradient,false);
+  }
+});
+test('color input only accepts resolved numeric colors',()=>{
+  assert.equal(rgbToHex('rgb(16, 22, 41)'),'#101629');
+  assert.equal(rgbToHex('#Aabbcc'),'#aabbcc');
+  for(const input of ['url(example)','rgb(300, 0, 0)','#bad','red;display:none','var(--brand)']) assert.equal(rgbToHex(input),null);
+});
+test('untrusted custom style, links and resource directives are rejected; regular class and flowcharts remain supported',()=>{
+  for(const code of ['%%{init: {"securityLevel":"loose"}}%%\nflowchart TD\nA --> B',
+    '---\nconfig:\n themeCSS: bad\n---\nflowchart TD\nA --> B','flowchart TD\n A --> B; click A "https://example.test"',
+    'flowchart TD\n style A fill:red','flowchart TD\n classDef red fill:red','flowchart TD\n linkStyle 0 stroke:red',
+    'flowchart TD\n A@{img:"local.png",shape:img}','flowchart TD\n A["<img src=https://example.test>"]',
+  ]) assert.equal(isSafeDiagramSource(code),false,code);
+  assert.equal(isSafeDiagramSource('classDiagram\n class Animal\n Animal <|-- Dog'),true);
+  assert.equal(isSafeDiagramSource('flowchart TD\nA([Start]) --> B{Check?}\nB --> C[(Storage)]'),true);
+});

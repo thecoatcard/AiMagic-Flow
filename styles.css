@@ -1414,8 +1414,8 @@ nav .sidebar-chat-delete {
 .aiMagic-chat-welcome kbd { letter-spacing: 0.01em; }
 
 .aiMagic-widget-frame { display: block; width: 100%; height: 80px; border: 0; background: transparent; }
-.aiMagic-mermaid { display: flex; justify-content: center; overflow-x: auto; padding: 8px 0; }
-.aiMagic-mermaid svg { max-width: 100%; height: auto; }
+.aiMagic-mermaid { display: block; overflow-x: auto; padding: 14px 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); }
+.aiMagic-mermaid svg { display:block; margin-inline:auto; max-width: 100%; height: auto; }
 
 /* Inline review card for connected-app actions */
 .aiMagic-approval-card {

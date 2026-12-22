@@ -220,6 +220,38 @@ function renderChatMarkdown(source, { streaming = false } = {}) {
 
 const FRAME_URL = 'flow-dist/widget-frame.html';
 const MERMAID_URL = 'flow-dist/chat-mermaid.js';
+const diagramVersions = new WeakMap();
+let diagramObserver, diagramRefreshPending = false;
+function refreshHydratedDiagrams() {
+  if (diagramRefreshPending) return;
+  diagramRefreshPending = true;
+  requestAnimationFrame(() => {
+    diagramRefreshPending = false;
+    for (const host of document.querySelectorAll('.aiMagic-rich[data-kind="mermaid"][data-ready]')) {
+      try { renderDiagram(host, decodeCode(host.dataset.src)); } catch {}
+    }
+  });
+}
+function watchDiagramTheme() {
+  if (diagramObserver) return;
+  diagramObserver = new MutationObserver(refreshHydratedDiagrams);
+  diagramObserver.observe(document.documentElement, { attributes:true, attributeFilter:['class','data-palette'] });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refreshHydratedDiagrams);
+}
+function renderDiagram(host, code) {
+  watchDiagramTheme();
+  const version = (diagramVersions.get(host) || 0) + 1;
+  diagramVersions.set(host, version);
+  host.setAttribute('aria-busy','true');
+  loadMermaid(window.AiMagicMermaidUrl || MERMAID_URL)
+    .then(mermaid => host.isConnected && diagramVersions.get(host) === version ? mermaid.render(code) : null)
+    .then(svg => {
+      if (!svg || !host.isConnected || diagramVersions.get(host) !== version) return;
+      host.innerHTML = `<div class="aiMagic-mermaid">${svg}</div>`;
+      host.removeAttribute('aria-busy');
+    })
+    .catch(() => { if (host.isConnected && diagramVersions.get(host) === version) host.outerHTML = renderPlainCode(code, 'mermaid'); });
+}
 
 // Replaces the placeholders in a finished answer with charts, widgets and diagrams. A block that cannot be drawn stays as code.
 function hydrate(container) {
@@ -240,11 +272,7 @@ function hydrate(container) {
     } else if (kind === 'widget') {
       mountWidget(host, code, window.AiMagicWidgetFrameUrl || FRAME_URL);
     } else if (kind === 'mermaid') {
-      const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-      loadMermaid(window.AiMagicMermaidUrl || MERMAID_URL)
-        .then((mermaid) => mermaid.render(code, dark))
-        .then((svg) => { if (host.isConnected) host.innerHTML = `<div class="aiMagic-mermaid">${svg}</div>`; })
-        .catch(() => { if (host.isConnected) fallback(); });
+      renderDiagram(host, code);
     }
   }
 }
