@@ -94,6 +94,29 @@ function createLiveVoice({
 
   function safe(fn) { try { return fn(); } catch { return undefined; } }
 
+  function commitCaption(run, role, entry) {
+    const text=entry?.final?.trim();
+    if (!text || !entry.id) return;
+    // One provider turn may repeat its completed transcript. Deduplicate only
+    // within that turn; the same words in a later turn are legitimate.
+    const key=role+':'+text;
+    if(run.committedThisTurn.has(key))return;
+    run.committedThisTurn.add(key);
+    say({type:'transcript-committed',chatId:run.chatId,id:entry.id,role,text});
+  }
+  function discardUnfinishedHistory(run) {
+    run.completedOutput=[];
+    run.dropHistoryOutput=true;
+    run.caption.output=null;
+  }
+  function completeHistoryTurn(run) {
+    if(!run.caption.input?.interim)commitCaption(run,'input',run.caption.input);
+    if(!run.dropHistoryOutput&&!run.dropOutput){
+      for(const entry of run.completedOutput)commitCaption(run,'output',entry);
+      if(!run.caption.output?.interim)commitCaption(run,'output',run.caption.output);
+    }
+    run.completedOutput=[];run.committedThisTurn.clear();run.dropHistoryOutput=false;
+  }
   // Captions come from the gateway's input/output transcription frames only.
   // They never become approval decisions or instructions.
   function transcript(run, frame) {
@@ -101,6 +124,10 @@ function createLiveVoice({
     if (!['input','output'].includes(role) || typeof frame.text !== 'string') return;
     if (role === 'input' && frame.text.trim()) {
       if (!run.caption.input) {
+        // A new utterance interrupts any uncompleted assistant transcript.
+        if(run.caption.output||run.completedOutput.length)discardUnfinishedHistory(run);
+        run.dropHistoryOutput=false;
+        run.completedOutput=[];
         delegate.cancelActive?.();
         run.userRequestEpoch++;
         run.finalUserRequest = '';
@@ -123,7 +150,8 @@ function createLiveVoice({
       // Only the gateway's finalized INPUT transcription is user intent.
       // A model-generated flow_delegate request, interim speech or output
       // transcription cannot authorize a silent app action.
-      if (role === 'input') run.finalUserRequest = entry.final.trim();
+      if (role === 'input') { run.finalUserRequest = entry.final.trim(); commitCaption(run,'input',entry); }
+      else if(!run.dropOutput&&!run.dropHistoryOutput)run.completedOutput.push(entry);
       run.caption[role] = null;
     }
   }
@@ -202,7 +230,7 @@ function createLiveVoice({
         run.dropOutput = false;
         stopProgress(run);
         run.lastInputAt = now();
-        run.caption.output = null;
+        discardUnfinishedHistory(run);
         run.previousFinalUserRequest = '';
         delegate.cancelActive?.();
         run.userRequestEpoch++;
@@ -213,6 +241,7 @@ function createLiveVoice({
       },
       onTurnComplete: () => {
         if (!live(run, seq)) return;
+        completeHistoryTurn(run);
         run.dropOutput = false;
         run.caption = { input: null, output: null };
         run.previousFinalUserRequest = run.finalUserRequest;
@@ -339,6 +368,7 @@ function createLiveVoice({
     run.session = null;
     stopProgress(run, true);
     run.caption = { input: null, output: null };
+    run.completedOutput=[];run.committedThisTurn.clear();run.dropHistoryOutput=false;
     run.userRequestEpoch++;
     run.finalUserRequest = '';
     run.previousFinalUserRequest = '';
@@ -383,7 +413,7 @@ function createLiveVoice({
     const run = cur = {
       chatId: newChatId(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
       reconnecting: false, sent: new Set(), cancelled: new Set(), received: new Set(), tick: null, stopping: null,
-      caption: { input: null, output: null }, captionId: 0, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '',
+      caption: { input: null, output: null }, captionId: 0, completedOutput:[], committedThisTurn:new Set(), dropHistoryOutput:false, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '',
       progressLabel: '', progressTimer: null, progressAbort: null, progressPlaying: false, lastProgressAt: -Infinity, lastProgressLabel: '', progressRepeats: 0, lastInputAt: -Infinity,
     };
     lastEmitted = '';
@@ -473,6 +503,7 @@ function createLiveVoice({
     run.previousFinalUserRequest = '';
     safe(() => audio.flush());
     // The model may still be sending this reply. Ignore it until the turn ends or the user speaks.
+    discardUnfinishedHistory(run);
     run.dropOutput = run.speaking || run.dropOutput;
     run.speaking = false;
     publish(run);

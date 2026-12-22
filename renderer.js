@@ -39,6 +39,9 @@ const MAX_INPUT_HEIGHT = 132;
 
 let chatHistory = [];
 let conversations = [];
+let historyOwner = '';
+let historyReady = false;
+let privateHistoryReadable=true;
 let conversationSearchCache = new WeakMap();
 let activeConversationId = null;
 let chatAttachedImage = null;
@@ -342,6 +345,7 @@ $('aimagic-goto-key').onclick = () => {
 
 const acctNumber = (n) => Number(n || 0).toLocaleString();
 let acctSession = null;
+let accountSessionRevision=0;
 let acctOtpSent = false;
 let usageRequest = 0;
 
@@ -450,7 +454,9 @@ async function acctLoadUsage() {
 }
 
 function acctApplySession(session) {
-  if (acctSession?.authenticated && (!session?.authenticated || session.email !== acctSession.email)) {
+  const nextOwner=voiceHistoryOwner(session);
+  if (acctSession?.authenticated && (!session?.authenticated || nextOwner !== voiceHistoryOwner(acctSession))) {
+    invalidateVoiceBinding();
     usageRequest++;
     acctSetUsagePending('');
     $('acct-u-events').replaceChildren();
@@ -463,6 +469,7 @@ function acctApplySession(session) {
     endVoiceCards();
   }
   acctSession = session;
+  applyHistoryOwner(nextOwner);
   const signedIn = !!session?.authenticated;
   $('acct-signedout').hidden = signedIn;
   $('acct-signedin').hidden = !signedIn;
@@ -472,8 +479,9 @@ function acctApplySession(session) {
 }
 
 async function acctRefresh() {
+  const revision=accountSessionRevision;
   const session = await window.api.getSessionStatus().catch(() => null);
-  if (!session) return;
+  if (!session||revision!==accountSessionRevision) return;
   acctApplySession(session);
   if (session.authenticated) void acctLoadUsage();
 }
@@ -526,6 +534,7 @@ $('acct-logout').onclick = async () => {
 $('acct-u-refresh').onclick = () => void acctLoadUsage();
 
 window.api.onSessionChanged((session) => {
+  accountSessionRevision++;
   acctApplySession(session);
   if (session?.authenticated) void acctLoadUsage();
 });
@@ -589,7 +598,7 @@ function setStreamingState(active) {
 }
 
 async function chatSend() {
-  if (chatStreaming || fileComposer.preparing) return;
+  if (chatStreaming || fileComposer.preparing || liveVoiceState!=='idle') return;
   const inputEl = $('aiMagic-chat-input');
   const rawPrompt = inputEl.value.trim();
   if (!rawPrompt && !chatAttachedImage && !fileComposer.count) return;
@@ -833,12 +842,73 @@ function reportHistoryError(message) {
   if (!$('page-chat-history').checkVisibility()) window.showFlowError(message);
 }
 
+function voiceHistoryOwner(session) {
+  const email=typeof session?.email==='string'?session.email.trim().toLowerCase():'';
+  if(!session?.authenticated||!email)return '';
+  const server=typeof session.baseUrl==='string'?session.baseUrl.trim().replace(/\/+$/,'').toLowerCase():'';
+  return 'voice:'+server+'|'+email;
+}
+function ownerHistoryKey(owner){return CONVERSATIONS_KEY+':'+encodeURIComponent(owner);}
+function normalizeSavedConversations(items) {
+  return Array.isArray(items)?items.filter(c=>c&&typeof c.id==='string'&&Array.isArray(c.messages)).map(c=>({
+    id:c.id,title:String(c.title||'Previous conversation'),createdAt:String(c.createdAt||''),
+    updatedAt:String(c.updatedAt||c.createdAt||''),
+    ...(typeof c.voiceOwner==='string'&&c.voiceOwner?{voiceOwner:c.voiceOwner}:{}),
+    messages:c.messages.filter(m=>m&&['user','model'].includes(m.role)&&typeof m.text==='string'),
+  })):[];
+}
+function partitionHistory(all,owner) {
+  // The old unowned text store remains separate from authenticated voice history.
+  const legacy=all.filter(c=>!c.voiceOwner);
+  let scoped=[];privateHistoryReadable=true;
+  if(owner)try{
+    const stored=JSON.parse(localStorage.getItem(ownerHistoryKey(owner))||'[]');
+    if(!Array.isArray(stored))throw new Error('Invalid stored history');
+    scoped=normalizeSavedConversations(stored).filter(c=>c.voiceOwner===owner);
+  }catch{privateHistoryReadable=false;reportHistoryError('Could not load your private voice conversations.');}
+  conversations=[...legacy,...scoped];
+  conversations.sort((a,b)=>Date.parse(b.updatedAt||b.createdAt)-Date.parse(a.updatedAt||a.createdAt));
+}
+function applyHistoryOwner(owner) {
+  if(owner===historyOwner)return;
+  historyOwner=owner;
+  if(!historyReady)return;
+  partitionHistory(conversations,owner);
+  conversationSearchCache=new WeakMap();
+  if(activeConversationId&&!conversations.some(c=>c.id===activeConversationId)){
+    startNewChat(false);
+  }
+  renderChatHistory();
+  if(owner&&!activeConversationId&&conversations.length)openConversation(conversations[0].id);
+}
+function writePrivateVoiceHistory(visible=conversations){
+  if(!historyOwner||!privateHistoryReadable)throw new Error('Private voice history is unavailable');
+  localStorage.setItem(ownerHistoryKey(historyOwner),JSON.stringify(visible.filter(c=>c.voiceOwner===historyOwner)));
+}
+function writeLegacyConversations(visible=conversations){
+  // The unowned legacy key must never hold a newly authenticated voice turn.
+  localStorage.setItem(CONVERSATIONS_KEY,JSON.stringify(visible.filter(c=>!c.voiceOwner)));
+}
+function writeVisibleHistory(visible=conversations) {
+  if(historyOwner)writePrivateVoiceHistory(visible);
+  writeLegacyConversations(visible);
+}
+function writeHistoryFor(conversation,visible=conversations){
+  if(conversation?.voiceOwner===historyOwner&&conversation?.voiceOwner)writePrivateVoiceHistory(visible);
+  else if(!conversation?.voiceOwner)writeLegacyConversations(visible);
+  else throw new Error('Conversation owner changed');
+}
+function writeLegacyHistory(conversation) {
+  if(conversation?.voiceOwner)localStorage.removeItem(HISTORY_KEY);
+  else localStorage.setItem(HISTORY_KEY,JSON.stringify(chatHistory.slice(-20)));
+}
 function saveChatHistory() {
   if (!chatHistory.length) {
     if (!activeConversationId) return;
+    const removed=conversations.find(c=>c.id===activeConversationId);
     const remaining = conversations.filter((item) => item.id !== activeConversationId);
     try {
-      localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(remaining));
+      writeHistoryFor(removed,remaining);
       conversations = remaining;
       activeConversationId = null;
       localStorage.removeItem(HISTORY_KEY);
@@ -861,8 +931,8 @@ function saveChatHistory() {
   conversation.messages = chatHistory.slice();
   conversations.sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt));
   try {
-    localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(conversations));
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(chatHistory.slice(-20)));
+    writeHistoryFor(conversation);
+    writeLegacyHistory(conversation);
     $('chat-history-status').textContent = '';
   } catch {
     reportHistoryError('Could not save chat history. Device storage may be full.');
@@ -931,15 +1001,18 @@ function renderChatHistory({ sidebar = true } = {}) {
 
 async function deleteConversation(id) {
   const conversation = conversations.find((item) => item.id === id);
+  const owner=historyOwner;
   if (!conversation || !await window.confirmFlowAction('Delete this conversation?', 'This conversation will be deleted from this device. This cannot be undone.', 'Delete')) return false;
+  if(owner!==historyOwner||!conversations.includes(conversation))return false;
   const remaining = conversations.filter((item) => item.id !== id);
   try {
-    localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(remaining));
+    writeHistoryFor(conversation,remaining);
   } catch {
     reportHistoryError('Could not update saved conversations.');
     return false;
   }
   conversations = remaining;
+  if(voiceBinding?.conversationId===id){invalidateVoiceBinding();void window.voiceApi?.end();}
   if (activeConversationId === id) startNewChat(false);
   if (!conversations.length) {
     try {
@@ -1610,14 +1683,17 @@ document.addEventListener('flow-page-change', ({ detail }) => {
 });
 $('chat-history-new').addEventListener('click', startNewChat);
 $('chat-history-clear').addEventListener('click', async () => {
-  if (!conversations.length || !await window.confirmFlowAction('Clear chat history?', 'This deletes every saved conversation from this device. This cannot be undone.', 'Delete all')) return;
+  const owner=historyOwner;
+  if (!conversations.length || !await window.confirmFlowAction('Clear chat history?', 'This deletes your currently visible saved conversations from this device. This cannot be undone.', 'Delete all')) return;
+  if(owner!==historyOwner)return;
   try {
-    localStorage.setItem(CONVERSATIONS_KEY, '[]');
+    writeVisibleHistory([]);
   } catch {
     $('chat-history-status').textContent = 'Could not clear saved conversations.';
     return;
   }
   conversations = [];
+  invalidateVoiceBinding();
   startNewChat(false);
   try {
     localStorage.removeItem(HISTORY_KEY);
@@ -1936,10 +2012,58 @@ const VOICE_MIC_DENIED = 'Microphone access was denied. Allow microphone access 
 let liveVoiceHideTimer = 0;
 let liveVoiceChatId = '';
 let voiceConversation = null;
+let voiceBinding = null;
+let voiceStartOwner = '';
 let voiceTranscriptRows = new Map();
 let voiceActivity = null;
 let voiceActivityOutcome = 'done';
 
+function invalidateVoiceBinding(){voiceBinding=null;voiceStartOwner='';}
+function bindVoiceHistory(chatId) {
+  const owner=voiceHistoryOwner(acctSession);
+  if(!chatId||!owner||owner!==historyOwner||owner!==voiceStartOwner)return null;
+  voiceStartOwner='';
+  const existing=conversations.find(c=>c.id===activeConversationId&&c.voiceOwner===owner);
+  const conversationId=existing?.id||('voice-chat-'+chatId);
+  voiceBinding={chatId,owner,conversationId};
+  // Legacy typed history is device-local and its original owner is unknown.
+  // Start an isolated voice conversation rather than silently claim it.
+  if(!existing){
+    activeConversationId=conversationId;chatHistory=[];
+    clearDeferredChatVisuals();
+    $('aiMagic-chat-messages').innerHTML=WELCOME_HTML;
+    renderSidebarHistory();
+  }
+  return voiceBinding;
+}
+function commitVoiceHistory(e) {
+  const binding=voiceBinding;
+  if(!binding||liveVoiceState==='idle'||e.chatId!==binding.chatId||binding.owner!==historyOwner||
+     binding.owner!==voiceHistoryOwner(acctSession)||!['input','output'].includes(e.role)||typeof e.id!=='string'||
+     !e.id||e.id.length>100||typeof e.text!=='string'||!e.text.trim())return;
+  const marker=e.chatId+':'+e.role+':'+e.id;
+  const text=e.text.trim().slice(0,12000);
+  let conversation=conversations.find(c=>c.id===binding.conversationId);
+  if(conversation&&conversation.voiceOwner!==binding.owner)return;
+  const now=new Date().toISOString();
+  if(!conversation){
+    conversation={id:binding.conversationId,voiceOwner:binding.owner,title:'Live Voice',createdAt:now,updatedAt:now,messages:[]};
+    conversations.unshift(conversation);
+  }
+  if(conversation.messages.some(m=>m.voiceCommit===marker))return;
+  conversation.messages=[...conversation.messages,{role:e.role==='input'?'user':'model',text,voiceCommit:marker}];
+  const first=conversation.messages.find(m=>m.role==='user'&&m.text);
+  conversation.title=String(first?.text||'Live Voice').replace(/\s+/g,' ').slice(0,90);
+  conversation.updatedAt=now;
+  if(activeConversationId===conversation.id)chatHistory=conversation.messages.slice();
+  conversations.sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
+  try{
+    writePrivateVoiceHistory();
+    if(activeConversationId===conversation.id)localStorage.removeItem(HISTORY_KEY);
+    $('chat-history-status').textContent='';
+  }catch{reportHistoryError('Could not save Live Voice conversation. Device storage may be full.');}
+  renderChatHistory();
+}
 function ensureVoiceConversation() {
   const messages = $('aiMagic-chat-messages');
   if (voiceConversation?.isConnected) return voiceConversation;
@@ -1952,7 +2076,7 @@ function ensureVoiceConversation() {
   return voiceConversation;
 }
 function voiceCaption(e) {
-  if (e.chatId !== liveVoiceChatId || liveVoiceState === 'idle' || !['input','output'].includes(e.role) || typeof e.text !== 'string' || !e.text.trim()) return;
+  if (!voiceBinding || e.chatId !== voiceBinding.chatId || e.chatId !== liveVoiceChatId || activeConversationId!==voiceBinding.conversationId || voiceBinding.owner!==historyOwner || liveVoiceState === 'idle' || !['input','output'].includes(e.role) || typeof e.text !== 'string' || !e.text.trim()) return;
   const host = ensureVoiceConversation();
   const key = e.role + ':' + String(e.id);
   let row = voiceTranscriptRows.get(key);
@@ -1965,7 +2089,7 @@ function voiceCaption(e) {
     wrap.append(row);
     host.append(wrap);
     voiceTranscriptRows.set(key,row);
-    // Keep the current-call transcript bounded; it is not retained in saved history.
+    // Keep ephemeral caption rows bounded. Committed turns are saved separately.
     if (voiceTranscriptRows.size > 100) {
       const [oldKey, oldRow] = voiceTranscriptRows.entries().next().value;
       oldRow.parentElement?.remove(); voiceTranscriptRows.delete(oldKey);
@@ -1981,7 +2105,7 @@ function finishVoiceActivity(outcome = voiceActivityOutcome) {
 }
 function voiceNotice(message) {
   const label = String(message || '').slice(0,200).trim();
-  if (!label || liveVoiceState === 'idle') return;
+  if (!label || liveVoiceState === 'idle' || !voiceBinding || voiceBinding.owner!==historyOwner || activeConversationId!==voiceBinding.conversationId) return;
   if (!voiceActivity) {
     voiceActivity = new AimagicActivity.ActivityView();
     const host = ensureVoiceConversation();
@@ -2004,6 +2128,8 @@ function drawLiveVoice(e) {
   const bar = $('voice-bar');
   const btn = $('aiMagic-live-voice-btn');
   if (!bar || !btn || !e) return;
+  if(e.state==='idle'&&e.chatId&&liveVoiceChatId&&e.chatId!==liveVoiceChatId)return;
+  if(e.state!=='idle'&&e.chatId&&e.chatId!==liveVoiceChatId&&!voiceStartOwner)return;
   clearTimeout(liveVoiceHideTimer);
   liveVoiceState = VOICE_STATE_TEXT[e.state] ? e.state : 'idle';
   const on = liveVoiceState !== 'idle';
@@ -2013,6 +2139,11 @@ function drawLiveVoice(e) {
     finishVoiceActivity('cancelled');
     voiceConversation = null;
     voiceTranscriptRows.clear();
+    bindVoiceHistory(liveVoiceChatId);
+  }
+  if(!on){
+    if(voiceBinding&&activeConversationId===voiceBinding.conversationId&&!conversations.some(c=>c.id===voiceBinding.conversationId))activeConversationId=null;
+    invalidateVoiceBinding();
   }
   $('page-chat').classList.toggle('flow-voice-active', on);
   if (!on) finishVoiceActivity('cancelled');
@@ -2056,6 +2187,7 @@ if (window.voiceApi) {
     if (e?.type === 'state') drawLiveVoice(e);
     else if (e?.type === 'notice' && liveVoiceState !== 'idle' && (!e.chatId || e.chatId === liveVoiceChatId)) voiceNotice(e.message);
     else if (e?.type === 'transcript') voiceCaption(e);
+    else if (e?.type === 'transcript-committed') commitVoiceHistory(e);
   });
   window.voiceApi.onApproval((evt) => {
     if (!evt || !liveVoiceChatId || evt.chatId !== liveVoiceChatId) return;
@@ -2082,6 +2214,8 @@ if (window.voiceApi) {
   $('aiMagic-live-voice-btn').onclick = async () => {
     if (liveVoiceState !== 'idle') return void window.voiceApi.end();
     if (chatStreaming || chatVoiceState !== 'idle') return showComposerError('Finish the current chat or dictation first, then start Live Voice.');
+    voiceStartOwner=voiceHistoryOwner(acctSession);
+    if(!voiceStartOwner||voiceStartOwner!==historyOwner)return showComposerError('Sign in before starting Live Voice.');
     $('aiMagic-chat-mic-status').textContent = '';
     drawLiveVoice({ state: 'connecting', muted: false });
     const res = await window.voiceApi.start().catch(() => null);
@@ -2134,13 +2268,7 @@ document.addEventListener('keydown', (e) => {
 try {
   const savedConversations = JSON.parse(localStorage.getItem(CONVERSATIONS_KEY) || 'null');
   if (Array.isArray(savedConversations)) {
-    conversations = savedConversations.filter((item) => item && typeof item.id === 'string' && Array.isArray(item.messages)).map((item) => ({
-      id: item.id,
-      title: String(item.title || 'Previous conversation'),
-      createdAt: String(item.createdAt || ''),
-      updatedAt: String(item.updatedAt || item.createdAt || ''),
-      messages: item.messages.filter((message) => message && ['user', 'model'].includes(message.role) && typeof message.text === 'string'),
-    }));
+    conversations = normalizeSavedConversations(savedConversations).filter(c=>!c.voiceOwner);
   } else {
     const legacy = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
     if (Array.isArray(legacy) && legacy.length) {
@@ -2154,10 +2282,14 @@ try {
       }
     }
   }
-  conversations.sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt));
+  historyReady=true;
+  partitionHistory(conversations,historyOwner);
   renderChatHistory();
   if (conversations.length) openConversation(conversations[0].id);
 } catch {
+  historyReady=true;
+  partitionHistory([],historyOwner);
+  renderChatHistory();
   $('chat-history-status').textContent = 'Could not load saved conversations.';
 }
 

@@ -138,3 +138,37 @@ test('rapid restart waits for the previous audio release, and Read Aloud remains
   assert.ok(idleAt>=0&&connectingAt>idleAt);assert.equal(voice.audioBusy(),true);
   const final=voice.end();await drain();release();await final;assert.equal(voice.audioBusy(),false);
 });
+test('history commits finalized user turns and completed assistant transcripts only, deduplicating interim and repeated frames',async()=>{
+ const h=fixture();await h.voice.start();
+ const commits=()=>h.events.filter(e=>e.type==='transcript-committed').map(({role,text})=>({role,text}));
+ h.hooks.onTranscript({role:'input',text:'check',final:false});
+ h.hooks.onTranscript({role:'input',text:'Check Gmail',final:true,finished:true});
+ h.hooks.onTranscript({role:'input',text:'Check Gmail',final:true,finished:true});
+ h.voice.reportProgress('voice-test','Waiting for your approval');
+ h.hooks.onTranscript({role:'output',text:'Found ',final:true});
+ h.hooks.onTranscript({role:'output',text:'Found two.',final:true});
+ assert.deepEqual(commits(),[{role:'input',text:'Check Gmail'}]);
+ h.hooks.onTurnComplete();
+ assert.deepEqual(commits(),[{role:'input',text:'Check Gmail'},{role:'output',text:'Found two.'}]);
+ h.hooks.onTranscript({role:'input',text:'Check Gmail',final:true,finished:true});
+ h.hooks.onTranscript({role:'output',text:'Second answer',final:true,finished:true});
+ h.hooks.onTurnComplete();
+ assert.deepEqual(commits().slice(-2),[{role:'input',text:'Check Gmail'},{role:'output',text:'Second answer'}]);
+ await h.voice.end();h.hooks.onTranscript({role:'output',text:'Stale',final:true});h.hooks.onTurnComplete();
+ assert.equal(commits().length,4);
+});
+test('history discards interrupted assistant output and unfinished speech, while preserving previously confirmed turns',async()=>{
+ const h=fixture();await h.voice.start();
+ const commits=()=>h.events.filter(e=>e.type==='transcript-committed').map(({role,text})=>({role,text}));
+ h.hooks.onTranscript({role:'input',text:'First request',final:true,finished:true});
+ h.hooks.onTranscript({role:'output',text:'Unfinished answer',final:true});
+ h.hooks.onInterrupted();
+ h.hooks.onTranscript({role:'output',text:'Late interrupted output',final:true});
+ h.hooks.onTurnComplete();
+ h.hooks.onTranscript({role:'input',text:'Second request',final:true});
+ h.hooks.onTranscript({role:'output',text:'Completed answer',final:true});
+ h.hooks.onTurnComplete();
+ h.hooks.onTranscript({role:'input',text:'Private unfinished interim',final:false});
+ await h.voice.end();
+ assert.deepEqual(commits(),[{role:'input',text:'First request'},{role:'input',text:'Second request'},{role:'output',text:'Completed answer'}]);
+});
