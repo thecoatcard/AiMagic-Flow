@@ -10,12 +10,13 @@ const isId = v => typeof v === 'string' && ID.test(v);
 const bounded = (v, max) => typeof v === 'string' && v.trim() && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v);
 const requestId = v => typeof v === 'string' && /^[A-Za-z0-9._:-]{1,100}$/.test(v) ? v : null;
 function operation(name, params = {}) {
-  const { id, runId, instruction, timezone, confirmed, clientRequestId } = params || {};
+  const { id, runId, instruction, timezone, confirmed, clientRequestId, expectedNextRunAt } = params || {};
   const item = isId(id) ? '/' + id : null;
   const schedule = bounded(instruction, 500) && bounded(timezone, 100);
+  const previewTime = expectedNextRunAt===undefined||(typeof expectedNextRunAt==='string'&&Number.isFinite(Date.parse(expectedNextRunAt))&&new Date(expectedNextRunAt).toISOString()===expectedNextRunAt);
   switch(name) {
     case 'preview': return schedule ? ['POST', '/preview', { instruction, timezone }, true] : null;
-    case 'create': return schedule && confirmed === true && requestId(clientRequestId) ? ['POST', '', { instruction, timezone, confirmed:true, clientRequestId }] : null;
+    case 'create': return schedule && previewTime && confirmed === true && requestId(clientRequestId) ? ['POST', '', { instruction, timezone, confirmed:true, clientRequestId, ...(expectedNextRunAt!==undefined&&{expectedNextRunAt}) }] : null;
     case 'list': return ['GET', '', undefined, true];
     case 'runs': return item && ['GET', item+'/runs', undefined, true];
     case 'pause': case 'resume': return item && ['POST', item+'/'+name, {}];
@@ -28,7 +29,7 @@ function operation(name, params = {}) {
 // account ID, installation ID, lease token or arbitrary body comes from renderer.
 function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindow,
   confirmReminder, notify = () => {}, onUpdated = () => {}, fetchImpl=globalThis.fetch,
-  delay = ms => new Promise(resolve => setTimeout(resolve,ms)), now=Date.now, heartbeatMs=30000, requestTimeoutMs=12000 }) {
+  delay = ms => new Promise(resolve => setTimeout(resolve,ms)), now=Date.now, heartbeatMs=30000, requestTimeoutMs=12000, createTimeoutMs=25000 }) {
   let active = false, timer = null, epoch = 0, reviewBusy = false;
   let deviceAbort = new AbortController();
   let seen=new Set(), unavailableGeneration=null, watchingGeneration=null;
@@ -51,7 +52,7 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
       timer=setTimeout(()=>{
         resolve(ERROR('Scheduled tasks timed out. Refresh to check status before retrying.'));
         deadline.abort();
-      },requestTimeoutMs);
+      },op[0]==='POST'&&op[1]===''?createTimeoutMs:requestTimeoutMs);
     });
     try {
       return await Promise.race([callWithinDeadline(s,op,()=>guard()&&!signal.aborted,signal),timeout]);
@@ -94,6 +95,7 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
       if(!response.ok || data?.ok!==true) {
         if(response.status===400 && data?.code==='INVALID_SCHEDULE' && bounded(data.error,300)) return ERROR(data.error);
         if(response.status===409 && data?.code==='PRIVATE_CONNECTION_REQUIRED') return ERROR('Connect one verified personal Gmail account before scheduling this check.');
+        if(response.status===409 && data?.code==='TASK_PREVIEW_CHANGED') return ERROR('The next run time changed. Preview the schedule again before confirming.',{previewChanged:true});
         if(response.status===409 && data?.code==='DEVICE_OFFLINE') return ERROR('The scheduled device is offline. Reconnect and refresh.');
         // Backend messages may contain technical internals; expose only known status.
         return ERROR(response.status===409?'This task changed or is already being reviewed. Refresh and try again.':response.status===401||response.status===403?'Scheduled tasks are not authorized for this account.':'Scheduled task request could not be completed.');
@@ -138,12 +140,17 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
       const handoff=c.task.scope.operation==='review_handoff';
       const draft=handoff?c.task.scope.resource:c.task.instruction;
       if(!bounded(draft,500))return ERROR('This desktop instruction could not be safely prepared for review.');
+      // A slow claim response must not leave a human modal open beyond the
+      // server's reviewed lease. Abort the actual modal and keep finish fenced.
+      const remaining=Date.parse(c.expiresAt)-now();
+      if(remaining<=0)return ERROR('The review expired. Refresh to check the reminder status.');
+      const reviewSignal=AbortSignal.any([cancelSignal,AbortSignal.timeout(Math.max(1,Math.min(remaining,120000)))]);
       let acknowledged=false, displayed=false;
       try {
         if(!visible(e))return ERROR('Open the app to review the reminder.');
-        const answer=await confirmReminder(getWindow(),draft,{handoff,cancelSignal}); acknowledged=answer===true; displayed=answer===true||answer===false;
+        const answer=await confirmReminder(getWindow(),draft,{handoff,cancelSignal:reviewSignal}); acknowledged=answer===true; displayed=answer===true||answer===false;
       } catch {}
-      if(!valid() || Date.parse(c.expiresAt)<=now())return ERROR('The review expired. Refresh to check the reminder status.');
+      if(!valid() || reviewSignal.aborted || Date.parse(c.expiresAt)<=now())return ERROR('The review expired. Refresh to check the reminder status.');
       const status=acknowledged?(handoff?'handed_off':'succeeded'):displayed?'cancelled':'unknown';
       const result=await call(s,['POST','/device/finish',{taskId:id,runId,leaseToken:c.leaseToken,status,
         summary:acknowledged?(handoff?'Desktop instruction reviewed and released as a manual draft. No desktop action was executed.':'Reminder displayed and acknowledged on this device. No additional action was executed.'):displayed?'Reminder review dismissed. No action was executed.':'Could not confirm reminder was displayed. No action was executed.'}],valid,cancelSignal);

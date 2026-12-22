@@ -41,7 +41,7 @@
       const pending = bridge()[method](arg);
       if (method === 'reviewDevice') return await pending;
       return await Promise.race([pending,new Promise(resolve=> {
-        timer=setTimeout(()=>resolve({ok:false,error:'Scheduled tasks did not respond. Refresh to check status before trying again.'}),20000);
+        timer=setTimeout(()=>resolve({ok:false,error:'Scheduled tasks did not respond. Refresh to check status before trying again.'}),method==='create'?35000:20000);
       })]);
     } catch { return {ok:false,error:'Could not reach scheduled tasks. Check your connection and try again.'}; }
     finally { clearTimeout(timer); }
@@ -244,10 +244,10 @@
     if(!preview||preview.instruction!==input.value.trim()||state.busy.has('create'))return;
     const e=state.epoch;
     state.createRequest ||= requestId();state.busy.add('create');syncControls();message('Creating the confirmed task…');
-    const r=await call('create',{instruction:preview.instruction,timezone:zone,confirmed:true,clientRequestId:state.createRequest});
+    const r=await call('create',{instruction:preview.instruction,timezone:zone,confirmed:true,clientRequestId:state.createRequest,expectedNextRunAt:preview.data.nextRunAt});
     if(!active(e))return;
     state.busy.delete('create');
-    if(!r?.ok){message(errorText(r,'Task creation could not be confirmed. Retry to check the same request.'),true);syncControls();return;}
+    if(!r?.ok){if(r?.previewChanged)closePreview();message(errorText(r,'Task creation could not be confirmed. Retry to check the same request.'),true);syncControls();return;}
     if(r.item){state.list=[r.item,...state.list.filter(t=>t.id!==r.item.id)];paintBadge();renderList();}
     closePreview();input.value='';syncControls();message('Task created. You can pause it or view its history at any time.');await loadList({quiet:true,force:true});
   }
