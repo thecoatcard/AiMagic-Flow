@@ -86,7 +86,9 @@ if (!process.versions.electron) {
       const outer=rect(composer);
       const buttons=[...toolbar.querySelectorAll('button')].filter(e=>e.checkVisibility()).map(e=>({id:e.id,rect:rect(e)}));
       const notes=document.querySelector('.flow-attachment-chip'),text=cs(input).color,back=cs(composer).backgroundColor;
-      const result={outer,buttons,width:innerWidth,height:innerHeight,overflow:document.documentElement.scrollWidth>innerWidth,toolOverflow:toolbar.scrollWidth>toolbar.clientWidth+1,
+      const live=document.getElementById('aiMagic-live-voice-btn'),label=live.querySelector('.aimagic-live-label');
+      const liveLabelFits=!label.checkVisibility()||rect(label)[2]<=rect(live)[2]+1;
+      const result={outer,buttons,liveLabelFits,width:innerWidth,height:innerHeight,overflow:document.documentElement.scrollWidth>innerWidth,toolOverflow:toolbar.scrollWidth>toolbar.clientWidth+1,
         body:ratio(text,back),secondary:ratio(cs(input,'::placeholder').color,back),hint:ratio(token('--polish-secondary'),token('--flow-ui-canvas')),
         chip:ratio(cs(notes).color,cs(notes).backgroundColor),primary:ratio(cs(send).color,cs(send).backgroundColor),
         loaded:[...document.styleSheets].some(s=>s.href?.endsWith('/apple-design-polish.css')),theme:rootStyle.getPropertyValue('--brand'),
@@ -102,6 +104,7 @@ if (!process.versions.electron) {
         assert.ok(m.loaded,'Polish CSS missing');
         assert.equal(m.overflow,false,size+' '+theme+' page overflow');
         assert.equal(m.toolOverflow,false,size+' '+theme+' toolbar overflow');
+        assert.equal(m.liveLabelFits,true,size+' '+theme+' Live Voice label fits button');
         assert.ok(m.outer[0]>=-1&&m.outer[2]<=m.width+1&&m.outer[3]<=m.height+1,size+' '+theme+' composer outside viewport');
         for(const b of m.buttons) assert.ok(b.rect[4]>=32&&b.rect[5]>=32&&b.rect[0]>=m.outer[0]-1&&b.rect[2]<=m.outer[2]+1&&b.rect[3]<=m.outer[3]+1,size+' '+theme+' invalid toolbar '+b.id);
         for(const k of ['body','secondary','hint','chip','primary'])assert.ok(m[k]>=4.5,size+' '+theme+' '+k+' contrast '+m[k]);

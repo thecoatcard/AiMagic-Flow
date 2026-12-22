@@ -64,6 +64,7 @@
 .flow-composer-tools .aimagic-send-btn,
 .flow-composer-tools .aimagic-stop-btn { min-height: 36px; min-width: 36px; }
 .flow-composer-tools .flow-labelled-tool { font-size: .76rem; font-weight: 550; }
+.flow-composer-tools .aimagic-live-btn { flex: 0 0 auto; min-width: 36px; width: auto; }
 .flow-composer-tools .aimagic-tool-btn:not(.recording):not(.starting):not(.transcribing) { color: var(--polish-secondary); }
 .flow-composer-tools .aimagic-tool-btn[data-enabled="true"] { color: var(--polish-label); }
 .flow-composer-tools .aimagic-tool-btn:hover:not(:disabled) { color: var(--polish-label); }
