@@ -47,9 +47,10 @@ if(!process.versions.electron){
     assert.equal(geometry.font,'15px');
     const read=()=>run(()=>{
       const svg=document.querySelector('.aiMagic-mermaid svg');
-      const node=svg.querySelector('.node rect, .node path, .node polygon');const probe=document.createElement('span');probe.style.color='var(--panel)';document.body.append(probe);
-      const surface=getComputedStyle(probe).color;probe.style.color='var(--brand)';const brand=getComputedStyle(probe).color;probe.style.color='var(--ink)';const ink=getComputedStyle(probe).color;probe.style.color='var(--ink-2)';const muted=getComputedStyle(probe).color;
-      const result={id:svg.id,fill:getComputedStyle(node).fill,surface,brand,ink,muted,labels:svg.textContent,role:svg.getAttribute('role'),shapes:[...svg.querySelectorAll('.node')].map(n=>({class:n.getAttribute('class'),shape:n.dataset.shape,children:[...n.children].map(c=>c.tagName)}))};probe.remove();return result;
+      const node=svg.querySelector('.node rect, .node path, .node polygon');
+      const color=token=>{const probe=document.createElement('span');probe.hidden=true;probe.style.color='var('+token+')';document.documentElement.append(probe);const value=getComputedStyle(probe).color;probe.remove();return value;};
+      const surface=color('--panel'),brand=color('--brand'),ink=color('--ink'),muted=color('--ink-2');
+      const result={id:svg.id,fill:getComputedStyle(node).fill,surface,brand,ink,muted,labels:svg.textContent,role:svg.getAttribute('role'),shapes:[...svg.querySelectorAll('.node')].map(n=>({class:n.getAttribute('class'),shape:n.dataset.shape,children:[...n.children].map(c=>c.tagName)}))};return result;
     });
     async function saveSnapshot(directory,name){
       const verified=fs.realpathSync(directory),temp=fs.realpathSync(os.tmpdir());assert.ok(verified.startsWith(temp+path.sep));

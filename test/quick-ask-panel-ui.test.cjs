@@ -40,7 +40,9 @@ if(!process.versions.electron){
     assert.equal(await run("typeof window.api==='undefined' && typeof window.require==='undefined'"),true);
     for(const theme of ['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast']){
       event({type:'theme',theme});
-      await delay(30);
+      const expectedState=theme==='system'?':root:not(.theme-dark):not(.theme-light):not([data-palette])':theme==='dark'||theme==='light'?':root.theme-'+theme+':not([data-palette])':':root[data-palette="'+theme+'"]';
+      const paletteMatches=`(()=>{if(!document.querySelector(${JSON.stringify(expectedState)}))return false;const p=document.querySelector('.qa-panel'),a=document.createElement('span');a.style.backgroundColor='var(--panel)';document.body.append(a);const ok=getComputedStyle(p).backgroundColor===getComputedStyle(a).backgroundColor;a.remove();return ok;})()`;
+      await wait(paletteMatches);
       const result=await run(`(()=>{const p=document.querySelector('.qa-panel'),a=document.createElement('span');a.style.backgroundColor='var(--panel)';document.body.append(a);const result=[getComputedStyle(p).backgroundColor,getComputedStyle(a).backgroundColor,p.scrollWidth,p.getBoundingClientRect().height,innerWidth,innerHeight,document.body.scrollWidth];a.remove();return result;})()`);
       assert.equal(result[0],result[1],theme);assert.ok(result[2]<=result[4]&&result[3]<=result[5],theme+" "+JSON.stringify(result));
     }
@@ -54,7 +56,7 @@ if(!process.versions.electron){
     assert.equal(calls.length,0);
     assert.equal(await run("document.getElementById('qa-activity').open"),false);
     assert.match(await run("document.getElementById('qa-steps').textContent"),/Searching Gmail/);
-    for (const theme of ['coatcard-dark','coatcard-light','monokai-like','high-contrast']){event({type:'theme',theme});await delay(40);const colors=await run(`(()=>{const b=document.querySelector('.aiMagic-approval-btn.primary'),p=document.createElement('span');p.style.color='var(--brand-ink)';document.body.append(p);const r=[getComputedStyle(b).color,getComputedStyle(p).color];p.remove();return r})()`);assert.equal(colors[0],colors[1],theme);}
+    for (const theme of ['coatcard-dark','coatcard-light','monokai-like','high-contrast']){event({type:'theme',theme});await wait(`document.documentElement.dataset.palette===${JSON.stringify(theme)}`);const readColors=`(()=>{const b=document.querySelector('.aiMagic-approval-btn.primary'),p=document.createElement('span');p.style.color='var(--brand-ink)';document.body.append(p);const r=[getComputedStyle(b).color,getComputedStyle(p).color];p.remove();return r})()`;await wait(`(()=>{const c=${readColors};return c[0]===c[1]})()`);const colors=await run(readColors);assert.equal(colors[0],colors[1],theme);}
     const snapshotDir=process.env.AIMAGIC_QUICKASK_SNAPSHOT_DIR;
     if(snapshotDir){const dest=fs.realpathSync(snapshotDir);assert.ok(dest.startsWith(fs.realpathSync(os.tmpdir())+path.sep));event({type:'theme',theme:'coatcard-dark'});await run('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');await w.webContents.capturePage();await delay(100);fs.writeFileSync(path.join(dest,'quick-ask-approval.png'),(await w.webContents.capturePage()).toPNG());}
     await run("document.querySelector('.aiMagic-approval-btn.primary').click()");

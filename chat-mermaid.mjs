@@ -6,19 +6,20 @@ let queue = Promise.resolve();
 
 function resolvePalette() {
   // Reading the app's resolved CSS colors handles explicit palettes, system and high contrast.
-  const probe = document.createElement('span');
-  probe.hidden = true;
-  document.documentElement.append(probe);
   function color(token) {
+    // Separate probes prevent sequential style reads from sharing a stale
+    // computed color during a Chromium theme invalidation.
+    const probe = document.createElement('span');
+    probe.hidden = true;
     probe.style.color = 'var(' + token + ')';
-    return getComputedStyle(probe).color;
+    document.documentElement.append(probe);
+    try { return getComputedStyle(probe).color; }
+    finally { probe.remove(); }
   }
-  try {
-    return makeDiagramPalette({
-      surface: color('--panel'), ink: color('--ink'), muted: color('--ink-2'),
-      brand: color('--brand'), highContrast: document.documentElement.dataset.palette === 'high-contrast',
-    });
-  } finally { probe.remove(); }
+  return makeDiagramPalette({
+    surface: color('--panel'), ink: color('--ink'), muted: color('--ink-2'),
+    brand: color('--brand'), highContrast: document.documentElement.dataset.palette === 'high-contrast',
+  });
 }
 
 function cleanRenderedSvg(svg, palette, shapes) {
