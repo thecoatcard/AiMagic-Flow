@@ -77,7 +77,7 @@ export function makeThemeVariables(p) {
     clusterBkg:p.neutral, clusterBorder:p.neutralBorder, titleColor:p.ink,
     defaultLinkColor:p.edge, edgeLabelBackground:p.surface, flowContainerStroke:p.neutralBorder,
     radius:7, strokeWidth:p.highContrast?2:1.4, fontFamily:'Segoe UI, Arial, sans-serif',
-    fontSize:'14px', fontWeight:500, useGradient:false, dropShadow:'none',
+    fontSize:'15px', fontWeight:500, useGradient:false, dropShadow:'none',
     actorBkg:p.primary, actorBorder:p.primaryBorder, actorTextColor:p.ink, actorLineColor:p.edge,
     signalColor:p.edge, signalTextColor:p.ink, labelBoxBkgColor:p.neutral, labelBoxBorderColor:p.neutralBorder,
     labelTextColor:p.ink, loopTextColor:p.ink, noteBkgColor:p.decision,

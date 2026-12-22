@@ -62,12 +62,48 @@ function cleanRenderedSvg(svg, palette, shapes) {
     ${selector}.node[data-flow-shape="storage"] .label-container { fill:${palette.storage} !important; stroke:${palette.storageBorder} !important; }
     ${selector}.cluster rect { rx:10px; ry:10px; stroke-width:1.25px; filter:none !important; }
     ${selector}.cluster-label text, ${selector}.cluster-label tspan, ${selector}.titleText { font-weight:600; }
+    ${selector}.cluster-label text, ${selector}.cluster-label tspan { paint-order:stroke fill; stroke:${palette.neutral}; stroke-width:5px; stroke-linejoin:round; stroke-linecap:round; }
     ${selector}.flowchart-link, ${selector}.relation, ${selector}.messageLine0, ${selector}.messageLine1 { stroke-linecap:round; stroke-linejoin:round; }
     ${selector}.edgeLabel rect { rx:4px; ry:4px; opacity:1; }
   `;
   element.append(themeStyle);
+  // Draw cluster headings over entering connectors, never through the letters.
+  // Preserve their exact generated position and all connector geometry.
+  for (const label of [...element.querySelectorAll('.cluster > .cluster-label')]) {
+    const cluster = label.parentElement, root = cluster.closest('.root');
+    if (!root || !cluster.id) continue;
+    const transforms = [];
+    for (let parent=cluster; parent && parent!==root; parent=parent.parentElement) {
+      if (parent.hasAttribute('transform')) transforms.unshift(parent.getAttribute('transform'));
+    }
+    const foreground = parsed.createElementNS(svgNS,'g');
+    if (transforms.length) foreground.setAttribute('transform',transforms.join(' '));
+    label.setAttribute('data-flow-cluster-title',cluster.id);
+    foreground.append(label); root.append(foreground);
+  }
+  // Give multiline SVG labels extra leading without forcing the graph to reflow.
+  // Limit the total expansion and keep the original center; flowchart node
+  // padding reserves more than enough space for these few extra pixels.
+  for (const node of element.querySelectorAll('.node[id*="-flowchart-"]')) {
+    for (const text of node.querySelectorAll('.label text')) {
+      const rows = [...text.querySelectorAll(':scope > tspan.text-outer-tspan')];
+      if (rows.length < 2 || rows.some(row => !/^-?[\d.]+em$/.test(row.getAttribute('y') || ''))) continue;
+      const extra = Math.min(.12, .5 / (rows.length - 1));
+      rows.forEach((row,index) => row.setAttribute('y',(parseFloat(row.getAttribute('y')) + (index-(rows.length-1)/2)*extra).toFixed(3)+'em'));
+    }
+  }
+  // Mermaid sizes edge labels to the glyph bounds. Add a small opaque margin
+  // around the text while leaving its anchor and the line routing unchanged.
+  for (const rect of element.querySelectorAll('.edgeLabel rect')) {
+    const values = ['x','y','width','height'].map(k => Number(rect.getAttribute(k)));
+    if (values.some(v=>!Number.isFinite(v)) || values[2]<=0 || values[3]<=0) continue;
+    rect.setAttribute('x', values[0]-5); rect.setAttribute('y', values[1]-3);
+    rect.setAttribute('width', values[2]+10); rect.setAttribute('height', values[3]+6);
+  }
   const width = Number((element.getAttribute('viewBox') || '').split(/\s+/)[2]);
-  if (Number.isFinite(width) && width > 0) element.style.minWidth = Math.min(1400, Math.round(width * .72)) + 'px';
+  // Keep the SVG at its measured CSS pixel width. Wide diagrams scroll instead
+  // of scaling a 15px label into tiny, unreadable text on smaller windows.
+  if (Number.isFinite(width) && width > 0) element.style.minWidth = Math.ceil(width) + 'px';
   element.setAttribute('role','img');
   if (!element.hasAttribute('aria-label') && !element.hasAttribute('aria-labelledby')) element.setAttribute('aria-label','Diagram');
   return new XMLSerializer().serializeToString(element);
@@ -84,8 +120,13 @@ window.AiMagicMermaid = {
         themeVariables: makeThemeVariables(palette), htmlLabels: false, look: 'classic',
         secure: ['secure','securityLevel','startOnLoad','maxTextSize','maxEdges','suppressErrorRendering','theme','themeVariables','themeCSS','look','htmlLabels','flowchart','sequence','class','state','er','gantt','pie'],
         maxTextSize: 20000, maxEdges: 160, suppressErrorRendering: true,
-        flowchart: { curve: 'basis', nodeSpacing: 36, rankSpacing: 42, padding: 15, useMaxWidth: true },
-        sequence: { actorMargin: 44, boxMargin: 10, messageMargin: 30, useMaxWidth: true },
+        flowchart: { curve: 'basis', nodeSpacing: 48, rankSpacing: 58, padding: 22, diagramPadding: 18,
+          wrappingWidth: 210, subGraphTitleMargin: { top: 12, bottom: 14 }, useMaxWidth: true },
+        sequence: { actorMargin: 54, boxMargin: 14, messageMargin: 40, boxTextMargin: 8, noteMargin: 14,
+          diagramMarginX: 20, diagramMarginY: 18, actorFontSize: 15, messageFontSize: 15, noteFontSize: 15, useMaxWidth: true },
+        class: { padding: 18, nodeSpacing: 45, rankSpacing: 54, diagramPadding: 18, useMaxWidth: true },
+        state: { padding: 16, nodeSpacing: 44, rankSpacing: 52, diagramPadding: 18, useMaxWidth: true },
+        er: { entityPadding: 18, nodeSpacing: 45, rankSpacing: 54, diagramPadding: 18, useMaxWidth: true },
       });
       const staging = document.createElement('div');
       staging.setAttribute('aria-hidden','true');

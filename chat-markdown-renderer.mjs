@@ -247,7 +247,7 @@ function renderDiagram(host, code) {
     .then(mermaid => host.isConnected && diagramVersions.get(host) === version ? mermaid.render(code) : null)
     .then(svg => {
       if (!svg || !host.isConnected || diagramVersions.get(host) !== version) return;
-      host.innerHTML = `<div class="aiMagic-mermaid">${svg}</div>`;
+      host.innerHTML = `<div class="aiMagic-mermaid" tabindex="0" aria-label="Diagram, scroll horizontally if needed">${svg}</div>`;
       host.removeAttribute('aria-busy');
     })
     .catch(() => { if (host.isConnected && diagramVersions.get(host) === version) host.outerHTML = renderPlainCode(code, 'mermaid'); });

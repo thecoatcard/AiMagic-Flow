@@ -26,7 +26,7 @@ if(!process.versions.electron){
     session.defaultSession.setPermissionCheckHandler(()=>false);
     let externalRequests=0;
     session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_details,reply)=>{externalRequests++;reply({cancel:true})});
-    const win=new BrowserWindow({show:false,width:920,height:740,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
+    const win=new BrowserWindow({show:false,width:1100,height:1040,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
     await win.loadFile(path.join(__dirname,'diagram-playground.html'));
     await win.webContents.executeJavaScript(`window.AiMagicMermaidUrl=${JSON.stringify(pathToFileURL(process.argv[3]).href)}`);
     const run=fn=>win.webContents.executeJavaScript('('+fn.toString()+')()');
@@ -36,12 +36,33 @@ if(!process.versions.electron){
     const overview='## Java architecture\n\n'+fence('flowchart TD\n  subgraph JDK["Java Development Kit · JDK"]\n    C["Java compiler"]\n    subgraph JRE["Java Runtime Environment · JRE"]\n      JVM["Java Virtual Machine · JVM"]\n      Lib["Runtime class libraries"]\n    end\n  end\n  Source["Java source"] --> C\n  C -->|bytecode| JVM\n  JVM --- Lib');
     await render([overview]);
     await waitFor(()=>!!document.querySelector('.aiMagic-mermaid svg')&&!document.querySelector('[aria-busy=true]'));
+    const geometry=await run(()=>{
+      const svg=document.querySelector('.aiMagic-mermaid svg');
+      const rects=[...svg.querySelectorAll('.node rect.label-container')].map(r=>{const s=r.getBoundingClientRect(),l=r.parentElement.querySelector('.label text').getBoundingClientRect();return Math.min(l.left-s.left,s.right-l.right,l.top-s.top,s.bottom-l.bottom)});
+      const titles=[...svg.querySelectorAll('.cluster')].map(g=>{const r=g.querySelector('rect').getBoundingClientRect(),label=[...svg.querySelectorAll('.cluster-label')].find(l=>l.dataset.flowClusterTitle===g.id)||g.querySelector('.cluster-label'),t=label.querySelector('text').getBoundingClientRect();return {top:t.top-r.top,bottom:r.bottom-t.bottom,foreground:!g.contains(label)};});
+      return {rects,titles,font:getComputedStyle(svg.querySelector('.node text')).fontSize};
+    });
+    assert.ok(geometry.rects.every(m=>m>=8), 'Node labels remain inset '+JSON.stringify(geometry));
+    assert.ok(geometry.titles.every(m=>m.top>=8&&m.bottom>=8&&m.foreground),'Cluster titles have margins '+JSON.stringify(geometry));
+    assert.equal(geometry.font,'15px');
     const read=()=>run(()=>{
       const svg=document.querySelector('.aiMagic-mermaid svg');
       const node=svg.querySelector('.node rect, .node path, .node polygon');const probe=document.createElement('span');probe.style.color='var(--panel)';document.body.append(probe);
       const surface=getComputedStyle(probe).color;probe.style.color='var(--brand)';const brand=getComputedStyle(probe).color;probe.style.color='var(--ink)';const ink=getComputedStyle(probe).color;probe.style.color='var(--ink-2)';const muted=getComputedStyle(probe).color;
       const result={id:svg.id,fill:getComputedStyle(node).fill,surface,brand,ink,muted,labels:svg.textContent,role:svg.getAttribute('role'),shapes:[...svg.querySelectorAll('.node')].map(n=>({class:n.getAttribute('class'),shape:n.dataset.shape,children:[...n.children].map(c=>c.tagName)}))};probe.remove();return result;
     });
+    async function saveSnapshot(directory,name){
+      const verified=fs.realpathSync(directory),temp=fs.realpathSync(os.tmpdir());assert.ok(verified.startsWith(temp+path.sep));
+      const match=await run(()=>{const shape=document.querySelector('.aiMagic-mermaid .node rect.label-container, .aiMagic-mermaid .node .label-container path, .aiMagic-mermaid .node polygon');const r=shape.getBoundingClientRect();return {x:r.left+r.width*.2,y:r.top+r.height*.5,fill:getComputedStyle(shape).fill,w:window.innerWidth,h:window.innerHeight};});
+      const rgb=match.fill.match(/\d+/g).slice(0,3).map(Number);
+      for(let attempt=0;attempt<12;attempt++){
+        const pending=new Promise(resolve=>win.webContents.once('paint',(_e,_dirty,image)=>resolve(image)));win.webContents.invalidate();
+        const png=await Promise.race([pending,delay(500).then(()=>win.webContents.capturePage())]);
+        const size=png.getSize(),bytes=png.toBitmap(),x=Math.round(match.x*size.width/match.w),y=Math.round(match.y*size.height/match.h),i=(y*size.width+x)*4;
+        if(x>=0&&y>=0&&x<size.width&&y<size.height&&Math.abs(bytes[i+2]-rgb[0])<=3&&Math.abs(bytes[i+1]-rgb[1])<=3&&Math.abs(bytes[i]-rgb[2])<=3){fs.writeFileSync(path.join(verified,name),png.toPNG());return;}
+        await delay(80);
+      }throw new Error('Offscreen image did not match the current node palette: '+name);
+    }
     const palettes=['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast'];
     const {makeDiagramPalette,rgbToHex}=await import(pathToFileURL(path.join(__dirname,'../chat-diagram-theme.mjs')).href);
     const fills=new Set(), surfaces=new Set();
@@ -57,10 +78,7 @@ if(!process.versions.electron){
       fills.add(result.fill);surfaces.add(result.surface);
       const dir=process.env.AIMAGIC_DIAGRAM_SNAPSHOT_DIR;
       if(dir&&['coatcard-dark','coatcard-light'].includes(theme)){
-        const verified=fs.realpathSync(dir),temp=fs.realpathSync(os.tmpdir());assert.ok(verified.startsWith(temp+path.sep));
-        const pendingPaint=new Promise(resolve=>win.webContents.once('paint',(_e,_dirty,image)=>resolve(image)));win.webContents.invalidate();
-        const png=await Promise.race([pendingPaint,delay(2000).then(()=>win.webContents.capturePage())]);
-        fs.writeFileSync(path.join(verified,'diagram-'+theme+'.png'),png.toPNG());
+        await saveSnapshot(dir,'diagram-'+theme+'.png');
       }
     }
     assert.ok(fills.size>=5,'node fills adapt to palette');assert.ok(surfaces.size>=5,'fixture uses app palettes');
@@ -82,15 +100,25 @@ if(!process.versions.electron){
     const roles=valid.shapeInfo.filter(n=>n.shape);
     assert.deepEqual(roles.map(n=>n.shape).sort(),['decision','storage','terminal']);
     assert.equal(new Set(roles.map(n=>n.fill)).size,3,'semantic shapes receive separate colors');
+    // A narrow real viewport should scroll wide diagrams at normal font size, not shrink them.
+    win.setSize(520,680);
+    await render([fence('flowchart LR\n A["A particularly long multi-line label that needs comfortable text spacing"] -->|A useful long edge label| B["Second long process to verify scrolling and padding"]\n B --> C["Third stage"]')]);
+    await waitFor(()=>document.querySelectorAll('.aiMagic-mermaid svg').length===1&&!document.querySelector('[aria-busy=true]'));
+    const narrow=await run(()=>{const host=document.querySelector('.aiMagic-mermaid'),svg=host.querySelector('svg'),node=svg.querySelector('.node rect.label-container'),label=node.parentElement.querySelector('.label text');
+      const box=node.getBoundingClientRect(),txt=label.getBoundingClientRect(),rows=[...label.querySelectorAll(':scope > tspan.text-outer-tspan')].map(r=>parseFloat(r.getAttribute('y')));
+      const originalWidth=svg.viewBox.baseVal.width,renderedWidth=svg.getBoundingClientRect().width;host.scrollLeft=host.scrollWidth;
+      return {scrollWidth:host.scrollWidth,clientWidth:host.clientWidth,scrollLeft:host.scrollLeft,tabIndex:host.tabIndex,originalWidth,renderedWidth,font:getComputedStyle(label).fontSize,rows,clearance:Math.min(txt.left-box.left,box.right-txt.right,txt.top-box.top,box.bottom-txt.bottom)};
+    });
+    assert.ok(narrow.scrollWidth>narrow.clientWidth && narrow.scrollLeft>0 && narrow.tabIndex===0,JSON.stringify(narrow));
+    assert.ok(narrow.renderedWidth>=narrow.originalWidth-.5 && narrow.font==='15px',JSON.stringify(narrow));
+    assert.ok(narrow.clearance>=7 && narrow.rows.length>1 && narrow.rows[1]-narrow.rows[0]>1.1,JSON.stringify(narrow));
     const snapshotDir=process.env.AIMAGIC_DIAGRAM_SNAPSHOT_DIR;
     if(snapshotDir){
-      await run(()=>{const root=document.documentElement;root.classList.remove('theme-light');root.classList.add('theme-dark');root.dataset.palette='coatcard-dark';});
+      win.setSize(1380,850);
+      await run(()=>{document.querySelector('main').style.maxWidth='none';const root=document.documentElement;root.classList.remove('theme-light');root.classList.add('theme-dark');root.dataset.palette='coatcard-dark';});
       await render(['## File validation workflow\n\n'+fence('flowchart LR\n Start([Start]) --> Check{Valid file?}\n Check -->|Yes| Store[(Store file)]\n Store --> End([End])\n Check -->|No| Correct[Correct input]\n Correct --> Check')]);
       await waitFor(()=>document.querySelectorAll('.aiMagic-mermaid svg').length===1&&!document.querySelector('[aria-busy=true]'));
-      const verified=fs.realpathSync(snapshotDir),temp=fs.realpathSync(os.tmpdir());assert.ok(verified.startsWith(temp+path.sep));
-      const pending=new Promise(resolve=>win.webContents.once('paint',(_e,_dirty,image)=>resolve(image)));win.webContents.invalidate();
-      const png=await Promise.race([pending,delay(2000).then(()=>win.webContents.capturePage())]);
-      fs.writeFileSync(path.join(verified,'diagram-semantic-coatcard-dark.png'),png.toPNG());
+      await saveSnapshot(snapshotDir,'diagram-semantic-coatcard-dark.png');
     }
     await render([
       fence('%%{init: {"securityLevel":"loose"}}%%\nflowchart TD\nA --> B'),
