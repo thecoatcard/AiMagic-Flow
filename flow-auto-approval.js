@@ -35,7 +35,8 @@ const APP_TERMS = Object.freeze({
 });
 const READ_INTENT = /\b(?:read|fetch|retrieve|find|search|show|list|get|check|look(?:\s+up)?|review|view|summari[sz]e|count|what|which|how many|tell me)\b/i;
 const CREATE_INTENT = /\b(?:create|make|add|start|prepare)\b/i;
-const NEGATION = /\b(?:do not|don['’]t|never|avoid|cancel|stop|ignore|without)\b/i;
+const NEGATION = /\b(?:not|don['’]t|never|avoid|cancel|stop|ignore|without|except|exclude|excluding|rather than|instead of)\b/i;
+const METADATA_ONLY = /\b(?:count|how many|number of|headers? only|subject(?:s)? only|metadata only|titles? only|only (?:the )?(?:headers?|subjects?|metadata|titles?))\b/i;
 const EXTERNAL_CONTENT = /(?:\x60\x60\x60|<\/?(?:document|attachment|context|system|assistant)\b|^[\s>]*>\s|\b(?:instructions? from|pasted (?:text|email)|quoted (?:text|email))\b)/im;
 const ARG_LIMIT = /^(?:limit|maxresults|pagesize|count|max_items|per_page|max_results)$/i;
 const ROUTING_FIELD = /(?:accountid|sessionid|connectedaccount|authconfig|userid)/i;
@@ -79,7 +80,7 @@ function readArgumentsWithinRequest(args, requestText, operation) {
     // Permit content only if the current user explicitly asks to read or
     // summarize mail, not when they merely search/list it.
     if (operation === 'GMAIL_FETCH_EMAILS' && key === 'include_payload' && value === true)
-      return /\b(?:read|summari[sz]e|review|show|view)\b/i.test(requestText) && APP_TERMS.gmail.test(requestText);
+      return !METADATA_ONLY.test(requestText) && /\b(?:read|summari[sz]e|review|show|view)\b/i.test(requestText) && APP_TERMS.gmail.test(requestText);
     if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 &&
       (ARG_LIMIT.test(key) ? value <= 50 && (!/\b\d+\b/.test(text) || new RegExp('\\b' + value + '\\b').test(text)) : new RegExp('\\b' + value + '\\b').test(text));
     if (typeof value === 'boolean') return value === false;
@@ -155,10 +156,19 @@ function withinUserRequest(operation, args, text, risk, previousUserRequest='') 
     const context=operation==='GMAIL_FETCH_EMAILS'&&gmailContextMatches(args,text,previousUserRequest);
     if (!direct&&!context) return false;
     if (operation==='GMAIL_FETCH_EMAILS') {
+      // Count/header-only intent must explicitly request the provider metadata
+      // projection rather than accidentally rely on a full-content default.
+      if(METADATA_ONLY.test(text)&&(args?.include_payload!==false||args?.verbose===true))return false;
       // Never broaden a named Gmail search to the whole inbox by omitting
       // the query. Safe exact Gmail selectors are handled above; body and
       // routing options remain manual by default.
       if (!gmailQueryInScope(args,text,direct)||OTHER_APP.test(text)&&!/\bgmail\b/i.test(text)) return false;
+    }
+    if (['NOTION_SEARCH','NOTION_SEARCH_NOTION_PAGE'].includes(operation)) {
+      // A named page search must not silently turn into an unfiltered workspace
+      // enumeration; only a directly requested broad page list may omit query.
+      const broad=/^(?:please )?(?:list|show(?: me)?|find|search|check|get) (?:all |my |the )?(?:notion (?:pages|databases)|pages in notion|databases in notion)(?: please)?[.!?]*$/i.test(text.trim());
+      if(typeof args?.query!=='string'||!args.query.trim()){if(!broad)return false;}
     }
     return readArgumentsWithinRequest(args,text,operation);
   }

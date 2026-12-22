@@ -312,6 +312,19 @@ test('Notion documented search result page ID and bounded child block provenance
   const pending=propose(t,'other',CONTENTS,{block_id:'32345678-1234-1234-1234-123456789abc'});await t.flush();
   assert.equal(t.cards().length,1);t.click('declined');await pending;
 });
+test('sensitive sibling message invalidates exact Gmail thread provenance even after a previous safe observation',async()=>{
+  const marker='a'.repeat(64),thread='19aa12bb34cc56de',message='19aa12bb34cc56dd';
+  const {createReadProvenance}=require('../flow-read-provenance');
+  const p=createReadProvenance(),ctx={chatId:'c',readScopeId:'turn',userRequest:'Read Gmail for WANotifier',signal:new AbortController().signal,isUserRequestCurrent:()=>true};
+  const s=p.scope(ctx,'u1');
+  p.record(s,READ,{messages:[{messageId:message,threadId:thread,subject:'WANotifier status'}]},marker,ctx);
+  assert.equal(p.lookup(s,'GMAIL_GET_THREAD',{thread_id:thread},ctx),marker);
+  p.record(s,READ,{messages:[{messageId:message,threadId:thread,subject:'WANotifier status'},{messageId:'19aa12bb34cc56df',threadId:thread,subject:'Your verification code'}]},marker,ctx);
+  assert.equal(p.lookup(s,'GMAIL_GET_THREAD',{thread_id:thread},ctx),null);
+  assert.equal(p.lookup(s,'GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID',{message_id:message},ctx),marker);
+  p.record(s,READ,{messages:[{messageId:message,threadId:thread,subject:'WANotifier status'}]},marker,ctx);
+  assert.equal(p.lookup(s,'GMAIL_GET_THREAD',{thread_id:thread},ctx),null);
+});
 test('routine write requires consent and literal title, never a broad legacy trust', async () => {
   const tool='GOOGLEDOCS_CREATE_DOCUMENT';
   const schema={type:'object',properties:{title:{type:'string'}},required:['title']};
@@ -577,8 +590,23 @@ test('authoritative metadata schema catches guessed arguments before approval', 
   assert.equal(t.cards().length,0);
   assert.equal(t.executes().length,0);
 });
+test('auto approval rejects malformed or unsupported authoritative schema restrictions, supports nullable string union',async()=>{
+  for(const [schema,auto] of [
+    [{type:'object',properties:{query:{type:'string',enum:['different']}},required:['query']},false],
+    [{type:'object',properties:{query:{type:'string',maxLength:2}},required:['query']},false],
+    [{type:'object',properties:{query:{type:'string',pattern:'^different$'}},required:['query']},false],
+    [{type:'object',properties:{query:{type:'string'}},required:['query'],if:{properties:{query:{const:'x'}}},then:{required:['other']}},false],
+    [{type:'object',properties:{query:{anyOf:[{type:'string'},{type:'null'}]}},required:['query']},true],
+  ]){
+    const t=setup({auto:true,userRequest:'Read my Gmail for WANotifier',meta:{[READ]:{version:'v1',readOnly:true,schemaStatus:'available',inputSchema:schema}}});
+    await search(t);const p=propose(t,'schema-read',READ,{query:'WANotifier'});await t.flush();
+    assert.equal(t.cards().length,auto?0:1);
+    if(!auto){assert.equal(t.executes().length,0);assert.match(t.cards()[0].details.reviewReason,/arguments could not be verified/);t.click('declined');}
+    assert.equal((await p).status,auto?'done':'not_run');
+  }
+});
 test('provider resultType is authoritative and cannot be mistaken for done', async () => {
-  for (const [response, expected] of [[{resultType:'failed',error:null},'failed'],[{resultType:'blocked'},'not_run'],[{},'unknown'],[{resultType:'completed',data:{ok:true}},'done']]) {
+  for (const [response, expected] of [[{resultType:'failed',error:null},'failed'],[{resultType:'blocked'},'not_run'],[{},'unknown'],[{resultType:'unknown',successful:true},'unknown'],[{resultType:'unknown',successful:false},'unknown'],[{resultType:'blocked',successful:true},'unknown'],[{resultType:'failed',successful:true},'unknown'],[{resultType:'completed',successful:false},'unknown'],[{resultType:'completed',data:{ok:true}},'done']]) {
     const t=setup({executeFn:()=>response}); await search(t);
     const p=propose(t,'result',REPLY,{thread_id:'t',message_body:'test'}); await t.flush(); t.click('approved');
     assert.equal((await p).status,expected); assert.equal(t.executes().length,1);

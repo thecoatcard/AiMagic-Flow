@@ -105,6 +105,18 @@ test('WANotifier Gmail exact target handles natural phrasing, punctuation, and r
     ['Find WANotifier mails',{query:'WANotifier -Other'},''],
   ]) assert.equal(withinUserRequest(read,args,prompt,'read',prior),false,prompt);
 });
+test('negated names, metadata-only requests and Notion named-page search cannot broaden silently',()=>{
+  const read='GMAIL_FETCH_EMAILS',notion='NOTION_SEARCH_NOTION_PAGE';
+  assert.equal(withinUserRequest(read,{query:'Other'},'Read emails from WANotifier, not Other','read'),false);
+  assert.equal(withinUserRequest(read,{query:'Other'},'Find emails except Other','read'),false);
+  assert.equal(withinUserRequest(read,{query:'WANotifier',include_payload:true},'Read my Gmail from WANotifier to count emails','read'),false);
+  assert.equal(withinUserRequest(read,{query:'WANotifier'},'Read my Gmail from WANotifier to count emails','read'),false);
+  assert.equal(withinUserRequest(read,{query:'WANotifier',include_payload:false},'Read my Gmail from WANotifier to count emails','read'),true);
+  assert.equal(withinUserRequest(notion,{},'Read Notion page Project Atlas','read'),false);
+  assert.equal(withinUserRequest(notion,{query:''},'Read Notion page Project Atlas','read'),false);
+  assert.equal(withinUserRequest(notion,{query:'Project Atlas'},'Read Notion page Project Atlas','read'),true);
+  assert.equal(withinUserRequest(notion,{},'List all Notion pages','read'),true);
+});
 test('main-window auto setting requires isolated confirmation and binds account generation', () => {
   const fs = require('node:fs');
   const source = fs.readFileSync(require.resolve('../main'), 'utf8');

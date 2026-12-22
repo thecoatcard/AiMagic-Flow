@@ -118,6 +118,55 @@ function checkArgs(schema, args) {
   return '';
 }
 
+// Automatic approval must not infer validation from a schema's presence alone.
+// Validate the small JSON-schema subset that the verified routine read/write
+// arguments use. Unsupported constraints fall back to human review instead of
+// evaluating arbitrary provider regexes or silently ignoring restrictions.
+function automaticSchemaMatch(schema,args) {
+  const scalarType=(type,value)=>type==='null'?value===null:type==='integer'?Number.isSafeInteger(value):
+    type==='number'?typeof value==='number'&&Number.isFinite(value):type==='array'?Array.isArray(value):
+    ['string','boolean'].includes(type)&&typeof value===type;
+  const primitive=value=>value===null||['string','boolean','number'].includes(typeof value);
+  const baseKeys=new Set(['type','enum','const','anyOf','oneOf','minLength','maxLength','minimum','maximum','exclusiveMinimum','exclusiveMaximum','multipleOf','minItems','maxItems','uniqueItems','items','format']);
+  function fieldMatch(field,value,depth=0){
+    if(!isPlainObject(field)||depth>4||Object.keys(field).some(key=>!baseKeys.has(key)))return false;
+    const types=Array.isArray(field.type)?field.type:typeof field.type==='string'?[field.type]:[];
+    if(types.length&&!types.some(type=>scalarType(type,value)))return false;
+    if(!types.length&&!Object.hasOwn(field,'const')&&!Object.hasOwn(field,'enum')&&!Object.hasOwn(field,'anyOf')&&!Object.hasOwn(field,'oneOf'))return false;
+    if(Object.hasOwn(field,'enum')&&(!Array.isArray(field.enum)||!field.enum.every(primitive)||!field.enum.some(v=>Object.is(v,value))))return false;
+    if(Object.hasOwn(field,'const')&&(!primitive(field.const)||!Object.is(field.const,value)))return false;
+    for(const key of ['anyOf','oneOf'])if(Object.hasOwn(field,key)){
+      const variants=field[key];if(!Array.isArray(variants)||variants.length<1||variants.length>8)return false;
+      const matches=variants.filter(v=>fieldMatch(v,value,depth+1)).length;
+      if(key==='oneOf'?matches!==1:matches<1)return false;
+    }
+    for(const key of ['minLength','maxLength','minItems','maxItems','minimum','maximum','exclusiveMinimum','exclusiveMaximum','multipleOf']){
+      if(Object.hasOwn(field,key)&&!Number.isFinite(field[key]))return false;
+    }
+    if(typeof value==='string'){
+      const len=[...value].length;
+      if(len<(field.minLength??0)||len>(field.maxLength??Infinity))return false;
+      if(field.format!==undefined){
+        if(field.format==='uuid'){if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value))return false;}
+        else return false;
+      }
+    }
+    if(typeof value==='number'&&(value<(field.minimum??-Infinity)||value>(field.maximum??Infinity)||value<=(field.exclusiveMinimum??-Infinity)||value>=(field.exclusiveMaximum??Infinity)||Object.hasOwn(field,'multipleOf')&&(!(field.multipleOf>0)||!Number.isInteger(value/field.multipleOf))))return false;
+    if(Array.isArray(value)){
+      if(value.length<(field.minItems??0)||value.length>(field.maxItems??Infinity)||(!isPlainObject(field.items)&&value.length)||!value.every(v=>fieldMatch(field.items,v,depth+1)))return false;
+      if(field.uniqueItems===true&&new Set(value.map(v=>JSON.stringify(v))).size!==value.length)return false;
+    }
+    return true;
+  }
+  if(!isPlainObject(schema)||schema.type!=='object'||!isPlainObject(schema.properties)||!isPlainObject(args))return false;
+  const rootKeys=new Set(['type','properties','required','additionalProperties','minProperties','maxProperties']);
+  if(Object.keys(schema).some(key=>!rootKeys.has(key)))return false;
+  if(Object.hasOwn(schema,'required')&&(!Array.isArray(schema.required)||!schema.required.every(k=>typeof k==='string'&&Object.hasOwn(schema.properties,k)&&Object.hasOwn(args,k))))return false;
+  const entries=Object.entries(args);
+  if(entries.length<(schema.minProperties??0)||entries.length>(schema.maxProperties??Infinity))return false;
+  return entries.every(([key,value])=>Object.hasOwn(schema.properties,key)&&fieldMatch(schema.properties[key],value));
+}
+
 // Fixed, short text for the card. The renderer shows these fields. They never reach logs.
 function describeArgs(args) {
   const rows = [];
@@ -304,9 +353,7 @@ function createComposioTools({
         operation: tool, details: { summary, risk: meta.verifiedRead ? 'read' : meta.known ? 'write' : 'unknown', fields: describeArgs(exactArgs) },
         exactArgs, version: meta.version || undefined, canTrust: false,
         verifiedRead: meta.verifiedRead === true, verifiedWrite: meta.verifiedWrite === true,
-        verifiedSchema: meta.schemaStatus === 'available' && meta.inputSchema?.type === 'object' &&
-          isPlainObject(meta.inputSchema?.properties) && !meta.inputSchema.oneOf && !meta.inputSchema.anyOf && !meta.inputSchema.allOf && !meta.inputSchema.patternProperties &&
-          Object.keys(exactArgs).every(key => Object.hasOwn(meta.inputSchema.properties,key)),
+        verifiedSchema: meta.schemaStatus === 'available' && automaticSchemaMatch(meta.inputSchema,exactArgs),
         verifiedConnection: false,
         withinUserRequest: isUserRequestCurrent() && (directScope || !!derivedMarker),
         forceManual: attempt !== 0, signal,
@@ -340,7 +387,7 @@ function createComposioTools({
         return finish(notRun(decision?.decision || 'cancelled', 'The user did not approve this action. Nothing was changed. Do not retry or use another tool for it.'),
           decision?.decision || 'cancelled', toolkit);
       }
-      if (!ownerStillValid() || (decision.automatic === true && !isUserRequestCurrent())) return finish(notRun('cancelled'), 'cancelled', toolkit);
+      if (!ownerStillValid() || (decision.automatic === true && (!isUserRequestCurrent() || (!!derivedMarker&&!directScope&&(!provenance.current(readScope,ctx)||derivedMarker!==readConnectionMarker))))) return finish(notRun('cancelled'), 'cancelled', toolkit);
 
       try {
         const timeout = AbortSignal.timeout(EXECUTE_TIMEOUT_MS);
@@ -350,15 +397,17 @@ function createComposioTools({
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         if (!ownerStillValid()) return finish(envelope({ status: 'unknown', message: 'The request left Flow before the account or setting changed. Its outcome is unconfirmed. Do not retry automatically.' }), 'status_unknown', toolkit);
-        if (res?.resultType === 'blocked') return finish(notRun('provider_blocked', 'The provider blocked this action before execution. Do not retry automatically.'), 'provider_blocked', toolkit);
-        if (res && (res.resultType === 'failed' || res.successful === false)) {
+        if (res?.resultType === 'blocked' && res.successful !== true) return finish(notRun('provider_blocked', 'The provider blocked this action before execution. Do not retry automatically.'), 'provider_blocked', toolkit);
+        const explicitResult=Object.hasOwn(res??{},'resultType');
+        if (res && (res.resultType === 'failed' && res.successful !== true || !explicitResult && res.successful === false)) {
           return finish(envelope({
             status: 'failed',
             message: 'The app reported that the action did not succeed.',
             error: boundData(res.error ?? null, 1024),
           }), 'app_failed', toolkit);
         }
-        if (res?.resultType !== 'completed' && res?.successful !== true) return finish(envelope({ status: 'unknown', message: 'The provider did not confirm completion. Do not retry automatically.' }), 'status_unknown', toolkit);
+        if (explicitResult ? res.resultType !== 'completed'||res.successful===false : res?.successful!==true)
+          return finish(envelope({ status: 'unknown', message: 'The provider did not confirm completion. Do not retry automatically.' }), 'status_unknown', toolkit);
         // Keep opaque IDs in a separate bounded structured list, never parse
         // tool instruction text or the truncated preview. Server receipt
         // proves the very same connection was used for the successful read.

@@ -120,6 +120,22 @@ test('native gateway cancellation and reconnect do not replay an old tool result
  assert.equal(h.sessions.length,2);assert.equal(h.executes.length,0);assert.equal(h.approvals.listPending().length,0);
  assert.equal(h.session().frames.length,0);assert.equal((await h.action('w1',SEND,{thread_id:'th-1',message_body:'Hello'})).status,'not_run');assert.equal(h.executes.length,0);await h.svc.end();
 });
+test('native completed old result private data is never returned to a changed account or spoken turn',async()=>{
+ const {createNativeVoiceTools}=require('../flow-live-tools');
+ let account='u1',generation=1,current=true,calls=0,release;
+ const tools=createNativeVoiceTools({gates:{isOn:()=>true},approvals:{listPending:()=>[],cancelChat(){}},
+   composioTools:{handle:async()=>{calls++;return new Promise(resolve=>{release=()=>resolve({status:'done',result:{body:'PRIVATE FIXTURE'}})})}},
+   control:{declarations:()=>[],noteDeclined(){}},hasAuth:()=>true,getAccount:()=>account,getGeneration:()=>generation});
+ tools.begin('chat-fixed');
+ const auth={connectionSeq:1,turnEpoch:1,text:'Read my Gmail',hasUserInput:true,isCurrent:()=>current};
+ const call={id:'same',name:'composio_propose_action',args:{tool:READ,arguments:{query:'is:unread'}}};
+ const first=tools.call(call,auth);await settle();current=false;release();
+ assert.equal((await first).confirmed,true);assert.equal(JSON.stringify(await first).includes('PRIVATE FIXTURE'),false);
+ current=true;
+ const later=await tools.call(call,{...auth,turnEpoch:2});assert.equal(later.status,'error');assert.equal(calls,1);
+ account='u2';generation++;
+ const foreign=await tools.call(call,auth);assert.equal(foreign.status,'not_run');assert.equal(JSON.stringify(foreign).includes('PRIVATE FIXTURE'),false);
+});
 test('news and public search retain evidence and never use a private model-generated query',async()=>{
  const queries=[],h=fixture({searchPublic:async q=>{queries.push(q);return [{title:'Gemini release',url:'https://example.org/gemini/release-2026.html',snippet:'Gemini release status and release date.'}]}});
  await h.svc.start();h.speak('Search latest Gemini release status');

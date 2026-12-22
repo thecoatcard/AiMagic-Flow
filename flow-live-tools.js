@@ -93,7 +93,7 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    // Composio preserves unknown writes that have left the machine. Never replace
    // that outcome with an invented "no action" status when cancellation arrives.
    if(!validOwner(owner))return errors('The account or call changed. No current result is available.','not_run');
-   if(owner.signal.aborted){
+   if(owner.signal.aborted||!authorization?.isCurrent?.()){
      if(raw?.status==='unknown')return {...BASE,status:'unknown',outcome:'unknown',confirmed:false,message:'The action outcome is unconfirmed. Check the destination before retrying.'};
      if(raw?.status==='done'||raw?.status==='started')return {...BASE,status:raw.status,outcome:raw.status,confirmed:raw.status==='done',message:'The tool reported an outcome before interruption; private details are withheld. Do not repeat the action.'};
      return errors('The request was interrupted. No current result is available.','not_run');
@@ -105,6 +105,7 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
  function call(frame,authorization={}){
    const id=frame?.id,name=frame?.name;
    if(!callIdOk(id)||!NAMES.includes(name)||!chatId)return Promise.resolve(errors('Unknown or invalid Live tool.'));
+   if(!validOwner({chatId,generation}))return Promise.resolve(errors('The account or call changed. No current result is available.','not_run'));
    let args;try{args=normalizeArgs(name,frame.args);}catch{}
    if(!args)return Promise.resolve(errors('Invalid or oversized tool arguments. Check the function schema.'));
    const seq=Number.isSafeInteger(authorization.connectionSeq)?authorization.connectionSeq:0;
@@ -112,7 +113,12 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    const key=seq+':'+id, turn=seq+':'+epoch;
    const hash=hashArgs([name,args]);
    const known=ledger.get(key);
-   if(known)return known.hash===hash?known.promise:Promise.resolve(errors('This call id was already used.'));
+   const guardedReplay=(value,owner)=>{
+     if(!validOwner(owner))return errors('The account or call changed. No current result is available.','not_run');
+     if(!authorization?.isCurrent?.())return errors('This tool result belongs to an earlier spoken request. No current result is available.','not_run');
+     return value;
+   };
+   if(known)return known.hash===hash&&known.owner.turn===turn?known.promise.then(value=>guardedReplay(value,known.owner)):Promise.resolve(errors('This call id was already used.'));
    if(ledger.size>=MAX_CALLS||pendingCount()>=MAX_PENDING)return Promise.resolve(errors('Live tool capacity reached. Finish the current work before requesting more.'));
    const controller=new AbortController();
    const owner={chatId,generation,seq,turn,signal:controller.signal};
@@ -122,7 +128,7 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    const fingerprint=(name==='composio_propose_action'||name==='control_start')?turn+':'+hashArgs([name,args.tool||args.mode,args.arguments||args.goal]):null;
    const existing=fingerprint&&actions.get(fingerprint);
    const record={id,seq,hash,controller,settled:false,promise:null,owner};
-   const run=existing?existing.promise.then(value=>({...value,replayed:true,message:((value.message||'')+' Same exact action was already requested this turn; no duplicate execution.').trim()})):Promise.resolve().then(()=>execute(owner,{id:seq+'.'+id,name,args},authorization));
+   const run=existing?existing.promise.then(value=>guardedReplay({...value,replayed:true,message:((value.message||'')+' Same exact action was already requested this turn; no duplicate execution.').trim()},owner)):Promise.resolve().then(()=>execute(owner,{id:seq+'.'+id,name,args},authorization));
    record.promise=run.catch(()=>errors('The tool failed.')).then(value=>{record.settled=true;return value;});
    ledger.set(key,record);
    if(fingerprint&&!existing)actions.set(fingerprint,record);

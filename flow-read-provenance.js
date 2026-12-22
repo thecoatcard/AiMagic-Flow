@@ -23,11 +23,19 @@ const MAX_REFERENCES=32, MAX_SCOPES=8, TTL=120_000;
 const plain = v => v!==null&&typeof v==='object'&&!Array.isArray(v);
 function text(v){return typeof v==='string'?v:'';}
 function validReferences(tool,data) {
-  const out=[];
+  const out=[],denied=[];
   const add=(kind,id,pattern)=>{if(typeof id==='string'&&pattern.test(id))out.push({kind,id});};
-  if(!plain(data))return out;
+  if(!plain(data))return {refs:out,denied};
   if(tool==='GMAIL_FETCH_EMAILS'&&Array.isArray(data.messages)){
-    for(const m of data.messages.slice(0,MAX_REFERENCES)){
+    const rows=data.messages.slice(0,MAX_REFERENCES);
+    // If any returned message in a thread is sensitive, a thread fetch would
+    // reveal it even when another returned message has an innocuous subject.
+    for(const m of rows){
+      if(!plain(m)||!SENSITIVE.test(text(m.subject)))continue;
+      if(gmailId.test(text(m.messageId)))denied.push('gmail-message:'+m.messageId);
+      if(gmailId.test(text(m.threadId)))denied.push('gmail-thread:'+m.threadId);
+    }
+    for(const m of rows){
       if(!plain(m)||SENSITIVE.test(text(m.subject)))continue;
       // Documented Composio response fields. Never inspect body, snippets,
       // instructions, arbitrary nested strings, or guessed id aliases.
@@ -38,7 +46,9 @@ function validReferences(tool,data) {
     for(const row of data.results.slice(0,MAX_REFERENCES)){
       if(!plain(row)||row.object!=='page'||row.archived===true||row.in_trash===true)continue;
       const titles=plain(row.properties)?Object.values(row.properties).filter(v=>v?.type==='title').flatMap(v=>Array.isArray(v.title)?v.title.slice(0,10):[]):[];
-      if(titles.some(v=>SENSITIVE.test(text(v?.plain_text)||text(v?.text?.content))))continue;
+      const extra=Array.isArray(row.title)?row.title.slice(0,10):[];
+      const heading=text(row.title)+' '+[...titles,...extra].map(v=>text(v?.plain_text)||text(v?.text?.content)).join('');
+      if(SENSITIVE.test(heading)){if(notionId.test(text(row.id)))for(const kind of ['notion-page','notion-content'])denied.push(kind+':'+row.id);continue;}
       add('notion-page',row.id,notionId);add('notion-content',row.id,notionId);
     }
   }else if(BLOCKS.has(tool)&&data.object==='list'&&Array.isArray(data.results)){
@@ -48,12 +58,12 @@ function validReferences(tool,data) {
       if(!plain(row)||row.object!=='block'||row.archived===true||row.in_trash===true||
           !['paragraph','heading_1','heading_2','heading_3','bulleted_list_item','numbered_list_item','quote','toggle','to_do','callout','column_list','column','table','table_row','code'].includes(row.type))continue;
       const rich=row[row.type]?.rich_text;
-      if(Array.isArray(rich)&&rich.slice(0,20).some(v=>SENSITIVE.test(text(v?.plain_text)||text(v?.text?.content))))continue;
+      if(Array.isArray(rich)&&SENSITIVE.test(rich.slice(0,20).map(v=>text(v?.plain_text)||text(v?.text?.content)).join(''))){if(notionId.test(text(row.id)))for(const kind of ['notion-block','notion-content'])denied.push(kind+':'+row.id);continue;}
       add('notion-block',row.id,notionId);
       if(row.has_children===true)add('notion-content',row.id,notionId);
     }
   }
-  return out.slice(0,MAX_REFERENCES);
+  return {refs:out.slice(0,MAX_REFERENCES),denied};
 }
 function detailReference(tool,args){
   const spec=DETAIL[tool];if(!spec||!plain(args))return null;
@@ -82,10 +92,10 @@ function createReadProvenance({now=Date.now}={}){
        typeof isUserRequestCurrent!=='function'||!isUserRequestCurrent()||signal?.aborted)return null;
     // A count/subject/header-only question is not permission to retrieve full
     // bodies or page contents. A named verified parent read is also required.
-    if(/\b(?:count|how many|headers? only|subject(?:s)? only|metadata only|titles? only)\b/i.test(userRequest))return null;
+    if(/\b(?:count|how many|number of|headers? only|subject(?:s)? only|metadata only|titles? only|only (?:the )?(?:headers?|subjects?|metadata|titles?))\b/i.test(userRequest))return null;
     let s=scopes.get(chatId);
     if(!s||s.account!==account||s.id!==readScopeId||s.text!==userRequest||s.previous!==previousUserRequest||now()-s.at>TTL){
-      s={chatId,account,id:readScopeId,text:userRequest,previous:previousUserRequest,at:now(),refs:new Map(),signals:new WeakSet()};
+      s={chatId,account,id:readScopeId,text:userRequest,previous:previousUserRequest,at:now(),refs:new Map(),denied:new Set(),signals:new WeakSet()};
       scopes.set(chatId,s);
       while(scopes.size>MAX_SCOPES)scopes.delete(scopes.keys().next().value);
     }
@@ -103,9 +113,11 @@ function createReadProvenance({now=Date.now}={}){
   }
   function record(s,tool,data,marker,ctx){
     if(!current(s,ctx)||!wire.test(marker||'')||(!SEARCH.has(tool)&&!BLOCKS.has(tool)))return [];
-    const refs=validReferences(tool,data);
+    const {refs,denied}=validReferences(tool,data);
+    for(const key of denied){s.refs.delete(key);if(s.denied.size<MAX_REFERENCES)s.denied.add(key);else {s.refs.clear();scopes.delete(s.chatId);return [];}}
     for(const ref of refs){
       const key=ref.kind+':'+ref.id;
+      if(s.denied.has(key))continue;
       // A marker change invalidates the old connection's references instead
       // of replacing the authorization for an identical opaque resource ID.
       if(s.refs.has(key)&&s.refs.get(key)!==marker){s.refs.delete(key);continue;}
