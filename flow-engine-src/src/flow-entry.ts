@@ -9,13 +9,14 @@ import { readFile, stat, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, screen } from 'electron';
 import { UiohookKey, uIOhook } from 'uiohook-napi';
-import { applyAskResult, askFlow } from './core/ask';
+import { applyAskResult, askFlow, asksForConnectedTool } from './core/ask';
 import { editSelection } from './core/command';
 import { cleanLanguage, rememberApp } from './core/config';
 import { classifyError, friendlyMessage } from './core/errors';
 import { clearReminder, formatWhen, removeNote, removeReminder, snoozeReminder } from './core/memory';
 import { exportPersonalization, importPersonalization } from './core/portability';
 import { summarizeStyle } from './core/style';
+import { spokenText } from './core/format';
 import { learnTerms } from './core/learn';
 import { estimateCost } from './core/usage';
 import { CleanupOutputError } from './core/cleanup';
@@ -35,7 +36,7 @@ import { MicCapture } from './desktop/capture';
 import { ConfigStore } from './desktop/config-store';
 import { debugLog } from './desktop/debug-log';
 import { Dictation, processWithFallback } from './desktop/dictation';
-import { createChatAwareHotkeyTarget, createHotkeyHandler, parseCombo, TAP_ONLY_RECOVERY_MS } from './desktop/hotkey';
+import { createChatAwareHotkeyTarget, createHotkeyHandler, matches, parseCombo, TAP_ONLY_RECOVERY_MS } from './desktop/hotkey';
 import { HistoryStore } from './desktop/history-store';
 import { Inserter } from './desktop/inserter';
 import { MemoryStore } from './desktop/memory-store';
@@ -106,6 +107,12 @@ export interface FlowEngineOptions {
     /** Renews the access token, for the live socket's `auth_expiring` frame. */
     refresh?: () => Promise<string | null>;
   };
+  onQuickAskStart?: () => void;
+  onQuickAskStatus?: (status: unknown) => void;
+  onQuickAskAnswer?: (question: string, answer: string) => void;
+  reviewQuickAsk?: () => boolean | undefined;
+  quickAskToolsAvailable?: () => boolean;
+  runQuickAsk?: (question: string, context: { signal: AbortSignal; onActivity: (message: string) => void }) => Promise<string | null>;
   onChatVoiceStopping?: (...args: any[]) => void;
   onChatVoiceResult?: (...args: any[]) => void;
   /** Live Voice lost its microphone (unplugged, revoked, renderer gone). The call is already released. */
@@ -136,6 +143,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   };
   let account = 0;
   let requests = new AbortController();
+  let askAbort: AbortController | null = null;
   // Let the current account rotate tokens, but never resume an old edit with a new login.
   const cleanupClient = (
     operation: GatewayOperation,
@@ -329,6 +337,18 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       }),
     ask: async (question: string) => {
       const owner = account;
+      const askController = new AbortController();
+      askAbort = askController;
+      const ownerSignal = AbortSignal.any([requests.signal, askController.signal]);
+      try {
+      const delegate = async () => {
+        if (!opts.runQuickAsk || ownerSignal.aborted || account !== owner) return null;
+        const answer = await opts.runQuickAsk(question, { signal: ownerSignal, onActivity: (message) => {
+          if (account === owner && !ownerSignal.aborted) showStatus({ state: 'processing', message });
+        } });
+        return account === owner && !ownerSignal.aborted ? answer : null;
+      };
+      if (opts.runQuickAsk && asksForConnectedTool(question)) return delegate();
       const now = new Date();
       const m = memory.get();
       const result = await askFlow(
@@ -336,17 +356,25 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
         { now, notes: m.notes, reminders: m.reminders, useNotes: store.get().app.askUsesNotes },
         {
           config: store.get(),
+          allowToolRoute: Boolean(opts.runQuickAsk && opts.quickAskToolsAvailable?.()),
+          signal: ownerSignal,
           client: cleanupClient('flow_ask', (u) => usage.add(u)),
           onError: (e: unknown) => debugLog('ask-error', { kind: classifyError(e) }),
         },
       );
-      if (!result || account !== owner) return null;
+      if (!result || account !== owner || ownerSignal.aborted) return null;
+      if (result.kind === 'use_tools') return delegate();
       const done = applyAskResult(memory.get(), result, now, randomUUID);
       memory.set(done.memory);
       debugLog('ask-action', { action: result.kind });
       return done.message;
+      } finally { if (askAbort === askController) askAbort = null; }
     },
-    showAnswer: (question: string, answer: string) => answers.show(question, answer),
+    onAskStart: () => opts.onQuickAskStart?.(),
+    showAnswer: (question: string, answer: string) => {
+      if (opts.onQuickAskAnswer) opts.onQuickAskAnswer(question, answer);
+      else answers.show(question, answer);
+    },
     speak: (text: string) => speak(text),
     lastSaved: () => history.list()[0]?.text,
     activeTitle: async () => (store.get().app.useWindowContext ? activeWindowTitle() : void 0),
@@ -355,7 +383,10 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     cleanupSystem: (appId?: string, title?: string, availableFinal?: string) =>
       cleanupSystemFor(store.get(), appId, { app: appId, title }, availableFinal),
     inserter,
-    overlay: showStatus,
+    overlay: (s: any) => {
+      showStatus(s);
+      if (dictation.kind === 'ask' && s.state !== 'hidden') opts.onQuickAskStatus?.(s);
+    },
     log: debugLog,
     now: Date.now,
     recordUsage: (u: any) => usage.add(u),
@@ -615,7 +646,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     () => 'hold',
     () => parseCombo(store.get().app.askHotkey, KEY_CODES)?.chord ?? { key: -1 },
     Date.now,
-    { latch: false },
+    { latch: false, takeOver: true },
   );
   let testingKey: number | null = null;
   let testDownAt = 0;
@@ -646,8 +677,11 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   uIOhook.on('keydown', (e: any) => {
     const mods = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey };
     if (reportKey(e.keycode, 'down', mods)) return;
-    hotkey.down(e.keycode, mods);
-    askKey.down(e.keycode, mods);
+    const askChord = parseCombo(store.get().app.askHotkey, KEY_CODES)?.chord;
+    // Exact Ask chord wins over a dictation hotkey. A constituent modifier may
+    // already have opened the mic; keyDown('ask') transfers that capture.
+    if (askChord && matches(askChord, e.keycode, mods)) askKey.down(e.keycode, mods);
+    else hotkey.down(e.keycode, mods);
   });
   uIOhook.on('keyup', (e: any) => {
     if (reportKey(e.keycode, 'up')) return;
@@ -828,6 +862,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     account++;
     void stopLiveVoice();
     requests.abort();
+    askAbort?.abort();
+    askAbort = null;
     requests = new AbortController();
     keyTestUntil = 0;
     testingKey = null;
@@ -857,7 +893,19 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
         hotkey: store.get().app.hotkey || DEFAULT_HOTKEY,
       };
     },
-    reviewCard: () => answers.review(),
+    reviewCard: async () => await answers.review() || (opts.reviewQuickAsk?.() ?? false),
+    getQuickAskAnchor: () => overlay.anchor(),
+    speakQuickAskAnswer: (text: string) => speak(spokenText(text)),
+    stopQuickAskSpeech: () => stopSpeaking(),
+    cancelQuickAsk: () => {
+      if (dictation.kind !== 'ask' || dictation.state === 'idle') return false;
+      askAbort?.abort();
+      askAbort = null;
+      dictation.reset();
+      void mic.stop().catch(() => void 0);
+      showStatus({ state: 'hidden' });
+      return true;
+    },
     copyLastDictation: copyLast,
     startChatVoice,
     stopChatVoice,

@@ -55,6 +55,8 @@ const { flowGates } = require('./flow-gates');
 const { createApprovals } = require('./flow-approvals');
 const { createAutoApprovalPolicy } = require('./flow-auto-approval');
 const { createComposioTools, runToolLoop } = require('./flow-composio-tools');
+const { createQuickAsk } = require('./quick-ask');
+const { createQuickAskWindow } = require('./quick-ask-window');
 const { createLiveVoiceService } = require('./flow-voice-wiring');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 const {
@@ -306,6 +308,8 @@ function loadFlowGates() {
 
 // Approvals for connected-app actions. Only the main-window IPC handler resolves them.
 const chatRequestIds = new Map();
+let quickAsk = null;
+let quickAskPanel = null;
 const approvalAccount = () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '';
 let autoConsentGeneration = 0;
 const autoApproval = createAutoApprovalPolicy({
@@ -313,6 +317,8 @@ const autoApproval = createAutoApprovalPolicy({
   isAvailable: () => hasGatewayAuth() && flowGates.isOn('apps'),
 });
 function sendApprovalEvent(event) {
+  // Later browser/desktop step cards keep their independent control review.
+  if (!(event.kind === 'control' && /^(desktop|browser)\./.test(event.operation || '')) && quickAsk?.approval(event)) return;
   if (liveVoiceService?.owns(event.chatId)) {
     sendWindowMessage('voice:approval', event);
     liveVoiceService.refresh();
@@ -429,11 +435,16 @@ const controlTool = createControlStartTool({
   getAccountLabel: () => gatewayAuth.email || '',
   getAccount: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
 });
-flowGates.subscribe((name, on) => controlTool.onGateChange(name, on));
+flowGates.subscribe((name, on) => {
+  controlTool.onGateChange(name, on);
+  if (!on && ['apps', 'browser', 'desktop'].includes(name)) quickAsk?.cancelAll();
+});
 
 function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   // Anything still in flight (a refresh, for example) now belongs to the old session.
   sessionGuard.bump();
+  quickAsk?.cancelAll();
+  quickAskPanel?.reset();
   refreshInFlight = null;
   chatAbort?.abort();
   chatAbort = null;
@@ -1080,20 +1091,23 @@ liveVoiceService = createLiveVoiceService({
 });
 
 // Streams a generation through the AiMagic gateway to the renderer: chat:chunk / chat:done / chat:error.
-async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId }) {
+async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId }, quick = null) {
   const generation = sessionGuard.current();
   const send = (channel, value) => {
-    if (sessionGuard.isCurrent(generation) && !signingOut) sendWindowMessage(channel, { requestId, value });
+    if (sessionGuard.isCurrent(generation) && !signingOut) {
+      if (quick) quick.emit(channel, value);
+      else sendWindowMessage(channel, { requestId, value });
+    }
   };
   const reportActivity = (message) => send('chat:activity', { message });
   if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
 
-  if (chatAbort) {
+  if (!quick && chatAbort) {
     chatAbort.abort();
     chatAbort = null;
   }
-  const controller = new AbortController();
-  chatAbort = controller;
+  const controller = quick?.controller || new AbortController();
+  if (!quick) chatAbort = controller;
 
   // Stay inside the backend caps: last 40 turns and 256 KiB of history, 16 KiB system, 48 KiB text.
   const prompt = clipUtf8(rawPrompt, CHAT_LIMITS.text);
@@ -1188,8 +1202,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     const controlDeclarations = documentAttachments ? [] : controlTool.declarations();
     const useToolChat = useApps || controlDeclarations.length > 0;
     if (useToolChat) {
-      appsChatId = `chat-${requestId}-${require('crypto').randomUUID()}`;
-      chatRequestIds.set(appsChatId, requestId);
+      appsChatId = quick?.id || `chat-${requestId}-${require('crypto').randomUUID()}`;
+      if (!quick) chatRequestIds.set(appsChatId, requestId);
     }
     // Attachment content is untrusted. The request gets no web/app/control tools, even when enabled elsewhere.
     const response = documentAttachments ? await (async () => {
@@ -1287,13 +1301,37 @@ app.on('second-instance', () => {
   showWindow();
 });
 app.on('activate', () => showWindow());
-app.on('before-quit', () => { isQuitting = true; });
+app.on('before-quit', () => { isQuitting = true; quickAsk?.cancelAll(); quickAskPanel?.reset(); });
 
 app.whenReady().then(() => {
   nativeTheme.themeSource = THEME_NATIVE_SOURCE[loadSavedTheme()];
   loadGatewaySession();
   loadFlowGates();
+  quickAsk = createQuickAsk({
+    available: () => hasGatewayAuth() && !signingOut && (flowGates.isOn('apps') || controlTool.declarations().length > 0),
+    getGeneration: () => sessionGuard.current(),
+    runChat: (request, context) => startChat(request, context),
+    publish: event => quickAskPanel?.event(event),
+    showReview: () => quickAskPanel?.focus(),
+    getPending: () => flowApprovals.listPending(),
+  });
+  quickAskPanel = createQuickAskWindow({
+    BrowserWindow, ipcMain, screen, clipboard,
+    anchor: () => flowEngine?.getQuickAskAnchor(), theme: loadSavedTheme,
+    state: () => quickAsk?.getState(),
+    decide: (id, decision, trust, chatId) => flowApprovals.resolveFromUser(id, decision, { chatId, trust }),
+    cancel: () => { quickAsk?.cancelAll(); flowEngine?.cancelQuickAsk(); },
+    speak: answer => flowEngine?.speakQuickAskAnswer(answer),
+    stopSpeech: () => flowEngine?.stopQuickAskSpeech(),
+    onUnavailable: () => showToast('Quick Ask window unavailable. Try again.'),
+  });
   flowEngine = startFlowEngine({
+    onQuickAskStart: () => quickAskPanel?.begin(),
+    onQuickAskStatus: status => quickAskPanel?.status(status),
+    onQuickAskAnswer: (question, answer) => quickAskPanel?.answer(question, answer),
+    reviewQuickAsk: () => quickAskPanel?.review(),
+    quickAskToolsAvailable: () => hasGatewayAuth() && !signingOut && (flowGates.isOn('apps') || controlTool.declarations().length > 0),
+    runQuickAsk: (question, context) => quickAsk.run(question, context),
     onStartupChanged: updateTrayMenu,
     onOpenSettings: () => {
       openSettingsPage('dictation');
@@ -1341,6 +1379,7 @@ app.whenReady().then(() => {
     if (isThemeId(mode)) {
       nativeTheme.themeSource = THEME_NATIVE_SOURCE[mode];
       saveTheme(mode);
+      quickAskPanel?.themeChanged();
     }
   });
   ipcMain.handle('gateway:status', checkGatewayStatus);
@@ -1390,6 +1429,8 @@ app.whenReady().then(() => {
         throw saveErr;
       }
       sessionGuard.bump();
+      quickAsk?.cancelAll();
+      quickAskPanel?.reset();
       refreshInFlight = null;
       chatAbort?.abort();
       chatAbort = null;
@@ -1412,6 +1453,8 @@ app.whenReady().then(() => {
     flowEngine?.resetSession();
     chatAbort?.abort();
     chatAbort = null;
+    quickAsk?.cancelAll();
+    quickAskPanel?.reset();
     // Let a refresh that is already running finish first, so the logout uses the newest refresh token.
     if (refreshInFlight) {
       await Promise.race([refreshInFlight.catch(() => null), new Promise((resolve) => setTimeout(resolve, 8000))]);
@@ -1528,6 +1571,8 @@ app.whenReady().then(() => {
     if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     const id = typeof p?.id === 'string' ? p.id : '';
     const decision = p?.decision === 'approved' ? 'approved' : 'declined';
+    const pending = flowApprovals.listPending().find(item => item.id === id);
+    if (quickAsk?.owns(pending?.chatId)) return { ok: false }; // Quick Ask approvals belong exclusively to its isolated window.
     return { ok: flowApprovals.resolveFromUser(id, decision, { trust: p?.trust === true }) };
   });
   let autoConsentPromptOpen = false;

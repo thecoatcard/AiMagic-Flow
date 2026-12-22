@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Quick Ask</title>
+<script src="quick-ask-ui.js"></script>
+<link rel="stylesheet" href="flow-dist/theme.css">
+<link rel="stylesheet" href="flow-dist/settings.css">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="quick-ask-ui.css">
+</head>
+<body>
+<section class="qa-panel" aria-label="Quick Ask">
+  <header class="qa-header"><span class="qa-mark" aria-hidden="true"></span><strong>Quick Ask</strong><button class="btn" id="qa-close" type="button" aria-label="Close Quick Ask">Close</button></header>
+  <div class="qa-status" id="qa-status" role="status">Ready</div>
+  <main class="qa-content" id="qa-content">
+    <details id="qa-activity" hidden><summary id="qa-activity-label">Activity</summary><ol id="qa-steps"></ol></details>
+    <p id="qa-question" hidden></p>
+    <div id="qa-answer" hidden></div>
+    <div id="qa-cards"></div>
+  </main>
+  <footer class="qa-footer" id="qa-result-actions" hidden><button class="btn" type="button" id="qa-copy">Copy</button><button class="btn" type="button" id="qa-speak">Read aloud</button></footer>
+</section>
+<script src="flow-approval-card.js"></script>
+</body>
+</html>

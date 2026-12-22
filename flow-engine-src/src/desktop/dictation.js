@@ -162,8 +162,21 @@ var Dictation = class {
       this.d.overlay({ state: "listening", message: muted ? "Mic is muted" : "No mic audio" });
     }, waitMs);
   }
+  /** An explicit Ask chord can follow a modifier down that already started dictation.
+   * Transfer the capture before either release is handled; Ask must never paste it. */
+  takeOverAsk() {
+    if (this.state !== "recording" || this.kind !== "dictate") return false;
+    this.kind = "ask";
+    if (this.timing) this.timing.kind = "ask";
+    this.probe = null;
+    this.canCopy = false;
+    this.d.onAskStart?.();
+    this.d.overlay({ state: "listening", message: "Ask: listening" });
+    return true;
+  }
   /** Hotkey pressed. Ignored unless idle, which also swallows key auto-repeat and double-presses. */
   async keyDown(kind = "dictate") {
+    if (kind === "ask" && this.takeOverAsk()) return;
     if (this.state !== "idle" || this.d.canStart?.() === false) return;
     const started = this.d.now();
     const timing = this.timing = { kind, firstPcmMs: null, readyMs: null };
@@ -174,6 +187,7 @@ var Dictation = class {
     }
     this.discardRetry();
     this.kind = kind;
+    if (kind === "ask") this.d.onAskStart?.();
     this.windowId = this.d.foregroundWindowId?.();
     this.state = "recording";
     this.handled = false;
@@ -319,6 +333,11 @@ var Dictation = class {
         this.lastText = r2.text.trim();
         this.canCopy = true;
         this.lastInserted = false;
+        if (this.kind === "ask") {
+          this.canCopy = false;
+          this.lastText = "";
+          return this.finish({ state: "error", message: "Ask interrupted. Try again" });
+        }
         return this.finish({ state: "error", message: this.micError || r2.timedOut ? "Recording interrupted. Copy partial text"
           : probeFailed ? "Selection unavailable. Copy last dictation" : "Window changed. Copy last dictation" });
       }

@@ -87,7 +87,7 @@ function createHotkeyHandler(d, getMode, getChord, now = Date.now, opts = {}) {
       latched = false;
       // A different shortcut may own the current recording. Its key-up is
       // the only one allowed to finish that recording.
-      releaseRecording = d.state === "idle";
+      releaseRecording = d.state === "idle" || (opts.takeOver && d.state === "recording");
       void d.keyDown();
     },
     up(code) {

@@ -44,6 +44,9 @@ const result = await build({
   entryPoints: [path.join(here, 'src/flow-entry.ts')],
   outfile,
   bundle: true,
+  // Local candidate worktrees may share pinned dependencies by junction. Keep their
+  // logical paths so generated source labels stay reproducible.
+  preserveSymlinks: true,
   platform: 'node',
   format: 'cjs',
   target: 'node20',

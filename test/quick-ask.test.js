@@ -1,0 +1,162 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { createQuickAsk } = require('../quick-ask');
+const { createApprovals } = require('../flow-approvals');
+const { createComposioTools, runToolLoop } = require('../flow-composio-tools');
+const pause = () => new Promise(resolve => setImmediate(resolve));
+const READ = 'GMAIL_FETCH_EMAILS', WRITE = 'GMAIL_REPLY_TO_THREAD';
+
+function fixture({ auto = false, providerResult = { successful: true, data: { ok: true } } } = {}) {
+  let account = 'owner-1', generation = 1, gate = true, shows = 0, runs = 0;
+  const emitted = [], executes = []; let quick;
+  const approvals = createApprovals({
+    getAccount: () => account,
+    send: event => quick.approval(event),
+    canAutoApprove: p => auto && p.verifiedRead === true,
+  });
+  const tools = createComposioTools({
+    apps: { isDisabled: () => false }, getAccount: () => account,
+    getAccountLabel: () => 'test@example.invalid',
+    requestApproval: req => approvals.request(req),
+    onActionFinished: event => quick.approval(event),
+    request: async (path, opts) => {
+      if (path.startsWith('/v1/composio/search')) return {
+        results: [{ primaryToolSlugs: [READ, WRITE] }],
+        toolSchemas: {
+          [READ]: { inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } },
+          [WRITE]: { inputSchema: { type: 'object', properties: { thread_id: { type: 'string' }, message_body: { type: 'string' } }, required: ['thread_id','message_body'] } },
+        },
+      };
+      if (path.startsWith('/v1/composio/tool-meta')) {
+        const tool = new URL('https://example.invalid' + path).searchParams.get('tool');
+        const schema = tool === READ ? { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] }
+          : { type: 'object', properties: { thread_id: { type: 'string' }, message_body: { type: 'string' } }, required: ['thread_id','message_body'] };
+        return { tool, version: 'v1', readOnly: tool === READ, versionPinning: true, schemaStatus:'available', inputSchema: schema };
+      }
+      if (path === '/v1/composio/execute') { executes.push(opts.body); return providerResult; }
+      throw Error('Unexpected route');
+    },
+  });
+  quick = createQuickAsk({
+    available: () => gate && !!account, getGeneration: () => generation,
+    getPending: () => approvals.listPending(), publish: e => emitted.push(e),
+    showReview: () => shows++,
+    runChat: async (request, context) => {
+      runs++; assert.match(context.id, /^quick-ask-/);
+      const write = /reply/.test(request.prompt);
+      let round = 0;
+      const response = await runToolLoop({
+        prompt: request.prompt, chatId: context.id, signal: context.controller.signal,
+        onActivity: message => context.emit('chat:activity', { message }),
+        streamTurn: () => (async function* () {
+          if (round === 0) yield { toolCall: { id: 'search', name: 'composio_search', args: { query: 'Gmail latest messages' } } };
+          else if (round === 1) yield { toolCall: { id: 'read', name: 'composio_propose_action', args: { tool: READ, arguments: { query: 'is:unread' } } } };
+          else if (round === 2 && write) yield { toolCall: { id: 'reply', name: 'composio_propose_action', args: { tool: WRITE, arguments: { thread_id: 'thread-fixture', message_body: 'Thanks, fixture.' } } } };
+          else yield { text: write ? 'Reply sent.' : 'One test message.' };
+          round++;
+        })(),
+        handle: (call, ctx) => tools.handle(call, ctx),
+      });
+      context.emit('chat:done', response.aborted ? null : response.text);
+    },
+  });
+  const cards = () => approvals.listPending().filter(x => quick.owns(x.chatId));
+  const waitCard = async operation => {
+    for (let i=0; i<100; i++) {
+      const card = cards().find(x=>x.operation === operation);
+      if (card) return card;
+      await pause();
+    }
+    assert.fail('No pending card for ' + operation);
+  };
+  return { quick, approvals, executes, emitted, waitCard, cards, get shows(){return shows}, get runs(){return runs},
+    switchAccount() { account = 'owner-2'; generation++; quick.cancelAll(); },
+    gateOff() { gate = false; quick.cancelAll(); },
+  };
+}
+
+test('Quick Ask checks Gmail and sends only the exact approved reply, while ordinary chat remains independent', async () => {
+  const t=fixture();
+  const ordinaryAbort=new AbortController();
+  const ordinary=t.approvals.request({chatId:'ordinary-chat', callId:'ordinary', kind:'composio', operation:READ, account:'owner-1', exactArgs:{query:'drafts'}, signal:ordinaryAbort.signal});
+  const promise=t.quick.run('check Gmail and reply');
+  const read=await t.waitCard(READ);
+  assert.equal(t.executes.length,0);
+  assert.equal(t.shows,1);
+  assert.equal(t.quick.getState().pending.length,1);
+  assert.equal(t.approvals.resolveFromUser(read.id,'approved',{chatId:'ordinary-chat'}),false);
+  assert.equal(t.approvals.resolveFromUser(read.id,'approved',{chatId:read.chatId}),true);
+  const write=await t.waitCard(WRITE);
+  assert.equal(t.executes.length,1);
+  assert.equal(write.chatId,read.chatId);
+  assert.ok(write.details.fields.some(f=>f.value.includes('Thanks, fixture.')));
+  assert.equal(t.approvals.resolveFromUser(write.id,'approved',{chatId:write.chatId}),true);
+  assert.equal(await promise,'Reply sent.');
+  assert.equal(t.executes.length,2);
+  assert.deepEqual(t.executes[1].arguments,{thread_id:'thread-fixture',message_body:'Thanks, fixture.'});
+  assert.equal(t.approvals.resolveFromUser(write.id,'approved',{chatId:write.chatId}),false);
+  assert.equal(t.quick.getState(),null);
+  assert.equal(t.emitted.filter(e=>e.type==='approval').every(e=>e.id===read.chatId),true);
+  assert.equal(t.approvals.listPending().length,1);
+  ordinaryAbort.abort(); await ordinary;
+});
+
+test('Quick Ask rejects declined replies and does not repeat them', async () => {
+  const t=fixture({auto:true});
+  const promise=t.quick.run('check Gmail and reply');
+  const write=await t.waitCard(WRITE);
+  assert.equal(t.executes.length,1);
+  assert.equal(t.shows,1, 'auto-approved verified read stays in background');
+  t.approvals.resolveFromUser(write.id,'declined',{chatId:write.chatId});
+  assert.match(await promise,/not run/);
+  assert.equal(t.executes.length,1);
+});
+test('Quick Ask cancellation, gate-off, and account switch close only scoped old reviews', async () => {
+  for (const action of ['stop','gate','account']) {
+    const t=fixture();
+    const ordinaryAbort=new AbortController();
+    const ordinary=t.approvals.request({chatId:'ordinary',callId:'ordinary',kind:'composio',operation:READ,account:'owner-1',exactArgs:{},signal:ordinaryAbort.signal});
+    const promise=t.quick.run('check Gmail');
+    const card=await t.waitCard(READ);
+    assert.equal(t.quick.cancel('wrong-id'),false);
+    assert.match(await t.quick.run('another ask'),/Another Quick Ask/);
+    if(action==='stop') assert.equal(t.quick.cancel(card.chatId),true);
+    if(action==='gate') t.gateOff();
+    if(action==='account') t.switchAccount();
+    assert.equal(t.quick.getState(),null);
+    assert.equal(t.approvals.resolveFromUser(card.id,'approved',{chatId:card.chatId}),false);
+    const out=await promise;
+    if(action==='account') assert.equal(out,null);
+    else assert.match(out,/stopped/);
+    assert.equal(t.executes.length,0);
+    assert.equal(t.approvals.listPending().length,1);
+    assert.ok(t.emitted.some(e=>e.type==='finished'&&e.id===card.chatId));
+    ordinaryAbort.abort(); await ordinary;
+  }
+});
+test('background verified read never foregrounds Flow and unavailable apps execute nothing', async () => {
+  const t=fixture({auto:true});
+  assert.equal(await t.quick.run('check Gmail'),'One test message.');
+  assert.equal(t.shows,0);
+  assert.equal(t.executes.length,1);
+  t.gateOff();
+  assert.match(await t.quick.run('check Gmail'),/unavailable/);
+  assert.equal(t.runs,1);
+});
+test('uncertain provider result is not reported as a success', async () => {
+  const t=fixture({auto:true,providerResult:{data:{maybe:true}}});
+  assert.match(await t.quick.run('check Gmail'),/could not be confirmed/);
+  assert.equal(t.executes.length,1);
+});
+test('main and preload route only the trusted scoped review, with an independent cancellation controller', () => {
+  const main=fs.readFileSync(require.resolve('../main'),'utf8');
+  assert.match(main,/runQuickAsk: \(question, context\) => quickAsk\.run\(question, context\)/);
+  assert.match(main,/runChat: \(request, context\) => startChat\(request, context\)/);
+  assert.match(main,/if \(!quick && chatAbort\)/);
+  assert.match(main,/quick\?\.controller \|\| new AbortController\(\)/);
+  assert.match(main,/if \(!quick\) chatAbort = controller/);
+  assert.match(main,/if \(quickAsk\?\.owns\(pending\?\.chatId\)\) return \{ ok: false \}/);
+  assert.match(main,/createQuickAskWindow\(/);
+});
