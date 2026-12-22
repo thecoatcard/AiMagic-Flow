@@ -14,10 +14,10 @@ function fixture({ auto = false, providerResult = { successful: true, data: { ok
   const approvals = createApprovals({
     getAccount: () => account,
     send: event => quick.approval(event),
-    canAutoApprove: p => auto && p.verifiedRead === true,
+    canAutoApprove: p => auto && require('../flow-auto-approval').preApprovalKind(p)==='verified_read',
   });
   const tools = createComposioTools({
-    apps: { isDisabled: () => false }, getAccount: () => account,
+    apps: { isDisabled: () => false }, getAccount: () => account, isAppsAvailable:()=>gate,
     getAccountLabel: () => 'test@example.invalid',
     requestApproval: req => approvals.request(req),
     onActionFinished: event => quick.approval(event),
@@ -29,6 +29,7 @@ function fixture({ auto = false, providerResult = { successful: true, data: { ok
           [WRITE]: { inputSchema: { type: 'object', properties: { thread_id: { type: 'string' }, message_body: { type: 'string' } }, required: ['thread_id','message_body'] } },
         },
       };
+      if(path.startsWith('/v1/composio/toolkit-status')) return {toolkit:new URL('https://example.invalid'+path).searchParams.get('toolkit'),connectionState:'connected'};
       if (path.startsWith('/v1/composio/tool-meta')) {
         const tool = new URL('https://example.invalid' + path).searchParams.get('tool');
         const schema = tool === READ ? { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] }

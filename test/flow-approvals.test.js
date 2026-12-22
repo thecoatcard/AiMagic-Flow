@@ -133,14 +133,14 @@ test('an abort signal cancels the request, and an aborted signal never opens a c
   assert.equal(events.slice(before).filter((e) => e.type === 'request').length, 0);
 });
 
-test('trust is only honored when the request allowed it', async () => {
+test('legacy trust cannot bypass connected app review', async () => {
   const { approvals, events, base } = setup();
   const noTrust = approvals.request(base);
   approvals.resolveFromUser(lastRequest(events).id, 'approved', { trust: true });
   assert.equal((await noTrust).trust, undefined);
   const withTrust = approvals.request({ ...base, callId: 'k2', canTrust: true });
   approvals.resolveFromUser(lastRequest(events).id, 'approved', { trust: true });
-  assert.equal((await withTrust).trust, true);
+  assert.equal((await withTrust).trust, undefined);
 });
 
 test('the module exposes no way for model text to resolve a request', () => {

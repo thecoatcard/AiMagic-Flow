@@ -95,6 +95,10 @@ function createLiveVoice({
     const role = frame?.role;
     if (!['input','output'].includes(role) || typeof frame.text !== 'string') return;
     if (role === 'input' && frame.text.trim()) {
+      if (!run.caption.input) {
+        run.userRequestEpoch++;
+        run.finalUserRequest = '';
+      }
       run.lastInputAt = now();
       stopProgress(run);
       publish(run);
@@ -109,7 +113,13 @@ function createLiveVoice({
       entry.interim = '';
     } else entry.interim = frame.text.slice(-12000);
     say({ type: 'transcript', chatId: run.chatId, id: entry.id, role, text: (entry.final + entry.interim).slice(-12000), final: frame.finished === true || role === 'output' && frame.final === true });
-    if (frame.finished) run.caption[role] = null;
+    if (frame.finished) {
+      // Only the gateway's finalized INPUT transcription is user intent.
+      // A model-generated flow_delegate request, interim speech or output
+      // transcription cannot authorize a silent app action.
+      if (role === 'input') run.finalUserRequest = entry.final.trim();
+      run.caption[role] = null;
+    }
   }
 
   function stopProgress(run, clearLabel = false) {
@@ -177,6 +187,8 @@ function createLiveVoice({
         stopProgress(run);
         run.lastInputAt = now();
         run.caption.output = null;
+        run.userRequestEpoch++;
+        run.finalUserRequest = '';
         safe(() => audio.flush());
         run.speaking = false;
         publish(run);
@@ -185,11 +197,15 @@ function createLiveVoice({
         if (!live(run, seq)) return;
         run.dropOutput = false;
         run.caption = { input: null, output: null };
+        run.userRequestEpoch++;
+        run.finalUserRequest = '';
       },
       onTranscript: (frame) => { if (live(run, seq)) transcript(run, frame); },
       onToolCall: (frame) => { if (live(run, seq)) handleToolCall(run, seq, frame); },
       onToolCancel: (frame) => {
         if (!live(run, seq)) return;
+        run.userRequestEpoch++;
+        run.finalUserRequest = '';
         stopProgress(run, true);
         for (const id of Array.isArray(frame?.call_ids) ? frame.call_ids : []) {
           run.cancelled.add(`${seq}:${id}`);
@@ -216,7 +232,12 @@ function createLiveVoice({
 
   function handleToolCall(run, seq, frame) {
     const key = `${seq}:${frame.call_id}`;
-    void delegate.call({ id: frame.call_id, name: frame.name, args: frame.args }).then((response) => {
+    const epoch = run.userRequestEpoch;
+    const authorization = {
+      text: run.finalUserRequest,
+      isCurrent: () => live(run, seq) && run.userRequestEpoch === epoch && !!run.finalUserRequest,
+    };
+    void delegate.call({ id: frame.call_id, name: frame.name, args: frame.args }, authorization).then((response) => {
       if (cur !== run || run.ended) return;
       if (run.cancelled.has(key)) return;
       if (run.sent.has(key)) return;
@@ -261,6 +282,8 @@ function createLiveVoice({
     run.session = null;
     stopProgress(run, true);
     run.caption = { input: null, output: null };
+    run.userRequestEpoch++;
+    run.finalUserRequest = '';
     safe(() => audio.flush());
     run.speaking = false;
     run.dropOutput = false;
@@ -297,7 +320,7 @@ function createLiveVoice({
     const run = cur = {
       chatId: newChatId(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
       reconnecting: false, sent: new Set(), cancelled: new Set(), late: [], tick: null, stopping: null,
-      caption: { input: null, output: null }, captionId: 0,
+      caption: { input: null, output: null }, captionId: 0, userRequestEpoch: 0, finalUserRequest: '',
       progressLabel: '', progressTimer: null, progressAbort: null, progressPlaying: false, lastProgressAt: -Infinity, lastProgressLabel: '', progressRepeats: 0, lastInputAt: -Infinity,
     };
     lastEmitted = '';
@@ -371,6 +394,8 @@ function createLiveVoice({
     if (!run || run.ended) return false;
     stopProgress(run);
     run.lastInputAt = now();
+    run.userRequestEpoch++;
+    run.finalUserRequest = '';
     safe(() => audio.flush());
     // The model may still be sending this reply. Ignore it until the turn ends or the user speaks.
     run.dropOutput = run.speaking || run.dropOutput;

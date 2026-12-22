@@ -2,7 +2,7 @@
 
 // Live Voice wiring for the main process (plan phase 3). Builds the orchestrator from the real pieces and registers the
 // `voice:` IPC channels. Spoken app requests use the SAME composio tools and approvals as text chat (flow-composio-tools.js,
-// flow-approvals.js), keyed by the voice chat ID, so the same review card appears and only a click can approve.
+// flow-approvals.js), keyed by the voice chat ID and the actual finalized user transcript.
 
 const { createVoiceDelegate } = require('./flow-voice-delegate');
 const { createLiveVoice } = require('./flow-live-voice');
@@ -50,11 +50,11 @@ function createLiveVoiceService({
   const delegate = createVoiceDelegate({
     cancelChat: (chatId) => approvals.cancelChat(chatId),
     listPending: () => approvals.listPending(),
-    run: async ({ request, chatId, signal, scope, onOutcome }) => {
+    run: async ({ request, userRequest, isUserRequestCurrent, chatId, signal, scope, onOutcome }) => {
       // Pure public news needs no app permissions, tool loop or model guesses.
       if(newsScope?.chatId!==chatId)newsScope=null;
       const priorNewsScope = newsScope ? [{role:'user',text:'latest news of '+newsScope.region}] : [];
-      const plan = planNewsSearch(request,priorNewsScope);
+      const plan = planNewsSearch(userRequest || request,priorNewsScope);
       const publicSearch = createPublicSearchSession();
       if(plan) {
         newsScope = {chatId,region:plan.region};
@@ -70,6 +70,8 @@ function createLiveVoiceService({
       ];
       const result = await runToolLoop({
         prompt: request,
+        userRequest,
+        isUserRequestCurrent,
         history: [],
         images: [],
         signal,

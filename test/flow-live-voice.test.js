@@ -13,6 +13,8 @@ const { createLiveVoice } = require('../flow-live-voice');
 const { createVoiceDelegate, composeResult, lateNote } = require('../flow-voice-delegate');
 
 const REPLY = 'GMAIL_REPLY_TO_THREAD';
+const READ = 'GMAIL_FETCH_EMAILS';
+const READ_SCHEMA = {type:'object',properties:{query:{type:'string'}},required:['query']};
 const SEARCH_RESPONSE = {
   results: [{ primaryToolSlugs: [REPLY] }],
   toolSchemas: {
@@ -45,8 +47,9 @@ function setup(over = {}) {
   let svc;
 
   const request = async (path, opts = {}) => {
-    if (path.startsWith('/v1/composio/search')) return SEARCH_RESPONSE;
-    if (path.startsWith('/v1/composio/tool-meta')) return { tool: REPLY, version: 'w1', readOnly: false };
+    if (path.startsWith('/v1/composio/search')) return over.reads ? {results:[{primaryToolSlugs:[READ]}],toolSchemas:{[READ]:{inputSchema:READ_SCHEMA}}} : SEARCH_RESPONSE;
+    if(path.startsWith('/v1/composio/toolkit-status')) return {toolkit:'gmail',connectionState:'connected'};
+    if (path.startsWith('/v1/composio/tool-meta')) return over.reads ? {tool:READ,version:'r1',readOnly:true,schemaStatus:'available',inputSchema:READ_SCHEMA} : { tool: REPLY, version: 'w1', readOnly: false };
     if (path === '/v1/composio/execute') {
       executes.push(opts.body);
       if (state.executeFn) return state.executeFn(opts.body);
@@ -56,6 +59,7 @@ function setup(over = {}) {
   };
   const approvals = createApprovals({
     getAccount: () => 'u1',
+    canAutoApprove: over.reads ? require('../flow-auto-approval').createAutoApprovalPolicy({getAccount:()=>signedIn?'u1':'',isAvailable:()=>signedIn&&gates.isOn('apps')}).shouldApprove : undefined,
     setTimer: () => ({ unref() {} }),
     clearTimer: () => {},
     send: (e) => {
@@ -133,6 +137,25 @@ function setup(over = {}) {
   };
 }
 
+test('voice preapproves scoped read only from finalized user input, never delegate text', async () => {
+  for(const final of [true,false]){
+    const h=setup({reads:true});
+    await h.start();
+    const session=h.sessions[0];
+    h.state.rounds=[
+      [{toolCall:{id:'s-read',name:'composio_search',args:{query:'gmail unread'}}}],
+      [{toolCall:{id:'r-read',name:'composio_propose_action',args:{tool:READ,arguments:{query:'is:unread'}}}}],
+      [{text:'Read complete.'}]
+    ];
+    session.opts.onTranscript({role:'input',text:'Check my Gmail unread',final,finished:final});
+    h.ask(session,'read-call','Check my Gmail unread');
+    await settle();
+    assert.equal(h.executes.length,final?1:0);
+    assert.equal(h.cards.length,final?0:1);
+    if(!final) h.approvals.resolveFromUser(h.cards[0].id,'declined');
+    await h.call('voice:end');
+  }
+});
 // ---- starting and the microphone -------------------------------------------------------------------------------------
 
 test('a denied microphone reports a clear error, opens no session and releases audio', async () => {

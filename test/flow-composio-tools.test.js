@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createAutoApprovalPolicy } = require('../flow-auto-approval');
 const { createApprovals } = require('../flow-approvals');
 const { createFlowGates } = require('../flow-gates');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('../flow-control-tool');
@@ -33,7 +34,7 @@ function setup(over = {}) {
   const disabled = new Set(over.disabled || []);
   let account = 'u1';
   const meta = { [READ]: { version: 'v1', readOnly: true, versionPinning: true }, [REPLY]: { version: 'w1', readOnly: false }, ...over.meta };
-  const state = { executeError: over.executeError || null, executeFn: over.executeFn || null };
+  const state = { available:true, connection:'connected', executeError: over.executeError || null, executeFn: over.executeFn || null };
 
   const request = async (path, opts = {}) => {
     calls.push({ path, ...opts });
@@ -41,10 +42,12 @@ function setup(over = {}) {
       if (over.searchError) throw over.searchError;
       return over.search || SEARCH_RESPONSE;
     }
+    if (path.startsWith('/v1/composio/toolkit-status') && over.statusFn) return over.statusFn();
+    if (path.startsWith('/v1/composio/toolkit-status')) return {toolkit:new URL('http://x'+path).searchParams.get('toolkit'),connectionState:state.connection};
     if (path.startsWith('/v1/composio/tool-meta')) {
       const tool = new URL(`http://x${path}`).searchParams.get('tool');
       if (over.metaError) throw over.metaError;
-      return { tool, ...meta[tool] };
+      return { tool, schemaStatus:'available', inputSchema:(over.search||SEARCH_RESPONSE).toolSchemas[tool]?.inputSchema, ...meta[tool] };
     }
     if (path === '/v1/composio/execute') {
       if (state.executeFn) return state.executeFn(opts.body);
@@ -54,7 +57,9 @@ function setup(over = {}) {
     throw new Error(`unexpected ${path}`);
   };
 
+  const policy = createAutoApprovalPolicy({getAccount:()=>account,isAvailable:()=>state.available});
   const approvals = createApprovals({
+    canAutoApprove: over.auto ? policy.shouldApprove : undefined,
     send: (e) => events.push(e),
     getAccount: () => account,
     setTimer: () => ({ unref() {} }),
@@ -62,6 +67,7 @@ function setup(over = {}) {
   });
   const tools = createComposioTools({
     request,
+    isAppsAvailable:()=>state.available,
     apps: { isDisabled: (slug) => disabled.has(slug) },
     getAccount: () => account,
     getAccountLabel: () => 'me@example.com',
@@ -73,9 +79,9 @@ function setup(over = {}) {
   const cards = () => events.filter((e) => e.type === 'request');
   // Acts like the user clicking in the main window.
   const click = (decision, opts = {}, index = cards().length - 1) => approvals.resolveFromUser(cards()[index].id, decision, opts);
-  const ctx = { chatId: 'chat1', signal: new AbortController().signal };
+  const ctx = { chatId: 'chat1', userRequest:over.userRequest||'', signal: new AbortController().signal };
   const flush = () => new Promise((r) => setImmediate(r));
-  return { tools, approvals, calls, events, stats, executes, cards, click, ctx, flush, disabled, setAccount: (a) => { account = a; }, state, meta };
+  return { tools, approvals, policy, calls, events, stats, executes, cards, click, ctx, flush, disabled, setAccount: (a) => { account = a; }, state, meta };
 }
 
 const propose = (t, id, tool, args, summary) => t.tools.handle({ id, name: 'composio_propose_action', args: { tool, arguments: args, summary } }, t.ctx);
@@ -174,35 +180,57 @@ test('a changed recipient forces a new review and the old card cannot approve it
   assert.equal(t.executes()[0].body.arguments.recipient_email, 'other@x.com');
 });
 
-test('session trust: verified read-only only, trustedVersion sent only then', async () => {
-  const t = setup();
+test('verified scoped read has no card; disconnected and email write require review', async () => {
+  const t = setup({auto:true,userRequest:'Check Gmail unread'});
   await search(t);
-  const first = propose(t, 'r1', READ, { query: 'a' });
+  assert.equal((await propose(t,'r1',READ,{query:'is:unread'})).status,'done');
+  assert.equal(t.cards().length,0);
+  t.state.connection='disconnected';
+  const q=propose(t,'r2',READ,{query:'is:unread'});
   await t.flush();
-  assert.equal(t.cards()[0].canTrust, true);
-  t.click('approved', { trust: true });
-  await first;
-  assert.equal(t.executes()[0].body.trustedVersion, undefined);
-
-  // Second read runs with no card and carries the verified version.
-  const second = await propose(t, 'r2', READ, { query: 'b' });
-  assert.equal(second.status, 'done');
-  assert.equal(t.cards().length, 1);
-  assert.equal(t.executes()[1].body.trustedVersion, 'v1');
-
-  // A write is always reviewed, even if the click claims trust.
-  const w1 = propose(t, 'w1', REPLY, { thread_id: 't', message_body: 'x' });
+  assert.equal(t.cards().length,1);
+  assert.equal(t.cards()[0].canTrust,false);
+  t.click('declined',{trust:true});
+  await q;
+  const w=propose(t,'w1',REPLY,{thread_id:'t',message_body:'x'});
   await t.flush();
-  t.click('approved', { trust: true });
-  await w1;
-  const w2 = propose(t, 'w2', REPLY, { thread_id: 't', message_body: 'y' });
-  await t.flush();
-  assert.equal(t.cards().length, 3);
-  t.click('approved');
-  await w2;
-  for (const e of t.executes().filter((x) => x.body.tool === REPLY)) assert.equal(e.body.trustedVersion, undefined);
+  assert.equal(t.cards()[1].canTrust,false);
+  t.click('declined',{trust:true});
+  await w;
+  assert.equal(t.executes().length,1);
 });
-
+test('routine write requires consent and literal title, never a broad legacy trust', async () => {
+  const tool='GOOGLEDOCS_CREATE_DOCUMENT';
+  const schema={type:'object',properties:{title:{type:'string'}},required:['title']};
+  const t=setup({auto:true,userRequest:'Create Google Docs document My Notes',
+    search:{results:[{primaryToolSlugs:[tool]}],toolSchemas:{[tool]:{inputSchema:schema}}},
+    meta:{[tool]:{version:'w1',readOnly:false}}
+  });
+  await search(t);
+  const p=propose(t,'w0',tool,{title:'My Notes'});
+  await t.flush();assert.equal(t.cards().length,1);
+  t.click('approved',{trust:true});await p;
+  assert.equal(t.policy.enable('u1').enabled,true);
+  assert.equal((await propose(t,'w1',tool,{title:'My Notes'})).status,'done');
+  assert.equal(t.cards().length,1);
+  const other=propose(t,'w2',tool,{title:'Other Notes'});
+  await t.flush();assert.equal(t.cards().length,2);
+  t.click('declined');await other;
+  assert.equal(t.executes().length,2);
+});
+test('account or gate change during an ownership check cannot execute on a stale request', async () => {
+  for(const action of ['account','gate']){
+    let release;
+    const t=setup({auto:true,userRequest:'Check Gmail unread',statusFn:()=>new Promise(resolve=>{release=resolve})});
+    await search(t);
+    const p=propose(t,'read',READ,{query:'is:unread'});
+    await t.flush();assert.equal(typeof release,'function');
+    if(action==='account') t.setAccount('u2');else t.state.available=false;
+    release({toolkit:'gmail',connectionState:'connected'});
+    assert.equal((await p).status,'not_run');
+    assert.equal(t.cards().length,0);assert.equal(t.executes().length,0);
+  }
+});
 test('stale metadata: a new version drops trust and asks again', async () => {
   const t = setup();
   await search(t);
@@ -219,31 +247,20 @@ test('stale metadata: a new version drops trust and asks again', async () => {
   assert.equal(t.executes()[1].body.trustedVersion, undefined);
 });
 
-test('409 COMPOSIO_REVIEW_REQUIRED triggers a fresh review, then a plain execute', async () => {
-  let n = 0;
-  const t = setup({
-    executeFn: (body) => {
-      n += 1;
-      if (body.trustedVersion) throw err(409, 'COMPOSIO_REVIEW_REQUIRED');
-      return { data: { ok: true }, successful: true };
-    },
+test('409 after auto approval requires a fresh human review', async () => {
+  let n=0;
+  const t=setup({auto:true,userRequest:'Check Gmail unread',
+    executeFn:()=>{if(++n===1)throw err(409,'COMPOSIO_REVIEW_REQUIRED');return {successful:true,data:{ok:true}}}
   });
   await search(t);
-  const first = propose(t, 'r1', READ, { query: 'a' });
+  const p=propose(t,'r1',READ,{query:'is:unread'});
   await t.flush();
-  t.click('approved', { trust: true });
-  await first;
-  // Metadata still says v1, but the server disagrees.
-  const second = propose(t, 'r2', READ, { query: 'b' });
-  await t.flush();
-  assert.equal(t.cards().length, 2);
-  assert.equal(t.executes().length, 2);
+  assert.equal(t.cards().length,1);
+  assert.equal(n,1);
   t.click('approved');
-  assert.equal((await second).status, 'done');
-  assert.equal(n, 3);
-  assert.equal(t.executes()[2].body.trustedVersion, undefined);
+  assert.equal((await p).status,'done');
+  assert.equal(n,2);
 });
-
 test('unknown action (metadata unavailable) needs approval and is never trusted', async () => {
   const t = setup({ metaError: err(502, 'COMPOSIO_ERROR') });
   await search(t);
@@ -282,7 +299,9 @@ test('revoked access: error with reconnect hint, trust cleared, no retry', async
   t.click('approved', { trust: true });
   await first;
   t.state.executeError = err(403, 'CAPABILITY_DENIED');
-  const trustedRun = await propose(t, 'r2', READ, { query: 'b' });
+  const p = propose(t, 'r2', READ, { query: 'b' });
+  await t.flush();t.click('approved');
+  const trustedRun=await p;
   assert.equal(trustedRun.status, 'error');
   assert.equal(trustedRun.reason, 'access_denied');
   assert.match(trustedRun.message, /Reconnect/);
@@ -290,7 +309,7 @@ test('revoked access: error with reconnect hint, trust cleared, no retry', async
   t.state.executeError = null;
   const after = propose(t, 'r3', READ, { query: 'c' });
   await t.flush();
-  assert.equal(t.cards().length, 2); // trust is gone, so a card is required again
+  assert.equal(t.cards().length, 3); // every unrelated read requires review
   t.click('declined');
   await after;
 });

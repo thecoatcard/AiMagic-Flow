@@ -14,8 +14,8 @@
     toggle.setAttribute('aria-checked', String(enabled));
     toggle.disabled = busy || !current.available;
     banner.hidden = !enabled;
-    status.textContent = enabled ? 'On for ' + Math.max(1, Math.ceil((current.expiresAt - Date.now()) / 60_000)) + ' more minutes.'
-      : current.available ? 'Off. Actions require review.' : 'Sign in and enable connected apps first.';
+    status.textContent = enabled ? 'Routine writes on for ' + Math.max(1, Math.ceil((current.expiresAt - Date.now()) / 60_000)) + ' more minutes.'
+      : current.available ? 'Off. Writes require review; verified reads are pre-approved.' : 'Sign in and enable connected apps first.';
   }
   async function sync() {
     if (disposed) return;

@@ -5,6 +5,7 @@
 // The model never gets a reference to this object, only to the `request` function through injection.
 
 const crypto = require('node:crypto');
+const { preApprovalKind } = require('./flow-auto-approval');
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
 const DECISIONS = Object.freeze(['approved', 'declined', 'expired', 'cancelled']);
@@ -44,7 +45,7 @@ function createApprovals({
   }
 
   function request({
-    chatId, callId, kind, title, app, account, accountLabel, operation, details, exactArgs, version, canTrust = false, verifiedRead = false, verifiedSchema = false, signal,
+    chatId, callId, kind, title, app, account, accountLabel, operation, details, exactArgs, version, canTrust = false, verifiedRead = false, verifiedWrite = false, verifiedSchema = false, verifiedConnection = false, withinUserRequest = false, forceManual = false, signal,
   } = {}) {
     if (kind !== 'composio' && kind !== 'control') throw new Error('Invalid approval kind.');
     const id = crypto.randomUUID();
@@ -67,14 +68,21 @@ function createApprovals({
     if (signal?.aborted || (getAccount && String(getAccount() ?? '') !== String(account ?? ''))) {
       return Promise.resolve({ decision: 'cancelled', id });
     }
+    // The central policy is a mandatory guard even if a caller supplies a
+    // broader/stale consent callback. Old per-tool trust cannot bypass it.
+    const requestProof = { chatId, callId, kind, account, operation, details, exactArgs, version,
+      verifiedRead, verifiedWrite, verifiedSchema, verifiedConnection, withinUserRequest, forceManual, signal };
+    const automaticKind = preApprovalKind(requestProof);
     let auto = false;
-    if (!hadPending && !declinedActions.has(actionKey)) {
-      try { auto = canAutoApprove?.({ chatId, callId, kind, account, operation, details, exactArgs, version, canTrust, verifiedRead, verifiedSchema, signal }) === true; } catch {}
+    if (automaticKind && !hadPending && !declinedActions.has(actionKey)) {
+      try { auto = canAutoApprove?.(requestProof) === true; } catch {}
     }
     if (auto) {
-      emit({ type: 'auto-approved', id, chatId: String(chatId), callId: String(callId), kind, operation: String(operation), decision: 'approved' });
-      return Promise.resolve({ decision: 'approved', id, automatic: true });
+      emit({ type: 'auto-approved', id, chatId: String(chatId), callId: String(callId), kind, operation: String(operation), decision: 'approved', automaticKind });
+      return Promise.resolve({ decision: 'approved', id, automatic: true, automaticKind });
     }
+    // Verified reads use the safety policy, not persistent per-tool trust.
+    if (kind === 'composio') canTrust = false;
     return new Promise((resolve) => {
       const entry = {
         id, chatId: String(chatId), callId: String(callId), kind, account: String(account ?? ''),

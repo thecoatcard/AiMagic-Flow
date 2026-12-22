@@ -73,7 +73,7 @@ function createVoiceDelegate({ run, cancelChat = () => {}, listPending = () => [
   }
 
   // Returns the response for the voice model. Never throws.
-  function call({ id, name, args }) {
+  function call({ id, name, args }, authorization = null) {
     const callId = String(id || '');
     if (name !== 'flow_delegate') {
       return Promise.resolve({ source: 'flow_delegate', outcome: 'error', confirmed: false, message: 'Unknown tool.' });
@@ -97,6 +97,8 @@ function createVoiceDelegate({ run, cancelChat = () => {}, listPending = () => [
       try {
         const out = await run({
           request,
+          userRequest: authorization?.text || '',
+          isUserRequestCurrent: authorization?.isCurrent || (() => false),
           chatId,
           callId,
           signal: controller.signal,

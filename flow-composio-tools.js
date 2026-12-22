@@ -2,11 +2,12 @@
 
 // Composio tools for Flow chat (plan phase 2). Runs in the Electron main process only.
 // The model proposes. This module validates, asks the user, and executes through /v1/composio/execute at most once.
-// Rules: the model cannot approve, writes are always reviewed, session trust covers verified read-only actions only,
+// Rules: the model cannot approve. Verified in-scope reads may run without a card; opt-in routine writes are narrowly bounded.
 // results go back to the model as bounded untrusted data, and nothing here logs bodies, arguments or tokens.
 
 const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
+const { withinUserRequest, preApprovalKind, safeReadName } = require('./flow-auto-approval');
 
 const MAX_TOOL_ROUNDS = 6;
 const MAX_CALLS_PER_ROUND = 4;
@@ -31,7 +32,7 @@ const FUNCTION_DECLARATIONS = Object.freeze([
   },
   {
     name: 'composio_propose_action',
-    description: 'Propose one action found by composio_search. The user reviews and approves it in the app before anything runs. '
+    description: 'Propose one action found by composio_search, only for the current user request. The app may pre-approve verified reads and explicitly enabled routine writes; other actions require user review. '
       + 'You cannot approve it yourself. If the result says not_run, nothing changed, so do not retry or use another tool. '
       + 'If the result says unknown, tell the user to check the app before trying again.',
     parameters: {
@@ -159,17 +160,18 @@ function createComposioTools({
   apps,
   getAccount,
   getAccountLabel = () => '',
+  isAppsAvailable = () => true,
   requestApproval,
   now = Date.now,
   record = () => {},
   onActionFinished = () => {},
 }) {
   let scopeAccount = '';
+  let scopeEpoch = 0;
   let discovered = new Map();
-  let trusted = new Map(); // tool -> version, verified read-only actions the user chose to trust this session
   let executed = new Map(); // chatId|callId -> promise of result, so one call id never runs twice
 
-  const resetState = () => { discovered = new Map(); trusted = new Map(); executed = new Map(); };
+  const resetState = () => { scopeEpoch++; discovered = new Map(); executed = new Map(); };
   function syncAccount() {
     const account = String(getAccount?.() || '');
     if (account !== scopeAccount) { scopeAccount = account; resetState(); }
@@ -181,25 +183,29 @@ function createComposioTools({
     try {
       const meta = await request(`/v1/composio/tool-meta?tool=${encodeURIComponent(tool)}`, { signal });
       const version = typeof meta?.version === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(meta.version) ? meta.version : null;
-      const readOnly = meta?.readOnly === true;
-      // Unknown metadata is treated as a write that needs review. It is never trusted.
-      return { known: true, version, readOnly, trustable: readOnly && !!version, canTrust: meta?.versionPinning === true && readOnly && !!version, schemaStatus: meta?.schemaStatus, inputSchema: isPlainObject(meta?.inputSchema) ? meta.inputSchema : null };
+      const known = meta?.tool === tool && typeof meta?.readOnly === 'boolean';
+      const readOnly = known && meta.readOnly === true;
+      return { known, version, readOnly, verifiedRead: readOnly && !!version && safeReadName(tool),
+        verifiedWrite: known && meta.readOnly === false && !!version, schemaStatus: meta?.schemaStatus,
+        inputSchema: isPlainObject(meta?.inputSchema) ? meta.inputSchema : null };
     } catch (err) {
       if (err?.status === 401 || err?.status === 403) throw err;
-      return { known: false, version: null, readOnly: false, trustable: false };
+      return { known: false, version: null, readOnly: false, verifiedRead: false, verifiedWrite: false };
     }
   }
 
   async function search(args, { signal } = {}) {
     const started = now();
     const account = syncAccount();
+    const epoch = scopeEpoch;
     if (!account) return envelope({ status: 'error', message: 'Not signed in.' });
+    if (!isAppsAvailable() || signal?.aborted) return envelope({ status: 'not_run', reason: 'cancelled', message: 'Connected apps are not enabled.' });
     const query = typeof args?.query === 'string' ? args.query.trim().replace(/\s+/g, ' ') : '';
     if (query.length < 2 || query.length > 200) return envelope({ status: 'error', message: 'Give a search query of 2 to 200 characters.' });
     try {
       const response = await request(`/v1/composio/search?q=${encodeURIComponent(query)}&view=flow`, { signal });
       if (response?.status === 'unavailable') return envelope({ status: 'error', message: 'The app search could not be completed. Try again.' });
-      if (account !== syncAccount()) return envelope({ status: 'error', message: 'The account changed. Search again.' });
+      if (signal?.aborted || !isAppsAvailable() || account !== syncAccount() || epoch !== scopeEpoch) return envelope({ status: 'not_run', reason: 'cancelled', message: 'The account or connected-app setting changed. Search again.' });
       const tools = [];
       for (const [tool, schema] of parseSearch(response)) {
         const toolkit = toolkitOf(tool);
@@ -235,13 +241,15 @@ function createComposioTools({
 
   async function runOnce(args, ctx, callId) {
     const started = now();
-    const { chatId, signal } = ctx;
+    const { chatId, signal, userRequest, isUserRequestCurrent = () => true } = ctx;
     const account = syncAccount();
+    const epoch = scopeEpoch;
     const finish = (result, outcome, toolkit) => {
       note({ kind: 'action', outcome, ms: now() - started, toolkit });
       return result;
     };
     if (!account) return finish(envelope({ status: 'error', message: 'Not signed in.' }), 'signed_out');
+    if (signal?.aborted || !isAppsAvailable()) return finish(notRun('cancelled'), 'cancelled');
 
     const tool = typeof args?.tool === 'string' ? args.tool.trim() : '';
     if (!TOOL_SLUG.test(tool) || tool.startsWith('COMPOSIO_')) {
@@ -266,61 +274,62 @@ function createComposioTools({
     }
 
     const summary = typeof args.summary === 'string' ? stripControl(args.summary).slice(0, 200) : '';
-    const ownerStillValid = () => !signal?.aborted && syncAccount() === account && !apps?.isDisabled?.(toolkit);
+    const ownerStillValid = () => !signal?.aborted && isAppsAvailable() && syncAccount() === account && scopeEpoch === epoch && !apps?.isDisabled?.(toolkit);
 
     let meta;
     try { meta = await readMeta(tool, signal); } catch (err) {
       const f = classifyFailure(err);
-      if (f.kind === 'access_denied') trusted.clear();
       return finish(envelope({ status: 'error', message: FAILURE_TEXT[f.kind] || 'Could not check this action.' }), f.kind, toolkit);
     }
 
-    if (meta.schemaStatus && meta.schemaStatus !== 'available') return finish(envelope({ status: 'error', message: 'The action schema could not be verified. No action was taken. Search for a different suitable action.' }), 'schema_unavailable', toolkit);
-    const verifiedSchema = meta.inputSchema || found.schema;
-    const actualError = checkArgs(verifiedSchema, exactArgs);
-    if (actualError) return finish(envelope({ status: 'error', reason: 'arguments_invalid', message: actualError, inputSchema: boundData(verifiedSchema, 8192) }), 'invalid_args', toolkit);
-    let wantTrust = false;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
-      // Session trust: verified read-only action, same version as the one the user trusted. Everything else is reviewed.
-      const trustedVersion = meta.canTrust && trusted.get(tool) === meta.version ? meta.version : undefined;
-      if (!trustedVersion) {
-        trusted.delete(tool);
-        const decision = await requestApproval({
-          chatId, callId, kind: 'composio',
-          title: summary || `Run ${tool.toLowerCase().replaceAll('_', ' ')}`,
-          app: toolkit,
-          account,
-          accountLabel: getAccountLabel() || undefined,
-          operation: tool,
-          details: {
-            summary,
-            risk: meta.trustable ? 'read' : meta.known ? 'write' : 'unknown',
-            fields: describeArgs(exactArgs),
-          },
-          exactArgs,
-          version: meta.version || undefined,
-          canTrust: meta.canTrust === true,
-          verifiedRead: meta.trustable === true,
-          verifiedSchema: meta.schemaStatus === 'available' && !!meta.inputSchema,
-          signal,
-        });
-        if (decision?.decision !== 'approved') {
-          return finish(notRun(decision?.decision || 'cancelled', 'The user did not approve this action. Nothing was changed. Do not retry or use another tool for it.'),
-            decision?.decision || 'cancelled', toolkit);
-        }
-        wantTrust = decision.trust === true;
-        if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
+      // A missing schema must not be silently authorized. Known malformed
+      // arguments are refused; otherwise an unverified action needs review.
+      if (meta.schemaStatus && meta.schemaStatus !== 'available') return finish(envelope({ status: 'error', message: 'The action schema could not be verified. No action was taken. Search for a different suitable action.' }), 'schema_unavailable', toolkit);
+      const schema = meta.inputSchema || found.schema;
+      const actualError = checkArgs(schema, exactArgs);
+      if (actualError) return finish(envelope({ status: 'error', reason: 'arguments_invalid', message: actualError, inputSchema: boundData(schema, 8192) }), 'invalid_args', toolkit);
+      const proof = {
+        chatId, callId, kind: 'composio',
+        title: summary || `Run ${tool.toLowerCase().replaceAll('_', ' ')}`,
+        app: toolkit, account, accountLabel: getAccountLabel() || undefined,
+        operation: tool, details: { summary, risk: meta.verifiedRead ? 'read' : meta.known ? 'write' : 'unknown', fields: describeArgs(exactArgs) },
+        exactArgs, version: meta.version || undefined, canTrust: false,
+        verifiedRead: meta.verifiedRead === true, verifiedWrite: meta.verifiedWrite === true,
+        verifiedSchema: meta.schemaStatus === 'available' && meta.inputSchema?.type === 'object' &&
+          isPlainObject(meta.inputSchema?.properties) && !meta.inputSchema.oneOf && !meta.inputSchema.anyOf && !meta.inputSchema.allOf && !meta.inputSchema.patternProperties &&
+          Object.keys(exactArgs).every(key => Object.hasOwn(meta.inputSchema.properties,key)),
+        verifiedConnection: false,
+        withinUserRequest: isUserRequestCurrent() && withinUserRequest(tool, exactArgs, userRequest, meta.verifiedRead ? 'read' : 'write'),
+        forceManual: attempt !== 0, signal,
+      };
+      // A catalogue flag or model-provided account ID is never ownership
+      // proof. Ask the authenticated broker for an exact personal connection
+      // immediately before a potential automatic approval.
+      if (preApprovalKind({ ...proof, verifiedConnection: true })) {
+        try {
+          const status = await request(`/v1/composio/toolkit-status?toolkit=${encodeURIComponent(toolkit)}`, { signal });
+          proof.verifiedConnection = status?.toolkit === toolkit && status?.connectionState === 'connected';
+        } catch {}
+        proof.withinUserRequest = proof.withinUserRequest && isUserRequestCurrent();
       }
+      if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
+      const decision = await requestApproval(proof);
+      if (decision?.decision !== 'approved') {
+        return finish(notRun(decision?.decision || 'cancelled', 'The user did not approve this action. Nothing was changed. Do not retry or use another tool for it.'),
+          decision?.decision || 'cancelled', toolkit);
+      }
+      if (!ownerStillValid() || (decision.automatic === true && !isUserRequestCurrent())) return finish(notRun('cancelled'), 'cancelled', toolkit);
 
       try {
         const timeout = AbortSignal.timeout(EXECUTE_TIMEOUT_MS);
         const res = await request('/v1/composio/execute', {
           method: 'POST',
-          body: { tool, arguments: exactArgs, ...(trustedVersion ? { trustedVersion } : {}) },
+          body: { tool, arguments: exactArgs },
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
-        if (wantTrust && meta.canTrust && syncAccount() === account) trusted.set(tool, meta.version);
+        if (!ownerStillValid()) return finish(envelope({ status: 'unknown', message: 'The request left Flow before the account or setting changed. Its outcome is unconfirmed. Do not retry automatically.' }), 'status_unknown', toolkit);
         if (res?.resultType === 'blocked') return finish(notRun('provider_blocked', 'The provider blocked this action before execution. Do not retry automatically.'), 'provider_blocked', toolkit);
         if (res && (res.resultType === 'failed' || res.successful === false)) {
           return finish(envelope({
@@ -334,12 +343,11 @@ function createComposioTools({
       } catch (err) {
         const f = classifyFailure(err);
         if (f.kind === 'review_required' && attempt === 0) {
-          // The action changed since it was trusted. Drop trust, read fresh metadata, and ask again.
-          trusted.delete(tool);
-          try { meta = await readMeta(tool, signal); } catch { meta = { known: false, version: null, readOnly: false, trustable: false }; }
+          // A changed version or explicit server review requires a fresh
+          // manual card. Never auto-approve the retry.
+          try { meta = await readMeta(tool, signal); } catch { meta = { known: false, version: null, readOnly: false, verifiedRead: false, verifiedWrite: false }; }
           continue;
         }
-        if (f.kind === 'access_denied' || f.kind === 'scope_mismatch' || f.kind === 'connection_required') trusted.clear();
         if (f.ran === false) {
           return finish(envelope({
             status: 'error', reason: f.kind,
@@ -347,7 +355,7 @@ function createComposioTools({
           }), f.kind, toolkit);
         }
         // The request left this machine and the outcome is not known.
-        if (meta.trustable) {
+        if (meta.verifiedRead) {
           return finish(envelope({ status: 'error', reason: 'uncertain', message: 'Could not read the result. This was a read-only action, so it is safe to try again.' }), 'uncertain_read', toolkit);
         }
         return finish(envelope({
@@ -361,6 +369,9 @@ function createComposioTools({
 
   // One call id runs once. A repeated id gets the stored result and never a second execution.
   function propose(args, ctx, callId) {
+    // Clear an old account's cached results before looking up a call ID.
+    syncAccount();
+    if (!scopeAccount || !isAppsAvailable() || ctx.signal?.aborted) return Promise.resolve(notRun('cancelled'));
     // Same call id and same arguments run once. Changed arguments are a new proposal and need a new review.
     const key = `${ctx.chatId}|${callId}|${hashArgs([args?.tool, args?.arguments])}`;
     const existing = executed.get(key);
@@ -393,9 +404,9 @@ function createComposioTools({
 
   // Sign-out and account switch: nothing trusted or discovered survives.
   function clear() { scopeAccount = ''; resetState(); }
-  function revokeTrust(toolkit) {
-    for (const tool of [...trusted.keys()]) if (!toolkit || toolkitOf(tool) === toolkit) trusted.delete(tool);
-  }
+  // Kept as a compatibility hook for disabling apps. No persisted or
+  // per-tool trust exists: each automatic approval proves its scope afresh.
+  function revokeTrust() {}
 
   return { handle, search, clear, revokeTrust, declarations: () => FUNCTION_DECLARATIONS };
 }
@@ -426,6 +437,7 @@ function toolActivityLabel(call, result) {
 async function runToolLoop({
   prompt, history = [], images, signal, chatId, streamTurn, handle,
   sendText = () => {}, onActivity = () => {}, maxRounds = MAX_TOOL_ROUNDS,
+  userRequest = prompt, isUserRequestCurrent = () => !signal?.aborted,
 }) {
   const base = Array.isArray(history) ? history : [];
   const toolTurns = [];
@@ -489,7 +501,7 @@ async function runToolLoop({
       else if (i >= MAX_CALLS_PER_ROUND) result = envelope({ status: 'error', message: 'Too many tool calls at once. Make one call at a time.' });
       else {
         onActivity(toolActivityLabel(call));
-        try { result = await handle(call, { chatId, signal }); }
+        try { result = await handle(call, { chatId, signal, userRequest, isUserRequestCurrent }); }
         catch { result = envelope({ status: 'error', message: 'The tool request failed.' }); }
       }
       onActivity(toolActivityLabel(call, result ?? null));

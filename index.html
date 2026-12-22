@@ -211,7 +211,7 @@
           </div>
 
           <div class="aimagic-key-banner" id="auto-approval-banner" role="status" hidden>
-            <span>Auto-approval is on for connected apps.</span>
+            <span>Routine write auto-approval is on. Sensitive actions still need review.</span>
             <button class="btn" id="auto-approval-stop" type="button">Turn off</button>
           </div>
           <div class="flow-first-run" id="flow-setup-banner" hidden>
@@ -982,12 +982,12 @@
           <div class="rows">
             <div class="row">
               <div>
-                <div class="t">Auto-approve app actions</div>
-                <div class="d" id="auto-approval-help">Off by default. Enable for 30 minutes to automatically approve routine app reads and writes. Sensitive actions and control tasks still need approval.</div>
+                <div class="t">Auto-approve routine writes</div>
+                <div class="d" id="auto-approval-help">Verified reads in your request are pre-approved. Optional: auto-approve routine writes for 30 minutes. Sending messages, sensitive actions and control always need review.</div>
                 <p class="msg" id="auto-approval-status" role="status"></p>
               </div>
               <div class="ctl">
-                <button type="button" class="switch" id="auto-approval-toggle" role="switch" aria-checked="false" aria-label="Auto-approve connected app actions" aria-describedby="auto-approval-help"></button>
+                <button type="button" class="switch" id="auto-approval-toggle" role="switch" aria-checked="false" aria-label="Auto-approve routine connected-app writes" aria-describedby="auto-approval-help"></button>
               </div>
             </div>
           </div>

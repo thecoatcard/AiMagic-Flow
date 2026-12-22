@@ -1613,7 +1613,7 @@ function settleApproval(cards, evt) {
 window.api.onApproval?.((evt) => {
   if (!evt) return;
   if (evt.type === 'auto-approved' && evt.kind === 'composio') {
-    chatActivity('Automatically approved a connected-app action');
+    chatActivity(evt.automaticKind === 'verified_read' ? 'Pre-approved a verified connected-app read' : 'Auto-approved a routine connected-app write');
     return;
   }
   if (evt.type === 'request') {
@@ -1971,7 +1971,7 @@ if (window.voiceApi) {
       voiceCards.set(evt.id, card);
       host.appendChild(card.el);
     } else if (evt?.type === 'auto-approved' && evt.kind === 'composio') {
-      voiceNotice('Automatically approved a connected-app action');
+      voiceNotice(evt.automaticKind === 'verified_read' ? 'Pre-approved a verified connected-app read' : 'Auto-approved a routine connected-app write');
     } else {
       if (evt?.type === 'completed' && evt.kind === 'composio' && liveVoiceState !== 'idle') {
         const label = { done: 'Connected-app action finished', unknown: 'Connected-app outcome unconfirmed',

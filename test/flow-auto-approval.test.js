@@ -1,21 +1,22 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createAutoApprovalPolicy } = require('../flow-auto-approval');
+const { createAutoApprovalPolicy, withinUserRequest } = require('../flow-auto-approval');
 const { createApprovals } = require('../flow-approvals');
 function setup() {
   let account = 'owner-1', available = true, time = 1000;
   const auto = createAutoApprovalPolicy({ getAccount: () => account, isAvailable: () => available, now: () => time, ttlMs: 10000 });
   const events = [];
   const approvals = createApprovals({ getAccount: () => account, canAutoApprove: auto.shouldApprove, send: event => events.push(event), now: () => time, setTimer: () => ({unref(){}}), clearTimer(){} });
-  const read = { chatId: 'c', callId: '1', account, kind:'composio', operation:'GMAIL_FETCH_EMAILS', details:{risk:'read'}, canTrust:false, verifiedRead:true, verifiedSchema:true, version:'v1', exactArgs:{query:'hello'} };
-  const write = { ...read, callId:'2', operation:'GMAIL_SEND_EMAIL', canTrust:false, details:{risk:'write'}, exactArgs:{subject:'fixture'} };
+  const read = { chatId: 'c', callId: '1', account, kind:'composio', operation:'GMAIL_FETCH_EMAILS', details:{risk:'read'}, canTrust:false, verifiedRead:true, verifiedConnection:true, withinUserRequest:true, verifiedSchema:true, version:'v1', exactArgs:{query:'hello'} };
+  const write = { ...read, callId:'2', operation:'GOOGLEDOCS_CREATE_DOCUMENT', canTrust:false, verifiedRead:false, verifiedWrite:true, details:{risk:'write'}, exactArgs:{title:'fixture'} };
   return {auto, approvals, events, read, write, setAccount:v=>account=v, setAvailable:v=>available=v, advance:n=>time+=n};
 }
-test('defaults off; explicit session consent enables verified read and write only', async () => {
+test('verified reads are default; consent enables only routine writes', async () => {
   const t=setup();
   assert.equal(t.auto.status().enabled,false);
-  const pending=t.approvals.request(t.read);
+  assert.equal((await t.approvals.request(t.read)).automatic,true);
+  const pending=t.approvals.request(t.write);
   assert.equal(t.events.at(-1).type,'request');
   t.approvals.resolveFromUser(t.events.at(-1).id,'approved');
   await pending;
@@ -33,10 +34,10 @@ test('defaults off; explicit session consent enables verified read and write onl
 test('rejects unknown, destructive, financial, credential and browser/desktop control operations', () => {
   const t=setup();t.auto.enable('owner-1');
   for (const req of [
-    {...t.write, operation:'GMAIL_DELETE_EMAIL'}, {...t.write, operation:'STRIPE_CREATE_PAYMENT'},
+    {...t.write, operation:'GMAIL_SEND_EMAIL'}, {...t.write, operation:'GMAIL_REPLY_TO_THREAD'}, {...t.write, operation:'GMAIL_FORWARD_EMAIL'}, {...t.write, operation:'SLACK_SEND_MESSAGE'}, {...t.write, operation:'GMAIL_DELETE_EMAIL'}, {...t.write, operation:'STRIPE_CREATE_PAYMENT'},
     {...t.write, operation:'GITHUB_GRANT_ACCESS'}, {...t.write, kind:'control'}, {...t.write, details:{risk:'unknown'}},
     {...t.write, exactArgs:{nested:{password:'example'}}}, {...t.write, version:undefined},
-    {...t.read, verifiedRead:false}, {...t.write, verifiedSchema:false}, {...t.write, account:'owner-2'},
+    {...t.read, verifiedRead:false}, {...t.write, verifiedSchema:false}, {...t.write, verifiedConnection:false}, {...t.write, withinUserRequest:false}, {...t.write, forceManual:true}, {...t.write, account:'owner-2'},
   ]) assert.equal(t.auto.shouldApprove(req),false);
 });
 test('expiry, sign-out/account switch and feature disable revoke consent', () => {
@@ -62,6 +63,18 @@ test('abort or stale account cancels before automatic approval', async () => {
   assert.equal(t.events.length,0);
 });
 
+test('request scope requires explicit current user intent and narrowly matched arguments', () => {
+  const read='GMAIL_FETCH_EMAILS';
+  assert.equal(withinUserRequest(read,{query:'is:unread'},'Check my Gmail unread','read'),true);
+  assert.equal(withinUserRequest(read,{query:'from:someone'},'Check my Gmail unread','read'),false);
+  assert.equal(withinUserRequest(read,{query:'is:unread'},'Never check Gmail','read'),false);
+  assert.equal(withinUserRequest(read,{query:'is:unread'},'Review weather','read'),false);
+  assert.equal(withinUserRequest(read,{query:'password'},'Check my Gmail password','read'),false);
+  const write='GOOGLEDOCS_CREATE_DOCUMENT';
+  assert.equal(withinUserRequest(write,{title:'My Notes'},'Create a Google Docs document My Notes','write'),true);
+  assert.equal(withinUserRequest(write,{title:'My Notes',parent:'shared'},'Create a Google Docs document My Notes','write'),false);
+  assert.equal(withinUserRequest(write,{title:'Other Notes'},'Create a Google Docs document My Notes','write'),false);
+});
 test('main-window auto setting requires isolated confirmation and binds account generation', () => {
   const fs = require('node:fs');
   const source = fs.readFileSync(require.resolve('../main'), 'utf8');
