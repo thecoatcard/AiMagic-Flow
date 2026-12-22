@@ -14,13 +14,13 @@ test('natural progress TTS uses fixed phrases, strips WAV header and never falls
  assert.deepEqual(result,pcm);assert.equal(calls,1);assert.equal(fallback,0);
  assert.equal(await synthesizeProgress('PRIVATE content',null,{gateway:async()=>{calls++;}}),null);assert.equal(calls,1);
 });
-test('rejects malformed or non-24kHz audio; only failed current synthesis uses offline fallback',async()=>{
+test('rejects malformed audio and never uses local speech even when the backend fails',async()=>{
  const clip=wav(Buffer.from([1,2]));clip.writeUInt32LE(16000,24);assert.equal(wavToPcm(clip),null);assert.equal(wavToPcm(Buffer.alloc(65)),null);
  const phrase=progressPhrase('Searching the web'),fallback=Buffer.from([2,3]);let calls=0;
- assert.deepEqual(await synthesizeProgress(phrase,null,{gateway:async()=>clip,local:async()=>{calls++;return fallback;}}),fallback);
+ assert.equal(await synthesizeProgress(phrase,null,{gateway:async()=>clip,local:async()=>{calls++;return fallback;}}),null);
  const ctl=new AbortController();
  assert.equal(await synthesizeProgress(phrase,ctl.signal,{gateway:async()=>{ctl.abort();return wav(fallback)},local:async()=>{calls++;}}),null);
- assert.equal(calls,1);
+ assert.equal(calls,0);
 });
 test('main and Quick Ask share one playback owner; stale completion and wrong owner stop cannot interrupt current read',()=>{
  const callbacks=[],ended=[],calls=[];let live=false;
@@ -33,4 +33,13 @@ test('main and Quick Ask share one playback owner; stale completion and wrong ow
  callbacks[1]();assert.deepEqual(ended,['chat','qa']);
  live=true;assert.equal(read.start('chat','During call'),false);assert.equal(calls.length,3);
  live=false;assert.equal(read.start('chat','Before voice',()=>ended.push('third')),true);read.stop();callbacks[2]();assert.deepEqual(ended,['chat','qa','third']);
+});
+
+test('backend speech failure reaches the active view but stale callbacks are ignored',()=>{
+ const callbacks=[],ended=[];
+ const read=createReadAloud({getEngine:()=>({speakQuickAskAnswer:(_t,done)=>{callbacks.push(done);return true;},stopQuickAskSpeech(){}})});
+ read.start('chat','First',error=>ended.push(['first',error]));
+ read.start('quick-ask','Second',error=>ended.push(['second',error]));
+ callbacks[0]('unavailable');callbacks[1]('unavailable');callbacks[1]('unavailable');
+ assert.deepEqual(ended,[['first',undefined],['second','unavailable']]);
 });

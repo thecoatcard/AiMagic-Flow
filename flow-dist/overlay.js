@@ -88,6 +88,9 @@
     flowApi.overlay.onStatus((s) => {
         const previous = state;
         state = s.state === 'hidden' ? 'idle' : s.state;
+        const stopAsk = s.quickAsk === true && running(state);
+        icon.setAttribute('aria-label', stopAsk ? 'Stop Quick Ask; drag to move' : 'Open Flow settings; drag to move');
+        icon.title = stopAsk ? 'Click to stop Quick Ask' : 'Open Flow settings';
         clearTimeout(fadeTimer);
         icon.classList.remove('faded');
         if (state !== previous) {

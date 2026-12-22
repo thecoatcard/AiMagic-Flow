@@ -26,8 +26,8 @@
     function measure() {
       scheduled=false;
       if (!Number.isSafeInteger(layoutRevision)) return;
-      const reviewing=$('qa-cards').childElementCount>0, expanded=$('qa-activity').open;
-      const desiredWidth=reviewing?420:Math.ceil(Math.max(280,Math.min(420,Math.max(lineWidth(status),lineWidth(question),lineWidth(answer),expanded?lineWidth($('qa-steps')):0)+36)));
+      const reviewing=$('qa-cards').childElementCount>0;
+      const desiredWidth=reviewing?420:Math.ceil(Math.max(280,Math.min(420,Math.max(lineWidth(status),lineWidth(question),lineWidth(answer))+36)));
       const css=getComputedStyle(panel), px=name=>parseFloat(css[name])||0;
       const gap=px('rowGap'), visible=[header,status,content,...(!actions.hidden?[actions]:[])];
       const chrome=px('paddingTop')+px('paddingBottom')+px('borderTopWidth')+px('borderBottomWidth')+gap*(visible.length-1);
@@ -43,7 +43,6 @@
     for(const el of [inner,header,status,actions])observer.observe(el);
     window.addEventListener('resize',scheduleMeasure);
     document.fonts?.ready.then(scheduleMeasure).catch(()=>{});
-    $('qa-activity').addEventListener('toggle',scheduleMeasure);
     function setIcon(button,name,label) {
       button.querySelectorAll('svg[data-icon]').forEach(svg=>{svg.toggleAttribute('hidden',svg.dataset.icon!==name);});
       button.setAttribute('aria-label',label);
@@ -67,12 +66,34 @@
       button.addEventListener('focus',()=>{focused=true;refresh();});
       button.addEventListener('blur',()=>{focused=false;refresh();});
     }
-    function renderSteps(steps) {
-      const list=$('qa-steps'), values=Array.isArray(steps)?steps.slice(-12):[];
-      list.replaceChildren(...values.map(value=>{const el=document.createElement('li');el.textContent=String(value).slice(0,180);return el;}));
-      $('qa-activity').hidden=!values.length;
-      $('qa-activity-label').textContent='Activity · '+values.length+(values.length===1?' step':' steps');
-      if(values.length<=1)$('qa-activity').open=false;
+    function renderAnswer(raw) {
+      const text=String(raw||'');
+      const renderer=window.AiMagicMessageRenderer;
+      if(!renderer){answer.textContent=text;answer.classList.add('is-plain');return;}
+      const template=document.createElement('template');
+      // The shared renderer escapes source HTML and sanitizes links. Parse its output
+      // in an inert template so no external media can load, even briefly.
+      template.innerHTML=renderer.render(text);
+      for(const img of template.content.querySelectorAll('img')){
+        const fallback=document.createElement('span');fallback.className='qa-image-fallback';
+        fallback.textContent=img.alt || 'Image omitted';img.replaceWith(fallback);
+      }
+      for(const link of template.content.querySelectorAll('a')){
+        const span=document.createElement('span');span.className='qa-link';span.title=link.getAttribute('href')||'';
+        span.append(...link.childNodes);link.replaceWith(span);
+      }
+      for(const button of template.content.querySelectorAll('button'))button.remove();
+      // Quick Ask has no download or executable-widget bridge. Display their exact
+      // source as readable code rather than hydrating interactive content here.
+      for(const rich of template.content.querySelectorAll('.aiMagic-rich')){
+        const pre=document.createElement('pre'),code=document.createElement('code');
+        try{code.textContent=renderer.decodeCode(rich.dataset.src);}catch{code.textContent='Content unavailable';}
+        pre.append(code);rich.replaceWith(pre);
+      }
+      for(const table of template.content.querySelectorAll('table')){
+        const scroll=document.createElement('div');scroll.className='qa-table-scroll';table.replaceWith(scroll);scroll.append(table);
+      }
+      answer.classList.remove('is-plain');answer.replaceChildren(template.content);
     }
     function clearCards(){for(const card of cards.values())card.dismiss(true);cards.clear();$('qa-cards').replaceChildren();}
     function resultVisible(on){ actions.hidden=answer.hidden=question.hidden=!on; if(!on){speechRevision++;answer.textContent=question.textContent='';setCopied(false);setSpeaking(false);for(const tip of document.querySelectorAll('.qa-tooltip'))tip.hidden=true;}}
@@ -85,12 +106,12 @@
         const card=FlowApprovalCard.create(document,ev,async(id,decision,trust)=>{
           if(bound!==activeId)return;
           const result=await api.decide(id,decision,trust,bound);
-          if(!result?.ok){card.end('expired');cards.delete(ev.id);}
+          if(!result?.ok){card.end('expired');card.dismiss(true);cards.delete(ev.id);}
         });
         cards.set(ev.id,card);$('qa-cards').append(card.el);content.scrollTop=content.scrollHeight;
       } else if(ev.type==='resolved'){
         const card=cards.get(ev.id);if(!card)return;
-        card.end(ev.decision);if(ev.decision!=='approved')cards.delete(ev.id);
+        card.end(ev.decision);card.dismiss(true);cards.delete(ev.id);
       } else if(ev.type==='completed'){
         for(const[id,card]of cards){if(card.callId!==String(ev.callId||'')||card.kind!==ev.kind||!card.isApproved())continue;card.complete(ev.status);cards.delete(id);}
       }
@@ -98,18 +119,18 @@
     function receive(ev){
       if(!ev)return;
       if(Number.isSafeInteger(ev.layoutRevision))layoutRevision=ev.layoutRevision;
-      if(ev.type==='speech-ended'){speechRevision++;setSpeaking(false);return;}
+      if(ev.type==='speech-ended'){speechRevision++;setSpeaking(false);if(ev.error==='unavailable'){status.textContent='Natural voice unavailable. Try again.';scheduleMeasure();}return;}
       if(ev.type==='theme'){theme(ev.theme);scheduleMeasure();return;}
       if(ev.type==='snapshot'){
-        theme(ev.theme);clearCards();activeId=null;renderSteps(ev.steps);
+        theme(ev.theme);clearCards();activeId=null;
         if(ev.kind==='result'){
           speechRevision++;setCopied(false);setSpeaking(false);
-          status.textContent='Done'; question.textContent=String(ev.question||''); answer.textContent=String(ev.answer||'');
+          status.textContent='Done'; question.textContent=String(ev.question||''); renderAnswer(ev.answer);
           resultVisible(true); question.hidden=!ev.question;$('qa-close').textContent='Close';
         }else if(ev.kind==='error'){
           resultVisible(false);status.textContent=String(ev.status||'Ask could not finish');$('qa-close').textContent='Close';
         }else{working(ev.id,ev.status);for(const p of ev.pending||[])review({...p,type:'request'});}
-      }else if(ev.type==='state'){working(ev.id,ev.status);renderSteps(ev.steps);}
+      }else if(ev.type==='state'){working(ev.id,ev.status);}
       else if(ev.type==='approval'&&ev.id===activeId)review(ev.event);
       scheduleMeasure();
     }
@@ -122,10 +143,11 @@
     $('qa-speak').addEventListener('click',async()=>{
       const attempt=++speechRevision;
       if(speaking){setSpeaking(false);try{await api.stopSpeech();}catch{}return;}
+      status.textContent='Done';
       setSpeaking(true);
       let accepted=false;try{accepted=await api.speak()===true;}catch{}
       // A terminal event or another click can arrive before IPC resolves.
-      if(attempt===speechRevision&&!accepted)setSpeaking(false);
+      if(attempt===speechRevision&&!accepted){setSpeaking(false);status.textContent='Natural voice unavailable. Try again.';scheduleMeasure();}
     });
   }, {once:true});
 })();

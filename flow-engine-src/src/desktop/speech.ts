@@ -1,11 +1,11 @@
-// Rewritten for AiMagic Flow: natural gateway voice with system-voice fallback. Same code as flow-dictation apps/desktop/src/speech.ts.
+// Rewritten for AiMagic Flow: backend neural voice only; local processes play returned audio, never synthesize it.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 /** Longest text read aloud in one go. Longer text is cut, so a stray paste cannot talk for minutes. */
-const MAX_SPOKEN_CHARS = 5000;
+const MAX_SPOKEN_CHARS = 200000;
 /** One natural-voice request carries at most this many characters (the gateway limit). */
 const CHUNK_CHARS = 1200;
 
@@ -18,9 +18,10 @@ let pending: AbortController | null = null;
 /** Bumped on every stop, so a read that was stopped never plays its next clip. */
 let session = 0;
 let currentOwner: string | null = null;
-let currentEnd: (() => void) | undefined;
+type SpeechEnd = (error?: 'unavailable') => void;
+let currentEnd: SpeechEnd | undefined;
 
-/** Chooses the natural voice. Without it, or when it fails, the system voice reads the text. */
+/** Registers the only permitted synthesizer: backend neural TTS. */
 export function setSynthesizer(fn: Synthesize | null): void {
   synthesize = fn;
 }
@@ -71,11 +72,11 @@ function playWav(clip: Buffer, id: number): Promise<void> {
       await writeFile(file, clip);
       if (id !== session) return;
       await new Promise<void>((resolve, reject) => {
-        const child = spawn(
-          'powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-Command', '$ErrorActionPreference="Stop"; $player=New-Object System.Media.SoundPlayer $env:FLOW_WAV; $player.Load(); $player.PlaySync()'],
-          { env: { ...process.env, FLOW_WAV: file }, windowsHide: true, stdio: 'ignore' },
-        );
+        const child = process.platform === 'darwin'
+          ? spawn('afplay', [file], { stdio: 'ignore' })
+          : spawn('powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', '$ErrorActionPreference="Stop"; $player=New-Object System.Media.SoundPlayer $env:FLOW_WAV; $player.Load(); $player.PlaySync()'],
+            { env: { ...process.env, FLOW_WAV: file }, windowsHide: true, stdio: 'ignore' });
         current = child;
         child.on('error', reject);
         child.on('exit', (code) => {
@@ -92,7 +93,7 @@ function playWav(clip: Buffer, id: number): Promise<void> {
 }
 
 /** Reads the text with the natural voice, one clip at a time. The next clip loads while one plays. */
-async function speakNatural(text: string, onEnd?: () => void): Promise<void> {
+async function speakNatural(text: string, onEnd?: SpeechEnd): Promise<void> {
   const id = session;
   const ctl = new AbortController();
   pending = ctl;
@@ -116,79 +117,31 @@ async function speakNatural(text: string, onEnd?: () => void): Promise<void> {
     }
   } catch {
     if (id !== session) return;
-    ctl.abort(); // Cancel any prefetched clip before starting the system fallback.
+    ctl.abort(); // Cancel prefetched clips; never switch to a different voice.
     if (pending === ctl) pending = null;
-    // Quota used up, offline or any error: the system voice reads the rest.
-    if (!speakSystem(chunks.slice(i).join(' '), onEnd)) onEnd?.();
+    onEnd?.('unavailable');
     return;
   }
   if (pending === ctl) pending = null;
   onEnd?.();
 }
 
-/**
- * Reads text aloud with the operating system's own voice: no network, no cost, no audio leaves the PC.
- * The text goes in through the environment (Windows) or stdin (macOS), never into a command line, so
- * it cannot be read as part of a command. Returns false where there is no system voice to use.
- */
-function speakSystem(spoken: string, onEnd?: () => void): boolean {
-  let child: ChildProcess;
-  try {
-  if (process.platform === 'win32') {
-    child = spawn(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        'Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($env:FLOW_SPEAK)',
-      ],
-      { env: { ...process.env, FLOW_SPEAK: spoken }, windowsHide: true, stdio: 'ignore' },
-    );
-  } else if (process.platform === 'darwin') {
-    child = spawn('say', [], { stdio: ['pipe', 'ignore', 'ignore'] });
-    child.stdin?.end(spoken);
-  } else {
-    return false;
-  }
-  } catch { return false; }
-  let finished = false;
-  const id = session;
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    if (current === child) current = null;
-    if (id === session) onEnd?.();
-  };
-  child.once('error', finish);
-  child.once('exit', finish);
-  current = child;
-  return true;
-}
-
-/**
- * Reads text aloud. Uses the natural gateway voice on Windows when one is set, and the system voice
- * otherwise or when the natural voice fails. Returns false where nothing can read it.
- */
-export function speak(text: string, onEnd?: () => void, owner='shared'): boolean {
+/** Backend audio only. Returns false if no supported audio playback path is available. */
+export function speak(text: string, onEnd?: SpeechEnd, owner='shared'): boolean {
   const trimmed = text.trim();
   const notice = ' The rest of the response is on screen.';
   let end = MAX_SPOKEN_CHARS - notice.length;
   if (/[\uD800-\uDBFF]/.test(trimmed[end-1]) && /[\uDC00-\uDFFF]/.test(trimmed[end])) end--;
   const spoken = trimmed.length > MAX_SPOKEN_CHARS ? trimmed.slice(0,end).trimEnd() + notice : trimmed;
-  if (!spoken) return false;
+  if (!spoken || !synthesize || !['win32','darwin'].includes(process.platform)) return false;
   stopSpeaking();
   const id=session;
   currentOwner=owner;currentEnd=onEnd;
-  const done=()=>{
+  const done: SpeechEnd = (error)=>{
     if(id!==session||currentOwner!==owner)return;
     currentOwner=null;currentEnd=undefined;
-    try{onEnd?.();}catch{}
+    try{onEnd?.(error);}catch{}
   };
-  if (process.platform === 'win32' && synthesize) {
-    void speakNatural(spoken, done);
-    return true;
-  }
-  if(speakSystem(spoken,done))return true;
-  done();return false;
+  void speakNatural(spoken, done);
+  return true;
 }

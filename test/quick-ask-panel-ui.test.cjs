@@ -55,8 +55,7 @@ if(!process.versions.electron){
     for(let i=0;i<100&&(w.getBounds().width!==420||w.getBounds().height!==380);i++)await delay(20);
     assert.equal(w.getBounds().width,420);assert.equal(w.getBounds().height,380);
     assert.equal(calls.length,0);
-    assert.equal(await run("document.getElementById('qa-activity').open"),false);
-    assert.match(await run("document.getElementById('qa-steps').textContent"),/Searching Gmail/);
+    assert.equal(await run("document.getElementById('qa-activity')===null && document.getElementById('qa-steps')===null"),true);
     for (const theme of ['coatcard-dark','coatcard-light','monokai-like','high-contrast']){event({type:'theme',theme});await wait(`document.documentElement.dataset.palette===${JSON.stringify(theme)}`);const readColors=`(()=>{const b=document.querySelector('.aiMagic-approval-btn.primary'),p=document.createElement('span');p.style.color='var(--brand-ink)';document.body.append(p);const r=[getComputedStyle(b).color,getComputedStyle(p).color];p.remove();return r})()`;await wait(`(()=>{const c=${readColors};return c[0]===c[1]})()`);const colors=await run(readColors);assert.equal(colors[0],colors[1],theme);}
     console.log('Quick Ask: approval details and colors verified');
     const snapshotDir=process.env.AIMAGIC_QUICKASK_SNAPSHOT_DIR;
@@ -68,7 +67,7 @@ if(!process.versions.electron){
     event({type:'approval',id:evt.chatId,event:{...evt,type:'completed',status:'done'}});
     await wait("document.querySelectorAll('#qa-cards .aiMagic-approval-card').length===0");
     event({type:'snapshot',kind:'result',theme:'coatcard-dark',question:'Check Gmail',answer:'One fixture result.',steps:['Listening','Searching Gmail','Reviewing the draft','Approved','Done']});
-    await wait("document.getElementById('qa-answer').textContent==='One fixture result.'");
+    await wait("document.getElementById('qa-answer').textContent.trim()==='One fixture result.'");
     for(let i=0;i<100&&(w.getBounds().width>=420||w.getBounds().height>=380);i++)await delay(20);
     assert.ok(w.getBounds().width<420&&w.getBounds().height<380,JSON.stringify(w.getBounds()));
     const short={...w.getBounds()};
@@ -118,6 +117,16 @@ if(!process.versions.electron){
       const fits=await run("document.getElementById('qa-content').scrollHeight<=document.getElementById('qa-content').clientHeight+1 && document.getElementById('qa-result-actions').getBoundingClientRect().bottom<=innerHeight");
       assert.equal(fits,true,theme);
     }
+    const fixture='## Key findings\n\n**Important:** answer\n\n- First\n- Second\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```js\nconst x=1;\n```\n\n![Tracking image](https://example.invalid/track.png)\n\n[Web link](https://example.invalid/)\n\n<script>alert(1)</script>';
+    event({type:'snapshot',kind:'result',theme:'coatcard-dark',question:'Formatted answer',answer:fixture});
+    await wait("document.querySelector('#qa-answer h2')?.textContent==='Key findings'");
+    assert.equal(await run("document.querySelector('#qa-answer strong').textContent"),'Important:');
+    assert.equal(await run("document.querySelectorAll('#qa-answer ul li').length"),2);
+    assert.equal(await run("!!document.querySelector('#qa-answer .qa-table-scroll table') && !!document.querySelector('#qa-answer pre code')"),true);
+    assert.equal(await run("document.querySelector('#qa-answer .qa-image-fallback').textContent"),'Tracking image');
+    assert.equal(await run("document.querySelector('#qa-answer img, #qa-answer a, #qa-answer script, #qa-answer button')===null"),true);
+    assert.equal(await run("document.getElementById('qa-answer').textContent.includes('<script>alert(1)</script>')"),true);
+    assert.equal(await run("document.getElementById('qa-answer').textContent.includes('## Key findings')"),false);
     const before=layouts.length;await delay(250);assert.equal(layouts.length,before,'adaptive layout converges instead of resizing repeatedly');
     w.destroy();app.exit(0);
   }).catch(error=>{console.error(error);app.exit(1)});

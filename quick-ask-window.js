@@ -26,15 +26,20 @@ function boundsFor(anchor, area, preferred = MAX_SIZE) {
 // Quick Ask card, cancellation, and the visible answer's Copy/Read controls.
 function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, anchor, theme, state, decide,
   cancel, speak, stopSpeech, onUnavailable = () => {} }) {
-  let win = null, ready = false, view = null, lastResult = null, suppressed = false, steps = [];
-  const record = label => { const text = String(label || '').slice(0,180); if (text && steps.at(-1) !== text) steps = [...steps,text].slice(-12); };
+  let win = null, ready = false, view = null, lastResult = null, suppressed = false;
   let focusPending = false, desiredSize = COMPACT_SIZE, layoutRevision = 0;
   const rendererOwn = e => !!win && !win.isDestroyed() && ready
     && e?.sender === win.webContents && e?.senderFrame === win.webContents.mainFrame;
   const own = e => rendererOwn(e) && win.isVisible() && win.isFocused();
   const send = event => { if (ready && win && !win.isDestroyed()) win.webContents.send('quick-ask-panel:event', { ...event, layoutRevision }); };
   const notify = event => { layoutRevision++; send(event); };
-  const preferred = () => state()?.pending?.length ? MAX_SIZE : desiredSize;
+  const pending = () => Boolean(state()?.pending?.length);
+  const revealable = () => pending() || view?.kind === 'result' || view?.kind === 'error';
+  const preferred = () => pending() ? MAX_SIZE : desiredSize;
+  const hideProgress = () => {
+    focusPending = false;
+    if (win && !win.isDestroyed() && win.isVisible()) win.hide();
+  };
   const place = () => {
     if (!win || win.isDestroyed()) return;
     const at = anchor() || screen.getCursorScreenPoint();
@@ -44,11 +49,12 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
   };
   function snapshot() {
     const current = state();
-    if (current) return { ...view, type: 'snapshot', theme: theme(), layoutRevision, id: current.id, status: current.status, pending: current.pending, steps };
-    return { ...(view || { kind: 'empty' }), type: 'snapshot', theme: theme(), layoutRevision, pending: [], steps: view?.steps || steps };
+    if (current) return { ...view, type: 'snapshot', theme: theme(), layoutRevision, id: current.id, status: current.status, pending: current.pending };
+    return { ...(view || { kind: 'empty' }), type: 'snapshot', theme: theme(), layoutRevision, pending: [] };
   }
   function show(focus = false) {
     if (suppressed) return;
+    if (!revealable()) { hideProgress(); return; }
     focusPending ||= focus;
     if (!win || win.isDestroyed()) {
       ready = false;
@@ -70,12 +76,12 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
           if (created !== win) return;
           stopSpeech?.();
           ready = false; win = null;
-          if (view?.kind === 'working') { suppressed = true; cancel(); }
+          if (view?.kind === 'working' && pending()) { suppressed = true; cancel(); }
         });
         created.loadFile(path.join(__dirname,'quick-ask-panel.html'), { query: { theme: theme() } }).then(() => {
           if (created !== win || created.isDestroyed()) return;
           ready = true;
-          if (suppressed) return;
+          if (suppressed || !revealable()) { hideProgress(); return; }
           send(snapshot());
           show(focusPending);
         }).catch(() => { if (created === win) { close(); created.destroy(); onUnavailable(); } });
@@ -94,45 +100,42 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
     view = null;
     if (win && !win.isDestroyed()) win.hide();
   }
-  function reset() { close(); lastResult = null; steps = []; }
+  function reset() { close(); lastResult = null; }
   function begin() {
     stopSpeech?.();
-    suppressed = false; lastResult = null; steps = []; desiredSize = COMPACT_SIZE;
-    record('Listening');
+    suppressed = false; lastResult = null; desiredSize = COMPACT_SIZE;
     view = { kind:'working', status:'Listening' };
-    notify(snapshot()); show();
+    notify(snapshot()); hideProgress();
   }
   function status(s) {
     if (!s || !['listening','processing','error'].includes(s.state)) return;
     if (suppressed) return;
     if (s.state === 'error') {
       view = { kind:'error', status: String(s.message || 'Ask could not finish.') };
-      record(view.status);
       notify(snapshot()); show(); return;
     }
     if (state()) return; // the shared tool pipeline publishes its actual progress
     view = { kind:'working', status:s.state === 'listening' ? 'Listening' : String(s.message || 'Working on Quick Ask') };
-    record(view.status);
     notify(snapshot()); show();
   }
   function event(event) {
     if (!event || suppressed) return;
     if (event.type === 'state') {
       view = { kind:'working', id:event.id, status:event.status };
-      record(event.status);
-      notify({ ...event, steps }); show();
+      notify(event); show();
     } else if (event.type === 'approval') {
       notify(event);
-      if (event.event?.type === 'request') place();
+      if (event.event?.type === 'request') show(true);
+      else if (!pending() && view?.kind === 'working') hideProgress();
     } else if (event.type === 'finished' && view?.id === event.id) {
       view = { kind:'working', status:'Finishing Quick Ask' };
-      notify(snapshot());
+      notify(snapshot()); hideProgress();
     }
   }
   function answer(question, text) {
     if (suppressed || typeof text !== 'string') return;
     stopSpeech?.();
-    lastResult = { kind:'result', question:String(question || '').slice(0,8000), answer:limitAnswer(text), status:'Done', steps: [...steps] };
+    lastResult = { kind:'result', question:String(question || '').slice(0,8000), answer:limitAnswer(text), status:'Done' };
     view = lastResult;
     notify(snapshot()); show();
   }
@@ -170,7 +173,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
   ipcMain.handle('quick-ask-panel:speak', e => {
     if (!own(e) || view?.kind !== 'result') return false;
     const result = view;
-    return !!speak?.(result.answer, () => { if (view === result && !suppressed) send({ type:'speech-ended' }); });
+    return !!speak?.(result.answer, error => { if (view === result && !suppressed) send({ type:'speech-ended', ...(error==='unavailable'&&{error}) }); });
   });
   ipcMain.handle('quick-ask-panel:stop-speech', e => { if (!own(e)) return false; stopSpeech?.(); return true; });
   return { begin, status, event, answer, focus: () => show(true), review, reset, themeChanged: () => notify({type:'theme',theme:theme()}) };

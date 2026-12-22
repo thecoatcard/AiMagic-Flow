@@ -42,15 +42,15 @@ function createQuickAsk({ available, getGeneration, runChat, publish = () => {},
     if (event.type === 'completed') active.outcomes.set(String(event.callId || ''), event.status);
     if (event.type === 'request') {
       active.status = 'Waiting for your approval';
-      active.onActivity?.('Open Flow to review');
+      active.onActivity?.('Waiting for your approval');
       // This is the only background operation that foregrounds the trusted UI.
       showReview();
       post({ type: 'state', id: active.id, status: active.status });
     }
     if (event.type === 'resolved') {
       if (event.decision !== 'approved') active.outcomes.set(String(event.callId || ''), 'not_run');
-      active.status = 'Working on Quick Ask';
-      active.onActivity?.('Working on Quick Ask');
+      active.status = [...active.tools.values()].at(-1) || 'Working on Quick Ask';
+      active.onActivity?.(active.status);
       post({ type: 'state', id: active.id, status: active.status });
     }
     post({ type: 'approval', id: active.id, event });
@@ -63,7 +63,7 @@ function createQuickAsk({ available, getGeneration, runChat, publish = () => {},
     if (active) return 'Another Quick Ask is working. Stop it in Flow or wait for the answer.';
     const controller = new AbortController();
     const entry = { id: 'quick-ask-' + makeId(), generation: getGeneration(), controller, onActivity,
-      status: 'Working on Quick Ask', answer: '', error: '', done: false, outcomes: new Map() };
+      status: 'Working on Quick Ask', answer: '', error: '', done: false, outcomes: new Map(), tools: new Map(), toolIds: new Set() };
     active = entry;
     const cancelSource = () => cancel(entry.id);
     signal?.addEventListener('abort', cancelSource, { once: true });
@@ -72,12 +72,25 @@ function createQuickAsk({ available, getGeneration, runChat, publish = () => {},
     timer.unref?.();
     const emit = (channel, value) => {
       if (!current(entry)) return;
-      if (channel === 'chat:activity') {
+      if (channel === 'chat:tool-activity') {
+        // Main emits fixed, argument-free tool labels. Only the pill displays them;
+        // the expanded window is reserved for a pending approval, answer or error.
+        if (!value || typeof value.id !== 'string' || !value.id || value.id.length > 256 || entry.toolIds.size >= 100 && !entry.toolIds.has(value.id)) return;
+        const label = typeof value.label === 'string' ? value.label.trim().slice(0,80) : '';
+        if (value.phase === 'start' && label && !entry.toolIds.has(value.id)) {
+          entry.toolIds.add(value.id); entry.tools.set(value.id,label);
+        } else if (value.phase === 'finish' && entry.tools.has(value.id)) entry.tools.delete(value.id);
+        else if (value.phase === 'finish' && label && !entry.toolIds.has(value.id) && value.status === 'done') {
+          // Provider-native evidence may arrive after the tool has finished.
+          entry.toolIds.add(value.id);
+          if (entry.status !== 'Waiting for your approval' && !entry.tools.size) {
+            entry.status = label; onActivity?.(label);
+          }
+          return;
+        } else return;
         if (entry.status !== 'Waiting for your approval') {
-          entry.status = clean(value?.message) || 'Working on Quick Ask';
-          // Keep the ambient microphone widget generic; actual progress is in Flow.
-          onActivity?.('Working on Quick Ask');
-          post({ type: 'state', id: entry.id, status: entry.status });
+          entry.status = [...entry.tools.values()].at(-1) || 'Working on Quick Ask';
+          onActivity?.(entry.status);
         }
       } else if (channel === 'chat:done') {
         entry.done = true;

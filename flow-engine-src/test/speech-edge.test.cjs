@@ -41,3 +41,14 @@ test('cancel before first synthesis dispatch avoids even starting a gateway call
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(requests,0);assert.equal(ended,1);
 });
+
+test('backend TTS failure reports unavailable once and never synthesizes locally',{skip:process.platform!=='win32'},async()=>{
+ const {speak,stopSpeaking,setSynthesizer}=load('src/desktop/speech.ts'),events=[];
+ setSynthesizer(async()=>{throw new Error('fixture backend outage');});
+ assert.equal(speak('Read on backend',error=>events.push(error),'shared'),true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(events,['unavailable']);
+ stopSpeaking();assert.deepEqual(events,['unavailable']);
+ setSynthesizer(null);assert.equal(speak('No backend',()=>events.push('unexpected')),false);
+ assert.deepEqual(events,['unavailable']);
+});

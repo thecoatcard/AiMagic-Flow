@@ -16,7 +16,7 @@ function createReadAloud({getEngine,liveActive=()=>false}){
     if(!engine?.speakQuickAskAnswer)return false;
     stop();
     const request=active={owner,onEnd};
-    const done=()=>{if(active!==request)return;active=null;try{onEnd?.();}catch{}};
+    const done=(error)=>{if(active!==request)return;active=null;try{onEnd?.(error==='unavailable'?'unavailable':undefined);}catch{}};
     try{if(engine.speakQuickAskAnswer(text,done))return true;}catch{}
     if(active===request)active=null;
     return false;

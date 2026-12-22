@@ -161,7 +161,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   };
   // Natural read-aloud and live progress share the account-bound gateway TTS.
   const synthesizeVoiceClip = async (text: string, signal: AbortSignal) => {
-    const combined = AbortSignal.any([signal, requests.signal, AbortSignal.timeout(25_000)]);
+    const combined = AbortSignal.any([signal, requests.signal]);
     combined.throwIfAborted();
     return createGatewaySpeaker(gatewayConfig(), { operation: 'flow_speak' }).synthesize(text, combined);
   };
@@ -283,7 +283,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     mode: () => store.get().app.overlay,
     savedPos: () => store.get().app.overlayPos,
     savePos: (p: any) => store.update((c: any) => (c.app.overlayPos = p)),
-    onClick: openSettings,
+    onClick: () => { if (!cancelQuickAsk()) openSettings(); },
     pending: () => watcher.due().length,
     onHover: (on: boolean) => answers.peek(on),
   });
@@ -312,7 +312,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   let status = { state: 'hidden', canCopy: false, canRetry: false };
   const showStatus = (s: any) => {
     status = { ...s, canCopy: Boolean(dictation.canCopy), canRetry: Boolean(dictation.recovery) };
-    overlay.show(s);
+    overlay.show({ ...s, quickAsk: dictation.kind === 'ask' && (s.state === 'listening' || s.state === 'processing') });
     opts.onSettingsEvent?.('dictation:status', status);
     if (settings && !settings.isDestroyed()) settings.webContents.send('dictation:status', status);
   };
@@ -884,6 +884,15 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     void mic.stop().catch(() => void 0);
     showStatus({ state: 'hidden' });
   };
+  function cancelQuickAsk() {
+    if (dictation.kind !== 'ask' || dictation.state === 'idle') return false;
+    askAbort?.abort();
+    askAbort = null;
+    dictation.reset();
+    void mic.stop().catch(() => void 0);
+    showStatus({ state: 'hidden' });
+    return true;
+  }
   return {
     openSettings,
     resetSession,
@@ -902,18 +911,10 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     },
     reviewCard: async () => await answers.review() || (opts.reviewQuickAsk?.() ?? false),
     getQuickAskAnchor: () => overlay.anchor(),
-    speakQuickAskAnswer: (text: string, onEnd?: () => void) => !liveVoice && !chatVoice && !debugStt && dictation.state==='idle' && speak(spokenText(text), onEnd, 'shared'),
+    speakQuickAskAnswer: (text: string, onEnd?: (error?: 'unavailable') => void) => !liveVoice && !chatVoice && !debugStt && dictation.state==='idle' && speak(spokenText(text), onEnd, 'shared'),
     synthesizeSpeechClip: synthesizeVoiceClip,
     stopQuickAskSpeech: () => stopSpeaking('shared'),
-    cancelQuickAsk: () => {
-      if (dictation.kind !== 'ask' || dictation.state === 'idle') return false;
-      askAbort?.abort();
-      askAbort = null;
-      dictation.reset();
-      void mic.stop().catch(() => void 0);
-      showStatus({ state: 'hidden' });
-      return true;
-    },
+    cancelQuickAsk,
     copyLastDictation: copyLast,
     startChatVoice,
     stopChatVoice,

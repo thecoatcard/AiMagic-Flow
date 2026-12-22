@@ -1098,10 +1098,10 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   // The lightweight Quick Ask panel keeps its existing delivery behavior.
   const eventBatcher = quick ? null : createChatEventBatcher({ emit });
   const send = eventBatcher ? eventBatcher.send : emit;
-  // Quick Ask retains its compact legacy progress. Main chat receives only
+  // Both chat and Quick Ask use real tool activity. Main chat receives only
   // structured, measured tool events and observed answer throughput.
   const reportActivity = (message) => { if (quick) send('chat:activity', { message }); };
-  const telemetry = createChatPerformance({ emit:send, enabled:!quick });
+  const telemetry = createChatPerformance({ emit:send });
   const measuredStream = params => telemetry.measureStream(streamFlowChat,params);
   if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
 
@@ -1710,7 +1710,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('chat:read-aloud',(e,req)=>{
     if(!fromMainWindow(e)||e.senderFrame!==win.webContents.mainFrame||typeof req?.id!=='string'||req.id.length>80)return false;
-    return readAloud.start('chat',req.text,()=>sendWindowMessage('chat:read-aloud-ended',{id:req.id}));
+    return readAloud.start('chat',req.text,error=>sendWindowMessage('chat:read-aloud-ended',{id:req.id,...(error&&{error})}));
   });
   ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?readAloud.stop('chat'):false);
   ipcMain.on('chat:start', (_e, req) => startChat(req));

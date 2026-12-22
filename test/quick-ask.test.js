@@ -177,3 +177,21 @@ test('connected Quick Ask preserves long available answers and reports a real ca
   assert.ok(capped.length<=128000);
   assert.match(capped,/Some content is not shown/);
 });
+
+test('Quick Ask sends only typed, argument-free tool labels to the ambient pill, not the expanded panel', async()=>{
+  const labels=[], events=[];
+  const ask=createQuickAsk({available:()=>true,getGeneration:()=>1,publish:e=>events.push(e),runChat:async(_,ctx)=>{
+    ctx.emit('chat:activity',{message:'Preparing your request'});
+    ctx.emit('chat:tool-activity',{id:'1',label:'Gmail action',phase:'start'});
+    ctx.emit('chat:tool-activity',{id:'1',label:'Duplicate',phase:'start'});
+    ctx.emit('chat:activity',{message:'Writing the response'});
+    ctx.emit('chat:tool-activity',{id:'1',label:'Gmail action',phase:'finish',status:'done'});
+    ctx.emit('chat:tool-activity',{id:'2',label:'Google Search',phase:'finish',status:'done'});
+    ctx.emit('chat:metrics',{outputTokens:10,elapsedMs:100,tokensPerSecond:100});
+    ctx.emit('chat:done','Answer');
+  }});
+  assert.equal(await ask.run('actual tool request',{onActivity:label=>labels.push(label)}),'Answer');
+  assert.deepEqual(labels,['Working on Quick Ask','Gmail action','Working on Quick Ask','Google Search']);
+  assert.deepEqual(events.map(e=>e.type),['state','finished']);
+  assert.ok(events.every(e=>!JSON.stringify(e).includes('Gmail action')));
+});

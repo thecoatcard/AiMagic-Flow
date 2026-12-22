@@ -7,7 +7,17 @@ body { font: 400 13px/1.5 var(--flow-font); }
 .qa-status { color:var(--ink-2); font-size:12px; padding:5px 0; border-bottom:1px solid var(--line); }
 .qa-content { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; user-select:text; }
 #qa-question { font-weight:600; margin:4px 0 10px; overflow-wrap:anywhere; }
-#qa-answer { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.5; padding:4px 0; }
+#qa-answer { width:100%; min-width:0; max-width:none; white-space:normal; overflow-wrap:anywhere; line-height:1.5; padding:4px 0; background:none; border:0; overflow:visible; }
+#qa-answer[hidden] { display:none; }
+#qa-answer.is-plain { white-space:pre-wrap; }
+#qa-answer .qa-link { color:var(--brand); text-decoration:underline; overflow-wrap:anywhere; }
+#qa-answer .qa-image-fallback { font-style:italic; color:var(--ink-2); }
+#qa-answer pre { max-width:100%; overflow:auto; white-space:pre; }
+#qa-answer .qa-table-scroll { max-width:100%; overflow-x:auto; }
+#qa-answer .qa-table-scroll table { min-width:100%; }
+/* Native MathML avoids requiring inline CSS in the isolated panel's strict CSP. */
+#qa-answer .katex-html { display:none; }
+#qa-answer .katex-mathml { position:static; width:auto; height:auto; overflow:visible; clip:auto; }
 #qa-cards { display:grid; gap:8px; }
 #qa-cards .aiMagic-approval-card { width:100%; max-width:none; margin:0; }
 .qa-footer { display:flex; gap:8px; justify-content:flex-end; border-top:1px solid var(--line); padding-top:8px; }
@@ -15,11 +25,6 @@ body { font: 400 13px/1.5 var(--flow-font); }
 .btn:focus-visible { outline:2px solid var(--brand); outline-offset:2px; }
 
 .qa-panel .aiMagic-approval-btn.primary { color:var(--brand-ink); background:var(--brand); }
-#qa-activity { border:1px solid var(--line); border-radius:var(--radius-md); margin:4px 0 8px; padding:7px 9px; color:var(--ink-2); }
-#qa-activity[hidden] { display:none; }
-#qa-activity summary { cursor:pointer; font-size:12px; font-weight:600; }
-#qa-steps { margin:4px 0 0; padding-left:20px; font-size:12px; }
-#qa-steps li { margin:3px 0; overflow-wrap:anywhere; }
 
 /* Intrinsic body size is measured separately from the flexing scroll viewport. */
 #qa-content-inner { display:flow-root; min-width:0; }

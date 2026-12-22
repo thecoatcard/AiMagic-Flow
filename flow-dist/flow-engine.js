@@ -25793,13 +25793,17 @@ function createGatewaySpeaker(config, options = {}) {
         },
         body: JSON.stringify({ operation, model, input: { text } }),
         signal
-      });
+      }, { timeoutMs: 65e3, delaysMs: [] });
       const body = await parseJsonSafe(res);
       if (!res.ok) throw httpErrorFromBody(res.status, body);
-      if (typeof body.audio !== "string" || body.audio.length === 0) {
-        throw new GatewayError("Gateway response is missing audio.", { status: res.status, code: "INVALID_RESPONSE" });
+      if (body.mime_type !== "audio/wav" || typeof body.audio !== "string" || body.audio.length === 0 || body.audio.length > 12 * 1024 * 1024) {
+        throw new GatewayError("Gateway response is missing valid audio.", { status: res.status, code: "INVALID_RESPONSE" });
       }
-      return Buffer.from(body.audio, "base64");
+      const clip2 = Buffer.from(body.audio, "base64");
+      if (clip2.length < 44 || clip2.length > 8 * 1024 * 1024 || clip2.toString("ascii", 0, 4) !== "RIFF" || clip2.toString("ascii", 8, 12) !== "WAVE" || clip2.readUInt32LE(4) + 8 !== clip2.length) {
+        throw new GatewayError("Gateway response is missing valid audio.", { status: res.status, code: "INVALID_RESPONSE" });
+      }
+      return clip2;
     }
   };
 }
@@ -26873,7 +26877,7 @@ var import_node_child_process = require("node:child_process");
 var import_promises2 = require("node:fs/promises");
 var import_node_os = require("node:os");
 var import_node_path2 = require("node:path");
-var MAX_SPOKEN_CHARS = 5e3;
+var MAX_SPOKEN_CHARS = 2e5;
 var CHUNK_CHARS = 1200;
 var synthesize = null;
 var current2 = null;
@@ -26933,7 +26937,7 @@ function playWav(clip2, id) {
       await (0, import_promises2.writeFile)(file, clip2);
       if (id !== session) return;
       await new Promise((resolve2, reject) => {
-        const child = (0, import_node_child_process.spawn)(
+        const child = process.platform === "darwin" ? (0, import_node_child_process.spawn)("afplay", [file], { stdio: "ignore" }) : (0, import_node_child_process.spawn)(
           "powershell.exe",
           ["-NoProfile", "-NonInteractive", "-Command", '$ErrorActionPreference="Stop"; $player=New-Object System.Media.SoundPlayer $env:FLOW_WAV; $player.Load(); $player.PlaySync()'],
           { env: { ...process.env, FLOW_WAV: file }, windowsHide: true, stdio: "ignore" }
@@ -26986,47 +26990,11 @@ async function speakNatural(text, onEnd) {
     if (id !== session) return;
     ctl.abort();
     if (pending === ctl) pending = null;
-    if (!speakSystem(chunks.slice(i2).join(" "), onEnd)) onEnd?.();
+    onEnd?.("unavailable");
     return;
   }
   if (pending === ctl) pending = null;
   onEnd?.();
-}
-function speakSystem(spoken, onEnd) {
-  let child;
-  try {
-    if (process.platform === "win32") {
-      child = (0, import_node_child_process.spawn)(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($env:FLOW_SPEAK)"
-        ],
-        { env: { ...process.env, FLOW_SPEAK: spoken }, windowsHide: true, stdio: "ignore" }
-      );
-    } else if (process.platform === "darwin") {
-      child = (0, import_node_child_process.spawn)("say", [], { stdio: ["pipe", "ignore", "ignore"] });
-      child.stdin?.end(spoken);
-    } else {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-  let finished = false;
-  const id = session;
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    if (current2 === child) current2 = null;
-    if (id === session) onEnd?.();
-  };
-  child.once("error", finish);
-  child.once("exit", finish);
-  current2 = child;
-  return true;
 }
 function speak(text, onEnd, owner = "shared") {
   const trimmed = text.trim();
@@ -27034,27 +27002,22 @@ function speak(text, onEnd, owner = "shared") {
   let end = MAX_SPOKEN_CHARS - notice.length;
   if (/[\uD800-\uDBFF]/.test(trimmed[end - 1]) && /[\uDC00-\uDFFF]/.test(trimmed[end])) end--;
   const spoken = trimmed.length > MAX_SPOKEN_CHARS ? trimmed.slice(0, end).trimEnd() + notice : trimmed;
-  if (!spoken) return false;
+  if (!spoken || !synthesize || !["win32", "darwin"].includes(process.platform)) return false;
   stopSpeaking();
   const id = session;
   currentOwner = owner;
   currentEnd = onEnd;
-  const done = () => {
+  const done = (error) => {
     if (id !== session || currentOwner !== owner) return;
     currentOwner = null;
     currentEnd = void 0;
     try {
-      onEnd?.();
+      onEnd?.(error);
     } catch {
     }
   };
-  if (process.platform === "win32" && synthesize) {
-    void speakNatural(spoken, done);
-    return true;
-  }
-  if (speakSystem(spoken, done)) return true;
-  done();
-  return false;
+  void speakNatural(spoken, done);
+  return true;
 }
 
 // src/desktop/pointer-gate.ts
@@ -29213,7 +29176,7 @@ function startFlowEngine(opts = {}) {
     };
   };
   const synthesizeVoiceClip = async (text, signal) => {
-    const combined = AbortSignal.any([signal, requests.signal, AbortSignal.timeout(25e3)]);
+    const combined = AbortSignal.any([signal, requests.signal]);
     combined.throwIfAborted();
     return createGatewaySpeaker(gatewayConfig(), { operation: "flow_speak" }).synthesize(text, combined);
   };
@@ -29332,7 +29295,9 @@ function startFlowEngine(opts = {}) {
     mode: () => store.get().app.overlay,
     savedPos: () => store.get().app.overlayPos,
     savePos: (p) => store.update((c) => c.app.overlayPos = p),
-    onClick: openSettings,
+    onClick: () => {
+      if (!cancelQuickAsk()) openSettings();
+    },
     pending: () => watcher.due().length,
     onHover: (on) => answers.peek(on)
   });
@@ -29359,7 +29324,7 @@ function startFlowEngine(opts = {}) {
   let status = { state: "hidden", canCopy: false, canRetry: false };
   const showStatus = (s2) => {
     status = { ...s2, canCopy: Boolean(dictation.canCopy), canRetry: Boolean(dictation.recovery) };
-    overlay.show(s2);
+    overlay.show({ ...s2, quickAsk: dictation.kind === "ask" && (s2.state === "listening" || s2.state === "processing") });
     opts.onSettingsEvent?.("dictation:status", status);
     if (settings && !settings.isDestroyed()) settings.webContents.send("dictation:status", status);
   };
@@ -29943,6 +29908,15 @@ function startFlowEngine(opts = {}) {
     void mic.stop().catch(() => void 0);
     showStatus({ state: "hidden" });
   };
+  function cancelQuickAsk() {
+    if (dictation.kind !== "ask" || dictation.state === "idle") return false;
+    askAbort?.abort();
+    askAbort = null;
+    dictation.reset();
+    void mic.stop().catch(() => void 0);
+    showStatus({ state: "hidden" });
+    return true;
+  }
   return {
     openSettings,
     resetSession,
@@ -29964,15 +29938,7 @@ function startFlowEngine(opts = {}) {
     speakQuickAskAnswer: (text, onEnd) => !liveVoice && !chatVoice && !debugStt && dictation.state === "idle" && speak(spokenText(text), onEnd, "shared"),
     synthesizeSpeechClip: synthesizeVoiceClip,
     stopQuickAskSpeech: () => stopSpeaking("shared"),
-    cancelQuickAsk: () => {
-      if (dictation.kind !== "ask" || dictation.state === "idle") return false;
-      askAbort?.abort();
-      askAbort = null;
-      dictation.reset();
-      void mic.stop().catch(() => void 0);
-      showStatus({ state: "hidden" });
-      return true;
-    },
+    cancelQuickAsk,
     copyLastDictation: copyLast,
     startChatVoice,
     stopChatVoice,

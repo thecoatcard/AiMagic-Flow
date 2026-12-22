@@ -729,7 +729,11 @@ function stopChatReadAloud(){
   clearReadAloud();
   void window.api.stopReadAloud?.().catch(()=>{});
 }
-window.api.onReadAloudEnded?.(event=>clearReadAloud(event?.id));
+window.api.onReadAloudEnded?.(event=>{
+  if(!readingMessage||readingMessage.id!==event?.id)return;
+  clearReadAloud(event.id);
+  if(event.error==='unavailable')window.showFlowError?.('Natural voice is unavailable right now. Try Read aloud again.');
+});
 function appendAiCopyAction(row, text) {
   if (!row || !text) return;
   let actions = row.querySelector('.aiMagic-msg-actions');
@@ -1350,7 +1354,7 @@ $('aiMagic-chat-messages').addEventListener('click', async (event) => {
     readAloudState(speechBtn,true);
     let ok=false;
     try{ok=await window.api.readAloud(id,speechBtn.dataset.speakMessage);}catch{}
-    if(!ok&&readingMessage?.id===id){clearReadAloud(id);window.showFlowError?.('Read Aloud is unavailable during Live Voice.');}
+    if(!ok&&readingMessage?.id===id){clearReadAloud(id);window.showFlowError?.('Read aloud is unavailable. End Live Voice or try again.');}
     return;
   }
   const msgCopyBtn = event.target.closest('.aiMagic-msg-action-btn[data-copy-message]');

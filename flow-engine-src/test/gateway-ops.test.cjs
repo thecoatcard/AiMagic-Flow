@@ -71,3 +71,18 @@ test('failed socket construction releases the issued live session once', async (
   assert.deepEqual(calls.at(-1), ['https://api.example.com/v1/ai/live/sessions/sess', 'DELETE', 'Bearer tok']);
   assert.equal(calls.length, 2);
 });
+
+test('backend neural TTS uses the owner-selected model alias, returns WAV and never retries a provider error', async () => {
+  const {createGatewaySpeaker}=load('src/core/gateway.ts');
+  const wave=Buffer.alloc(46);wave.write('RIFF');wave.writeUInt32LE(38,4);wave.write('WAVE',8);
+  const {cfg,calls}=config(()=>ok({mime_type:'audio/wav',audio:wave.toString('base64')}));
+  const speaker=createGatewaySpeaker(cfg,{operation:'flow_speak'});
+  assert.deepEqual(await speaker.synthesize('Read me'),wave);
+  assert.equal(calls[0].url,'https://api.example.com/v1/ai/speak');
+  assert.deepEqual(calls[0].body,{operation:'flow_speak',model:'tts_default',input:{text:'Read me'}});
+  const failed=config(()=>new Response(JSON.stringify({code:'PROVIDER_FAILED'}),{status:503}));
+  await assert.rejects(createGatewaySpeaker(failed.cfg,{operation:'flow_speak'}).synthesize('Read me'));
+  assert.equal(failed.calls.length,1);
+  const invalid=config(()=>ok({mime_type:'audio/wav',audio:'YQ=='}));
+  await assert.rejects(createGatewaySpeaker(invalid.cfg).synthesize('Read me'),error=>error.code==='INVALID_RESPONSE');
+});

@@ -12,7 +12,7 @@ test('anchored panel is non-draggable, at most 420×380, and clamped within a di
   assert.equal(b.width,420);assert.equal(b.height,380);assert.ok(b.x+b.width<=-10);assert.ok(b.y>=10);
 });
 test('only the focused isolated panel can resolve an exact pending Quick Ask approval',async()=>{
-  const handlers=new Map(),events=[],decisions=[];let window,focus=false,cancels=0,copy='',current={id:'quick-ask-1',status:'Waiting for your approval',pending:[{id:'exact',chatId:'quick-ask-1',operation:'GMAIL_REPLY_TO_THREAD'}]};
+  const handlers=new Map(),events=[],decisions=[];let window,focus=false,cancels=0,copy='',current=null;
   class FakeWindow extends EventEmitter {
     constructor(options){super();window=this;this.options=options;this.visible=false;this.webContents=new EventEmitter();this.webContents.mainFrame={};this.webContents.send=(channel,msg)=>events.push(msg);this.webContents.setWindowOpenHandler=()=>{};}
     loadFile(){return Promise.resolve()} isDestroyed(){return false;} isVisible(){return this.visible} isFocused(){return focus}
@@ -23,7 +23,11 @@ test('only the focused isolated panel can resolve an exact pending Quick Ask app
     screen:{getCursorScreenPoint:()=>({x:700,y:500}),getDisplayNearestPoint:()=>({workArea:{x:0,y:0,width:1200,height:800}})},
     clipboard:{writeText:text=>{copy=text}}, anchor:()=>({x:700,y:500}),theme:()=> 'coatcard-dark',state:()=>current,
     decide:(...args)=>{decisions.push(args);return true},cancel:()=>{cancels++}});
-  panel.begin();await tick();assert.equal(window.options.movable,false);assert.equal(window.options.webPreferences.sandbox,true);
+  panel.begin();await tick();assert.equal(window,undefined);
+  panel.status({state:'listening'});panel.status({state:'processing',message:'Searching'});assert.equal(window,undefined);
+  current={id:'quick-ask-1',status:'Waiting for your approval',pending:[{id:'exact',chatId:'quick-ask-1',operation:'GMAIL_REPLY_TO_THREAD'}]};
+  panel.event({type:'state',id:current.id,status:current.status});await tick();
+  assert.equal(window.options.movable,false);assert.equal(window.options.webPreferences.sandbox,true);
   assert.equal(window.options.webPreferences.contextIsolation,true);
   const sender={sender:window.webContents,senderFrame:window.webContents.mainFrame};
   const layout=handlers.get('quick-ask-panel:layout');
@@ -44,8 +48,12 @@ test('only the focused isolated panel can resolve an exact pending Quick Ask app
   assert.deepEqual(decide(sender,{...action,id:'stale'}),{ok:false});
   assert.deepEqual(decide(sender,action),{ok:true});
   assert.deepEqual(decisions,[['exact','approved',false,'quick-ask-1']]);
+  current={id:'quick-ask-1',status:'Working on Quick Ask',pending:[]};
+  panel.event({type:'approval',id:current.id,event:{type:'resolved',id:'exact',chatId:current.id,decision:'approved'}});
+  assert.equal(window.visible,false);assert.equal(cancels,0);
+  panel.status({state:'processing',message:'Calling tool'});assert.equal(window.visible,false);
   current=null;assert.deepEqual(decide(sender,action),{ok:false});
-  panel.answer('Check Gmail','Fixture email only');
+  panel.answer('Check Gmail','Fixture email only');assert.equal(window.visible,true);panel.focus();
   const resultRevision=events.at(-1).layoutRevision;
   assert.equal(layout(sender,{layoutRevision:resultRevision,width:288,height:180}),true);
   assert.equal(window.getBounds().width,288);assert.equal(window.getBounds().height,180);
@@ -62,5 +70,10 @@ test('only the focused isolated panel can resolve an exact pending Quick Ask app
   assert.ok(copy.length<=128000); assert.match(copy,/Some content is not shown/);
   assert.equal(handlers.get('quick-ask-panel:close')(sender),true);
   assert.equal(cancels,0);assert.equal(panel.review(),true);
-  panel.begin();assert.equal(handlers.get('quick-ask-panel:close')(sender),true);assert.equal(cancels,1);
+  panel.begin();assert.equal(window.visible,false);assert.equal(handlers.get('quick-ask-panel:close')(sender),false);
+  panel.status({state:'error',message:'Fixture error'});assert.equal(window.visible,true);panel.focus();
+  assert.equal(handlers.get('quick-ask-panel:close')(sender),true);assert.equal(cancels,0);
+  panel.begin();current={id:'quick-ask-2',status:'Waiting for your approval',pending:[{id:'second',chatId:'quick-ask-2'}]};
+  panel.event({type:'state',id:current.id,status:current.status});panel.focus();
+  assert.equal(handlers.get('quick-ask-panel:close')(sender),true);assert.equal(cancels,1);
 });

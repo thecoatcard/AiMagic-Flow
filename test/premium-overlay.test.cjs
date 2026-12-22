@@ -48,6 +48,13 @@ if (!process.versions.electron) {
     }
     w.webContents.send('overlay:status',{state:'listening',message:'Mic is muted'});await wait(()=>document.querySelector('#icon').classList.contains('mic-silent'));
     assert.equal(await run(()=>document.getElementById('label').textContent),'Mic is muted');
+    w.webContents.send('overlay:status',{state:'processing',message:'Gmail action',quickAsk:true});
+    await wait(()=>document.querySelector('#label').textContent.startsWith('Gmail action'));
+    assert.equal(await run(()=>document.querySelector('#icon').getAttribute('aria-label')),'Stop Quick Ask; drag to move');
+    await run(()=>document.querySelector('#icon').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'})));await delay(50);assert.equal(clicks,2);
+    w.webContents.send('overlay:status',{state:'processing',message:'Finishing dictation.'});
+    await wait(()=>document.querySelector('#label').textContent.startsWith('Finishing dictation.'));
+    assert.equal(await run(()=>document.querySelector('#icon').getAttribute('aria-label')),'Open Flow settings; drag to move');
     assert.ok(widths.every(w=>w>=40&&w<=240));assert.deepEqual(errors,[]);
     w.destroy();app.exit(0);
   }).catch(e=>{console.error(e);app.exit(1)});

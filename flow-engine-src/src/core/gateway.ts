@@ -360,7 +360,7 @@ export const MAX_SPEAK_CHARS = 1200;
 
 /**
  * Natural read-aloud voice through the gateway (`POST /v1/ai/speak`). Each call returns one WAV clip
- * for text up to MAX_SPEAK_CHARS. Callers fall back to the system voice when it throws.
+ * for text up to MAX_SPEAK_CHARS. An unavailable backend is surfaced; no local voice is used.
  */
 export function createGatewaySpeaker(config: GatewayClientConfig, options: GatewaySpeakerOptions = {}) {
   const baseUrl = normalizeBaseUrl(config.baseUrl);
@@ -381,13 +381,19 @@ export function createGatewaySpeaker(config: GatewayClientConfig, options: Gatew
         },
         body: JSON.stringify({ operation, model, input: { text } }),
         signal,
-      });
+      }, { timeoutMs: 65_000, delaysMs: [] });
       const body = await parseJsonSafe(res);
       if (!res.ok) throw httpErrorFromBody(res.status, body);
-      if (typeof body.audio !== 'string' || body.audio.length === 0) {
-        throw new GatewayError('Gateway response is missing audio.', { status: res.status, code: 'INVALID_RESPONSE' });
+      if (body.mime_type !== 'audio/wav' || typeof body.audio !== 'string' || body.audio.length === 0 || body.audio.length > 12 * 1024 * 1024) {
+        throw new GatewayError('Gateway response is missing valid audio.', { status: res.status, code: 'INVALID_RESPONSE' });
       }
-      return Buffer.from(body.audio, 'base64');
+      const clip = Buffer.from(body.audio, 'base64');
+      if (clip.length < 44 || clip.length > 8 * 1024 * 1024 ||
+          clip.toString('ascii',0,4) !== 'RIFF' || clip.toString('ascii',8,12) !== 'WAVE' ||
+          clip.readUInt32LE(4) + 8 !== clip.length) {
+        throw new GatewayError('Gateway response is missing valid audio.', { status: res.status, code: 'INVALID_RESPONSE' });
+      }
+      return clip;
     },
   };
 }

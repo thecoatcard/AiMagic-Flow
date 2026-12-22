@@ -1,5 +1,4 @@
 'use strict';
-const { spawn } = require('node:child_process');
 
 // Shared policy across typed chat and delegated voice work. Extra gathering is
 // intentionally limited to the current request and existing permission gates.
@@ -38,46 +37,6 @@ function progressPhrase(label) {
   return Object.hasOwn(PROGRESS_PHRASES,label) ? PROGRESS_PHRASES[label] : '';
 }
 
-// Offline Windows text-to-speech into the same 24 kHz PCM16 playback path as
-// the voice model. No user data or model strings are passed to this process.
-function synthesizeLocalProgress(phrase, signal) {
-  if (!Object.values(PROGRESS_PHRASES).includes(phrase) || signal?.aborted || process.platform !== 'win32') return Promise.resolve(null);
-  return new Promise(resolve => {
-    let child, timer, done = false, size = 0;
-    const chunks = [];
-    const finish = (value = null) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
-      try { if (child && child.exitCode == null) child.kill(); } catch {}
-      resolve(value);
-    };
-    const abort = () => finish(null);
-    const command = [
-      '$ErrorActionPreference=\'Stop\';',
-      'Add-Type -AssemblyName System.Speech;',
-      '$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;',
-      '$m=New-Object IO.MemoryStream;',
-      '$f=New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(24000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono);',
-      '$s.SetOutputToAudioStream($m,$f);$s.Speak($env:FLOW_PROGRESS_SPEECH);',
-      '$s.SetOutputToNull();[byte[]]$bytes=$m.ToArray();',
-      '$o=[Console]::OpenStandardOutput();$o.Write($bytes,0,$bytes.Length);$o.Flush();',
-    ].join('');
-    try {
-      child = spawn('powershell.exe', ['-NoProfile','-NonInteractive','-Command',command], {
-        env: { ...process.env, FLOW_PROGRESS_SPEECH: phrase },
-        windowsHide: true, stdio: ['ignore','pipe','ignore'],
-      });
-      child.stdout.on('data', bytes => { size += bytes.length; if (size > 480000) finish(null); else chunks.push(bytes); });
-      child.once('error', abort);
-      child.once('close', code => finish(code === 0 && size > 0 && size % 2 === 0 ? Buffer.concat(chunks) : null));
-      timer = setTimeout(abort,8000);
-      signal?.addEventListener('abort', abort, { once: true });
-      if (signal?.aborted) abort();
-    } catch { finish(null); }
-  });
-}
 /** Validated RIFF/WAVE, 24 kHz mono PCM16, with only the audio data copied. */
 function wavToPcm(bytes) {
   if (!Buffer.isBuffer(bytes) || bytes.length < 44 || bytes.length > 480000) return null;
@@ -100,7 +59,7 @@ function wavToPcm(bytes) {
 
 // Use the same TTS engine as Read Aloud. Only fixed progress phrases may leave
 // the device; no raw tool results, user text, or promises are voiced here.
-async function synthesizeProgress(phrase, signal, {gateway, local=synthesizeLocalProgress}={}) {
+async function synthesizeProgress(phrase, signal, {gateway}={}) {
   if (!Object.values(PROGRESS_PHRASES).includes(phrase)||signal?.aborted)return null;
   if(typeof gateway==='function'){
     const timeout=AbortSignal.timeout(8000),combined=signal?AbortSignal.any([signal,timeout]):timeout;
@@ -111,7 +70,6 @@ async function synthesizeProgress(phrase, signal, {gateway, local=synthesizeLoca
       if(pcm&&!combined.aborted)return pcm;
     }catch{}
   }
-  if(signal?.aborted)return null;
-  return await local(phrase,signal);
+  return null;
 }
 module.exports = { FOLLOWUP_RESEARCH_NOTE, progressPhrase, synthesizeProgress, wavToPcm };

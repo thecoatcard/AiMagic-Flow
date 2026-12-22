@@ -40,7 +40,7 @@ if(!process.versions.electron){
       speakQuickAskAnswer:(text,done)=>{calls.push(text);current=done;return true;},
       stopQuickAskSpeech:()=>{calls.push('STOP');},
     })});
-    ipcMain.handle('chat:read-aloud',(e,req)=>e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame&&read.start('chat',req.text,()=>win.webContents.send('chat:read-aloud-ended',{id:req.id})));
+    ipcMain.handle('chat:read-aloud',(e,req)=>e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame&&read.start('chat',req.text,error=>win.webContents.send('chat:read-aloud-ended',{id:req.id,...(error&&{error})})));
     ipcMain.handle('chat:stop-read-aloud',e=>e.sender===win.webContents&&read.stop('chat'));
     await win.loadFile(path.join(root,'index.html'));
     const run=src=>win.webContents.executeJavaScript(src);
@@ -61,6 +61,12 @@ if(!process.versions.electron){
     await run(btn+".click()");
     for(let i=0;i<40&&calls.length<3;i++)await delay(25);
     assert.equal(calls.length,3);current();
+    await wait(btn+".getAttribute('aria-pressed')==='false'");
+    await run("window.ttsFailure='';window.showFlowError=message=>window.ttsFailure=message;true");
+    await run(btn+".click()");
+    for(let i=0;i<40&&calls.length<4;i++)await delay(25);
+    current('unavailable');
+    await wait("window.ttsFailure.includes('Natural voice is unavailable')");
     await wait(btn+".getAttribute('aria-pressed')==='false'");
     win.destroy();app.exit(0);
   }).catch(error=>{console.error(error);app.exit(1)});
