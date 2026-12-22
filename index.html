@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="auth-gate.css" />
   <link rel="stylesheet" href="premium-ux.css" />
+  <link rel="stylesheet" href="chat-attachments.css" />
 </head>
 
 <body>
@@ -313,6 +314,9 @@
                   </svg>
                 </button>
               </div>
+                <div class="flow-attachment-list" id="chat-attachment-list" hidden role="list" aria-label="Attached files"></div>
+                <p class="flow-attachment-status" id="chat-attachment-status" role="status" aria-live="polite"></p>
+                <input id="chat-file-picker" type="file" multiple hidden aria-label="Choose files" />
                 <textarea id="aiMagic-chat-input" class="aimagic-chat-input"
                   placeholder="Ask anything…" aria-label="Chat message" rows="1"></textarea>
                 <div class="flow-composer-tools">
@@ -327,6 +331,7 @@
                   <span>Screenshot</span>
                 </button>
                 <button type="button" class="aimagic-tool-btn flow-labelled-tool" id="composer-apps" data-settings-page="apps" title="Open connected app settings" aria-label="Open connected app settings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Apps</span></button>
+                <button class="aimagic-tool-btn flow-labelled-tool" id="chat-file-attach" type="button" title="Attach files (or drop onto the composer)" aria-label="Attach files"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.4 11.6-8.6 8.6a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg><span>Attach</span></button>
                 <span class="flow-composer-spacer"></span>
                 <button class="aimagic-tool-btn aimagic-mic-btn" id="aiMagic-chat-mic-btn" type="button"
                   title="Dictate a chat message" aria-label="Dictate a chat message">
@@ -1199,6 +1204,7 @@
   <script src="auth-gate.js"></script>
   <script src="chat-activity.js"></script>
   <script src="flow-approval-card.js"></script>
+  <script src="chat-attachments.js"></script>
   <script src="renderer.js"></script>
   <script src="flow-auto-approval-ui.js"></script>
 </body>

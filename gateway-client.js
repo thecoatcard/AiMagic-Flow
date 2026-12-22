@@ -430,6 +430,7 @@ async function streamFlowChat({
   systemInstruction,
   history,
   images,
+  files,
   temperature,
   model = DEFAULT_TEXT_MODEL,
   tools = [],
@@ -458,6 +459,8 @@ async function streamFlowChat({
   if (normalizedHistory.length) input.history = normalizedHistory;
   const normalizedImages = normalizeImages(images);
   if (normalizedImages.length) input.images = normalizedImages;
+  const normalizedFiles = Array.isArray(files) ? files.map(file => ({ mimeType: file.mimeType, data: file.data })) : [];
+  if (normalizedFiles.length) input.files = normalizedFiles;
   if (typeof temperature === 'number') input.temperature = temperature;
   // Opt-in structured tool calls. Absent fields leave the request exactly as before.
   const declarations = toolProfile ? normalizeFunctionDeclarations(functionDeclarations) : [];
@@ -496,7 +499,7 @@ async function streamFlowChat({
     const error = await readErrorResponse(response);
     if (isUnknownReplay(error) && !idempotencyKey && !freshRetry && !signal?.aborted) {
       return streamFlowChat({
-        gatewayUrl, accessToken, text, systemInstruction, history, images, temperature, model, tools, toolProfile, functionDeclarations,
+        gatewayUrl, accessToken, text, systemInstruction, history, images, files, temperature, model, tools, toolProfile, functionDeclarations,
         signal, onChunk, onEvent, onToolCall, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
       });
     }
@@ -508,7 +511,7 @@ async function streamFlowChat({
     // A dead earlier attempt used our key. Send the request once more under a new key instead of failing.
     if (isDeadReplay(payload) && !idempotencyKey && !freshRetry && !signal?.aborted) {
       return streamFlowChat({
-        gatewayUrl, accessToken, text, systemInstruction, history, images, temperature, model, tools, toolProfile, functionDeclarations,
+        gatewayUrl, accessToken, text, systemInstruction, history, images, files, temperature, model, tools, toolProfile, functionDeclarations,
         signal, onChunk, onEvent, onToolCall, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
       });
     }

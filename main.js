@@ -38,6 +38,7 @@ const { friendlyAuthError } = require('./auth-messages');
 const { startFlowEngine } = require('./flow-dist/flow-engine');
 const { CaptureBridgeClient, CaptureManager } = require('./capture-manager');
 const { prepareAiImagePayload } = require('./image-validator');
+const { validatePayload: validateChatAttachments, documentRequest } = require('./chat-attachments');
 const { createFlowApps } = require('./flow-apps');
 const { createTaskController } = require('./control/task-controller');
 const { createProposer } = require('./control/proposer');
@@ -1078,7 +1079,7 @@ liveVoiceService = createLiveVoiceService({
 });
 
 // Streams a generation through the AiMagic gateway to the renderer: chat:chunk / chat:done / chat:error.
-async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, requestId }) {
+async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId }) {
   const generation = sessionGuard.current();
   const send = (channel, value) => {
     if (sessionGuard.isCurrent(generation) && !signingOut) sendWindowMessage(channel, { requestId, value });
@@ -1118,6 +1119,11 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     }
   }
 
+  let documentAttachments = null;
+  if (attachments !== undefined) {
+    try { documentAttachments = validateChatAttachments(attachments); }
+    catch (error) { if (chatAbort === controller) chatAbort = null; return send('chat:error', error.message); }
+  }
   let appsChatId = null;
   const webSources = [];
   // Connected apps path: structured tool calls through the gateway, up to six rounds.
@@ -1176,15 +1182,26 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     const model = 'text_fast';
     let modelStarted = false;
     // Apps is opt-in. With the gate off, the Google Search and web_search path below is unchanged.
-    const useApps = flowGates.isOn('apps');
+    const useApps = !documentAttachments && flowGates.isOn('apps');
     // control_start is declared only while the browser or desktop gate is on. Either one moves chat onto the tool path.
-    const controlDeclarations = controlTool.declarations();
+    const controlDeclarations = documentAttachments ? [] : controlTool.declarations();
     const useToolChat = useApps || controlDeclarations.length > 0;
     if (useToolChat) {
       appsChatId = `chat-${requestId}-${require('crypto').randomUUID()}`;
       chatRequestIds.set(appsChatId, requestId);
     }
-    const response = useToolChat ? await runAppsChat({ useApps, controlDeclarations }) : await runChatWithWebSearch({
+    // Attachment content is untrusted. The request gets no web/app/control tools, even when enabled elsewhere.
+    const response = documentAttachments ? await (async () => {
+      const result = await documentRequest({ stream: streamFlowChat, auth, prompt, systemInstruction,
+        history: normalizedHistory, attachments: documentAttachments, screenshotImages: images, signal: controller.signal,
+        onActivity: reportActivity, onChunk: text => {
+          if (!modelStarted) { modelStarted = true; reportActivity('Writing the response'); }
+          send('chat:chunk', text);
+        },
+      });
+      const usage = normalizeUsage(result.usage);
+      return { ...result, usage: usage ? { promptTokenCount: usage.inputTokens, candidatesTokenCount: usage.outputTokens } : null, sources: [] };
+    })() : useToolChat ? await runAppsChat({ useApps, controlDeclarations }) : await runChatWithWebSearch({
       model,
       prompt,
       contents: normalizedHistory,
