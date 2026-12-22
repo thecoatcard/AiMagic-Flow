@@ -76,6 +76,9 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
       try {data=await response.json();} catch {return ERROR('Scheduled tasks returned an invalid response.');}
       if(!guard())return ERROR(STALE);
       if(!response.ok || data?.ok!==true) {
+        if(response.status===400 && data?.code==='INVALID_SCHEDULE' && bounded(data.error,300)) return ERROR(data.error);
+        if(response.status===409 && data?.code==='PRIVATE_CONNECTION_REQUIRED') return ERROR('Connect one verified personal Gmail account before scheduling this check.');
+        if(response.status===409 && data?.code==='DEVICE_OFFLINE') return ERROR('The scheduled device is offline. Reconnect and refresh.');
         // Backend messages may contain technical internals; expose only known status.
         return ERROR(response.status===409?'This task changed or is already being reviewed. Refresh and try again.':response.status===401||response.status===403?'Scheduled tasks are not authorized for this account.':'Scheduled task request could not be completed.');
       }

@@ -43,6 +43,11 @@ test('response after logout/account switch is discarded; never replays under new
  const result=f.tasks.api('list');f.change({...f.session(),generation:2,account:'acct-b',installationId:'install-b',accessToken:'token-b'});resolve(json({ok:true,items:['private']}));
  assert.equal((await result).ok,false);assert.equal(f.calls.length,1);
 });
+test('clear, bounded schedule guidance reaches the preview without exposing arbitrary errors',async()=>{
+ const f=fixture({fetch:async()=>json({ok:false,code:'INVALID_SCHEDULE',error:'Use a daily, weekly weekday, or explicit one-time date.'},400)});
+ const r=await f.tasks.api('preview',{instruction:'check emails sometimes',timezone:'Asia/Kolkata'});assert.equal(r.error,'Use a daily, weekly weekday, or explicit one-time date.');
+});
+
 test('unavailable endpoint has graceful marker',async()=>{
  const f=fixture({fetch:async()=>json({},404)});assert.equal((await f.tasks.api('list')).unavailable,true);
 });

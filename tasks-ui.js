@@ -50,7 +50,7 @@
     return 'Unsupported schedule';
   };
   const scope = s => s?.kind==='device' ? (s.operation==='review_handoff'?'Device handoff · review required':'Device reminder · review required') :
-    s?.kind==='cloud_read' ? ({gmail:'Gmail',calendar:'Calendar',drive:'Drive'}[s.app]||'Connected app')+' · read only' : 'Unavailable';
+    s?.kind==='cloud_read' ? ({gmail:'Gmail',calendar:'Calendar',drive:'Drive',web:'Public news'}[s.app]||'Connected app')+' · read only' : 'Unavailable';
   const details = entries => {
     const dl=node('dl','tasks-dl');
     for (const [k,v] of entries) { dl.append(node('dt','',k),node('dd','',v||'Not available')); }
@@ -89,7 +89,7 @@
       const header=node('div','tasks-card-heading');
       header.append(node('h3','',task.title||'Scheduled task'),badge(task.status));
       card.append(header,details([
-        ['Schedule',schedule(task.schedule)],['Next run',task.status==='paused'?'Paused':when(task.nextRunAt,task.timezone)],['Access',scope(task.scope)]
+        ['Schedule',schedule(task.schedule)],['Next run',task.status==='paused'?'Paused':when(task.nextRunAt,task.timezone)],['Access',scope(task.scope)],...(task.deviceBound?[['Device','Creating Flow installation']]:[])
       ]));
       if (task.unreadCount>0) card.append(node('p','tasks-unread-label',task.unreadCount+' unread result'+(task.unreadCount===1?'':'s')));
       const actions=node('div','tasks-actions');
