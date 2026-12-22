@@ -29,7 +29,7 @@ async function verify() {
   assert.equal(yaml.files[0].sha512, sha512);
   assert.ok((await fs.stat(exe + '.blockmap')).size > 0);
   const entries=listPackage(join(dist,'win-unpacked','resources','app.asar')).map(name=>name.replaceAll('\\','/').replace(/^\//,''));
-  for(const name of ['flow-live-tools.js','flow-hig-polish.css','flow-read-provenance.js','flow-assistant-answer-policy.js','flow-dist/flow-engine.js','scheduled-tasks-device.js','chat-render-scheduler.js','chat-event-batcher.js','chat-performance.js','chat-activity.js','flow-composio-tools.js','flow-dist/chat-markdown-renderer.js'])
+  for(const name of ['flow-live-tools.js','flow-hig-polish.css','flow-read-provenance.js','flow-assistant-answer-policy.js','flow-dist/flow-engine.js','scheduled-tasks-device.js','chat-render-scheduler.js','chat-event-batcher.js','chat-performance.js','chat-error-policy.js','chat-activity.js','flow-composio-tools.js','flow-dist/chat-markdown-renderer.js'])
     assert.ok(entries.includes(name),'Missing runtime file: '+name);
   for(const name of ['.git','.agents','.claude','AGENTS.md','CLAUDE.md'])
     assert.ok(!entries.some(entry=>entry===name||entry.startsWith(name+'/')),'Unexpected development content: '+name);

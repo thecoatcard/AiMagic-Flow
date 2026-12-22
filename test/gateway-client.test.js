@@ -902,17 +902,19 @@ test('chat reports an ambiguous provider outcome without creating a fresh billab
   assert.equal(keys.length, 1);
 });
 
-test('chat first-byte timeout stops after a single attempt even with retry delays', async () => {
-  let calls = 0;
-  await assert.rejects(streamFlowChat({
-    gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi',
-    firstByteDeadlineAt: performance.now() + 75,
-    fetchImpl: async (_url, init) => {
-      calls++;
-      return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
-    },
-  }), err => err.code === 'TIMEOUT');
-  assert.equal(calls, 1);
+test('chat has no imposed first-byte timeout and can still be stopped by the user', async () => {
+  let calls=0, reached;
+  const ready=new Promise(resolve=>{reached=resolve;});
+  const c=new AbortController();
+  const result=streamFlowChat({
+    gatewayUrl:'https://gateway.aimagic.test',accessToken:'tok',text:'hi',signal:c.signal,
+    fetchImpl:async (_url,init)=>{calls++;reached();return new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}));},
+  });
+  const rejection=assert.rejects(result,e=>e.name==='AbortError');
+  await ready;
+  await new Promise(resolve=>setTimeout(resolve,75));
+  assert.equal(calls,1);
+  c.abort();await rejection;
 });
 
 test('transient retry cannot restart the total first-byte deadline', async () => {
@@ -1153,4 +1155,50 @@ test('server-declared first-output timeout is surfaced without retrying', async 
     fetchImpl: async () => {calls++;return Response.json({code:'GATEWAY_START_TIMEOUT',error:'Model not ready'}, {status:504});},
   }), e => e.code === 'GATEWAY_START_TIMEOUT');
   assert.equal(calls,1);
+});
+test('confirmed transient mid-stream failure continues once without duplicating the original request or calling tools', async () => {
+  const requests=[], chunks=[];
+  const result=await streamFlowChat({
+    gatewayUrl:'https://gateway.aimagic.test',accessToken:'tok',text:'Explain a topic',
+    toolProfile:'flow_apps',functionDeclarations:[{name:'web_search',description:'Search',parameters:{type:'object'}}],
+    onChunk:piece=>chunks.push(piece),
+    fetchImpl:async (_url,init)=>{
+      requests.push({body:JSON.parse(init.body),key:init.headers['Idempotency-Key']});
+      const frames=requests.length===1?[
+        'event: delta\ndata: {"text":"The first part."}\n\n',
+        'event: error\ndata: {"code":"PROVIDER_INTERRUPTED","state":"FAILED"}\n\n',
+      ]:[
+        'event: delta\ndata: {"text":"The remaining part."}\n\n',
+        'event: completed\ndata: {"state":"SUCCEEDED","usage":{"source":"observed","output_tokens":8}}\n\n',
+      ];
+      return new Response(makeSseStream(frames),{headers:{'content-type':'text/event-stream'}});
+    },
+  });
+  assert.equal(requests.length,2);
+  assert.notEqual(requests[0].key,requests[1].key);
+  assert.equal(requests[1].body.input.toolProfile,undefined);
+  assert.deepEqual(requests[1].body.tools,[]);
+  assert.match(requests[1].body.input.text,/Continue/);
+  assert.equal(requests[1].body.input.history.at(-1).text,'The first part.');
+  assert.equal(result.text,'The first part.\n\nThe remaining part.');
+  assert.equal(chunks.join(''),result.text);
+  assert.equal(result.usage,null);
+});
+
+test('unknown outcome, prior tool history and a second partial failure never dispatch additional continuations', async () => {
+  for (const code of ['OUTCOME_UNKNOWN','PROVIDER_INTERRUPTED']) {
+    let calls=0;
+    const history=code==='PROVIDER_INTERRUPTED'?[{role:'model',text:'',toolCalls:[{id:'a',name:'web_search',args:{query:'fixture'}}]},{role:'user',text:'',toolResults:[{id:'a',name:'web_search',result:{status:'done'}}]}]:[];
+    await assert.rejects(streamFlowChat({
+      gatewayUrl:'https://gateway.aimagic.test',accessToken:'tok',text:'Question',
+      ...(history.length&&{history,toolProfile:'flow_apps',functionDeclarations:[{name:'web_search',description:'Search',parameters:{type:'object'}}]}),
+      fetchImpl:async()=>{calls++;return new Response(makeSseStream(['event: delta\ndata: {"text":"partial"}\n\n','event: error\ndata: '+JSON.stringify({code})+'\n\n']),{headers:{'content-type':'text/event-stream'}});},
+    }),e=>e.code===code);
+    assert.equal(calls,1);
+  }
+  let calls=0;
+  await assert.rejects(streamFlowChat({gatewayUrl:'https://gateway.aimagic.test',accessToken:'tok',text:'Question',
+    fetchImpl:async()=>{calls++;return new Response(makeSseStream(['event: delta\ndata: {"text":"partial"}\n\n','event: error\ndata: {"code":"PROVIDER_INTERRUPTED"}\n\n']),{headers:{'content-type':'text/event-stream'}});},
+  }),e=>e.code==='PROVIDER_INTERRUPTED');
+  assert.equal(calls,2);
 });

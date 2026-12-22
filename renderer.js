@@ -1138,19 +1138,25 @@ function chatStreamDone(fullText) {
   if (pinned) scrollChatToBottom();
 }
 
-function chatStreamError(message) {
+function chatStreamError(value) {
   if (!chatStreaming) return;
+  const retrySafe = typeof value === 'string' || value?.retrySafe === true;
+  let message = typeof value === 'string' ? value : typeof value?.message === 'string' ? value.message : 'AiMagic could not finish the answer.';
   cancelPendingStreamPaint();
   setStreamingState(false);
   finishChatActivity('failed');
   endAllApprovalCards('cancelled');
-  if (chatHistory[chatHistory.length - 1]?.role === 'user') {
+  if (retrySafe && chatHistory[chatHistory.length - 1]?.role === 'user') {
     chatHistory.pop();
+  } else if (!retrySafe) {
+    // Preserve the warning alongside the original request so a reopened chat
+    // or follow-up cannot mistake an uncertain action for a fresh instruction.
+    chatHistory.push({ role: 'model', text: message });
   }
   saveChatHistory();
-  // The message goes back in the box, so one Enter sends it again.
+  // Restore only prompts which can be safely retried explicitly. A pending or potentially completed write must not be queued for accidental resend.
   const inputEl = $('aiMagic-chat-input');
-  if (inputEl && chatLastPrompt && !inputEl.value.trim()) {
+  if (retrySafe && inputEl && chatLastPrompt && !inputEl.value.trim()) {
     inputEl.value = chatLastPrompt;
     resizeChatInput();
     message = chatLastHadFiles ? `${message} Reattach your files before retrying.` : `${message} Your message is back in the box, press Enter to try again.`;

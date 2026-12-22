@@ -1072,3 +1072,20 @@ test('catalog cache never replaces fresh approval metadata or execution', async 
   assert.equal(t.calls.filter(c => c.path.startsWith('/v1/composio/toolkit-status')).length,2);
   assert.equal(t.executes().length,2);
 });
+
+test('uncertain chat recovery records only approved potentially mutating dispatches', async () => {
+  const t=setup();
+  let potentialWrites=0;
+  t.ctx.onPotentialWrite=()=>potentialWrites++;
+  await search(t);
+  const read=propose(t,'read-first',READ,{query:'fixture'});
+  await t.flush();t.click('approved');await read;
+  assert.equal(potentialWrites,0,'verified read does not require write replay warning');
+  const declined=propose(t,'declined-write',REPLY,{thread_id:'t1',message_body:'fixture'});
+  await t.flush();t.click('declined');await declined;
+  assert.equal(potentialWrites,0,'declined write never reaches execution');
+  const approved=propose(t,'approved-write',REPLY,{thread_id:'t1',message_body:'fixture'});
+  await t.flush();assert.equal(potentialWrites,0);
+  t.click('approved');await approved;
+  assert.equal(potentialWrites,1,'approved write marks the request before dispatch');
+});

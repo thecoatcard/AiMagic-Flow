@@ -27,10 +27,8 @@ const DEFAULT_CONNECT_PATH = '/v1/ai/live/connect';
 
 // Connect and first-byte timeout for one HTTP attempt. Bodies and streams have no overall cap.
 const FIRST_BYTE_TIMEOUT_MS = 20_000;
-// One bounded first-byte budget for interactive chat, including any retry.
-// Long streams are still allowed after the first visible output.
-const CHAT_FIRST_BYTE_BUDGET_MS = 45_000;
-const GREETING_FIRST_BYTE_BUDGET_MS = 20_000;
+// Streaming chat has no client-side elapsed-time cutoff. The user can Stop,
+// and the gateway still owns admission, transport and resource safety.
 function isBareChatGreeting({ text, history, images, files }) {
   return !history?.length && !images?.length && !files?.length &&
     /^(?:hi|hello|hey|namaste|good morning|good afternoon|good evening)[!.\s]*$/i.test(String(text ?? '').trim());
@@ -324,10 +322,10 @@ async function fetchWithRetry(fetchImpl, url, init = {}, {
     const controller = new AbortController();
     let timedOut = false;
     const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
-    const timer = setTimeout(() => {
+    const timer = Number.isFinite(remaining) ? setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, remaining);
+    }, remaining) : null;
     try {
       const response = await fetchImpl(url, { ...init, signal });
       if (RETRYABLE_STATUSES.has(response.status) && attempt < delaysMs.length &&
@@ -462,8 +460,7 @@ async function streamFlowChat({
   onUnauthorizedRefresh,
   fetchImpl = globalThis.fetch,
   freshRetry = false,
-  firstByteDeadlineAt = performance.now() + (isBareChatGreeting({text,history,images,files})
-    ? GREETING_FIRST_BYTE_BUDGET_MS : CHAT_FIRST_BYTE_BUDGET_MS),
+  continuationRetry = false,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -512,7 +509,7 @@ async function streamFlowChat({
       }),
       body,
       signal,
-    }, { timeoutMs: CHAT_FIRST_BYTE_BUDGET_MS, totalTimeoutMs: Math.max(0, firstByteDeadlineAt - performance.now()), delaysMs: [400], retryTimeout: false, retryJsonErrors: false }),
+    }, { timeoutMs: Infinity, totalTimeoutMs: Infinity, delaysMs: [400], retryTimeout: false, retryJsonErrors: false }),
   });
 
   if (!response.ok) {
@@ -524,10 +521,10 @@ async function streamFlowChat({
   if (response.headers?.get?.('content-type')?.includes('application/json')) {
     const payload = await response.json();
     // Only a confirmed failed/cancelled replay may be resubmitted, within the original budget.
-    if (['FAILED', 'CANCELLED'].includes(payload?.state) && !idempotencyKey && !freshRetry && !signal?.aborted && performance.now() < firstByteDeadlineAt) {
+    if (['FAILED', 'CANCELLED'].includes(payload?.state) && !idempotencyKey && !freshRetry && !signal?.aborted) {
       return streamFlowChat({
         gatewayUrl, accessToken, text, systemInstruction, history, images, files, temperature, model, tools, toolProfile, functionDeclarations,
-        signal, onChunk, onEvent, onToolCall, onUnauthorizedRefresh, fetchImpl, freshRetry: true, firstByteDeadlineAt,
+        signal, onChunk, onEvent, onToolCall, onUnauthorizedRefresh, fetchImpl, freshRetry: true, continuationRetry,
       });
     }
     throw stateOnlyError(payload, response.status);
@@ -627,6 +624,36 @@ async function streamFlowChat({
         aborted: true,
         idempotencyKey: key,
       };
+    }
+    if (err instanceof GatewayError && err.code === 'PROVIDER_INTERRUPTED' &&
+        !continuationRetry && !idempotencyKey && accumulated.trim() && !toolCalls.length &&
+        !normalizedImages.length && !normalizedFiles.length &&
+        !normalizedHistory.some(turn => turn.toolCalls?.length || turn.toolResults?.length) &&
+        Buffer.byteLength(accumulated, 'utf8') <= 128 * 1024 && !signal?.aborted) {
+      // A newly admitted, text-only continuation is not a replay of the
+      // failed stream. Never issue tools, pass attachments, or repeat writes.
+      let suffix = '', delivered = false;
+      try {
+        const resumed = await streamFlowChat({
+          gatewayUrl, accessToken, model, temperature, systemInstruction,
+          text: 'Continue the previous answer from where it stopped. Start a new sentence, do not repeat the existing answer, and complete the original question. Do not use tools.',
+          history: [...normalizedHistory, {role:'user',text:input.text}, {role:'model',text:accumulated}],
+          tools: [], signal, onEvent, onUnauthorizedRefresh, fetchImpl,
+          freshRetry: true, continuationRetry: true,
+          onChunk: (piece, data) => {
+            if (!piece) return;
+            if (!delivered) { delivered = true; suffix = '\n\n'; onChunk?.('\n\n'); }
+            suffix += piece; onChunk?.(piece, data);
+          },
+        });
+        if (!resumed.aborted && !suffix.trim()) throw new GatewayError('The continuation could not be completed.', {code:'PROVIDER_INTERRUPTED'});
+        // Each admission has its own observed usage; don't invent a combined
+        // tokens/sec measurement across the failed and successful streams.
+        return { ...resumed, text: accumulated + suffix, usage: null, recovered: true };
+      } catch (recoveryError) {
+        if (recoveryError instanceof GatewayError) recoveryError.partialText = accumulated + suffix;
+        throw recoveryError;
+      }
     }
     if (err instanceof GatewayError) throw err;
     throw new GatewayError('The stream was interrupted before the final response.', {

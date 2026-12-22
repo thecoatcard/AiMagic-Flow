@@ -65,6 +65,7 @@ const { createLiveVoiceService } = require('./flow-voice-wiring');
 const { createReadAloud } = require('./flow-read-aloud');
 const { createChatEventBatcher } = require('./chat-event-batcher');
 const { createChatPerformance, toolName } = require('./chat-performance');
+const { chatFailureMessage } = require('./chat-error-policy');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 const {
   runChatWithWebSearch,
@@ -1141,6 +1142,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     catch (error) { if (chatAbort === controller) chatAbort = null; return send('chat:error', error.message); }
   }
   let appsChatId = null;
+  let potentialWrite = false;
   const webSources = [];
   // Connected apps path: structured tool calls through the gateway, up to six rounds.
   const runAppsChat = async ({ useApps, controlDeclarations }) => {
@@ -1174,10 +1176,17 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       handle: (call, ctx) => telemetry.trackTool(toolName(call), async () => {
         // The review event is on a separate channel. Publish buffered answer text first.
         eventBatcher?.flush();
-        if (call.name === 'control_start') return controlTool.handle(call, { ...ctx, source: 'text' });
+        if (call.name === 'control_start') {
+          // Control can perform external changes later in the same request.
+          const prior = potentialWrite;
+          potentialWrite = true;
+          const out = await controlTool.handle(call, { ...ctx, source: 'text' });
+          if (out?.status === 'not_run') potentialWrite = prior;
+          return out;
+        }
         if (call.name !== 'web_search') {
           if (!useApps) return { source: 'composio', status: 'error', message: 'Connected apps are turned off.' };
-          const out = await composioTools.handle(call, ctx);
+          const out = await composioTools.handle(call, { ...ctx, onPotentialWrite: () => { potentialWrite = true; } });
           // A declined or closed review blocks control_start for the rest of this message. Control never routes around a no.
           if (call.name === 'composio_propose_action' && out?.status === 'not_run') controlTool.noteDeclined(ctx.chatId);
           return out;
@@ -1293,7 +1302,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     if (e && e.name === 'AbortError') {
       send('chat:done', null);
     } else {
-      send('chat:error', await describeInferenceError(e));
+      const failure = chatFailureMessage(e, formatGatewayError(e), potentialWrite);
+      send('chat:error', quick ? failure.message : failure);
     }
   } finally {
     eventBatcher?.close();

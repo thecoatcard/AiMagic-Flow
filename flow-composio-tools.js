@@ -422,6 +422,9 @@ function createComposioTools({
 
       try {
         const timeout = AbortSignal.timeout(EXECUTE_TIMEOUT_MS);
+        // Proven server-side metadata, never the model's description, decides
+        // whether a chat failure after dispatch should prevent easy replay.
+        if (!meta.verifiedRead) { try { ctx.onPotentialWrite?.(); } catch {} }
         const res = await request('/v1/composio/execute', {
           method: 'POST',
           body: { tool, arguments: exactArgs, ...(decision.automatic===true&&readConnectionMarker&&{readConnectionMarker}) },
