@@ -6,10 +6,11 @@
   if (!page) return;
   const bridge = () => window.api?.tasks;
   const input = $('tasks-instruction');
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const zone = localZone === 'Asia/Calcutta' ? 'Asia/Kolkata' : localZone;
   const EXAMPLE = 'Check my job application emails every day at 8 PM';
   $('tasks-zone').textContent = zone + ' (local time)';
-  const state = { epoch:0, authenticated:false, seq:0, runSeq:0, list:[], selected:null, runs:[], busy:new Set(), preview:null, previewSeq:0, createRequest:null, runRequests:new Map(), draft:null };
+  const state = { epoch:0, authenticated:false, identity:null, listPhase:'idle', listError:'', listManual:false, seq:0, runSeq:0, list:[], selected:null, runs:[], busy:new Set(), preview:null, previewSeq:0, createRequest:null, runRequests:new Map(), draft:null };
   const visible = () => !page.hidden && $('settings-main').contains(page);
   const active = e => e === state.epoch && state.authenticated;
   const node = (tag, cls, text) => {
@@ -33,8 +34,17 @@
   async function call(method, arg) {
     if (!state.authenticated) return {ok:false,error:'Sign in to use scheduled tasks.'};
     if (typeof bridge()?.[method] !== 'function') return {ok:false,error:'Scheduled tasks are not available in this version.'};
-    try { return await bridge()[method](arg); }
-    catch { return {ok:false,error:'Could not reach scheduled tasks. Check your connection and try again.'}; }
+    // A renderer safety net if main or the connection never settles.
+    // Device review intentionally waits for a human.
+    let timer;
+    try {
+      const pending = bridge()[method](arg);
+      if (method === 'reviewDevice') return await pending;
+      return await Promise.race([pending,new Promise(resolve=> {
+        timer=setTimeout(()=>resolve({ok:false,error:'Scheduled tasks did not respond. Refresh to check status before trying again.'}),20000);
+      })]);
+    } catch { return {ok:false,error:'Could not reach scheduled tasks. Check your connection and try again.'}; }
+    finally { clearTimeout(timer); }
   }
   const when = (date, timezone=zone) => {
     if (!date || !Number.isFinite(Date.parse(date))) return 'Not scheduled';
@@ -66,10 +76,11 @@
     $('tasks-preview-button').disabled=!available||!input.value.trim()||state.busy.has('preview')||state.busy.has('create');
     $('tasks-confirm').disabled=!available||!state.preview||state.preview.instruction!==input.value.trim()||state.busy.has('create');
     $('tasks-cancel').disabled=state.busy.has('create');
-    $('tasks-refresh').disabled=!state.authenticated||state.busy.has('list');
+    $('tasks-refresh').disabled=!state.authenticated||state.listManual;
+    $('tasks-refresh').textContent=state.listManual?'Refreshing…':'Refresh';
   }
   function closePreview() {
-    state.preview=null; state.previewSeq++; state.createRequest=null;
+    state.preview=null; state.previewSeq++; state.createRequest=null; state.busy.delete('preview');
     $('tasks-preview').hidden=true; $('tasks-preview-detail').replaceChildren();
     syncControls();
   }
@@ -82,7 +93,12 @@
   function renderList() {
     const list=$('tasks-list'); list.replaceChildren();
     $('tasks-count').textContent=state.list.length?state.list.length+' scheduled':'';
-    if (!state.list.length) { list.append(node('div','tasks-empty',state.busy.has('list')?'Loading scheduled tasks…':'No scheduled tasks yet. Create your first check above.'));return; }
+    if (!state.list.length) {
+      const text=state.listPhase==='loading'||state.listPhase==='idle'?'Loading scheduled tasks…':
+        state.listPhase==='error'?state.listError+' Refresh to try again.':
+        'No scheduled tasks yet. Create your first check above.';
+      list.append(node('div','tasks-empty',text));return;
+    }
     for (const task of state.list) {
       if (!task?.id) continue;
       const card=node('article','tasks-card');
@@ -100,22 +116,25 @@
       card.append(actions);list.append(card);
     }
   }
-  async function loadList({quiet=false,force=false}={}) {
+  async function loadList({quiet=false,force=false,manual=false}={}) {
     if (!state.authenticated||state.busy.has('list')&&!force) return;
-    const e=state.epoch, seq=++state.seq; state.busy.add('list');syncControls();
-    if (!quiet&&!state.list.length) renderList();
+    const e=state.epoch, seq=++state.seq, previousPhase=state.listPhase;
+    state.busy.add('list');state.listManual=manual;state.listPhase='loading';state.listError='';syncControls();
+    if (visible()&&!state.list.length) renderList();
     const result=await call('list');
     if (!active(e)||seq!==state.seq) return;
-    state.busy.delete('list');syncControls();
+    state.busy.delete('list');state.listManual=false;syncControls();
     if (!result?.ok||!Array.isArray(result.items)) {
-      if (!quiet||visible()) message(errorText(result,'Could not load scheduled tasks.'),true);
-      if (!state.list.length) $('tasks-list').replaceChildren(node('div','tasks-empty','Tasks could not be loaded. Refresh to try again.'));
+      state.listPhase='error';state.listError=errorText(result,'Could not load scheduled tasks.');
+      if (!quiet||visible()) message(state.listError,true);
+      if (visible()) renderList();
       return;
     }
     const changed=JSON.stringify(state.list)!==JSON.stringify(result.items);
-    state.list=result.items;paintBadge();
-    if (visible()&&(changed||!quiet)) renderList();
-    if (!quiet) message();
+    state.list=result.items;state.listPhase='loaded';paintBadge();
+    // Loading -> empty is still a real visual state change, even if [] equals [].
+    if (visible()&&(changed||!quiet||previousPhase!=='loaded'||!state.list.length)) renderList();
+    if (!quiet || previousPhase==='error') message();
   }
   function renderHistory() {
     $('tasks-history').hidden=!state.selected;
@@ -214,9 +233,8 @@
     const instruction=input.value.trim(); if(!instruction||state.busy.has('preview')||state.busy.has('create'))return;
     closePreview();const seq=++state.previewSeq,e=state.epoch;state.busy.add('preview');syncControls();message('Preparing schedule preview…');
     const r=await call('preview',{instruction,timezone:zone});
-    if(!active(e))return;
+    if(!active(e)||seq!==state.previewSeq||instruction!==input.value.trim())return;
     state.busy.delete('preview');syncControls();
-    if(seq!==state.previewSeq||instruction!==input.value.trim()){message();return;}
     if(!r?.ok||!r.preview){message(errorText(r,'Could not preview this schedule. Specify the time, frequency and permitted check.'),true);return;}
     if(!r.preview.schedule||!r.preview.scope||!r.preview.nextRunAt) {message('This schedule cannot be confirmed. Please revise your instruction.',true);return;}
     message();showPreview(r.preview,instruction);
@@ -234,7 +252,12 @@
     closePreview();input.value='';syncControls();message('Task created. You can pause it or view its history at any time.');await loadList({quiet:true,force:true});
   }
   function reset(session) {
-    state.epoch++;state.authenticated=session?.authenticated===true;state.seq++;state.runSeq++;state.previewSeq++;
+    const authenticated=session?.authenticated===true;
+    const identity=authenticated?JSON.stringify([session.user?.id||session.user?._id||session.email||'',session.installationId||'',session.baseUrl||'']):null;
+    // A background token refresh reports the same identity. Keep the user's draft.
+    if(authenticated && state.authenticated && state.identity===identity)return;
+    state.epoch++;state.authenticated=authenticated;state.identity=identity;state.seq++;state.runSeq++;state.previewSeq++;
+    state.listPhase='idle';state.listError='';state.listManual=false;
     state.list=[];state.runs=[];state.selected=null;state.draft=null;state.busy.clear();state.runRequests.clear();
     input.value='';closePreview();$('tasks-runs').replaceChildren();$('tasks-history-name').textContent='';$('tasks-history').hidden=true;paintBadge();renderList();syncControls();
     if(!state.authenticated) {message('Sign in to use scheduled tasks.');$('tasks-list').replaceChildren(node('div','tasks-empty','Sign in to see your tasks.'));}
@@ -246,7 +269,7 @@
   $('tasks-confirm').addEventListener('click',()=>void confirmCreate());
   $('tasks-cancel').addEventListener('click',()=>{closePreview();message('Schedule not created.');input.focus();});
   $('tasks-example').addEventListener('click',()=>{input.value=EXAMPLE;input.dispatchEvent(new Event('input'));input.focus();});
-  $('tasks-refresh').addEventListener('click',()=>{void loadList();if(state.selected)void openHistory(state.selected,{scroll:false});});
+  $('tasks-refresh').addEventListener('click',()=>{void loadList({force:true,manual:true});if(state.selected)void openHistory(state.selected,{scroll:false});});
   $('tasks-history-close').addEventListener('click',()=>{state.runSeq++;state.busy.delete('history');state.selected=null;state.runs=[];state.draft=null;$('tasks-history').hidden=true;$('tasks-runs').replaceChildren();$('tasks-history-name').textContent='';});
   document.addEventListener('flow-page-change',e=>{if(e.detail?.page==='tasks'){syncControls();renderList();void loadList();}});
   window.addEventListener('focus',()=>{if(state.authenticated)void loadList({quiet:true});});
@@ -257,6 +280,8 @@
   bridge()?.onUpdated?.(()=>{void loadList({quiet:true});if(visible()&&state.selected&&!state.busy.has('history'))void openHistory(state.selected,{scroll:false});});
   window.FlowTasks=Object.freeze({openDraft(instruction=''){
     if(!state.authenticated||typeof bridge()?.preview!=='function'||state.busy.has('create')){window.navigateFlowPage?.('tasks',true);message('Scheduled tasks are not available right now. Your chat draft was kept.',true);return false;}
-    window.navigateFlowPage?.('tasks',true);input.value=instruction.slice(0,1500);input.dispatchEvent(new Event('input'));input.focus();if(input.value.trim())void preview();return true;
+    window.navigateFlowPage?.('tasks',true);
+    if(instruction.length>500){message('Scheduled task instructions must be 500 characters or fewer. Your original chat draft was kept.',true);return false;}
+    input.value=instruction;input.dispatchEvent(new Event('input'));input.focus();if(input.value.trim())void preview();return true;
   }});
 })();

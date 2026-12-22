@@ -50,3 +50,13 @@
   .tasks-page .tasks-actions { justify-content:flex-start; }
 }
 @media(prefers-reduced-motion:reduce) { .tasks-page * { scroll-behavior:auto; transition-duration:.01ms !important; } }
+
+/* Selection travels with the actual row, not a fixed-height indicator. New Chat
+ * has its own taller row and margin; a calculated translate overlaps Search. */
+.aimagic-frame #nav .nav-ind { display:none; }
+.aimagic-frame #nav > button[data-page] { flex-shrink:0; }
+.aimagic-frame #nav > button[data-page][aria-current="page"] {
+  background:var(--flow-ui-raised,var(--panel-hover));
+  box-shadow:inset 3px 0 0 var(--brand);
+}
+.aimagic-frame #nav > #tasks-nav { min-height:34px; }

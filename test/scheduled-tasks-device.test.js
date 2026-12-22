@@ -3,14 +3,14 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {createScheduledTasks,operation}=require('../scheduled-tasks-device');
 const json=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
-const fixture=({fetch,confirm=async()=>true,gate=true}={})=>{
+const fixture=({fetch,confirm=async()=>true,gate=true,requestTimeoutMs=12000}={})=>{
  let active={generation:1,account:'acct-a',installationId:'install-a',accessToken:'token-a',baseUrl:'https://test.invalid',refresh:async()=> 'token-refreshed'};
  let allowed=gate,events=[],calls=[],notices=0,updates=0;
  const webContents={mainFrame:{}};
  const window={isDestroyed:()=>false,webContents,isVisible:()=>true,isFocused:()=>true,isMinimized:()=>false};
  const e={sender:webContents,senderFrame:webContents.mainFrame};
  const tasks=createScheduledTasks({getSession:()=>active,isCurrent:g=>active?.generation===g,isDeviceEnabled:()=>allowed,getWindow:()=>window,confirmReminder:confirm,delay:async()=>{},notify:()=>notices++,onUpdated:()=>updates++,
-   fetchImpl:async(url,req)=>{calls.push({url,...req});return fetch?fetch(url,req,calls.length):json({ok:true});}});
+   requestTimeoutMs,fetchImpl:async(url,req)=>{calls.push({url,...req});return fetch?fetch(url,req,calls.length):json({ok:true});}});
  return {tasks,e,calls,window,session:()=>active,change: v=>{active=v;},gate:v=>{allowed=v;},notices:()=>notices,updates:()=>updates};
 };
 const claim={ok:true,claim:{task:{id:'t1',scope:{kind:'device',app:'device',operation:'review_reminder'},instruction:'Remind me to review my report'},run:{id:'r1',taskId:'t1'},leaseToken:'lease-secret',expiresAt:new Date(Date.now()+60000).toISOString()}};
@@ -107,4 +107,17 @@ test('review display error is unknown, never acknowledged',async()=>{
  const f=fixture({confirm:async()=>{throw Error('dialog failed');},fetch:async(url)=>url.endsWith('claim')?json(claim):json({ok:true})});
  assert.equal((await f.tasks.reviewDevice(f.e,{id:'t1',runId:'r1'})).ok,false);
  assert.equal(JSON.parse(f.calls[1].body).status,'unknown');
+});
+
+test('overall task deadline bounds a hung fetch, refresh and response body; late work is discarded',async()=>{
+ let release;
+ const f=fixture({requestTimeoutMs:30,fetch:()=>new Promise(r=>release=r)});
+ const result=await f.tasks.api('list');
+ assert.match(result.error,/timed out/);assert.equal(f.calls.length,1);assert.equal(f.calls[0].signal.aborted,true);
+ release(json({ok:true,items:['late']}));await new Promise(r=>setImmediate(r));assert.equal(f.calls.length,1);
+ const g=fixture({requestTimeoutMs:30,fetch:async()=>json({},401)});
+ g.change({...g.session(),refresh:()=>new Promise(()=>{})});
+ assert.match((await g.tasks.api('list')).error,/timed out/);assert.equal(g.calls.length,1);
+ const h=fixture({requestTimeoutMs:30,fetch:async()=>({ok:true,status:200,json:()=>new Promise(()=>{})})});
+ assert.match((await h.tasks.api('list')).error,/timed out/);
 });

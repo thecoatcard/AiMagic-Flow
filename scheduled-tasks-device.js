@@ -28,7 +28,7 @@ function operation(name, params = {}) {
 // account ID, installation ID, lease token or arbitrary body comes from renderer.
 function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindow,
   confirmReminder, notify = () => {}, onUpdated = () => {}, fetchImpl=globalThis.fetch,
-  delay = ms => new Promise(resolve => setTimeout(resolve,ms)), now=Date.now, heartbeatMs=30000 }) {
+  delay = ms => new Promise(resolve => setTimeout(resolve,ms)), now=Date.now, heartbeatMs=30000, requestTimeoutMs=12000 }) {
   let active = false, timer = null, epoch = 0, reviewBusy = false;
   let deviceAbort = new AbortController();
   let seen=new Set(), unavailableGeneration=null, watchingGeneration=null;
@@ -42,6 +42,22 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
   }
   const enabled = (s, watchEpoch) => current(s) && isDeviceEnabled() && (watchEpoch===undefined || watchEpoch===epoch);
   async function call(s, op, guard=()=>current(s), cancelSignal) {
+    // Bound the entire operation, including retries, 401 refresh and response JSON.
+    // A single request must not keep the renderer loading indefinitely.
+    const deadline = new AbortController();
+    const signal = cancelSignal ? AbortSignal.any([cancelSignal,deadline.signal]) : deadline.signal;
+    let timer;
+    const timeout = new Promise(resolve=> {
+      timer=setTimeout(()=>{
+        resolve(ERROR('Scheduled tasks timed out. Refresh to check status before retrying.'));
+        deadline.abort();
+      },requestTimeoutMs);
+    });
+    try {
+      return await Promise.race([callWithinDeadline(s,op,()=>guard()&&!signal.aborted,signal),timeout]);
+    } finally {clearTimeout(timer);deadline.abort();}
+  }
+  async function callWithinDeadline(s, op, guard, cancelSignal) {
     if (!guard()) return ERROR(STALE);
     const [method,route,body,retrySafe] = op;
     let token=s.accessToken;
@@ -55,7 +71,7 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
         if(body!==undefined) headers['Content-Type']='application/json';
         if(body?.clientRequestId) headers['Idempotency-Key']=body.clientRequestId;
         response=await fetchImpl(endpoint,{method,headers,body:body===undefined?undefined:JSON.stringify(body),
-          signal:cancelSignal?AbortSignal.any([cancelSignal,AbortSignal.timeout(15000)]):AbortSignal.timeout(15000),redirect:'error'});
+          signal:cancelSignal,redirect:'error'});
       } catch {
         if(!guard())return ERROR(STALE);
         if(retrySafe && attempt<2) {await delay(250*(attempt+1));continue;}
