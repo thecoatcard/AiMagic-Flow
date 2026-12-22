@@ -19,3 +19,11 @@ test('other actionable failures preserve their original explanation',()=>{
   assert.deepEqual(chatFailureMessage({code:'QUOTA_EXCEEDED'},'Quota exceeded'), {message:'Quota exceeded',retrySafe:true});
   assert.match(chatFailureMessage({code:'GATEWAY_START_TIMEOUT'},'raw').message,/too long/);
 });
+test('stopping an already dispatched external action retains a caution instead of allowing easy replay',()=>{
+  const result=chatFailureMessage({code:'REQUEST_CANCELLED'},'Stopped before confirmation.',true);
+  assert.equal(result.retrySafe,false);
+  assert.match(result.message,/Check the earlier app actions/);
+  const main=require('node:fs').readFileSync(require.resolve('../main.js'),'utf8');
+  assert.match(main,/\(controller\.signal\.aborted \|\| response\.aborted\) && potentialWrite/);
+  assert.match(main,/e\.name === 'AbortError'\) \{\s*if \(potentialWrite\)/);
+});

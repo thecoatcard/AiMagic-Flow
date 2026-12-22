@@ -1297,10 +1297,18 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     }
     if (response.sources.length) send('chat:sources', response.sources);
     if (!controller.signal.aborted && !response.aborted) telemetry.publishMetrics();
-    send('chat:done', controller.signal.aborted || response.aborted ? null : response.text);
+    if ((controller.signal.aborted || response.aborted) && potentialWrite) {
+      const failure = chatFailureMessage({code:'REQUEST_CANCELLED'}, 'Stopped before the final answer was confirmed.', true);
+      send('chat:error', quick ? failure.message : failure);
+    } else {
+      send('chat:done', controller.signal.aborted || response.aborted ? null : response.text);
+    }
   } catch (e) {
     if (e && e.name === 'AbortError') {
-      send('chat:done', null);
+      if (potentialWrite) {
+        const failure = chatFailureMessage({code:'REQUEST_CANCELLED'}, 'Stopped before the final answer was confirmed.', true);
+        send('chat:error', quick ? failure.message : failure);
+      } else send('chat:done', null);
     } else {
       const failure = chatFailureMessage(e, formatGatewayError(e), potentialWrite);
       send('chat:error', quick ? failure.message : failure);
