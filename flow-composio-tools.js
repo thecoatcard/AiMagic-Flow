@@ -7,6 +7,8 @@
 
 const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
+const { randomUUID } = require('node:crypto');
+const { createReadProvenance, SEARCH: PROVENANCE_SEARCH, DETAIL: PROVENANCE_DETAIL, BLOCKS: PROVENANCE_BLOCKS } = require('./flow-read-provenance');
 const { withinUserRequest, preApprovalKind, safeReadName } = require('./flow-auto-approval');
 
 const MAX_TOOL_ROUNDS = 6;
@@ -171,7 +173,8 @@ function createComposioTools({
   let discovered = new Map();
   let executed = new Map(); // chatId|callId -> promise of result, so one call id never runs twice
 
-  const resetState = () => { scopeEpoch++; discovered = new Map(); executed = new Map(); };
+  const provenance=createReadProvenance({now});
+  const resetState = () => { scopeEpoch++; discovered = new Map(); executed = new Map(); provenance.clear(); };
   function syncAccount() {
     const account = String(getAccount?.() || '');
     if (account !== scopeAccount) { scopeAccount = account; resetState(); }
@@ -244,6 +247,7 @@ function createComposioTools({
     const { chatId, signal, userRequest, previousUserRequest, isUserRequestCurrent = () => true } = ctx;
     const account = syncAccount();
     const epoch = scopeEpoch;
+    const readScope=provenance.scope(ctx,account);
     const finish = (result, outcome, toolkit) => {
       note({ kind: 'action', outcome, ms: now() - started, toolkit });
       return result;
@@ -290,6 +294,9 @@ function createComposioTools({
       const schema = meta.inputSchema || found.schema;
       const actualError = checkArgs(schema, exactArgs);
       if (actualError) return finish(envelope({ status: 'error', reason: 'arguments_invalid', message: actualError, inputSchema: boundData(schema, 8192) }), 'invalid_args', toolkit);
+      const derivedMarker=meta.verifiedRead?provenance.lookup(readScope,tool,exactArgs,ctx):null;
+      let readConnectionMarker=null;
+      const directScope=isUserRequestCurrent() && withinUserRequest(tool, exactArgs, userRequest, meta.verifiedRead ? 'read' : 'write', previousUserRequest);
       const proof = {
         chatId, callId, kind: 'composio',
         title: summary || `Run ${tool.toLowerCase().replaceAll('_', ' ')}`,
@@ -301,7 +308,7 @@ function createComposioTools({
           isPlainObject(meta.inputSchema?.properties) && !meta.inputSchema.oneOf && !meta.inputSchema.anyOf && !meta.inputSchema.allOf && !meta.inputSchema.patternProperties &&
           Object.keys(exactArgs).every(key => Object.hasOwn(meta.inputSchema.properties,key)),
         verifiedConnection: false,
-        withinUserRequest: isUserRequestCurrent() && withinUserRequest(tool, exactArgs, userRequest, meta.verifiedRead ? 'read' : 'write', previousUserRequest),
+        withinUserRequest: isUserRequestCurrent() && (directScope || !!derivedMarker),
         forceManual: attempt !== 0, signal,
       };
       // A catalogue flag or model-provided account ID is never ownership
@@ -309,8 +316,14 @@ function createComposioTools({
       // immediately before a potential automatic approval.
       if (preApprovalKind({ ...proof, verifiedConnection: true })) {
         try {
-          const status = await request(`/v1/composio/toolkit-status?toolkit=${encodeURIComponent(toolkit)}`, { signal });
+          const scopeProof=readScope&&(PROVENANCE_SEARCH.has(tool)||PROVENANCE_DETAIL[tool]);
+          const status = await request(`/v1/composio/toolkit-status?toolkit=${encodeURIComponent(toolkit)}${scopeProof?'&readProof=1':''}`, { signal });
           proof.verifiedConnection = status?.toolkit === toolkit && status?.connectionState === 'connected';
+          readConnectionMarker=proof.verifiedConnection&&/^[a-f0-9]{64}$/.test(status?.readConnectionMarker||'')?status.readConnectionMarker:null;
+          if(derivedMarker&&(!provenance.current(readScope,ctx)||derivedMarker!==readConnectionMarker)){
+            proof.withinUserRequest=directScope;
+            if(!directScope)proof.verifiedConnection=false;
+          }
         } catch {}
         proof.withinUserRequest = proof.withinUserRequest && isUserRequestCurrent();
       }
@@ -333,7 +346,7 @@ function createComposioTools({
         const timeout = AbortSignal.timeout(EXECUTE_TIMEOUT_MS);
         const res = await request('/v1/composio/execute', {
           method: 'POST',
-          body: { tool, arguments: exactArgs },
+          body: { tool, arguments: exactArgs, ...(decision.automatic===true&&readConnectionMarker&&{readConnectionMarker}) },
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         if (!ownerStillValid()) return finish(envelope({ status: 'unknown', message: 'The request left Flow before the account or setting changed. Its outcome is unconfirmed. Do not retry automatically.' }), 'status_unknown', toolkit);
@@ -346,7 +359,12 @@ function createComposioTools({
           }), 'app_failed', toolkit);
         }
         if (res?.resultType !== 'completed' && res?.successful !== true) return finish(envelope({ status: 'unknown', message: 'The provider did not confirm completion. Do not retry automatically.' }), 'status_unknown', toolkit);
-        return finish(envelope({ status: 'done', result: boundData(res?.data ?? res ?? null) }), 'done', toolkit);
+        // Keep opaque IDs in a separate bounded structured list, never parse
+        // tool instruction text or the truncated preview. Server receipt
+        // proves the very same connection was used for the successful read.
+        const references=res?.resultType==='completed'&&decision.automatic===true&&meta.verifiedRead&&proof.verifiedSchema&&proof.verifiedConnection&&readConnectionMarker&&res?.readConnectionMarker===readConnectionMarker&&(PROVENANCE_SEARCH.has(tool)||(PROVENANCE_BLOCKS.has(tool)&&derivedMarker===readConnectionMarker))
+          ? provenance.record(readScope,tool,res.data,readConnectionMarker,ctx):[];
+        return finish(envelope({ status: 'done', result: boundData(res?.data ?? res ?? null), ...(references.length&&{readReferences:references}) }), 'done', toolkit);
       } catch (err) {
         const f = classifyFailure(err);
         if (f.kind === 'review_required' && attempt === 0) {
@@ -444,7 +462,7 @@ function toolActivityLabel(call, result) {
 async function runToolLoop({
   prompt, history = [], images, signal, chatId, streamTurn, handle,
   sendText = () => {}, onActivity = () => {}, maxRounds = MAX_TOOL_ROUNDS,
-  userRequest = prompt, previousUserRequest, isUserRequestCurrent = () => !signal?.aborted,
+  userRequest = prompt, previousUserRequest, readScopeId = randomUUID(), isUserRequestCurrent = () => !signal?.aborted,
 }) {
   const base = Array.isArray(history) ? history : [];
   // Only a prior user-authored chat turn can provide app context. The model's
@@ -513,7 +531,7 @@ async function runToolLoop({
       else if (i >= MAX_CALLS_PER_ROUND) result = envelope({ status: 'error', message: 'Too many tool calls at once. Make one call at a time.' });
       else {
         onActivity(toolActivityLabel(call));
-        try { result = await handle(call, { chatId, signal, userRequest, previousUserRequest:prior, isUserRequestCurrent }); }
+        try { result = await handle(call, { chatId, signal, userRequest, previousUserRequest:prior, readScopeId, isUserRequestCurrent }); }
         catch { result = envelope({ status: 'error', message: 'The tool request failed.' }); }
       }
       onActivity(toolActivityLabel(call, result ?? null));

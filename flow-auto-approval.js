@@ -8,11 +8,11 @@ const SECRET_FIELD = /password|passcode|secret|credential|private.?key|api.?key|
 const SENSITIVE_TEXT = /\b(?:passwords?|passcodes?|otp|one.?time (?:code|password)|verification codes?|recovery codes?|reset links?|bank statements?|tax returns?|secret keys?|private keys?|api keys?|access tokens?|refresh tokens?|social security|credit cards?|bank accounts?|medical records?|passport|financial records?|wire transfer)\b/i;
 const READ_OPERATIONS = new Set([
   'GMAIL_FETCH_EMAILS','GMAIL_LIST_EMAILS','GMAIL_LIST_THREADS','GMAIL_GET_THREAD','GMAIL_GET_EMAIL','GMAIL_GET_MESSAGE',
-  'GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID','GMAIL_FETCH_THREAD_BY_THREAD_ID','GMAIL_LIST_LABELS',
+  'GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID','GMAIL_FETCH_MESSAGE_BY_THREAD_ID','GMAIL_FETCH_THREAD_BY_THREAD_ID','GMAIL_LIST_LABELS',
   'GOOGLECALENDAR_LIST_EVENTS','GOOGLECALENDAR_GET_EVENT','GOOGLECALENDAR_LIST_CALENDARS',
   'GOOGLEDRIVE_LIST_FILES','GOOGLEDRIVE_GET_FILE','GOOGLEDRIVE_GET_FILE_METADATA','GOOGLEDRIVE_FIND_FILE','GOOGLEDRIVE_SEARCH_FILES',
   'GOOGLEDOCS_GET_DOCUMENT','GOOGLESHEETS_GET_SPREADSHEET','GOOGLESHEETS_GET_VALUES','GOOGLESHEETS_BATCH_GET_VALUES',
-  'NOTION_SEARCH','NOTION_GET_PAGE','NOTION_GET_BLOCK','NOTION_LIST_BLOCK_CHILDREN','NOTION_QUERY_DATABASE','NOTION_GET_DATABASE',
+  'NOTION_SEARCH','NOTION_SEARCH_NOTION_PAGE','NOTION_RETRIEVE_PAGE','NOTION_GET_PAGE_MARKDOWN','NOTION_FETCH_BLOCK_CONTENTS','NOTION_FETCH_BLOCK_METADATA','NOTION_GET_PAGE','NOTION_GET_BLOCK','NOTION_LIST_BLOCK_CHILDREN','NOTION_QUERY_DATABASE','NOTION_GET_DATABASE',
   'GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER','GITHUB_GET_REPOSITORY','GITHUB_LIST_ISSUES','GITHUB_GET_ISSUE',
   'GITHUB_LIST_PULL_REQUESTS','GITHUB_GET_PULL_REQUEST','SLACK_LIST_CHANNELS','SLACK_FETCH_CONVERSATION_HISTORY','SLACK_GET_THREAD_REPLIES',
 ]);
@@ -46,7 +46,7 @@ function hasSensitiveValue(value, operation, root = true) {
   return Object.entries(value).some(([key, nested]) => {
     // Gmail's schema uses the literal 'me' for the authenticated mailbox.
     // It is a provider resource selector, never a Composio account override.
-    if (root && operation === 'GMAIL_FETCH_EMAILS' && key === 'user_id' && nested === 'me') return false;
+    if (root && ['GMAIL_FETCH_EMAILS','GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID','GMAIL_FETCH_MESSAGE_BY_THREAD_ID','GMAIL_GET_MESSAGE','GMAIL_GET_EMAIL','GMAIL_GET_THREAD','GMAIL_FETCH_THREAD_BY_THREAD_ID'].includes(operation) && key === 'user_id' && nested === 'me') return false;
     return SECRET_FIELD.test(key) || ROUTING_FIELD.test(key.replace(/[_-]/g,'')) || hasSensitiveValue(nested, operation, false);
   });
 }
@@ -55,7 +55,8 @@ function safeReadName(operation) {
   // not a messaging action. The independent allowlist still defeats spoofed
   // metadata on send/reply/forward or unrelated names.
   return READ_OPERATIONS.has(operation) &&
-    !HIGH_IMPACT.test(operation.replace(/_(?:GET_MESSAGE|FETCH_MESSAGE_BY_MESSAGE_ID)$/, '_READ'));
+    !HIGH_IMPACT.test(operation.replace(/_(?:GET_MESSAGE|FETCH_MESSAGE_BY_MESSAGE_ID|FETCH_MESSAGE_BY_THREAD_ID)$/, '_READ')
+      .replace(/^NOTION_(?:GET_BLOCK|FETCH_BLOCK_CONTENTS|FETCH_BLOCK_METADATA|LIST_BLOCK_CHILDREN)$/, 'NOTION_READ'));
 }
 function safeRequestText(requestText) {
   const text=typeof requestText==='string'?requestText.trim():'';

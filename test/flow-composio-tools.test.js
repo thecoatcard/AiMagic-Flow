@@ -251,6 +251,67 @@ test('typed chat derives Gmail context only from immediately previous genuine us
     await pending;
   }
 });
+test('confirmed scoped Gmail result authorizes only exact opaque detail IDs on same account, chat, turn and connection',async()=>{
+  const FETCH='GMAIL_FETCH_EMAILS',DETAIL='GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID';
+  const marker='a'.repeat(64),id='19aa12bb34cc56dd';
+  const schema={type:'object',properties:{query:{type:'string'}},required:['query']};
+  const detailSchema={type:'object',properties:{message_id:{type:'string'},user_id:{type:'string'},format:{type:'string'},mark_as_read:{type:'boolean'}},required:['message_id']};
+  for(const scenario of ['same','wrong-id','new-turn','new-chat','account','changed-marker','missing-receipt','failed','malicious','sensitive','side-effect','aborted','stale-current']){
+    let live=true,connectionMarker=marker;
+    const t=setup({auto:true,userRequest:'Read my emails from WANotifier',
+      search:{results:[{primaryToolSlugs:[FETCH,DETAIL]}],toolSchemas:{[FETCH]:{inputSchema:schema},[DETAIL]:{inputSchema:detailSchema}}},
+      meta:{[FETCH]:{version:'v1',readOnly:true},[DETAIL]:{version:'v1',readOnly:true}},
+      statusFn:async()=>({toolkit:'gmail',connectionState:'connected',readConnectionMarker:connectionMarker}),
+      executeFn:body=>{
+        if(body.tool===DETAIL)return {resultType:'completed',data:{body:'Fixture'},readConnectionMarker:marker};
+        if(scenario==='failed')return {resultType:'failed',data:{messages:[{messageId:id}]}};
+        return {resultType:'completed',data:scenario==='malicious'?{text:JSON.stringify({messages:[{messageId:id}]})}:{messages:[{messageId:id,subject:scenario==='sensitive'?'Your verification code':'WANotifier'}]},
+          ...(scenario!=='missing-receipt'&&{readConnectionMarker:marker})};
+      }});
+    t.ctx.readScopeId='turn-1';t.ctx.isUserRequestCurrent=()=>live;
+    let controller=new AbortController();t.ctx.signal=controller.signal;
+    await search(t);
+    const p=await propose(t,'source',FETCH,{query:'WANotifier'});
+    assert.equal(t.cards().length,0,scenario);
+    if(scenario==='same')assert.deepEqual(p.readReferences,[{kind:'gmail-message',id}]);
+    if(scenario==='new-turn')t.ctx.readScopeId='turn-2';
+    if(scenario==='new-chat')t.ctx.chatId='chat2';
+    if(scenario==='account'){t.setAccount('u2');await search(t);}
+    if(scenario==='changed-marker')connectionMarker='b'.repeat(64);
+    if(scenario==='aborted'){controller.abort();controller=new AbortController();t.ctx.signal=controller.signal;}
+    if(scenario==='stale-current')live=false;
+    const args={message_id:scenario==='wrong-id'?'19aa00bb00cc00dd':id,user_id:'me',format:'full',...(scenario==='side-effect'&&{mark_as_read:true})};
+    const next=propose(t,'detail',DETAIL,args);await t.flush();
+    if(scenario==='same'){
+      assert.equal((await next).status,'done');assert.equal(t.cards().length,0);
+      assert.equal(t.executes()[1].body.readConnectionMarker,marker);
+    }else{
+      assert.equal(t.cards().length,1,scenario);
+      t.click('declined');assert.equal((await next).status,'not_run',scenario);
+      assert.equal(t.executes().length,1,scenario);
+    }
+  }
+});
+test('Notion documented search result page ID and bounded child block provenance support actual content reads',async()=>{
+  const SOURCE='NOTION_SEARCH_NOTION_PAGE',CONTENTS='NOTION_FETCH_BLOCK_CONTENTS';
+  const marker='a'.repeat(64),page='12345678-1234-1234-1234-123456789abc',child='22345678-1234-1234-1234-123456789abc';
+  const schema={type:'object',properties:{query:{type:'string'}},required:['query']},detail={type:'object',properties:{block_id:{type:'string'},page_size:{type:'integer'}},required:['block_id']};
+  const t=setup({auto:true,userRequest:'Read Notion page Project',
+    search:{results:[{primaryToolSlugs:[SOURCE,CONTENTS]}],toolSchemas:{[SOURCE]:{inputSchema:schema},[CONTENTS]:{inputSchema:detail}}},
+    meta:{[SOURCE]:{version:'v1',readOnly:true},[CONTENTS]:{version:'v1',readOnly:true}},
+    statusFn:async()=>({toolkit:'notion',connectionState:'connected',readConnectionMarker:marker}),
+    executeFn:body=>({resultType:'completed',readConnectionMarker:marker,data:body.tool===SOURCE?{object:'list',results:[{object:'page',id:page}]}:{object:'list',results:[{object:'block',id:child,type:'toggle',has_children:true},{object:'block',id:'32345678-1234-1234-1234-123456789abc',type:'child_page',has_children:true}]}})});
+  t.ctx.readScopeId='turn';t.ctx.isUserRequestCurrent=()=>true;
+  await search(t);
+  for(const [id,tool,args] of [['source',SOURCE,{query:'Project'}],['page',CONTENTS,{block_id:page,page_size:20}],['child',CONTENTS,{block_id:child}]]){
+    const p=propose(t,id,tool,args);await t.flush();
+    assert.equal(t.cards().length,0,id+': '+JSON.stringify(t.cards()));
+    assert.equal((await p).status,'done',id);
+  }
+  assert.equal(t.cards().length,0);
+  const pending=propose(t,'other',CONTENTS,{block_id:'32345678-1234-1234-1234-123456789abc'});await t.flush();
+  assert.equal(t.cards().length,1);t.click('declined');await pending;
+});
 test('routine write requires consent and literal title, never a broad legacy trust', async () => {
   const tool='GOOGLEDOCS_CREATE_DOCUMENT';
   const schema={type:'object',properties:{title:{type:'string'}},required:['title']};
