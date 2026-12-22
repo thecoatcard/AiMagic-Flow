@@ -68,6 +68,7 @@ const {
   createPublicSearchSession,
 } = require('./chat-web-search');
 const { planNewsSearch } = require('./chat-news-search');
+const { publicQueryAllowed } = require('./chat-query-plan');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -1203,7 +1204,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     const useApps = !documentAttachments && flowGates.isOn('apps');
     // control_start is declared only while the browser or desktop gate is on. Either one moves chat onto the tool path.
     const controlDeclarations = documentAttachments ? [] : controlTool.declarations();
-    const directNews = !documentAttachments && !images.length && planNewsSearch(prompt, normalizedHistory);
+    const directNews = !documentAttachments && !images.length && publicQueryAllowed(prompt) && planNewsSearch(prompt, normalizedHistory);
     const useToolChat = !directNews && (useApps || controlDeclarations.length > 0);
     if (useToolChat) {
       appsChatId = quick?.id || `chat-${requestId}-${require('crypto').randomUUID()}`;
@@ -1243,7 +1244,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         }),
       callTool: async (name, args, { signal }) => {
         if (name === 'web_search') {
-          const results = await searchDuckDuckGo(String(args.query || ''), { signal });
+          const results = await searchDuckDuckGo(String(args.query || ''), { signal, region: args.region, timeFilter: args.timeFilter, limit: args.limit });
           reportActivity(results.length ? `DuckDuckGo found ${results.length} results` : 'DuckDuckGo found no results');
           return { results, sources: results.map(({ title, url }) => ({ title, url })) };
         }

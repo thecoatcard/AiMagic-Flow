@@ -113,8 +113,8 @@ test('voice and ordinary news share deterministic evidence digest with no model-
 });
 test('generic tool searches deduplicate, enforce three-query maximum, and refuse obvious private fields',async()=>{
   let calls=0;
-  const search=createPublicSearchSession({search:async query=>{calls++;return [query]},maxQueries:3});
-  assert.deepEqual(await search('latest release'),['latest release']);
+  const search=createPublicSearchSession({search:async query=>{calls++;return [{title:query,url:'https://example.com/releases/details',snippet:query+' public details'}]},maxQueries:3});
+  assert.equal((await search('latest release'))[0].title,'latest release');
   await search('LATEST RELEASE');assert.equal(calls,1);
   await assert.rejects(search('lookup private test@example.com'),/Only public search/);
   await search('release notes');await search('latest weather');assert.equal(calls,3);
@@ -129,7 +129,7 @@ test('oversized evidence bodies and user cancellation are handled without follow
 
 test('typed chat and Quick Ask share current-news routing without app/control calls for plain public news',()=>{
   const src=require('node:fs').readFileSync(require.resolve('../main'),'utf8');
-  assert.match(src,/const directNews = !documentAttachments && !images\.length && planNewsSearch\(prompt, normalizedHistory\)/);
+  assert.match(src,/const directNews = !documentAttachments && !images\.length && publicQueryAllowed\(prompt\) && planNewsSearch\(prompt, normalizedHistory\)/);
   assert.match(src,/const useToolChat = !directNews && \(useApps \|\| controlDeclarations\.length > 0\)/);
   assert.match(src,/runChat: \(request, context\) => startChat\(request, context\)/);
   assert.match(src,/allowPublicNews: !images\.length/);

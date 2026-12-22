@@ -9,6 +9,7 @@ const { createLiveVoice } = require('./flow-live-voice');
 const { FOLLOWUP_RESEARCH_NOTE, synthesizeProgress } = require('./flow-progress-policy');
 const { planNewsSearch, runPublicNewsRequest } = require('./chat-news-search');
 const { createPublicSearchSession, searchDuckDuckGo } = require('./chat-web-search');
+const { publicQueryAllowed } = require('./chat-query-plan');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 
 const VOICE_TOOLS = Object.freeze(['flow_delegate']);
@@ -54,7 +55,8 @@ function createLiveVoiceService({
       // Pure public news needs no app permissions, tool loop or model guesses.
       if(newsScope?.chatId!==chatId)newsScope=null;
       const priorNewsScope = newsScope ? [{role:'user',text:'latest news of '+newsScope.region}] : [];
-      const plan = planNewsSearch(userRequest || request,priorNewsScope);
+      const originalNewsQuery = userRequest || request;
+      const plan = publicQueryAllowed(originalNewsQuery) ? planNewsSearch(originalNewsQuery,priorNewsScope) : null;
       const publicSearch = createPublicSearchSession();
       if(plan) {
         newsScope = {chatId,region:plan.region};

@@ -134,8 +134,8 @@ test('uses DuckDuckGo by default and never asks Google Search', async () => {
     callTool: async (name, args) => {
       toolExecutions++;
       assert.equal(name, 'web_search');
-      assert.equal(args.query, 'What is the latest release?');
-      return { results: [{ title: 'Release notes', url: 'https://release.example', snippet: 'Version 4' }], sources: [{ title: 'Release notes', url: 'https://release.example' }] };
+      assert.equal(args.query, 'latest release');
+      return { results: [{ title: 'Release notes', url: 'https://release.example/releases/v4', snippet: 'Version 4' }], sources: [{ title: 'Release notes', url: 'https://release.example/releases/v4' }] };
     },
     onActivity: (message) => activity.push(message),
   });
@@ -164,14 +164,14 @@ test('falls back to DuckDuckGo when native Google Search is throttled before ans
     },
     callTool: async (name) => {
       assert.equal(name, 'web_search');
-      return { results: [{ title: 'Release notes', url: 'https://release.example', snippet: 'Version 4' }], sources: [{ title: 'Release notes', url: 'https://release.example' }] };
+      return { results: [{ title: 'Release notes', url: 'https://release.example/releases/v4', snippet: 'Version 4' }], sources: [{ title: 'Release notes', url: 'https://release.example/releases/v4' }] };
     },
     onActivity: (message) => activity.push(message),
   });
   assert.equal(modelCalls, 2);
   assert.equal(result.text, 'Version 4 is current.');
   assert.equal(result.searchProvider, 'DuckDuckGo');
-  assert.equal(result.sources[0].url, 'https://release.example');
+  assert.equal(result.sources[0].url, 'https://release.example/releases/v4');
   assert.equal(capabilities.get('gemini-test'), true);
   assert.match(activity.join(' | '), /retrying with DuckDuckGo/);
 });
@@ -290,7 +290,7 @@ test('ordinary current information on the default path never invokes Google Sear
       tools.push(request.tools);
       return (async function* () { yield { text: 'Here is the news.' }; })();
     },
-    callTool: async () => ({ results: [{ title: 'News', url: 'https://news.example', snippet: 'Today' }], sources: [{ title: 'News', url: 'https://news.example' }] }),
+    callTool: async () => ({ results: [{ title: 'Weather forecast', url: 'https://weather.example/forecast/today', snippet: 'Today' }], sources: [{ title: 'Weather forecast', url: 'https://weather.example/forecast/today' }] }),
   });
   assert.deepEqual(tools, [undefined]);
   assert.equal(result.searchProvider, 'DuckDuckGo');
