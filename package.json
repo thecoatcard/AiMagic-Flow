@@ -1,6 +1,6 @@
 {
   "name": "aimagic-flow",
-  "version": "1.0.27",
+  "version": "1.0.28",
   "description": "AiMagic Flow desktop assistant",
   "main": "main.js",
   "scripts": {

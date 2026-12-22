@@ -18,6 +18,7 @@ const baselineHashes = Object.freeze({
   '1.0.23':'40da17c0dbdcaf86f737ddd02b8df8b2d00aa29dbc7ca8d8c74c02a23d115b4f',
   '1.0.24':'e0efa09e3b348eb382ab5529e396f4d991e7cf8db7d3f1fafabdf79b7d254425',
   '1.0.26':'d23de384fe28838563c50cf2eed17c1377f8d798896e75efd9a48d51fc8ab157',
+  '1.0.27':'5af9007a9734ef43242271f8101bc6d2fe30350da1ec0bf0f3a8cd8c9ff9a488',
 });
 const baseline = process.env.AIMAGIC_UPGRADE_BASELINE || '1.0.14';
 assert.ok(Object.hasOwn(baselineHashes,baseline), 'Approved baseline release required');
@@ -204,7 +205,7 @@ async function run() {
     await fs.writeFile(marker, 'retained');
     // A disposable CI profile only: check exact existing storage keys across
     // the latest installed release. Never read or modify real user data.
-    const storageFixture = ['1.0.23','1.0.24','1.0.26'].includes(baseline) ? {
+    const storageFixture = ['1.0.23','1.0.24','1.0.26','1.0.27'].includes(baseline) ? {
       aimagic_flow_theme:'coatcard-light',
       aimagic_chat_conversations_v1:JSON.stringify([{id:'upgrade-fixture',title:'Upgrade fixture',createdAt:'2026-01-01T00:00:00.000Z',updatedAt:'2026-01-01T00:00:00.000Z',messages:[{role:'user',text:'Synthetic saved conversation'}]}]),
     } : null;
