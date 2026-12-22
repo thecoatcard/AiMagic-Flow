@@ -2331,7 +2331,7 @@ async function toggleApp(item) {
 async function disconnectApp(item) {
   if (!item.disconnectMarker) return helpSay('apps-msg', 'Refresh apps before reviewing this connection.', true);
   const connection = item.connectionLabel ? ` (connection ending ${item.connectionLabel})` : '';
-  const ok = await window.confirmFlowAction(`Disconnect ${item.name}${connection}?`, 'This disconnects the app from your whole AiMagic account, including CoatCard. To stop only Flow from using it, choose Turn off in Flow instead.', 'Disconnect');
+  const ok = await window.confirmFlowAction(`Disconnect ${item.name}${connection}?`, 'Disconnects from your AiMagic account, including CoatCard. To disable only Flow, choose Turn off in Flow.', 'Disconnect');
   if (!ok) return;
   const res = await window.api.appsDisconnect(item.slug, item.disconnectMarker).catch(() => null);
   if (!res?.ok) return helpSay('apps-msg', res?.error || 'Could not disconnect.', true);
