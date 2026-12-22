@@ -75,35 +75,25 @@ test('a stream error with a JSON body keeps the server message', async () => {
   );
 });
 
-test('the live session POST gets an abort signal and retries on network error', async () => {
+test('the Live session POST has an abort signal but does not replay a potentially allocated network failure', async () => {
   let calls = 0;
   const signals = [];
   const keys = [];
-  const origSetTimeout = global.setTimeout;
-  global.setTimeout = (fn, ms, ...rest) => origSetTimeout(fn, ms >= 400 && ms <= 1500 ? 1 : ms, ...rest);
-  try {
-    await assert.rejects(
-      createFlowLiveSession({
-        gatewayUrl: GATEWAY,
-        accessToken: 'tok',
-        installationId: 'inst',
-        WebSocketImpl: function FakeWs() {},
-        fetchImpl: async (_url, init) => {
-          calls += 1;
-          signals.push(init.signal);
-          keys.push(init.headers['Idempotency-Key']);
-          if (calls === 1) throw new TypeError('fetch failed');
-          return jsonResponse({ error: 'denied', code: 'CAPABILITY_DENIED' }, 403);
-        },
-      }),
-      (err) => err.code === 'CAPABILITY_DENIED',
-    );
-  } finally {
-    global.setTimeout = origSetTimeout;
-  }
-  assert.equal(calls, 2);
-  assert.ok(signals.every((s) => s instanceof AbortSignal));
-  assert.equal(new Set(keys).size, 1);
+  await assert.rejects(createFlowLiveSession({
+    gatewayUrl: GATEWAY,
+    accessToken: 'tok',
+    installationId: 'inst',
+    WebSocketImpl: function FakeWs() {},
+    fetchImpl: async (_url, init) => {
+      calls++;
+      signals.push(init.signal);
+      keys.push(init.headers['Idempotency-Key']);
+      throw new TypeError('fetch failed');
+    },
+  }), /fetch failed/);
+  assert.equal(calls, 1);
+  assert.ok(signals[0] instanceof AbortSignal);
+  assert.ok(keys[0]);
 });
 
 test('fetchWithRetry times out a hung first byte', async () => {
@@ -335,6 +325,92 @@ const voiceOptions = (over = {}) => ({
   fetchImpl: async (_, init) => (init.method === 'DELETE' ? jsonResponse({}) : jsonResponse({ session_id: 'voice-1', ticket: 'opaque' }, 201)),
   WebSocketImpl: FakeVoiceSocket,
   ...over,
+});
+
+function serviceStarting(retryAfter='5',extra={}) {
+  return new Response(JSON.stringify({code:'SERVICE_STARTING',error:'Service is starting. Retry shortly.',...extra}),
+    {status:503,headers:{'content-type':'application/json','retry-after':retryAfter}});
+}
+
+test('Live Voice recovers the observed ~10s deploy bootstrap using two 5s waits with the same reservation key', {timeout:15000},async()=>{
+  const posts=[], waiting=[];let deletes=0;
+  const started=performance.now();
+  const session=await createFlowLiveSession(voiceOptions({
+    onStartupWaiting:info=>waiting.push(info),
+    fetchImpl:async (_url,init)=>{
+      if(init.method==='DELETE'){deletes++;return jsonResponse({});}
+      posts.push({key:init.headers['Idempotency-Key'],at:performance.now()});
+      return posts.length<=2?serviceStarting():jsonResponse({session_id:'voice-ready',ticket:'opaque'},201);
+    }
+  }));
+  assert.equal(posts.length,3);
+  assert.equal(new Set(posts.map(p=>p.key)).size,1);
+  assert.deepEqual(waiting.map(e=>e.delayMs),[5000,5000]);
+  assert.ok(posts[2].at-started>=9900);
+  assert.equal(session.sessionId,'voice-ready');
+  await session.cancel();assert.equal(deletes,1);
+});
+
+test('Live startup retries only the exact readiness receipt and never retries ambiguous POST failure',async()=>{
+  for(const fail of [
+    ()=>new Response('cold proxy',{status:503}),()=>jsonResponse({code:'GATEWAY_UNAVAILABLE',error:'busy'},503),
+    ()=>serviceStarting('0',{session_id:'possibly-reserved'}),()=>serviceStarting('0',{request_id:'allocated'}),
+    ()=>jsonResponse({code:'SERVICE_STARTING'},503),()=>{throw new Error('connection reset after send')}
+  ]){
+    let posts=0, sockets=0,waits=0;
+    await assert.rejects(createFlowLiveSession(voiceOptions({
+      fetchImpl:async()=>{posts++;return fail();},
+      WebSocketImpl:class{constructor(){sockets++;}},
+      onStartupWaiting:()=>{waits++},
+    })));
+    assert.equal(posts,1);assert.equal(sockets,0);assert.equal(waits,0);
+  }
+});
+
+test('Live startup enforces attempt and Retry-After time budgets even if server says wait zero or longer than budget',async()=>{
+  for(const [header,expected] of [['0',4],['60',1]]){
+    let posts=0;
+    await assert.rejects(createFlowLiveSession(voiceOptions({fetchImpl:async()=>{posts++;return serviceStarting(header);}})),
+      err=>err.code==='SERVICE_STARTING');
+    assert.equal(posts,expected);
+  }
+});
+
+test('cancel during confirmed readiness wait never creates a session or opens a socket',async()=>{
+  const controller=new AbortController();let posts=0,sockets=0;
+  await assert.rejects(createFlowLiveSession(voiceOptions({signal:controller.signal,
+    onStartupWaiting:()=>controller.abort(),fetchImpl:async()=>{posts++;return serviceStarting();},
+    WebSocketImpl:class{constructor(){sockets++;}}
+  })),{name:'AbortError'});
+  assert.equal(posts,1);assert.equal(sockets,0);
+});
+
+test('after readiness success a malformed allocation is released once, never posted again',async()=>{
+  let posts=0,deletes=0;
+  await assert.rejects(createFlowLiveSession(voiceOptions({fetchImpl:async(_url,init)=>{
+    if(init.method==='DELETE'){deletes++;return jsonResponse({});}
+    posts++;return posts===1?serviceStarting('0'):jsonResponse({session_id:'reserved'},201);
+  }})),{code:'GATEWAY_ERROR'});
+  assert.equal(posts,2);assert.equal(deletes,1);
+});
+
+test('readiness wait keeps the refreshed bearer and cancellation during refresh sends no second POST',async()=>{
+  const posts=[];
+  const session=await createFlowLiveSession(voiceOptions({
+    accessToken:'old', onUnauthorizedRefresh:async()=> 'new',
+    fetchImpl:async(_url,init)=>{
+      if(init.method==='DELETE')return jsonResponse({});
+      posts.push([init.headers.Authorization,init.headers['Idempotency-Key']]);
+      return posts.length===1?jsonResponse({},401):posts.length===2?serviceStarting('0'):jsonResponse({session_id:'ready',ticket:'opaque'},201);
+    }
+  }));
+  assert.deepEqual(posts.map(p=>p[0]),['Bearer old','Bearer new','Bearer new']);
+  assert.equal(new Set(posts.map(p=>p[1])).size,1);await session.cancel();
+  const c=new AbortController();let requests=0;
+  await assert.rejects(createFlowLiveSession(voiceOptions({signal:c.signal,
+    onUnauthorizedRefresh:async()=>{c.abort();return 'new';},fetchImpl:async()=>{requests++;return jsonResponse({},401);}
+  })),{name:'AbortError'});
+  assert.equal(requests,1);
 });
 
 test('a flow_voice session that is denied reports the real code and opens no socket', async () => {

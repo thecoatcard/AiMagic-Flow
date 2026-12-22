@@ -24,6 +24,8 @@ const LIVE_OPERATIONS = Object.freeze([FLOW_OPERATIONS.LIVE, FLOW_OPERATIONS.VOI
 const LIVE_NAME = /^[a-z][a-z0-9_-]{0,63}$/;
 const LIVE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const DEFAULT_CONNECT_PATH = '/v1/ai/live/connect';
+const LIVE_STARTUP_WAIT_MS = 20_000;
+const LIVE_STARTUP_MAX_RETRIES = 3;
 
 // Connect and first-byte timeout for one HTTP attempt. Bodies and streams have no overall cap.
 const FIRST_BYTE_TIMEOUT_MS = 20_000;
@@ -295,13 +297,18 @@ async function readErrorResponse(response) {
       : RETRYABLE_STATUSES.has(response.status) ? 'GATEWAY_UNAVAILABLE'
       : 'GATEWAY_ERROR'
   );
-  return new GatewayError(message, {
+  const error = new GatewayError(message, {
     status: response.status,
     code,
     requestId: payload?.request_id || null,
     state: payload?.state || null,
     quotaReason: payload?.quota_reason || null,
   });
+  // The readiness middleware's full pre-admission receipt has exactly these
+  // two fields. Do not infer safe retry from a proxy 503 or allocated receipt.
+  if (response.status === 503 && payload?.code === 'SERVICE_STARTING' && typeof payload?.error === 'string' &&
+      Object.keys(payload).every(key => key === 'code' || key === 'error')) error.preAdmissionStarting = true;
+  return error;
 }
 
 // fetch with a first-byte timeout and up to two retries on network errors and 502, 503, 504.
@@ -907,6 +914,7 @@ async function createFlowLiveSession({
   onClosing,
   onWarning,
   onUsageCheckpoint,
+  onStartupWaiting,
   onClose,
   onError,
   onUnauthorizedRefresh,
@@ -939,24 +947,52 @@ async function createFlowLiveSession({
     tools: Array.isArray(tools) ? tools : [],
   });
 
-  const { response: sessionResponse, accessToken: activeAccessToken } = await fetchWithAuthRefresh({
-    accessToken,
-    onUnauthorizedRefresh,
-    makeRequest: (token) => fetchWithRetry(fetchImpl, `${baseUrl}/v1/ai/live/sessions`, {
-      method: 'POST',
-      headers: buildAuthHeaders({
-        accessToken: token,
-        idempotencyKey: key,
-        contentType: 'application/json',
-        accept: 'application/json',
-      }),
-      body: sessionBody,
-      signal,
-    }),
-  });
-
-  if (!sessionResponse.ok) {
-    throw await readErrorResponse(sessionResponse);
+  // A Live POST can reserve a session. A network timeout or untyped
+  // 503 does not prove that allocation never happened. Retry only a
+  // confirmed, typed pre-admission readiness rejection.
+  let sessionResponse, activeAccessToken = accessToken, startupDeadline = null;
+  let startupRetries = 0;
+  for (;;) {
+    signal?.throwIfAborted();
+    const remaining = startupDeadline === null ? FIRST_BYTE_TIMEOUT_MS : startupDeadline - performance.now();
+    if (remaining <= 0) throw new GatewayError('AiMagic is still starting. Try Live Voice again shortly.', { status:503, code:'SERVICE_STARTING' });
+    const result = await fetchWithAuthRefresh({
+      accessToken: activeAccessToken,
+      onUnauthorizedRefresh,
+      makeRequest: (token) => {
+        signal?.throwIfAborted();
+        const budget = startupDeadline === null ? FIRST_BYTE_TIMEOUT_MS : startupDeadline - performance.now();
+        if (budget <= 0) throw new GatewayError('AiMagic is still starting. Try Live Voice again shortly.', { status:503, code:'SERVICE_STARTING' });
+        return fetchWithRetry(fetchImpl, baseUrl + '/v1/ai/live/sessions', {
+        method: 'POST',
+        headers: buildAuthHeaders({
+          accessToken: token,
+          idempotencyKey: key,
+          contentType: 'application/json',
+          accept: 'application/json',
+        }),
+        body: sessionBody,
+        signal,
+      }, { delaysMs:[], retryTimeout:false, retryJsonErrors:false, timeoutMs:Math.min(FIRST_BYTE_TIMEOUT_MS,budget) });
+      },
+    });
+    sessionResponse = result.response;
+    activeAccessToken = result.accessToken;
+    if (sessionResponse.ok) break;
+    const error = await readErrorResponse(sessionResponse);
+    signal?.throwIfAborted();
+    if (error.preAdmissionStarting !== true) throw error;
+    startupDeadline ??= performance.now() + LIVE_STARTUP_WAIT_MS;
+    const retryAfter = sessionResponse.headers?.get?.('retry-after');
+    // The readiness middleware supplies a delta in seconds (currently 5).
+    // Never shorten a valid server-requested delay to squeeze in another retry.
+    const delta = typeof retryAfter === 'string' && /^[0-9]{1,6}$/.test(retryAfter.trim()) ? Number(retryAfter.trim()) * 1000 : NaN;
+    const date = typeof retryAfter === 'string' ? Date.parse(retryAfter) : NaN;
+    const delay = Number.isFinite(delta) ? delta : Number.isFinite(date) ? Math.max(0,date-Date.now()) : 5000;
+    if (startupRetries >= LIVE_STARTUP_MAX_RETRIES || performance.now() + delay >= startupDeadline) throw error;
+    startupRetries++;
+    try { onStartupWaiting?.({ retry:startupRetries, delayMs:delay }); } catch {}
+    await sleep(delay, undefined, { signal });
   }
 
   const meta = await sessionResponse.json();
@@ -978,6 +1014,7 @@ async function createFlowLiveSession({
       await res.body?.cancel?.();
     } catch {}
   })();
+  if (signal?.aborted) { void cancelReservation(); signal.throwIfAborted(); }
   if (!sessionId || !ticket) {
     void cancelReservation();
     throw new GatewayError('Gateway live session response missing session_id or ticket.', {

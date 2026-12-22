@@ -844,6 +844,29 @@ test('end during startup stops the session that was still connecting', async () 
   assert.equal(voice.active(), false);
 });
 
+test('confirmed startup wait remains cancellable and reports startup status before any session exists',async()=>{
+  const delegate=createVoiceDelegate({run:async()=>({})});
+  const events=[],stops=[];let hooks;
+  const voice=createLiveVoice({delegate,emit:e=>events.push(e),
+    audio:{start:async()=>({ok:true}),stop:async()=>{stops.push(1)},play(){},flush(){},setMuted(){}},
+    connect:opts=>{hooks=opts;return new Promise((_resolve,reject)=>opts.signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true}));}
+  });
+  const starting=voice.start();await settle(3);hooks.onStartupWaiting({retry:1,delayMs:5000});
+  const waiting=events.filter(e=>e.type==='state').at(-1);
+  assert.equal(waiting.state,'connecting');assert.equal(waiting.startupWaiting,true);
+  await voice.end('user');const outcome=await starting;
+  assert.deepEqual(outcome,{ok:false,cancelled:true});assert.equal(stops.length,1);
+  assert.equal(voice.active(),false);assert.equal(events.filter(e=>e.type==='state').at(-1).state,'idle');
+});
+
+test('typed startup exhaustion yields a truthful distinct startup message and releases audio',async()=>{
+  const delegate=createVoiceDelegate({run:async()=>({})});let stops=0;
+  const voice=createLiveVoice({delegate,audio:{start:async()=>({ok:true}),stop:async()=>{stops++},play(){},flush(){},setMuted(){}},
+    connect:async()=>{throw Object.assign(new Error('Service is starting'),{status:503,code:'SERVICE_STARTING'});}
+  });
+  assert.deepEqual(await voice.start(),{ok:false,error:'AiMagic is still starting. Try Live Voice again shortly.'});assert.equal(stops,1);
+});
+
 test('the keepalive pings while muted so the gateway does not time the call out', async () => {
   const delegate = createVoiceDelegate({ run: async () => ({}) });
   const frames = [];

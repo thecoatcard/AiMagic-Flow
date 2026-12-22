@@ -48,6 +48,11 @@ if(!process.versions.electron){
     await run(()=>document.getElementById('aiMagic-live-voice-btn').click());
     await until(()=>document.getElementById('page-chat').classList.contains('flow-voice-active')&&document.getElementById('voice-bar').checkVisibility());
     assert.deepEqual(await run(()=>[...document.querySelectorAll('#voice-bar button')].filter(b=>!b.hidden).map(b=>b.textContent)),['Mute','End']);
+    send({type:'state',state:'connecting',chatId:callId,muted:false,busy:false,startupWaiting:true});
+    await until(()=>document.getElementById('voice-line').textContent==='Waiting for AiMagic to start');
+    assert.equal(await run(()=>document.getElementById('voice-end').checkVisibility()&&!document.getElementById('voice-end').disabled),true);
+    state('listening');
+    await until(()=>document.getElementById('voice-line').textContent==='Listening');
     assert.equal(await run(()=>document.querySelector('.aimagic-composer').checkVisibility()),false);
     send({type:'transcript',chatId:callId,role:'input',id:'1',text:'check my Gmail'});
     send({type:'transcript',chatId:callId,role:'input',id:'1',text:'check my Gmail please',final:true});

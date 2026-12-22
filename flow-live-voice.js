@@ -34,6 +34,9 @@ function friendlyError(err) {
   if (status === 401 || code === 'UNAUTHORIZED') return 'Session expired. Sign in to AiMagic again.';
   if (status === 403 || code === 'FORBIDDEN' || code === 'CAPABILITY_DENIED') return MSG.denied;
   if (status === 429 || code === 'QUOTA_EXCEEDED' || code === 'RATE_LIMITED') return MSG.quota;
+  if (status === 503 && code === 'SERVICE_STARTING') return 'AiMagic is still starting. Try Live Voice again shortly.';
+  if (status === 503) return 'Live Voice is temporarily unavailable. Try again shortly.';
+  if (code === 'TIMEOUT' || err instanceof TypeError) return 'Live Voice connection could not be confirmed. Wait a moment before trying again.';
   return MSG.start;
 }
 
@@ -79,9 +82,9 @@ function createLiveVoice({
     const state = computeState(run);
     const event = {
       type: 'state', state, muted: run.muted, busy: !run.ended && delegate.pendingCount() > 0,
-      chatId: run.chatId, ...extra,
+      chatId: run.chatId, startupWaiting: run.startupWaiting === true && !run.session, ...extra,
     };
-    const key = JSON.stringify([event.state, event.muted, event.busy, event.message || '', event.error || '']);
+    const key = JSON.stringify([event.state, event.muted, event.busy, event.message || '', event.error || '', event.startupWaiting]);
     if (key === lastEmitted && !extra.force) return;
     lastEmitted = key;
     say(event);
@@ -182,6 +185,7 @@ function createLiveVoice({
 
   async function openSession(run) {
     const seq = ++run.seq;
+    run.startupWaiting=false;
     const connectionAbort = new AbortController();
     run.connectController = connectionAbort;
     let attached=false, earlyFailure=null, earlyBytes=0;
@@ -262,7 +266,11 @@ function createLiveVoice({
       earlyFrames.push([fn,args]);earlyBytes+=size;
     }]));
     let session;
-    try { session=await connect({...wrapped,signal:connectionAbort.signal}); }
+    try { session=await connect({...wrapped,signal:connectionAbort.signal,onStartupWaiting:()=>{
+      if (!live(run,seq) || earlyFailure) return;
+      run.startupWaiting=true;
+      publish(run);
+    }}); }
     catch(err){throw earlyFailure||err;}
     finally { if(run.connectController===connectionAbort)run.connectController=null; }
     if (run.ended || cur !== run || run.seq !== seq) {
@@ -271,6 +279,7 @@ function createLiveVoice({
     }
     if(earlyFailure){safe(()=>session.close());throw earlyFailure;}
     run.session = session;
+    run.startupWaiting=false;
     run.sessionSeq = seq;
     run.reconnecting=false;
     attached=true;
@@ -357,7 +366,7 @@ function createLiveVoice({
         return;
       } catch (err) {
         if (cur !== run || run.ended) return;
-        if ([401,403,429].includes(Number(err?.status))||TERMINAL_CODES.has(err?.code)) return void end('reconnect-refused',friendlyError(err));
+        if ([401,403,429].includes(Number(err?.status))||TERMINAL_CODES.has(err?.code)||err?.code==='SERVICE_STARTING') return void end('reconnect-refused',friendlyError(err));
       }
     }
     if (cur === run && !run.ended) void end('connection-lost', MSG.lost);
@@ -403,8 +412,9 @@ function createLiveVoice({
 
     try {
       const session = await openSession(run);
-      if (!session) { await finish(run, ''); return { ok: false, error: MSG.start }; }
+      if (!session) { const cancelled=run.ended; await finish(run, ''); return cancelled ? { ok: false, cancelled: true } : { ok: false, error: MSG.start }; }
     } catch (err) {
+      if (run.ended) { await run.stopping; return { ok:false, cancelled:true }; }
       const message = friendlyError(err);
       await finish(run, message);
       return { ok: false, error: message };

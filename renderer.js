@@ -2026,7 +2026,7 @@ function drawLiveVoice(e) {
   $('aiMagic-chat-mic-btn').disabled = on || chatVoiceState === 'starting' || chatVoiceState === 'transcribing';
   const line = $('voice-line');
   if (on) {
-    const parts = [VOICE_STATE_TEXT[liveVoiceState]];
+    const parts = [e.startupWaiting === true && ['connecting','reconnecting'].includes(liveVoiceState) ? 'Waiting for AiMagic to start' : VOICE_STATE_TEXT[liveVoiceState]];
     if (muted) parts.push('Muted');
     if (e.busy && liveVoiceState === 'listening') parts.push('Working on your request');
     line.textContent = parts.join(' | ');
@@ -2086,6 +2086,7 @@ if (window.voiceApi) {
     drawLiveVoice({ state: 'connecting', muted: false });
     const res = await window.voiceApi.start().catch(() => null);
     if (!res?.ok) {
+      if (res?.cancelled === true) return;
       drawLiveVoice({ state: 'idle', muted: false });
       const text = res?.micDenied ? VOICE_MIC_DENIED : (res?.error || 'Could not start Live Voice.');
       showComposerError(text, res?.micDenied === true || /microphone|mic/i.test(text));
