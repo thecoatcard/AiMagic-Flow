@@ -5,6 +5,7 @@
 
 const FEATURED = ['gmail', 'googlecalendar', 'googledrive', 'slack', 'github', 'notion'];
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const MARKER = /^[a-f0-9]{64}$/;
 
 const cleanSlug = (value) => {
   const slug = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -24,6 +25,7 @@ function createFlowApps({ request, getAccountKey, store }) {
   // Switching accounts must never show the previous account's data.
   let cacheKey = '';
   let featuredCache = null;
+  const pendingPages = new Map();
 
   const accountKey = () => String(getAccountKey?.() || '');
   const syncAccount = () => {
@@ -31,6 +33,7 @@ function createFlowApps({ request, getAccountKey, store }) {
     if (key !== cacheKey) {
       cacheKey = key;
       featuredCache = null;
+      pendingPages.clear();
     }
     return key;
   };
@@ -44,20 +47,34 @@ function createFlowApps({ request, getAccountKey, store }) {
     name: String(item.name || item.slug || ''),
     logo: typeof item.logo === 'string' ? item.logo : '',
     connected: !!item.connected,
+    connectionState: ['connected','disconnected','pending','unknown','no-auth'].includes(item.connectionState) ? item.connectionState : item.connected ? 'connected' : 'disconnected',
     noAuth: !!item.isNoAuth,
     disabled: disabled.has(item.slug),
+    disconnectMarker: item.connected === true && MARKER.test(item.disconnectMarker || '') ? item.disconnectMarker : null,
+    connectionLabel: item.connected === true && typeof item.accountId === 'string' && /^[a-zA-Z0-9_-]{6,128}$/.test(item.accountId) ? item.accountId.slice(-6) : null,
   });
 
-  async function page({ search = '', cursor = '' } = {}) {
+  async function page({ search = '', cursor = '', slugs = null } = {}) {
     const key = syncAccount();
     if (!key) throw new Error('Sign in to AiMagic to use connected apps.');
     const query = new URLSearchParams();
     const q = String(search).trim().slice(0, 100);
-    const c = String(cursor).slice(0, 300);
+    const c = String(cursor);
+    if (c.length > 1024) throw new Error('Invalid catalog cursor. Refresh apps.');
     if (q) query.set('search', q);
     if (c) query.set('cursor', c);
+    if (Array.isArray(slugs) && slugs.length) query.set('slugs', slugs.join(','));
     const qs = query.toString();
-    const res = await request(`/v1/composio/toolkits${qs ? `?${qs}` : ''}`);
+    const pendingKey = JSON.stringify([key, qs]);
+    let pending = pendingPages.get(pendingKey);
+    if (!pending) {
+      pending = Promise.resolve().then(() => {
+        if (key !== syncAccount()) throw new Error('The account changed. Refresh apps.');
+        return request(`/v1/composio/toolkits${qs ? `?${qs}` : ''}`);
+      }).finally(() => { if (pendingPages.get(pendingKey) === pending) pendingPages.delete(pendingKey); });
+      pendingPages.set(pendingKey, pending);
+    }
+    const res = await pending;
     if (key !== syncAccount()) throw new Error('The account changed. Refresh apps.');
     const disabled = disabledSet();
     return {
@@ -74,26 +91,22 @@ function createFlowApps({ request, getAccountKey, store }) {
       return featuredCache.map((i) => ({ ...i, disabled: disabled.has(i.slug) }));
     }
     const key = syncAccount();
-    const results = await Promise.allSettled(FEATURED.map(async (slug) => {
-      const { items } = await page({ search: slug });
-      return items.find((i) => i.slug === slug) || null;
-    }));
-    if (key !== syncAccount()) return [];
-    const found = results.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value);
-    // A temporary failure is not evidence that featured apps are missing.
-    if (results.some((r) => r.status === 'rejected')) {
-      featuredCache = null;
-      return found;
-    }
-    featuredCache = found;
-    return featuredCache;
+    try {
+      const { items } = await page({ slugs: FEATURED });
+      if (key !== syncAccount()) return [];
+      featuredCache = FEATURED.map(slug => items.find(i => i.slug === slug)).filter(Boolean);
+      return featuredCache;
+    } catch { featuredCache = null; return []; }
   }
 
   async function connect(slugInput) {
     const slug = cleanSlug(slugInput);
     if (!slug) throw new Error('Invalid app.');
-    if (!syncAccount()) throw new Error('Sign in to AiMagic to use connected apps.');
+    const owner = syncAccount();
+    if (!owner) throw new Error('Sign in to AiMagic to use connected apps.');
     const res = await request('/v1/composio/connect', { method: 'POST', body: { toolkit: slug } });
+    if (owner !== syncAccount()) throw new Error('The account changed. Refresh apps.');
+    pendingPages.clear();
     const url = safeConnectUrl(res?.redirectUrl);
     if (!url) throw new Error('Could not start authorization for this app.');
     featuredCache = null;
@@ -102,11 +115,16 @@ function createFlowApps({ request, getAccountKey, store }) {
 
   // Disconnect removes the connected account on the server for this AiMagic user, so CoatCard is affected too.
   // The caller must have shown the account-wide warning before calling this.
-  async function disconnect(slugInput) {
+  async function disconnect(slugInput, marker) {
     const slug = cleanSlug(slugInput);
     if (!slug) throw new Error('Invalid app.');
-    if (!syncAccount()) throw new Error('Sign in to AiMagic to use connected apps.');
-    await request('/v1/composio/disconnect', { method: 'POST', body: { toolkit: slug } });
+    const owner = syncAccount();
+    if (!owner) throw new Error('Sign in to AiMagic to use connected apps.');
+    if (typeof marker !== 'string' || !MARKER.test(marker)) throw new Error('Refresh apps and review this connection before disconnecting.');
+    const res = await request('/v1/composio/disconnect-confirmed', { method: 'POST', body: { toolkit: slug, disconnectMarker: marker } });
+    if (owner !== syncAccount()) throw new Error('The account changed. Refresh apps.');
+    if (!['removed-confirmed-connection', 'already-disconnected'].includes(res?.outcome)) throw new Error('Could not confirm disconnection. Refresh apps.');
+    pendingPages.clear();
     featuredCache = null;
     return { disconnected: true };
   }
@@ -132,6 +150,7 @@ function createFlowApps({ request, getAccountKey, store }) {
   function clear() {
     cacheKey = '';
     featuredCache = null;
+    pendingPages.clear();
   }
 
   return { page, featured, connect, disconnect, setDisabled, isDisabled, clear };

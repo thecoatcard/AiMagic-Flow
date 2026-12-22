@@ -2209,7 +2209,7 @@ function appRow(item) {
   name.className = 'name';
   name.textContent = item.name;
   const status = document.createElement('small');
-  status.textContent = !item.connected ? 'Not connected' : item.disabled ? 'Connected, turned off in Flow' : 'Connected';
+  status.textContent = item.noAuth ? 'No account needed' : item.connectionState === 'pending' ? 'Authorization pending' : item.connectionState === 'unknown' ? 'Connection unverified — refresh' : !item.connected ? 'Not connected' : item.disabled ? 'Connected, turned off in Flow' : 'Connected';
   name.appendChild(status);
   row.appendChild(name);
   const actions = document.createElement('div');
@@ -2222,11 +2222,13 @@ function appRow(item) {
     b.onclick = async () => { b.disabled = true; try { await handler(); } finally { b.disabled = false; } };
     actions.appendChild(b);
   };
-  if (!item.connected) {
-    add('Connect', () => connectApp(item));
+  if (item.noAuth) {
+    add(item.disabled ? 'Turn on in Flow' : 'Turn off in Flow', () => toggleApp(item));
+  } else if (!item.connected) {
+    if (item.connectionState === 'disconnected') add('Connect', () => connectApp(item));
   } else {
     add(item.disabled ? 'Turn on in Flow' : 'Turn off in Flow', () => toggleApp(item));
-    add('Disconnect', () => disconnectApp(item));
+    if (item.disconnectMarker) add('Disconnect', () => disconnectApp(item));
   }
   row.appendChild(actions);
   li.appendChild(row);
@@ -2300,9 +2302,11 @@ async function toggleApp(item) {
 }
 
 async function disconnectApp(item) {
-  const ok = window.confirm(`Disconnect ${item.name} from your whole AiMagic account? This also disconnects it in CoatCard. To stop only Flow from using it, choose Disable in Flow instead.`);
+  if (!item.disconnectMarker) return helpSay('apps-msg', 'Refresh apps before reviewing this connection.', true);
+  const connection = item.connectionLabel ? ` (connection ending ${item.connectionLabel})` : '';
+  const ok = window.confirm(`Disconnect ${item.name}${connection} from your whole AiMagic account? This also disconnects it in CoatCard. To stop only Flow from using it, choose Turn off in Flow instead.`);
   if (!ok) return;
-  const res = await window.api.appsDisconnect(item.slug).catch(() => null);
+  const res = await window.api.appsDisconnect(item.slug, item.disconnectMarker).catch(() => null);
   if (!res?.ok) return helpSay('apps-msg', res?.error || 'Could not disconnect.', true);
   void loadApps({ refresh: true });
 }

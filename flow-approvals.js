@@ -44,7 +44,7 @@ function createApprovals({
   }
 
   function request({
-    chatId, callId, kind, title, app, account, accountLabel, operation, details, exactArgs, version, canTrust = false, signal,
+    chatId, callId, kind, title, app, account, accountLabel, operation, details, exactArgs, version, canTrust = false, verifiedRead = false, verifiedSchema = false, signal,
   } = {}) {
     if (kind !== 'composio' && kind !== 'control') throw new Error('Invalid approval kind.');
     const id = crypto.randomUUID();
@@ -69,7 +69,7 @@ function createApprovals({
     }
     let auto = false;
     if (!hadPending && !declinedActions.has(actionKey)) {
-      try { auto = canAutoApprove?.({ chatId, callId, kind, account, operation, details, exactArgs, version, canTrust, signal }) === true; } catch {}
+      try { auto = canAutoApprove?.({ chatId, callId, kind, account, operation, details, exactArgs, version, canTrust, verifiedRead, verifiedSchema, signal }) === true; } catch {}
     }
     if (auto) {
       emit({ type: 'auto-approved', id, chatId: String(chatId), callId: String(callId), kind, operation: String(operation), decision: 'approved' });

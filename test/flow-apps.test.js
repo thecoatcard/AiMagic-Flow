@@ -7,7 +7,7 @@ function setup(over = {}) {
   const calls = [];
   let account = 'u1';
   const catalog = [
-    { slug: 'gmail', name: 'Gmail', connected: true },
+    { slug: 'gmail', name: 'Gmail', connected: true, accountId: 'ca_fixture_123456', disconnectMarker: 'a'.repeat(64) },
     { slug: 'googlecalendar', name: 'Google Calendar' },
     { slug: 'slack', name: 'Slack' },
     { slug: 'zoho', name: 'Zoho' },
@@ -16,10 +16,13 @@ function setup(over = {}) {
     calls.push({ path, ...opts });
     if (over.request) return over.request(path, opts);
     if (path.startsWith('/v1/composio/toolkits')) {
-      const search = new URL(`http://x${path}`).searchParams.get('search');
-      return { items: catalog.filter((i) => !search || i.slug.includes(search)), cursor: search ? null : 'next' };
+      const query = new URL(`http://x${path}`).searchParams;
+      const search = query.get('search');
+      const slugs = query.get('slugs')?.split(',');
+      return { items: catalog.filter((i) => (!search || i.slug.includes(search)) && (!slugs || slugs.includes(i.slug))), cursor: search || slugs ? null : 'next' };
     }
     if (path === '/v1/composio/connect') return { redirectUrl: 'https://connect.example/auth?x=1' };
+    if (path === '/v1/composio/disconnect-confirmed') return { outcome: 'removed-confirmed-connection' };
     return {};
   };
   const apps = createFlowApps({
@@ -40,8 +43,9 @@ test('slug and url validation', () => {
 });
 
 test('featured resolves only providers that exist', async () => {
-  const { apps } = setup();
+  const { apps, calls } = setup();
   const list = await apps.featured();
+  assert.equal(calls.length, 1);
   assert.deepEqual(list.map((i) => i.slug), ['gmail', 'googlecalendar', 'slack']);
   assert.ok(FEATURED.length === 6);
 });
@@ -52,6 +56,13 @@ test('page passes search and cursor and returns cursor', async () => {
   assert.match(calls[0].path, /search=zo/);
   assert.match(calls[0].path, /cursor=abc/);
   assert.equal(res.items[0].slug, 'zoho');
+});
+
+test('parallel identical catalog requests are coalesced and preserve opaque cursors', async () => {
+  const {apps,calls}=setup(); const cursor='+/='.repeat(250);
+  await Promise.all([apps.page({cursor}),apps.page({cursor})]);
+  assert.equal(calls.length,1);
+  assert.equal(new URL('http://x'+calls[0].path).searchParams.get('cursor'),cursor);
 });
 
 test('connect returns https url only', async () => {
@@ -95,11 +106,23 @@ test('signed out blocks everything', async () => {
   assert.equal(apps.isDisabled('gmail'), false);
 });
 
-test('disconnect posts to server', async () => {
+test('disconnect sends the exact catalog marker and verifies the outcome', async () => {
   const { apps, calls } = setup();
-  await apps.disconnect('gmail');
-  assert.equal(calls.at(-1).path, '/v1/composio/disconnect');
-  assert.deepEqual(calls.at(-1).body, { toolkit: 'gmail' });
+  const item = (await apps.page()).items.find(i => i.slug === 'gmail');
+  assert.equal(item.connectionLabel, '123456');
+  assert.equal(item.disconnectMarker, 'a'.repeat(64));
+  await apps.disconnect(item.slug, item.disconnectMarker);
+  assert.equal(calls.at(-1).path, '/v1/composio/disconnect-confirmed');
+  assert.deepEqual(calls.at(-1).body, { toolkit: 'gmail', disconnectMarker: 'a'.repeat(64) });
+});
+test('missing or stale disconnect marker never falls back to slug-only deletion', async () => {
+  const { apps, calls } = setup();
+  await assert.rejects(apps.disconnect('gmail'), /refresh/i);
+  await assert.rejects(apps.disconnect('gmail', 'invalid'), /refresh/i);
+  assert.equal(calls.length, 0);
+  const stale = setup({ request: async () => { throw Error('review required'); } });
+  await assert.rejects(stale.apps.disconnect('gmail','b'.repeat(64)), /review required/);
+  assert.deepEqual(stale.calls.map(c => c.path), ['/v1/composio/disconnect-confirmed']);
 });
 
 test('temporary featured failures are not cached as missing apps', async () => {
@@ -116,6 +139,7 @@ test('an in-flight catalog request cannot expose previous account data', async (
   let release;
   const { apps, setAccount } = setup({ request: () => new Promise(resolve => { release = resolve; }) });
   const pending = apps.page();
+  await Promise.resolve();
   setAccount('u2');
   release({ items: [{ slug: 'gmail', name: 'Gmail', connected: true }] });
   await assert.rejects(pending, /account changed/i);

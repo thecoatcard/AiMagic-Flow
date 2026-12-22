@@ -8,7 +8,7 @@ function setup() {
   const auto = createAutoApprovalPolicy({ getAccount: () => account, isAvailable: () => available, now: () => time, ttlMs: 10000 });
   const events = [];
   const approvals = createApprovals({ getAccount: () => account, canAutoApprove: auto.shouldApprove, send: event => events.push(event), now: () => time, setTimer: () => ({unref(){}}), clearTimer(){} });
-  const read = { chatId: 'c', callId: '1', account, kind:'composio', operation:'GMAIL_FETCH_EMAILS', details:{risk:'read'}, canTrust:true, version:'v1', exactArgs:{query:'hello'} };
+  const read = { chatId: 'c', callId: '1', account, kind:'composio', operation:'GMAIL_FETCH_EMAILS', details:{risk:'read'}, canTrust:false, verifiedRead:true, verifiedSchema:true, version:'v1', exactArgs:{query:'hello'} };
   const write = { ...read, callId:'2', operation:'GMAIL_SEND_EMAIL', canTrust:false, details:{risk:'write'}, exactArgs:{subject:'fixture'} };
   return {auto, approvals, events, read, write, setAccount:v=>account=v, setAvailable:v=>available=v, advance:n=>time+=n};
 }
@@ -36,7 +36,7 @@ test('rejects unknown, destructive, financial, credential and browser/desktop co
     {...t.write, operation:'GMAIL_DELETE_EMAIL'}, {...t.write, operation:'STRIPE_CREATE_PAYMENT'},
     {...t.write, operation:'GITHUB_GRANT_ACCESS'}, {...t.write, kind:'control'}, {...t.write, details:{risk:'unknown'}},
     {...t.write, exactArgs:{nested:{password:'example'}}}, {...t.write, version:undefined},
-    {...t.read, canTrust:false}, {...t.write, account:'owner-2'},
+    {...t.read, verifiedRead:false}, {...t.write, verifiedSchema:false}, {...t.write, account:'owner-2'},
   ]) assert.equal(t.auto.shouldApprove(req),false);
 });
 test('expiry, sign-out/account switch and feature disable revoke consent', () => {

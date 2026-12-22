@@ -183,7 +183,7 @@ function createComposioTools({
       const version = typeof meta?.version === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(meta.version) ? meta.version : null;
       const readOnly = meta?.readOnly === true;
       // Unknown metadata is treated as a write that needs review. It is never trusted.
-      return { known: true, version, readOnly, trustable: readOnly && !!version };
+      return { known: true, version, readOnly, trustable: readOnly && !!version, canTrust: meta?.versionPinning === true && readOnly && !!version, schemaStatus: meta?.schemaStatus, inputSchema: isPlainObject(meta?.inputSchema) ? meta.inputSchema : null };
     } catch (err) {
       if (err?.status === 401 || err?.status === 403) throw err;
       return { known: false, version: null, readOnly: false, trustable: false };
@@ -197,7 +197,8 @@ function createComposioTools({
     const query = typeof args?.query === 'string' ? args.query.trim().replace(/\s+/g, ' ') : '';
     if (query.length < 2 || query.length > 200) return envelope({ status: 'error', message: 'Give a search query of 2 to 200 characters.' });
     try {
-      const response = await request(`/v1/composio/search?q=${encodeURIComponent(query)}`, { signal });
+      const response = await request(`/v1/composio/search?q=${encodeURIComponent(query)}&view=flow`, { signal });
+      if (response?.status === 'unavailable') return envelope({ status: 'error', message: 'The app search could not be completed. Try again.' });
       if (account !== syncAccount()) return envelope({ status: 'error', message: 'The account changed. Search again.' });
       const tools = [];
       for (const [tool, schema] of parseSearch(response)) {
@@ -263,8 +264,6 @@ function createComposioTools({
     if (!exactArgs || byteLength(JSON.stringify(exactArgs)) > ARGS_BYTES) {
       return finish(envelope({ status: 'error', message: 'Arguments are missing or too large.' }), 'invalid_args', toolkit);
     }
-    const argError = checkArgs(found.schema, exactArgs);
-    if (argError) return finish(envelope({ status: 'error', message: argError }), 'invalid_args', toolkit);
 
     const summary = typeof args.summary === 'string' ? stripControl(args.summary).slice(0, 200) : '';
     const ownerStillValid = () => !signal?.aborted && syncAccount() === account && !apps?.isDisabled?.(toolkit);
@@ -276,11 +275,15 @@ function createComposioTools({
       return finish(envelope({ status: 'error', message: FAILURE_TEXT[f.kind] || 'Could not check this action.' }), f.kind, toolkit);
     }
 
+    if (meta.schemaStatus && meta.schemaStatus !== 'available') return finish(envelope({ status: 'error', message: 'The action schema could not be verified. No action was taken. Search for a different suitable action.' }), 'schema_unavailable', toolkit);
+    const verifiedSchema = meta.inputSchema || found.schema;
+    const actualError = checkArgs(verifiedSchema, exactArgs);
+    if (actualError) return finish(envelope({ status: 'error', reason: 'arguments_invalid', message: actualError, inputSchema: boundData(verifiedSchema, 8192) }), 'invalid_args', toolkit);
     let wantTrust = false;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
       // Session trust: verified read-only action, same version as the one the user trusted. Everything else is reviewed.
-      const trustedVersion = meta.trustable && trusted.get(tool) === meta.version ? meta.version : undefined;
+      const trustedVersion = meta.canTrust && trusted.get(tool) === meta.version ? meta.version : undefined;
       if (!trustedVersion) {
         trusted.delete(tool);
         const decision = await requestApproval({
@@ -297,7 +300,9 @@ function createComposioTools({
           },
           exactArgs,
           version: meta.version || undefined,
-          canTrust: meta.trustable,
+          canTrust: meta.canTrust === true,
+          verifiedRead: meta.trustable === true,
+          verifiedSchema: meta.schemaStatus === 'available' && !!meta.inputSchema,
           signal,
         });
         if (decision?.decision !== 'approved') {
@@ -315,14 +320,16 @@ function createComposioTools({
           body: { tool, arguments: exactArgs, ...(trustedVersion ? { trustedVersion } : {}) },
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
-        if (wantTrust && meta.trustable && syncAccount() === account) trusted.set(tool, meta.version);
-        if (res && res.successful === false) {
+        if (wantTrust && meta.canTrust && syncAccount() === account) trusted.set(tool, meta.version);
+        if (res?.resultType === 'blocked') return finish(notRun('provider_blocked', 'The provider blocked this action before execution. Do not retry automatically.'), 'provider_blocked', toolkit);
+        if (res && (res.resultType === 'failed' || res.successful === false)) {
           return finish(envelope({
             status: 'failed',
             message: 'The app reported that the action did not succeed.',
             error: boundData(res.error ?? null, 1024),
           }), 'app_failed', toolkit);
         }
+        if (res?.resultType !== 'completed' && res?.successful !== true) return finish(envelope({ status: 'unknown', message: 'The provider did not confirm completion. Do not retry automatically.' }), 'status_unknown', toolkit);
         return finish(envelope({ status: 'done', result: boundData(res?.data ?? res ?? null) }), 'done', toolkit);
       } catch (err) {
         const f = classifyFailure(err);

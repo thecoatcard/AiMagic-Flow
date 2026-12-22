@@ -21,7 +21,7 @@ contextBridge.exposeInMainWorld('api', {
   appsFeatured: (params) => ipcRenderer.invoke('apps:featured', params),
   appsList: (params) => ipcRenderer.invoke('apps:list', params),
   appsConnect: (slug) => ipcRenderer.invoke('apps:connect', slug),
-  appsDisconnect: (slug) => ipcRenderer.invoke('apps:disconnect', slug),
+  appsDisconnect: (slug, marker) => ipcRenderer.invoke('apps:disconnect', slug, marker),
   appsSetDisabled: (slug, disabled) => ipcRenderer.invoke('apps:set-disabled', slug, disabled),
   approvalResolve: (id, decision, trust) => ipcRenderer.invoke('approval:resolve', { id, decision, trust: trust === true }),
   approvalPending: () => ipcRenderer.invoke('approval:pending'),

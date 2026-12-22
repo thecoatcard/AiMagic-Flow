@@ -28,7 +28,8 @@ function createAutoApprovalPolicy({ getAccount, isAvailable = () => true, now = 
     if (!status().enabled || request?.kind !== 'composio' || String(request.account || '') !== consent.account) return false;
     if (request.signal?.aborted || !['read','write'].includes(request.details?.risk)) return false;
     if (typeof request.version !== 'string' || !/^[A-Za-z0-9._:-]{1,80}$/.test(request.version)) return false;
-    if (request.details.risk === 'read' && request.canTrust !== true) return false;
+    // Temporary user consent and persistent tool-version trust are distinct.
+    if (request.verifiedSchema !== true || (request.details.risk === 'read' && request.verifiedRead !== true)) return false;
     if (typeof request.operation !== 'string' || !/^[A-Z][A-Z0-9_]{1,119}$/.test(request.operation) || request.operation.startsWith('COMPOSIO_') || HIGH_IMPACT.test(request.operation)) return false;
     return !hasSensitiveField(request.exactArgs);
   }

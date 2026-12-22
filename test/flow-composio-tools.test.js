@@ -32,7 +32,7 @@ function setup(over = {}) {
   const stats = [];
   const disabled = new Set(over.disabled || []);
   let account = 'u1';
-  const meta = { [READ]: { version: 'v1', readOnly: true }, [REPLY]: { version: 'w1', readOnly: false }, ...over.meta };
+  const meta = { [READ]: { version: 'v1', readOnly: true, versionPinning: true }, [REPLY]: { version: 'w1', readOnly: false }, ...over.meta };
   const state = { executeError: over.executeError || null, executeFn: over.executeFn || null };
 
   const request = async (path, opts = {}) => {
@@ -434,6 +434,29 @@ test('an app that reports failure is not shown as done', async () => {
   await t.flush();
   t.click('approved');
   assert.equal((await p).status, 'failed');
+});
+
+test('authoritative metadata schema catches guessed arguments before approval', async () => {
+  const t = setup({meta:{[READ]:{version:'v2', readOnly:true, versionPinning:false, schemaStatus:'available', inputSchema:{type:'object',properties:{q:{type:'string'}},required:['q']}}}});
+  await search(t);
+  const res = await propose(t,'schema',READ,{query:'example'});
+  assert.equal(res.reason,'arguments_invalid');
+  assert.deepEqual(res.inputSchema.required,['q']);
+  assert.equal(t.cards().length,0);
+  assert.equal(t.executes().length,0);
+});
+test('provider resultType is authoritative and cannot be mistaken for done', async () => {
+  for (const [response, expected] of [[{resultType:'failed',error:null},'failed'],[{resultType:'blocked'},'not_run'],[{},'unknown'],[{resultType:'completed',data:{ok:true}},'done']]) {
+    const t=setup({executeFn:()=>response}); await search(t);
+    const p=propose(t,'result',REPLY,{thread_id:'t',message_body:'test'}); await t.flush(); t.click('approved');
+    assert.equal((await p).status,expected); assert.equal(t.executes().length,1);
+  }
+});
+test('disabled version pinning does not offer persistent read trust', async () => {
+  const t=setup({meta:{[READ]:{version:'v1',readOnly:true,versionPinning:false}}});
+  await search(t); const p=propose(t,'read',READ,{query:'test'}); await t.flush();
+  assert.equal(t.cards()[0].details.risk,'read'); assert.equal(t.cards()[0].canTrust,false); t.click('approved'); await p;
+  assert.equal(t.executes()[0].body.trustedVersion,undefined);
 });
 
 test('recorded stats hold timing and outcome only, no arguments or bodies', async () => {

@@ -1502,7 +1502,7 @@ app.whenReady().then(() => {
     await shell.openExternal(url);
     return {};
   }));
-  ipcMain.handle('apps:disconnect', (e, slug) => fromMainWindow(e) ? appsCall(() => flowApps.disconnect(slug)) : { ok: false, error: 'Not allowed.' });
+  ipcMain.handle('apps:disconnect', (e, slug, marker) => fromMainWindow(e) ? appsCall(() => flowApps.disconnect(slug, marker)) : { ok: false, error: 'Not allowed.' });
   ipcMain.handle('apps:set-disabled', (e, slug, disabled) => fromMainWindow(e) ? appsCall(async () => { const out = flowApps.setDisabled(slug, !!disabled); if (disabled) composioTools.revokeTrust(out.slug); return out; }) : { ok: false, error: 'Not allowed.' });
   // Approvals: only the main window can resolve a card. The model has no path to these channels.
   ipcMain.handle('approval:resolve', (e, p) => {
