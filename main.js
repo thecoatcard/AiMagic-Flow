@@ -64,6 +64,7 @@ const { createQuickAskWindow } = require('./quick-ask-window');
 const { createLiveVoiceService } = require('./flow-voice-wiring');
 const { createReadAloud } = require('./flow-read-aloud');
 const { createChatEventBatcher } = require('./chat-event-batcher');
+const { createChatPerformance, toolName } = require('./chat-performance');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 const {
   runChatWithWebSearch,
@@ -73,7 +74,7 @@ const {
   searchDuckDuckGo,
   createPublicSearchSession,
 } = require('./chat-web-search');
-const { planNewsSearch } = require('./chat-news-search');
+const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
 const { publicQueryAllowed } = require('./chat-query-plan');
 
 if (!app.requestSingleInstanceLock()) {
@@ -1001,7 +1002,7 @@ const APPS_SYSTEM_NOTE = 'You can work with the user\'s connected apps through t
   + 'If the status is unknown, tell the user to check the app before trying again.';
 const APPS_FINAL_NOTE = 'You have used all tool steps for this message. Do not call tools. ' + FINAL_EVIDENCE_NOTE;
 
-async function* streamFlowChatChunks(params) {
+async function* streamFlowChatChunks(params, stream = streamFlowChat) {
   const queue = [];
   let wake = null;
   let done = false;
@@ -1015,7 +1016,7 @@ async function* streamFlowChatChunks(params) {
     }
   };
 
-  const promise = streamFlowChat({
+  const promise = stream({
     ...params,
     onChunk: (text) => {
       queue.push({ text });
@@ -1093,7 +1094,11 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   // The lightweight Quick Ask panel keeps its existing delivery behavior.
   const eventBatcher = quick ? null : createChatEventBatcher({ emit });
   const send = eventBatcher ? eventBatcher.send : emit;
-  const reportActivity = (message) => send('chat:activity', { message });
+  // Quick Ask retains its compact legacy progress. Main chat receives only
+  // structured, measured tool events and observed answer throughput.
+  const reportActivity = (message) => { if (quick) send('chat:activity', { message }); };
+  const telemetry = createChatPerformance({ emit:send, enabled:!quick });
+  const measuredStream = params => telemetry.measureStream(streamFlowChat,params);
   if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
 
   if (!quick && chatAbort) {
@@ -1161,9 +1166,9 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           toolProfile: 'flow_apps',
           functionDeclarations: [...(useApps ? composioTools.declarations() : []), WEB_SEARCH_DECLARATION, ...controlDeclarations],
           signal,
-        });
+        }, measuredStream);
       },
-      handle: async (call, ctx) => {
+      handle: (call, ctx) => telemetry.trackTool(toolName(call), async () => {
         // The review event is on a separate channel. Publish buffered answer text first.
         eventBatcher?.flush();
         if (call.name === 'control_start') return controlTool.handle(call, { ...ctx, source: 'text' });
@@ -1181,7 +1186,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         } catch {
           return { source: 'web', status: 'error', message: 'Web search is unavailable.' };
         }
-      },
+      }, ctx.signal),
     });
     return { ...result, sources: [...new Map(webSources.map((x) => [x.url, x])).values()] };
   };
@@ -1202,7 +1207,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     }
     // Attachment content is untrusted. The request gets no web/app/control tools, even when enabled elsewhere.
     const response = documentAttachments ? await (async () => {
-      const result = await documentRequest({ stream: streamFlowChat, auth, prompt, systemInstruction,
+      const result = await documentRequest({ stream: measuredStream, auth, prompt, systemInstruction,
         history: normalizedHistory, attachments: documentAttachments, screenshotImages: images, signal: controller.signal,
         onActivity: reportActivity, onChunk: text => {
           if (!modelStarted) { modelStarted = true; reportActivity('Writing the response'); }
@@ -1219,6 +1224,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       signal: controller.signal,
       capabilities: chatSearchCapabilities,
       allowPublicNews: !images.length,
+      newsResearch: (plan,opts) => telemetry.trackTool('Search current news', () => collectNewsEvidence(plan,opts), opts.signal),
+      onGrounding: () => telemetry.observedTool('Google Search'),
       generateStream: ({ model: selectedModel, systemInstruction: system, signal, tools }) =>
         streamFlowChatChunks({
           gatewayUrl: auth.gatewayUrl,
@@ -1231,8 +1238,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           images,
           tools: Array.isArray(tools) && tools.some((t) => t && t.googleSearch) ? ['google_search'] : [],
           signal,
-        }),
-      callTool: async (name, args, { signal }) => {
+        }, measuredStream),
+      callTool: (name, args, { signal }) => telemetry.trackTool(name === 'get_stock_quote' ? 'Stock quote' : 'Web search', async () => {
         if (name === 'web_search') {
           const results = await searchDuckDuckGo(String(args.query || ''), { signal, region: args.region, timeFilter: args.timeFilter, limit: args.limit });
           reportActivity(results.length ? `DuckDuckGo found ${results.length} results` : 'DuckDuckGo found no results');
@@ -1246,7 +1253,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           return { quote, sources: [{ title: `${quote.name} quote`, url: quote.url }] };
         }
         throw new Error(`Unknown tool: ${name}`);
-      },
+      }, signal),
       onActivity: reportActivity,
       sendText: (text) => {
         if (!modelStarted) {
@@ -1268,7 +1275,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       const symbol = extractStockTicker(prompt);
       if (symbol) {
         reportActivity(`Checking the exact ${symbol} price with Yahoo Finance`);
-        try { marketQuote = await fetchYahooStockQuote(symbol, { signal: controller.signal }); } catch {}
+        try { marketQuote = await telemetry.trackTool('Stock quote', () => fetchYahooStockQuote(symbol, { signal: controller.signal }), controller.signal); } catch {}
         if (marketQuote) response.sources.unshift({ title: `${marketQuote.name} quote`, url: marketQuote.url });
       }
     }
@@ -1276,6 +1283,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       send('chat:quote', marketQuote);
     }
     if (response.sources.length) send('chat:sources', response.sources);
+    if (!controller.signal.aborted && !response.aborted) telemetry.publishMetrics();
     send('chat:done', controller.signal.aborted || response.aborted ? null : response.text);
   } catch (e) {
     if (e && e.name === 'AbortError') {

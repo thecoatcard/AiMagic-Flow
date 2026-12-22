@@ -219,6 +219,7 @@ async function runChatWithWebSearch({
   callTool,
   sendText = () => {},
   onActivity = () => {},
+  onGrounding = () => {},
   allowPublicNews = true,
   newsResearch = collectNewsEvidence,
   now = Date.now,
@@ -259,6 +260,7 @@ async function runChatWithWebSearch({
         if ((found.length || queries.length) && !reportedSearch) {
           reportedSearch = true;
           usedGoogleSearch = true;
+          onGrounding();
           onActivity(`Google Search returned ${found.length || queries.length} result${(found.length || queries.length) === 1 ? '' : 's'}`);
         }
         if (found.length || queries.length) usedGoogleSearch = true;

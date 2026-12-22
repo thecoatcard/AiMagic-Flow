@@ -76,6 +76,8 @@ contextBridge.exposeInMainWorld('api', {
   onScreenshot: (cb) => on('chat:screenshot', cb),
   onChunk: (cb) => onChat('chat:chunk', cb),
   onActivity: (cb) => onChat('chat:activity', cb),
+  onToolActivity: (cb) => onChat('chat:tool-activity', cb),
+  onChatMetrics: (cb) => onChat('chat:metrics', cb),
   onSources: (cb) => onChat('chat:sources', cb),
   onMarketQuote: (cb) => onChat('chat:quote', cb),
   onDone: (cb) => onChat('chat:done', cb),

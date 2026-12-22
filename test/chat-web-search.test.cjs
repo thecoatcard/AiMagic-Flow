@@ -295,3 +295,17 @@ test('ordinary current information on the default path never invokes Google Sear
   assert.deepEqual(tools, [undefined]);
   assert.equal(result.searchProvider, 'DuckDuckGo');
 });
+
+
+test('native Google tool event reports only actual provider grounding once',async()=>{
+  let observed=0;
+  const common={model:'native',prompt:'latest weather in Delhi',contents:[],systemInstruction:'Answer clearly.',
+    capabilities:new Map([['native',true]]),onGrounding:()=>observed++};
+  await runChatWithWebSearch({...common,generateStream:async()=> (async function*(){yield {text:'No evidence'};})()});
+  assert.equal(observed,0);
+  await runChatWithWebSearch({...common,generateStream:async()=> (async function*(){
+    const candidates=[{groundingMetadata:{groundingChunks:[{web:{title:'Source',uri:'https://example.com/article'}}]}}];
+    yield {text:'Fresh answer.',candidates}; yield {candidates};
+  })()});
+  assert.equal(observed,1);
+});
