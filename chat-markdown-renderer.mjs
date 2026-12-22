@@ -28,6 +28,7 @@ import graphql from 'highlight.js/lib/languages/graphql';
 import dockerfile from 'highlight.js/lib/languages/dockerfile';
 import markdown from 'highlight.js/lib/languages/markdown';
 import { parseChartSpec, renderChartHtml, attachChartTooltip, mountWidget, loadMermaid } from './chat-rich.mjs';
+import { mountStaticDiagram, refreshDiagramViewer } from './chat-diagram-viewer.mjs';
 
 const languages = {
   javascript, js: javascript, jsx: javascript,
@@ -227,6 +228,7 @@ function refreshHydratedDiagrams() {
   diagramRefreshPending = true;
   requestAnimationFrame(() => {
     diagramRefreshPending = false;
+    refreshDiagramViewer();
     for (const host of document.querySelectorAll('.aiMagic-rich[data-kind="mermaid"][data-ready]')) {
       try { renderDiagram(host, decodeCode(host.dataset.src)); } catch {}
     }
@@ -247,7 +249,7 @@ function renderDiagram(host, code) {
     .then(mermaid => host.isConnected && diagramVersions.get(host) === version ? mermaid.render(code) : null)
     .then(svg => {
       if (!svg || !host.isConnected || diagramVersions.get(host) !== version) return;
-      host.innerHTML = `<div class="aiMagic-mermaid" tabindex="0" aria-label="Diagram, scroll horizontally if needed">${svg}</div>`;
+      mountStaticDiagram(host,svg,()=>loadMermaid(window.AiMagicMermaidUrl || MERMAID_URL).then(mermaid=>mermaid.render(code)));
       host.removeAttribute('aria-busy');
     })
     .catch(() => { if (host.isConnected && diagramVersions.get(host) === version) host.outerHTML = renderPlainCode(code, 'mermaid'); });

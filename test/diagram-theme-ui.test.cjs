@@ -53,7 +53,7 @@ if(!process.versions.electron){
     });
     async function saveSnapshot(directory,name){
       const verified=fs.realpathSync(directory),temp=fs.realpathSync(os.tmpdir());assert.ok(verified.startsWith(temp+path.sep));
-      const match=await run(()=>{const shape=document.querySelector('.aiMagic-mermaid .node rect.label-container, .aiMagic-mermaid .node .label-container path, .aiMagic-mermaid .node polygon');const r=shape.getBoundingClientRect();return {x:r.left+r.width*.2,y:r.top+r.height*.5,fill:getComputedStyle(shape).fill,w:window.innerWidth,h:window.innerHeight};});
+      const match=await run(()=>{const area=document.querySelector('.flow-diagram-dialog[open] .flow-diagram-viewport')||document.querySelector('.aiMagic-mermaid');const shape=area.querySelector('.node rect.label-container, .node .label-container path, .node polygon');const r=shape.getBoundingClientRect();return {x:r.left+r.width*.2,y:r.top+r.height*.5,fill:getComputedStyle(shape).fill,w:window.innerWidth,h:window.innerHeight};});
       const rgb=match.fill.match(/\d+/g).slice(0,3).map(Number);
       for(let attempt=0;attempt<12;attempt++){
         const pending=new Promise(resolve=>win.webContents.once('paint',(_e,_dirty,image)=>resolve(image)));win.webContents.invalidate();
@@ -100,6 +100,35 @@ if(!process.versions.electron){
     const roles=valid.shapeInfo.filter(n=>n.shape);
     assert.deepEqual(roles.map(n=>n.shape).sort(),['decision','storage','terminal']);
     assert.equal(new Set(roles.map(n=>n.fill)).size,3,'semantic shapes receive separate colors');
+    // A click opens a modal view, but does not call the save bridge.
+    await run(()=>{window.savedDiagrams=[];window.saveMode='cancel';window.api={downloadChatAsset:async payload=>{window.savedDiagrams.push(payload);return window.saveMode==='cancel'?{ok:false,cancelled:true}:{ok:true};}};});
+    await run(()=>document.querySelector('.aiMagic-mermaid svg').dispatchEvent(new MouseEvent('click',{bubbles:true})));
+    await waitFor(()=>!!document.querySelector('.flow-diagram-dialog[open] svg'));
+    assert.equal(await run(()=>window.savedDiagrams.length),0);
+    const expanded=await run(()=>{const dlg=document.querySelector('.flow-diagram-dialog');return {focus:document.activeElement.className,blur:getComputedStyle(dlg,'::backdrop').backdropFilter,unique:new Set([...document.querySelectorAll('svg[id]')].map(s=>s.id)).size===[...document.querySelectorAll('svg[id]')].length};});
+    assert.match(expanded.focus,/flow-diagram-close/);assert.match(expanded.blur,/blur\(/);assert.ok(expanded.unique);
+    await run(()=>document.querySelector('[aria-label="Zoom in"]').click());
+    assert.equal(await run(()=>document.querySelector('.flow-diagram-zoom-label').textContent),'125%');
+    await run(()=>document.querySelector('.flow-diagram-reset').click());
+    assert.equal(await run(()=>document.querySelector('.flow-diagram-zoom-label').textContent),'100%');
+    await run(()=>document.querySelector('.flow-diagram-dialog .flow-diagram-download').click());
+    await waitFor(()=>window.savedDiagrams.length===1);
+    assert.equal(await run(()=>document.querySelector('.flow-diagram-viewer-status').textContent),'');
+    const payload=await run(()=>window.savedDiagrams[0]);
+    assert.equal(payload.kind,'diagram');assert.equal(payload.name,'diagram.svg');assert.match(payload.content,/<svg\b/);assert.match(payload.content,/xmlns="http:\/\/www.w3.org\/2000\/svg"/);assert.doesNotMatch(payload.content,/<(?:script|image|foreignObject|a)\s/i);
+    assert.ok(await run(()=>{const d=new DOMParser().parseFromString(window.savedDiagrams[0].content,'image/svg+xml');return !d.querySelector('parsererror')&&/^[\d]+$/.test(d.documentElement.getAttribute('width'))&&d.documentElement.firstElementChild?.localName==='rect'}));
+    await run(()=>document.querySelector('.flow-diagram-dialog').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));
+    assert.equal(await run(()=>!!document.querySelector('.flow-diagram-dialog')),false);
+    assert.match(await run(()=>document.activeElement.className),/flow-diagram-expand/);
+    await run(()=>{window.saveMode='ok';document.querySelector('.flow-diagram-card .flow-diagram-download').click()});
+    await waitFor(()=>window.savedDiagrams.length===2 && document.querySelector('.flow-diagram-inline-status').textContent==='Diagram saved.');
+    await run(()=>document.querySelector('.flow-diagram-expand').click());
+    await waitFor(()=>!!document.querySelector('.flow-diagram-dialog[open] svg'));
+    await run(()=>document.querySelector('.flow-diagram-close').click());
+    assert.equal(await run(()=>!!document.querySelector('.flow-diagram-dialog')),false);
+    // Export only a synthetic fixture through the stub bridge for main-process validator compatibility.
+    const exportDir=process.env.AIMAGIC_DIAGRAM_SNAPSHOT_DIR;
+    if(exportDir){const verified=fs.realpathSync(exportDir),temp=fs.realpathSync(os.tmpdir());assert.ok(verified.startsWith(temp+path.sep));fs.writeFileSync(path.join(verified,'diagram-export-fixture.svg'),payload.content);}
     // A narrow real viewport should scroll wide diagrams at normal font size, not shrink them.
     win.setSize(520,680);
     await render([fence('flowchart LR\n A["A particularly long multi-line label that needs comfortable text spacing"] -->|A useful long edge label| B["Second long process to verify scrolling and padding"]\n B --> C["Third stage"]')]);
@@ -119,6 +148,10 @@ if(!process.versions.electron){
       await render(['## File validation workflow\n\n'+fence('flowchart LR\n Start([Start]) --> Check{Valid file?}\n Check -->|Yes| Store[(Store file)]\n Store --> End([End])\n Check -->|No| Correct[Correct input]\n Correct --> Check')]);
       await waitFor(()=>document.querySelectorAll('.aiMagic-mermaid svg').length===1&&!document.querySelector('[aria-busy=true]'));
       await saveSnapshot(snapshotDir,'diagram-semantic-coatcard-dark.png');
+      await run(()=>document.querySelector('.flow-diagram-expand').click());
+      await waitFor(()=>!!document.querySelector('.flow-diagram-dialog[open] svg'));
+      await saveSnapshot(snapshotDir,'diagram-expanded-coatcard-dark.png');
+      await run(()=>document.querySelector('.flow-diagram-close').click());
     }
     await render([
       fence('%%{init: {"securityLevel":"loose"}}%%\nflowchart TD\nA --> B'),
