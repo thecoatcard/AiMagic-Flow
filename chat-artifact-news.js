@@ -116,7 +116,7 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
       if(plan.requestedStories&&evidence.length>=plan.requestedStories)break;
       if(used.has(detail.url))continue;used.add(detail.url);
       // Preserve both the timestamp provenance and the exact excerpt link.
-      evidence.push({heading:clean(region.name+': '+story.title,150),url:detail.url,text:[region.name,story.title,'Reported by '+story.publisher+'; dated news feed '+story.publishedAt,'Date source: '+story.url,'Public search excerpt (not full article): '+detail.snippet,'Excerpt source: '+detail.url].join('\n')});
+      evidence.push({heading:clean(region.name+': '+story.title,150),url:detail.url,publishedAt:story.publishedAt,text:[region.name,story.title,'Reported by '+story.publisher+'; dated news feed '+(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(story.publishedDate||'')?story.publishedDate:story.publishedAt),'Date source: '+story.url,'Public search excerpt (not full article): '+detail.snippet,'Excerpt source: '+detail.url].join('\n')});
     }
     for(const {region} of groups)if(!evidence.some(item=>item.text.startsWith(region.name+'\n')))missing.push(region.name);
     if(plan.requestedStories&&evidence.length>0&&evidence.length<plan.requestedStories)missing.push('Only '+evidence.length+' of '+plan.requestedStories+' requested stories verified');
@@ -154,10 +154,10 @@ function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false,requ
     const label='[S'+(i+1)+']';
     const bodyParts=splitExcerpt(excerpt,200),body=bodyParts.shift();
     const bullets=splitExcerpt(bodyParts.join(' '),140).slice(0,4);
-    const notes=[label,region,title,attribution,'Retrieved excerpt (not full article): '+excerpt,'Date source: '+dated,'Excerpt source: '+url].join('\n');
+    const notes=[label,region,title,attribution,'Retrieved excerpt (not full article): '+excerpt,...(item.publishedAt?['Feed timestamp: '+item.publishedAt]:[]),'Date source: '+dated,'Excerpt source: '+url].join('\n');
     if(notes.length>2500)throw Error('News excerpt provenance exceeds slide limits');
     slides.push({title:clean(region+': '+title,75),body:body+' '+label,bullets,notes});
-    references.push({label,title,attribution,url,dated});regions.set(region,(regions.get(region)||0)+1);
+    references.push({label,title,attribution,url,dated,publishedAt:item.publishedAt});regions.set(region,(regions.get(region)||0)+1);
   }
   if(slides.length<2)throw Error('No verified news excerpts');
   const overview={title:'Coverage at a glance',body:'Verified stories by region',bullets:[...regions].map(([region,count])=>region+': '+count+' retrieved '+(count===1?'story':'stories')),notes:'Each article slide has one story and the complete retrieved excerpt in speaker notes. Missing sections remain explicitly disclosed.'};
@@ -168,7 +168,7 @@ function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false,requ
   for(const x of references){
     const short=x.attribution.replace(/^Reported by /,'').replace('; dated news feed ',' | ').replace(/(\d{4}-\d{2}-\d{2})T[^\s]+/,'$1');
     const pieces=splitExcerpt(x.label+' '+short+'\n'+x.url,150);
-    const note=[x.label+' '+x.title,x.attribution,'Date source: '+x.dated,'Excerpt: '+x.url,''].join('\n');
+    const note=[x.label+' '+x.title,x.attribution,...(x.publishedAt?['Feed timestamp: '+x.publishedAt]:[]),'Date source: '+x.dated,'Excerpt: '+x.url,''].join('\n');
     if(note.length>2500)throw Error('News excerpt provenance exceeds slide limits');
     for(let j=0;j<pieces.length;j+=4)groups.push({bullets:pieces.slice(j,j+4),notes:note});
   }
