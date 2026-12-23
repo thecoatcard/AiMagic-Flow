@@ -149,8 +149,12 @@
     const rate = metrics.tokensPerSecond;
     return `${rate < 0.1 ? '<0.1' : rate.toLocaleString(undefined, { maximumFractionDigits: 1 })} tokens/s`;
   }
+  const monotonicNow=()=>typeof performance==='object'&&typeof performance.now==='function'?performance.now():Date.now();
   class ToolActivityModel {
-    constructor() {
+    constructor(now = monotonicNow) {
+      this.now=now;
+      this.startedAt=now();
+      this.endedAt=null;
       this.steps = [];
       this.indices = new Map();
       this.outcome = null;
@@ -193,10 +197,12 @@
     setMetrics(value) {
       if (!this.finished) this.metrics = parseMetrics(value);
     }
-    snapshot() { return { outcome: this.outcome, steps: this.steps.map(s => ({ ...s })), metrics: this.metrics }; }
+    elapsedMs() { return Math.max(0, (this.endedAt ?? this.now())-this.startedAt); }
+    snapshot() { return { outcome: this.outcome, steps: this.steps.map(s => ({ ...s })), metrics: this.metrics, elapsedMs: this.elapsedMs() }; }
     finish(outcome = 'done') {
       if (!this.finished) {
         this.outcome = OUTCOMES.has(outcome) ? outcome : 'done';
+        this.endedAt=this.now();
         for (const step of this.steps) if (step.status === 'active') {
           step.status = this.outcome === 'cancelled' ? 'cancelled' : 'unknown';
         }
@@ -205,7 +211,7 @@
       return this.snapshot();
     }
     toJSON() {
-      return this.finished && (this.steps.length || this.metrics) ? { v: TOOL_VERSION, ...this.snapshot() } : null;
+      return this.finished ? { v: TOOL_VERSION, ...this.snapshot() } : null;
     }
   }
   // Do not interpret legacy generic stage logs as tool receipts.
@@ -218,7 +224,8 @@
     }));
     if (steps.some(s => !s.label)) return null;
     const metrics = raw.outcome === 'done' ? parseMetrics(raw.metrics) : null;
-    return steps.length || metrics ? { outcome: raw.outcome, steps, metrics } : null;
+    const elapsedMs=measuredMs(raw.elapsedMs);
+    return steps.length || metrics || elapsedMs!==null ? { outcome: raw.outcome, steps, metrics, ...(elapsedMs!==null?{elapsedMs}:{}) } : null;
   }
   /* ------------------------------------------------------------------------------------------------ view */
 
@@ -237,13 +244,20 @@
      */
     constructor(options = {}) {
       this.toolMode = options.mode === 'tools';
-      this.model = options.snapshot ? null : this.toolMode ? new ToolActivityModel() : new ActivityModel(options.now);
+      this.model = options.snapshot ? null : this.toolMode ? new ToolActivityModel(options.now) : new ActivityModel(options.now);
       this.rows = [];
       this.open = false;
       this.id = `wl-${++uid}`;
       this._build();
       if (options.snapshot) this._paintFinished(options.snapshot);
-      else if (this.toolMode) this._paintToolSummary(this.model.snapshot(), false);
+      else if (this.toolMode) {
+        this._paintToolSummary(this.model.snapshot(), false);
+        this.elapsedTimer=setInterval(()=>{
+          if(!this.el.isConnected||!this.model||this.model.finished){this._stopElapsedTimer();return;}
+          this._paintElapsed(this.model.elapsedMs());
+        },1000);
+        this.elapsedTimer?.unref?.();
+      }
     }
 
     /** A finished view from saved data, or null if the data is not usable. */
@@ -282,13 +296,15 @@
     outputStarted() {
       if (!this.toolMode || this.startedOutput) return;
       this.startedOutput = true;
-      if (!this.model?.steps.length) { this.el.hidden = true; this.sr.textContent = ''; }
+      // Keep a time-only header through first output; no fake steps are added.
+      if (!this.model?.steps.length) this._paintToolSummary(this.model.snapshot(), false);
     }
     /** Ends the log with 'done', 'failed' or 'cancelled' and returns the saved form (null if there was no step). */
     finish(outcome) {
       if (!this.model || this.model.finished) return this.model?.toJSON() ?? null;
+      this._stopElapsedTimer();
       const snapshot = this.model.finish(outcome);
-      if (!snapshot.steps.length && !snapshot.metrics) {
+      if (!this.toolMode && !snapshot.steps.length && !snapshot.metrics) {
         this.el.hidden = true;
         this.sr.textContent = '';
         return null;
@@ -350,11 +366,18 @@
       if (this.toolMode) {
         this.el.classList.add('wl-tools');
         this.loading = make('span', 'wl-loading');
-        this.loading.append(make('span', 'wl-orb'), make('span', '', 'Working…'));
+        this.loadingText=make('span', '', 'Working');
+        this.loading.append(make('span', 'wl-orb'), this.loadingText);
         this.loading.setAttribute('aria-hidden', 'true');
         this.metric = make('span', 'wl-metric');
         this.metric.hidden = true;
-        this.el.insertBefore(this.loading, this.head);
+        this.elapsed=make('span','wl-elapsed');
+        this.elapsed.setAttribute('role','timer');
+        this.elapsed.setAttribute('aria-live','off');
+        this.elapsed.title='Elapsed time for this request';
+        this.statusRow=make('div','wl-status-row');
+        this.el.insertBefore(this.statusRow,this.head);
+        this.statusRow.append(this.loading,this.head,this.elapsed);
         this.el.insertBefore(this.metric, this.panel);
       }
     }
@@ -421,14 +444,29 @@
       this.head.disabled = this.toolMode ? !snapshot.steps.length : !finished && snapshot.steps.length < 2;
     }
 
+    _stopElapsedTimer(){
+      if(this.elapsedTimer!==undefined){clearInterval(this.elapsedTimer);this.elapsedTimer=undefined;}
+    }
+
+    _paintElapsed(ms){
+      if(!this.elapsed)return;
+      const text=formatDuration(ms);
+      this.elapsed.hidden=!text;
+      if(this.elapsed.textContent!==text)this.elapsed.textContent=text;
+    }
+
     _paintToolSummary(snapshot, finished) {
       const steps = snapshot.steps;
       const count = steps.length;
       const skills=steps.filter(s=>s.kind==='skill');
       const toolCount=count-skills.length;
       const active = steps.findLast(s => s.status === 'active');
-      this.el.hidden = !count && (finished ? !snapshot.metrics : this.startedOutput === true);
-      this.loading.hidden = count > 0 || finished || this.startedOutput === true;
+      const elapsedMs=finished?snapshot.elapsedMs:this.model?.elapsedMs();
+      const measured=Number.isFinite(elapsedMs)&&elapsedMs>=0;
+      this.el.hidden = !count && finished && !snapshot.metrics && !measured;
+      this.loading.hidden = count > 0 || (finished&&!measured);
+      this.loadingText.textContent=finished?(snapshot.outcome==='cancelled'?'Stopped':snapshot.outcome==='failed'?'Failed':'Worked'):'Working';
+      this._paintElapsed(elapsedMs);
       this.head.hidden = !count;
       this.panel.hidden = !count;
       this.metric.hidden = !finished || !snapshot.metrics;
@@ -447,7 +485,7 @@
         this._setText(label);
         this.head.setAttribute('aria-label', `${label}; toggle activity history`);
       }
-      this.sr.textContent = [label || (this.loading.hidden ? '' : 'Working…'), !this.metric.hidden ? this.metric.textContent : ''].filter(Boolean).join(' · ');
+      this.sr.textContent = [label || (this.loading.hidden ? '' : this.loadingText.textContent), finished&&measured?'Elapsed '+formatDuration(elapsedMs):'', !this.metric.hidden ? this.metric.textContent : ''].filter(Boolean).join(' · ');
     }
 
     _paintFinished(snapshot) {

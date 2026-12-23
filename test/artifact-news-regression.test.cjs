@@ -54,7 +54,7 @@ test('details need dated source or strong same-publisher story match; reject uns
 test('detail collection caps lookups and preserves partial source attribution',async()=>{
  let calls=0;
  const r=await collectArtifactNews(plan(),{search:async q=>Array.from({length:9},()=>q.includes('India')?india:world),lookup:async()=>{calls++;return []}});
- assert.equal(calls,6);assert.equal(r.evidence.length,0);
+ assert.equal(calls,12);assert.equal(r.evidence.length,0);
 });
 
 test('grounded export retries only an invalid completed plan, without refetching or partial files',async()=>{
@@ -82,11 +82,27 @@ test('local PPT fallback preserves actual news excerpts, timestamps, source link
  const {newsExcerptPptPlan}=require('../chat-artifact-news');
  const r=await collectArtifactNews(plan(),{search:async q=>q.includes('India')?[india]:[world],lookup:async q=>q.includes('Parliament')?[indianExcerpt]:[]});
  const local=parsePlan(JSON.stringify(newsExcerptPptPlan(r.evidence,r.missing)),'pptx');
- assert.equal(local.slides.length,2);
+ assert.equal(local.slides.length,3);
  assert.match(local.slides[0].bullets[0],/World/);
  assert.match(local.slides[1].notes,/rural schools/);
  assert.match(local.slides[1].notes,/https:\/\/example\.org\//);
  assert.match(local.slides[1].notes,/news\.google\.com/);
+ assert.match(local.slides[2].notes,/https:\/\/example\.org\//);
  const {renderBuffer,verifyMagic}=require('../chat-artifacts');
  const bytes=await renderBuffer(local,'pptx');verifyMagic(bytes,'pptx');
+});
+
+test('factual requested news decks need no AI planner; explicit analysis can still use it',async()=>{
+ const {shouldComposeNewsLocally,newsExcerptPptPlan,isEditorialHeadline}=require('../chat-artifact-news');
+ assert.equal(shouldComposeNewsLocally('pptx',true,false),true);
+ assert.equal(shouldComposeNewsLocally('pptx',true,true),false);
+ assert.equal(shouldComposeNewsLocally('pdf',true,false),false);
+ assert.equal(isEditorialHeadline('The world needs more love'),true);
+ const bad={...world,title:'The world needs more love'};
+ const result=await collectArtifactNews(plan(),{search:async q=>q.includes('India')?[india]:[bad,world],lookup:async q=>q.includes('Parliament')?[indianExcerpt]:[worldExcerpt]});
+ assert.equal(result.evidence.length,2);
+ const local=parsePlan(JSON.stringify(newsExcerptPptPlan(result.evidence,[],{presentationGuidance:true})),'pptx');
+ assert.equal(local.theme,'teal');assert.match(local.slides[1].title,/Coverage/);
+ assert.equal(local.slides.length,5);
+ assert.match(local.slides[4].notes,/global\.example\.org/);
 });

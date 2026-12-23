@@ -101,10 +101,10 @@ if (!process.versions.electron) {
       await run(`applyTheme(${JSON.stringify(theme)})`);
       const themeState=theme==='system'?':root:not(.theme-dark):not(.theme-light):not([data-palette])':theme==='dark'||theme==='light'?':root.theme-'+theme+':not([data-palette])':':root[data-palette="'+theme+'"]';
       const inspect=`(() => {
-        const metric=document.querySelector('.wl-tools .wl-metric');
+        const metric=document.querySelector('.wl-tools .wl-metric'),timer=document.querySelector('.wl-tools .wl-elapsed');
         const sample=document.createElement('span'); sample.style.color='var(--ink-2)'; metric.parentElement.append(sample);
         const result={actual:getComputedStyle(metric).color,expected:getComputedStyle(sample).color,
-          visible:metric.checkVisibility(),theme:!!document.querySelector(${JSON.stringify(themeState)})};
+          visible:metric.checkVisibility(),timer:getComputedStyle(timer).color,timerVisible:timer.checkVisibility(),theme:!!document.querySelector(${JSON.stringify(themeState)})};
         sample.remove(); return result;
       })()`;
       const deadline=Date.now()+5000;
@@ -112,10 +112,17 @@ if (!process.versions.electron) {
       do {
         await delay(20);
         result=await run(inspect);
-        if(result.theme && result.visible && result.actual===result.expected) break;
+        if(result.theme && result.visible && result.timerVisible && result.timer===result.expected && result.actual===result.expected) break;
       } while(Date.now()<deadline);
-      assert.ok(result.theme && result.visible && result.actual===result.expected,theme+': '+JSON.stringify(result));
+      assert.ok(result.theme && result.visible && result.timerVisible && result.timer===result.expected && result.actual===result.expected,theme+': '+JSON.stringify(result));
     }
+    // Real narrow window: the right-aligned clock remains visible even with a
+    // long multi-skill/tool summary; narrow text may ellipsize, timer may not.
+    win.setContentSize(480,540);
+    await wait("window.innerWidth<650");
+    const bounds=await run(`(()=>{const row=document.querySelector('.wl-status-row'),head=row.querySelector('.wl-head'),timer=row.querySelector('.wl-elapsed'),r=row.getBoundingClientRect(),h=head.getBoundingClientRect(),t=timer.getBoundingClientRect();return {clockVisible:timer.checkVisibility(),onRight:t.left>=h.right-1,inside:t.right<=r.right+1,nonWrap:getComputedStyle(timer).whiteSpace==='nowrap',anim:getComputedStyle(timer).animationName};})()`);
+    assert.ok(bounds.clockVisible&&bounds.onRight&&bounds.inside&&bounds.nonWrap&&bounds.anim==='none',JSON.stringify(bounds));
+    win.setContentSize(740,540);
     await run("applyTheme('dark')");
     await run("openConversation(activeConversationId)");
     assert.equal(await run("document.querySelectorAll('.wl-step').length"),21);
@@ -146,29 +153,46 @@ if (!process.versions.electron) {
     assert.ok(stops>=1);
     await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Third fixture';chatSend()");
     const third=await waitRequest(3);
+    await wait("document.querySelector('.wl-elapsed').checkVisibility()");
+    assert.equal(await run("document.querySelector('.wl-elapsed').textContent"),'<1s');
+    await wait("document.querySelector('.wl-elapsed').textContent !== '<1s'");
+    const zeroTimer=await run("document.querySelector('.wl-elapsed').textContent");
+    assert.equal(await run("document.querySelectorAll('.wl-step').length"),0);
     send(second,'chat:chunk','STALE_PRIVATE_DATA');
     send(second,'chat:done','STALE_FINAL');
     send(second,'chat:tool-activity',{id:'stale',label:'STALE_TOOL',phase:'start'});
     send(second,'chat:metrics',{outputTokens:333,elapsedMs:1000,tokensPerSecond:333});
     send(third,'chat:activity',{message:'Preparing your request'});
     send(third,'chat:chunk','THIRD_VISIBLE');
+    await wait("chatStreamEl?.textContent.includes('THIRD_VISIBLE')");
+    assert.equal(await run("document.querySelector('.wl-elapsed').checkVisibility()"),true);
     send(third,'chat:done','THIRD_VISIBLE');
     await wait("!chatStreaming && document.getElementById('aiMagic-chat-messages').textContent.includes('THIRD_VISIBLE')");
     await delay(120);
     assert.equal(await run("!document.getElementById('aiMagic-chat-messages').textContent.includes('STALE')"),true);
-    assert.equal(await run("document.querySelector('.wl-tools').hidden"),true);
+    assert.equal(await run("document.querySelector('.wl-tools').hidden"),false);
+    const endedTimer=await run("document.querySelector('.wl-elapsed').textContent");assert.ok(endedTimer&&endedTimer!=='<1s'&&zeroTimer!=='<1s');
+    assert.ok(await run("chatHistory.at(-1).activity.elapsedMs>=1000"));
+    await delay(1100);assert.equal(await run("document.querySelector('.wl-elapsed').textContent"),endedTimer);
+    await run("openConversation(activeConversationId)");assert.equal(await run("document.querySelector('.wl-elapsed').textContent"),endedTimer);
     assert.equal(await run("document.querySelectorAll('.wl-step').length"),0);
     await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Fourth fixture';chatSend()");
     const fourth=await waitRequest(4);
+    send(fourth,'chat:tool-activity',{id:'skill-pdf',kind:'skill',label:'Skill selected: PDF',phase:'finish',status:'done'});
+    await wait("document.querySelector('.wl-step[data-kind=skill]')!==null");
+    await wait("document.querySelector('.wl-elapsed').textContent !== '<1s'");
+    assert.ok(await run("document.querySelector('.wl-elapsed').getBoundingClientRect().right>document.querySelector('.wl-head').getBoundingClientRect().right"));
+    assert.equal(await run("document.querySelector('.wl-step[data-kind=skill] .wl-step-time').textContent"),'');
     send(fourth,'chat:chunk','FOURTH_VISIBLE');
     send(fourth,'chat:metrics',{outputTokens:45,elapsedMs:1500,tokensPerSecond:30});
     send(fourth,'chat:done','FOURTH_VISIBLE');
     await wait("!chatStreaming && document.querySelector('.wl-metric').textContent==='30 tokens/s'");
-    assert.equal(await run("document.querySelector('.wl-head').hidden && document.querySelector('.wl-panel').hidden"),true);
-    assert.equal(await run("document.querySelectorAll('.wl-step').length"),0);
+    assert.equal(await run("document.querySelector('.wl-head').hidden"),false);
+    assert.equal(await run("document.querySelectorAll('.wl-step').length"),1);
+    assert.ok(await run("document.querySelector('.wl-head').getAttribute('aria-label').includes('Skill selected: PDF')&&!document.querySelector('.wl-head').getAttribute('aria-label').includes('tool call')"));
     await run("openConversation(activeConversationId)");
     assert.equal(await run("document.querySelector('.wl-metric').textContent"),'30 tokens/s');
-    assert.equal(await run("document.querySelector('.wl-head').hidden"),true);
+    assert.equal(await run("document.querySelector('.wl-head').hidden"),false);
     await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Safe retry fixture';chatSend()");
     const safeError=await waitRequest(5);
     send(safeError,'chat:error',{message:'No complete answer.',retrySafe:true});

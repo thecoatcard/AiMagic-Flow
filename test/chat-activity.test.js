@@ -164,10 +164,10 @@ test('incomplete tool receipts never turn into success or guessed duration', () 
 });
 
 test('measured output metrics can persist without tools, never on stopped or error turns', () => {
-  const noMetrics=new ToolActivityModel(); noMetrics.finish(); assert.equal(noMetrics.toJSON(),null);
+  const now=clock();const noMetrics=new ToolActivityModel(now); now.advance(2710);noMetrics.finish(); assert.deepEqual(noMetrics.toJSON(),{v:2,outcome:'done',steps:[],metrics:null,elapsedMs:2710});
   for(const outcome of ['done','failed','cancelled']) {
-    const model = new ToolActivityModel(); model.setMetrics(bytesRate); model.finish(outcome);
-    assert.deepEqual(model.toJSON(),outcome==='done'?{v:2,outcome,steps:[],metrics:bytesRate}:null);
+    const now=clock();const model = new ToolActivityModel(now); model.setMetrics(bytesRate); now.advance(2050);model.finish(outcome);
+    assert.deepEqual(model.toJSON(),{v:2,outcome,steps:[],metrics:outcome==='done'?bytesRate:null,elapsedMs:2050});
   }
   assert.equal(metricText(parseMetrics(bytesRate)),'32 tokens/s');
   assert.equal(parseMetrics({outputTokens:5,elapsedMs:2000,tokensPerSecond:300}),null);
@@ -194,4 +194,15 @@ test('skill receipt is a distinct completed local event without tool duration',(
  assert.equal(m.tool({...skill,phase:'start'}),-1);assert.equal(m.tool(skill),0);assert.equal(m.tool(skill),-1);
  m.tool({id:'tool-1',label:'Web search',phase:'start'});m.tool({id:'tool-1',phase:'finish',status:'done',durationMs:100});m.finish();
  assert.deepEqual(parseToolSnapshot(m.toJSON()).steps,[{label:'Skill selected: PowerPoint',kind:'skill',status:'done',ms:null},{label:'Web search',status:'done',ms:100}]);
+});
+
+test('measured elapsed survives skill-only, tool-only and zero-tool history with no fabricated durations',()=>{
+  const now=clock(),m=new ToolActivityModel(now);assert.equal(m.elapsedMs(),0);assert.equal(m.toJSON(),null);
+  now.advance(1200);assert.equal(m.elapsedMs(),1200);m.tool({id:'skill-pdf',label:'Skill selected: PDF',kind:'skill',phase:'finish',status:'done'});
+  now.advance(2100);m.tool({id:'tool-1',label:'Read',phase:'start'});now.advance(1800);m.tool({id:'tool-1',phase:'finish',status:'done',durationMs:1800});now.advance(900);
+  assert.equal(m.finish().elapsedMs,6000);now.advance(5000);assert.equal(m.finish('cancelled').elapsedMs,6000);
+  const saved=parseToolSnapshot(m.toJSON());assert.equal(saved.elapsedMs,6000);assert.equal(saved.steps[0].ms,null);assert.equal(saved.steps[1].ms,1800);
+  const legacy={v:2,outcome:'done',steps:[{label:'Tool',ms:1800,status:'done'}]};assert.equal(Object.hasOwn(parseToolSnapshot(legacy),'elapsedMs'),false);
+  for(const elapsedMs of [undefined,null,-1,Infinity,NaN,'1000'])assert.equal(parseToolSnapshot({v:2,outcome:'done',steps:[],elapsedMs}),null);
+  assert.equal(parseToolSnapshot({v:2,outcome:'done',steps:[],elapsedMs:0}).elapsedMs,0);
 });

@@ -58,13 +58,13 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
     return {evidence,missing,aborted:false};
   }
   onActivity('Finding article details');
-  // At most six detail lookups, batches of three, within a shared deadline.
+  // At most twelve detail lookups, batches of three, within a shared deadline.
   // A verified feed headline alone never satisfies a detailed news request.
   const controller=new AbortController(),abort=()=>controller.abort(signal?.reason),timer=setTimeout(()=>controller.abort(),12000);
   signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   try{
-    const perRegion=Math.floor(6/Math.max(1,groups.length));
-    const jobs=groups.flatMap(({region,rows})=>rows.slice(0,perRegion).map(story=>({region,story})));
+    const perRegion=Math.floor(12/Math.max(1,groups.length));
+    const jobs=groups.flatMap(({region,rows})=>rows.filter(story=>!isEditorialHeadline(story?.title)).slice(0,perRegion).map(story=>({region,story})));
     const resolved=[];
     for(let i=0;i<jobs.length&&!controller.signal.aborted;i+=3){
       const batch=await Promise.all(jobs.slice(i,i+3).map(async({region,story})=>{
@@ -93,22 +93,57 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
     return {evidence,missing,aborted:false};
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
-// Local evidence-only fallback after a confirmed unusable AI document plan.
-// Keep the original excerpt and both provenance URLs in speaker notes; a
-// short inline slide is not a claim that the full article was retrieved.
-function newsExcerptPptPlan(evidence,missing=[]){
-  const slides=[{title:'Verified news briefing',body:'Dated public excerpts, not full article bodies. Local evidence-only presentation.',bullets:missing.length?['Limited coverage: '+missing.join(', ')]:[],notes:'Prepared from retrieved, article-specific public search excerpts. No outside claims are added.'}];
+// Broad news decks prioritize reported developments, rather than editorial
+// advice, horoscopes or promotional opinion pieces.
+function isEditorialHeadline(title){
+  return /^(?:opinion|editorial|commentary|letters to the editor|horoscope|today's horoscope|the world needs)\b|\b(?:opinion|editorial|horoscope)\s*[:|]/i.test(String(title||'').trim());
+}
+function splitExcerpt(text,limit){
+  const out=[];let rest=String(text||'').trim();
+  while(rest.length>limit){
+    let cut=rest.lastIndexOf(' ',limit);
+    if(cut<Math.floor(limit/2))cut=limit;
+    if(/[\uD800-\uDBFF]/.test(rest[cut-1]))cut--;
+    out.push(rest.slice(0,cut).trim());rest=rest.slice(cut).trim();
+  }
+  if(rest)out.push(rest);
+  return out;
+}
+// Local evidence-only composition: source excerpts never become a fabricated
+// full article or a new opinion. The optional curated PowerPoint guidance
+// adds a concise regional overview and structured speaker notes.
+function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false}={}){
+  const slides=[{title:'Verified news briefing',body:'Dated public excerpts, not full article bodies.',bullets:missing.length?['Limited coverage: '+missing.join(', ')]:['Source-linked reporting; coverage is not exhaustive.'],notes:'Prepared locally from retrieved article-specific search excerpts. No outside claims are added.'}];
+  const references=[],regions=new Map();
   for(const [i,item] of evidence.entries()){
     const lines=String(item.text||'').split('\n');
     const region=lines[0],title=lines[1],attribution=lines[2],dated=lines[3]?.replace(/^Date source: /,''),excerpt=lines[4]?.replace(/^Public search excerpt \(not full article\): /,''),url=lines[5]?.replace(/^Excerpt source: /,'');
     if(lines.length!==6||!region||!title||!attribution?.startsWith('Reported by ')||!isArticleUrl(dated)||!isArticleUrl(url)||url!==item.url||!providesDetail(excerpt,title))throw Error('Incomplete verified news excerpt');
     const label='[S'+(i+1)+']';
-    const body=excerpt.length<=205?excerpt:excerpt.slice(0,202).replace(/\s+\S*$/,'')+'…';
+    const bodyParts=splitExcerpt(excerpt,200),body=bodyParts.shift();
+    const bullets=splitExcerpt(bodyParts.join(' '),140).slice(0,4);
     const notes=[label,region,title,attribution,'Retrieved excerpt (not full article): '+excerpt,'Date source: '+dated,'Excerpt source: '+url].join('\n');
     if(notes.length>2500)throw Error('News excerpt provenance exceeds slide limits');
-    slides.push({title:clean(region+': '+title,75),body:body+' '+label,bullets:[clean(attribution,150)],notes});
+    slides.push({title:clean(region+': '+title,75),body:body+' '+label,bullets,notes});
+    references.push({label,title,attribution,url,dated});regions.set(region,(regions.get(region)||0)+1);
   }
   if(slides.length<2)throw Error('No verified news excerpts');
-  return {filename:'Verified News Briefing.pptx',title:'Verified news briefing',theme:'navy',slides};
+  if(presentationGuidance){
+    slides.splice(1,0,{title:'Coverage at a glance',body:'Verified stories by region',bullets:[...regions].map(([region,count])=>region+': '+count+' retrieved '+(count===1?'story':'stories')),notes:'Each article slide has one story and the complete retrieved excerpt in speaker notes. Missing sections remain explicitly disclosed.'});
+  }
+  for(let i=0;i<references.length;i+=4){
+    const batch=references.slice(i,i+4);
+    const notes=batch.flatMap(x=>[x.label+' '+x.title,x.attribution,'Date source: '+x.dated,'Excerpt: '+x.url,'']).join('\n');
+    // Keep an exact per-source slide when very long URLs would exceed notes.
+    if(notes.length>2500){
+      for(const x of batch)slides.push({title:'Source '+x.label,body:clean(x.title,220),bullets:[clean(x.attribution,150)],notes:[x.url,x.dated].join('\n')});
+    }else slides.push({title:'Sources '+(i/4+1),body:'Article-specific attribution and links',bullets:batch.map(x=>clean(x.label+' '+x.title,150)),notes});
+  }
+  return {filename:'Verified News Briefing.pptx',title:'Verified news briefing',theme:presentationGuidance?'teal':'navy',slides};
 }
-module.exports={planArtifactNews,collectArtifactNews,matchingDetail,providesDetail,newsExcerptPptPlan};
+// Factual reported-news decks already have verified evidence. Do not require
+// a second expensive model request unless the user asks for an AI analysis.
+function shouldComposeNewsLocally(format,detailed,synthesize){
+  return format==='pptx'&&detailed===true&&!synthesize;
+}
+module.exports={planArtifactNews,collectArtifactNews,matchingDetail,providesDetail,isEditorialHeadline,newsExcerptPptPlan,shouldComposeNewsLocally};

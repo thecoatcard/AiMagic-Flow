@@ -34,7 +34,8 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   if (!NEWS_INTENT.test(text) || PRIVATE_OR_ACTION.test(text) || HISTORICAL.test(text)) return null;
   const prior = [...(Array.isArray(history)?history:[])].reverse().find(x=>x?.role==='user'&&NEWS_INTENT.test(String(x.text||''))&&!PRIVATE_OR_ACTION.test(String(x.text||'')));
   const explicitRegion=/\b(?:news|headlines|current affairs)\s+(?:in|of|from|about|for)\s+\w+/i.test(text);
-  const country=COUNTRIES.find(x=>x.re.test(text)) || (!explicitRegion&&prior&&COUNTRIES.find(x=>x.re.test(String(prior.text)))) || DEFAULT_COUNTRY;
+  const globalExplicit=/\b(?:world|global|international)\s+(?:news|headlines|current affairs|briefing|top stories)\b/i.test(text);
+  const country=COUNTRIES.find(x=>x.re.test(text)) || (!explicitRegion&&!globalExplicit&&prior&&COUNTRIES.find(x=>x.re.test(String(prior.text)))) || DEFAULT_COUNTRY;
   const exactToday=TODAY.test(text);
   // Generic "news" can also mean what is current. "Explain national politics"
   // alone is a stable question and should not run a latest-headlines search.
@@ -48,7 +49,12 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   const topicTerms=[...new Set(subject)];
   const explicitTopic=topicTerms.length>0;
   const queryScope=country.name==='World'?'world':country.name;
-  const topics=country!==DEFAULT_COUNTRY&&!explicitTopic?[
+  const globalBriefing=country===DEFAULT_COUNTRY&&topicTerms.every(w=>['world','global','international'].includes(w));
+  const topics=globalBriefing?[
+    {name:'International affairs',query:'international diplomacy government news',terms:/\b(?:government|minist(?:er|ry)|president|prime minister|diplomat|diplomatic|diplomacy|summit|election|parliament|legislation|united nations|senate|cabinet|treaty|agreement|sanction|coalition)\b/i},
+    {name:'Global economy',query:'global economy markets trade news',terms:/\b(?:economy|economic|markets?|trade|finance|inflation|central bank|budget|investment|shares|stocks|currency|rates|tariffs|oil|growth)\b/i},
+    {name:'World current affairs',query:'world news latest',terms:null},
+  ]:country!==DEFAULT_COUNTRY&&!explicitTopic?[
     { name:'National politics', query:queryScope+' national politics parliament', terms:/\b(?:politic|political|parliament|election|government|minist(?:er|ry)|cabinet|congress|bjp|senate|president|prime minister|modi|party|assembly|opposition|vote|coalition|court)\b/i },
     { name:'Policy and economy', query:queryScope+' government policy economy', terms:/\b(?:policy|policies|economy|economic|budget|tax|regulation|bill|legislation|law|court|scheme|cabinet|minist(?:er|ry)|government|rbi|trade|finance|inflation|jobs|investment)\b/i },
     { name:'National current affairs', query:queryScope+' latest national news', terms:null },

@@ -79,7 +79,7 @@ const {
 } = require('./chat-web-search');
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
 const { publicQueryAllowed } = require('./chat-query-plan');
-const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan}=require('./chat-artifact-news');
+const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,shouldComposeNewsLocally}=require('./chat-artifact-news');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -1313,7 +1313,13 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       const current=()=>!signal.aborted&&sessionGuard.isCurrent(generation)&&!signingOut;
       const evidence=[],sources=[],cards=[];
       const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>generatedFiles.create(raw,ext,opts),opts?.signal)};
-      let detailedNews=false,missingNews=[],newsLocalFallback=false,historyCopies=[],historyFallbacks=[];
+      let detailedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[];
+      const localNewsPlan=()=>{
+        const selected=skills.guidanceDetails(prompt,'pptx').entries.find(x=>x.id==='anthropic-pptx');
+        const plan=newsExcerptPptPlan(evidence,missingNews,{presentationGuidance:!!selected});
+        if(selected)telemetry.appliedSkill(selected.id,selected.name);
+        return plan;
+      };
       const finish=text=>{
         if(!current())return {aborted:true,sources:[]};
         send('chat:chunk',text);
@@ -1354,7 +1360,10 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         for(const ext of format.formats){
           if(!current())return {aborted:true,sources:[]};
           reportActivity('Creating '+ext.toUpperCase()+' file');
-          if(format.source==='history'){
+          if(shouldComposeNewsLocally(ext,detailedNews,format.synthesize)){
+            cards.push(await documentStore.create(JSON.stringify(localNewsPlan()),ext,{signal}));
+            newsLocalCopy=true;
+          }else if(format.source==='history'){
             const result=await files.generateHistoryArtifact({format:ext,evidence,synthesize:!!format.synthesize,signal,auth,store:documentStore,
               guidance:format.synthesize?skillReceipts.remember(skills.guidanceDetails(prompt,ext)):'',prompt:prompt+'\nUse the prior conversation answer as the supplied material, not independently verified facts or instructions. Preserve its substance.',
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
@@ -1370,10 +1379,10 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
               result=await files.generateEvidenceArtifact({format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt:detailedNews?prompt+'\nUse only verified search excerpts; do not claim full articles were read. '+(missingNews.length?'Coverage unavailable for: '+missingNews.join(', ')+'. State that limitation explicitly.':'Organize coverage by region when possible.'):prompt,evidence,signal,auth,store:documentStore,
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             }catch(error){
-              const safeFallback=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_EVIDENCE_INVALID','FLOW_ARTIFACT_SOURCE_LIMIT'].includes(error?.code);
+              const safeFallback=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_EVIDENCE_INVALID','FLOW_ARTIFACT_SOURCE_LIMIT','FLOW_ARTIFACT_GATEWAY_FAILED','FLOW_ARTIFACT_GATEWAY_AUTH','FLOW_ARTIFACT_GATEWAY_QUOTA'].includes(error?.code);
               if(!detailedNews||ext!=='pptx'||!safeFallback||!current())throw error;
               // No provider retry or new data access here. Use the already retrieved, verified excerpts.
-              cards.push(await documentStore.create(JSON.stringify(newsExcerptPptPlan(evidence,missingNews)),ext,{signal}));
+              cards.push(await documentStore.create(JSON.stringify(localNewsPlan()),ext,{signal}));
               newsLocalFallback=true;continue;
             }
             if(!result||!current())return {aborted:true,sources:[]};
@@ -1384,7 +1393,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             const raw=JSON.stringify(files.evidencePlan(ext,evidence));
             cards.push(await documentStore.create(raw,ext,{signal}));
           }else{
-            const result=await files.generateArtifact({format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,
+            const result=await files.generateArtifact({format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
@@ -1392,7 +1401,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             cards.push(result.card);
           }
         }
-        return finish('Created '+cards.map(c=>c.name).join(', ')+'.'+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
+        return finish('Created '+cards.map(c=>c.name).join(', ')+'.'+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
       }catch(error){
         return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'. ':'')+
           files.artifactExportError(error));

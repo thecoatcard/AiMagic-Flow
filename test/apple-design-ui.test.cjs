@@ -119,8 +119,13 @@ if (!process.versions.electron) {
     const {nodeId}=await debug.sendCommand('DOM.querySelector',{nodeId:docRoot.nodeId,selector:'#chat-file-attach'});
     await debug.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:['focus-visible']});
     const ring=await run(()=>{const s=getComputedStyle(document.getElementById('chat-file-attach'));return {style:s.outlineStyle,width:s.outlineWidth}});
-    debug.detach();
     assert.equal(ring.style,'solid');assert.equal(ring.width,'2px');
+    await debug.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:[]});
+    debug.detach();
+    await run(()=>document.getElementById('aiMagic-chat-input').focus());
+    await delay(180);
+    const typing=await run(()=>{const input=document.getElementById('aiMagic-chat-input'),composer=document.querySelector('.aimagic-composer'),a=getComputedStyle(input),b=getComputedStyle(composer);return {focus:document.activeElement===input,input:a.outlineStyle,composer:b.outlineStyle,shadow:a.boxShadow,containerShadow:b.boxShadow};});
+    assert.equal(typing.focus,true);assert.equal(typing.input,'none');assert.equal(typing.composer,'none');assert.equal(typing.shadow,'none');
     await run(()=>{applyTheme('coatcard-dark');document.getElementById('composer-apps').click()});
     await waitFor(()=>document.querySelector('#apps-connected .flow-app-row'));await delay(300);
     await screenshot('apps-coatcard-dark');
