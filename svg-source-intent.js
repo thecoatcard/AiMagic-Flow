@@ -23,10 +23,19 @@
     if(new RegExp('^'+source+'(?:\\b|$)').test(text))return true;
     return new RegExp('\\b(?:show|give|provide|write|generate|return|output|print|display|share|send|produce|want|need)\\b[^.!?;:]{0,65}\\b'+source+'\\b').test(text);
   }
+  // SVG-like code is still source when recovery prose, a broken fence or an
+  // XML declaration comes before its root. Inspect the first real markup tag;
+  // ordinary HTML/XML documents containing a nested SVG stay ordinary code.
+  function isStandaloneSvgSource(value){
+    if(typeof value!=='string')return false;
+    const markup=value.replace(/<!--(?:(?!--)[\s\S])*-->|<\?[^?]*\?>/g,'');
+    const first=/<\s*(?:!DOCTYPE\s+([A-Za-z_][\w:.-]*)|([A-Za-z_][\w:.-]*))(?=[\s/>"'=]|$)/i.exec(markup);
+    return !!first&&(first[1]||first[2]).toLowerCase().split(':').at(-1)==='svg';
+  }
   // Safe plain-text placeholder while Markdown's lazy bundle loads; never briefly
   // expose model SVG just because the renderer isn't ready yet.
   function mayContainVector(value){
     return typeof value==='string'&&/(?:^|\n) {0,3}(?:```+|~~~+)\s*(?:flow-svg|svg|mermaid)\b|<\s*svg\b/i.test(value);
   }
-  return {wantsSvgSource:value=>wantsDiagramSource(value,'svg'),wantsMermaidSource:value=>wantsDiagramSource(value,'mermaid'),mayContainVector};
+  return {wantsSvgSource:value=>wantsDiagramSource(value,'svg'),wantsMermaidSource:value=>wantsDiagramSource(value,'mermaid'),mayContainVector,isStandaloneSvgSource};
 });

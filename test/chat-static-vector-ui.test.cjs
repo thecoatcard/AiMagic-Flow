@@ -134,6 +134,25 @@ if(!process.versions.electron){
   await render(fence('xml',hierarchy));
   await run("document.querySelector('#out .flow-diagram-card .flow-diagram-download').click()");await wait("savedVectors.length===5");assert.ok(parseAsset(await run('savedVectors[4]')));
   if(process.env.AIMAGIC_SVG_XML_SNAPSHOT){win.setContentSize(1100,900);await delay(180);const painted=new Promise(resolve=>win.webContents.once('paint',(_e,_d,img)=>resolve(img)));win.webContents.invalidate();const img=await Promise.race([painted,delay(1000).then(()=>win.webContents.capturePage())]);assert.ok(!img.isEmpty());fs.writeFileSync(path.join(__dirname,'svg-xml-preview.png'),img.toPNG());}
+  // Malformed model-generated duplicate download block with recovery prose and
+  // nested fence must not expose invalid XML by default or offer .xml saving.
+  const malformed='Downloadable SVG:\n~~~svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 50" aria-label="broken < input">\nRecovery prose\n<rect width="50" height="50"/>\n</svg>';
+  const mixed=fence('flow-svg',example)+'\n\n'+fence('xml',malformed);
+  await render(mixed.slice(0,-3),true);
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-rich-pending').length"),2);
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),0);
+  await render(mixed);
+  assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card').length"),1);
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-vector-fallback').length"),1);
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),0);
+  await run("document.querySelector('#out .aiMagic-vector-fallback summary').click()");await wait("!!document.querySelector('#out .aiMagic-vector-fallback .aiMagic-download-btn')");
+  assert.equal(await run("document.querySelector('#out .aiMagic-vector-fallback .aiMagic-download-btn').dataset.fileName"),'code.txt');
+  assert.match(await run("document.querySelector('#out .aiMagic-vector-fallback .aiMagic-code-lang').textContent"),/text only/i);
+  await render(fence('xml',malformed),false,true);
+  assert.equal(await run("document.querySelector('#out .aiMagic-download-btn').dataset.fileName"),'code.txt');
+  assert.match(await run("document.querySelector('#out .aiMagic-code-lang').textContent"),/text only/i);
+  await render(fence('xml','<config><svg/></config>'));
+  assert.equal(await run("document.querySelector('#out .aiMagic-download-btn').dataset.fileName"),'code.xml');
   const attacks=[
     svg('<!-- inert comment with <script>bad</script> --><script>window.__pwned=1</script>'),
     svg('<!-- broken -- comment --><rect/>'),

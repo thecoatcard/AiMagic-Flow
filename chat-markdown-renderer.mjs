@@ -30,6 +30,8 @@ import markdown from 'highlight.js/lib/languages/markdown';
 import { parseChartSpec, renderChartHtml, attachChartTooltip, mountWidget, loadMermaid } from './chat-rich.mjs';
 import { mountStaticDiagram, refreshDiagramViewer } from './chat-diagram-viewer.mjs';
 import { renderStaticVector } from './chat-static-vector.mjs';
+import svgSourceIntent from './svg-source-intent.js';
+const { isStandaloneSvgSource } = svgSourceIntent;
 
 const languages = {
   javascript, js: javascript, jsx: javascript,
@@ -92,13 +94,13 @@ function codeDownloadName(language) {
 }
 
 function renderPlainCode(text, kind) {
-  return renderCode({ text, lang: PLAIN_LANGUAGE[kind] || '', label: kind, forceCode: true });
+  return renderCode({ text, lang: PLAIN_LANGUAGE[kind] || '', label: kind==='flow-svg'?'SVG source (text only)':kind, forceCode: true });
 }
 
 function startsWithSvg(text) { return /^\s*(?:<\?xml[^>]*>\s*|<!--[\s\S]*?-->\s*)*(?:<svg\b|<!DOCTYPE\s+svg\b)/i.test(text); }
 function renderCode({ text, lang = '', label: forcedLabel, forceCode = false }) {
   let language = normalizedLanguage(lang);
-  const isVector = language === 'svg' || language === 'flow-svg' || ((!language || ['xml','html','xhtml','markup','text','txt','plaintext','plain'].includes(language)) && startsWithSvg(text));
+  const isVector = language === 'svg' || language === 'flow-svg' || ((!language || ['xml','html','xhtml','markup','text','txt','plaintext','plain'].includes(language)) && isStandaloneSvgSource(text));
   if (!forceCode && isVector) {
     if (svgSourceRender) language = 'svg';
     else language = 'flow-svg';
@@ -108,7 +110,7 @@ function renderCode({ text, lang = '', label: forcedLabel, forceCode = false }) 
     return `<div class="aiMagic-rich" data-kind="${language}" data-src="${encodeCode(text)}"><div class="aiMagic-rich-pending">${RICH_LABEL[language]}…</div></div>`;
   }
   const knownLanguage = hljs.getLanguage(language) ? language : '';
-  const label = forcedLabel || knownLanguage || (language ? language : 'text');
+  const label = forcedLabel || (language==='svg'?'SVG source (text only)':'') || knownLanguage || (language ? language : 'text');
   let highlighted;
   try {
     highlighted = knownLanguage && !streamingRender

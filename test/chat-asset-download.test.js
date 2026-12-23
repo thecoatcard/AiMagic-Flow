@@ -31,6 +31,19 @@ test('the validator rejects executable XML, remote resources, encoded/obfuscated
     '<svg><rect /></svg>',svg('<g></svg>'),svg('')+svg(''),
   ])assert.equal(validateSvg(value),false,value);
 });
+test('malformed SVG and disguised markup cannot be downloaded as images or executable markup',()=>{
+  const malformed=[svg('<rect aria-label="raw < character"/>'),svg('<rect x="1" x="2"/>'),svg('<text>forbidden ]]></text>'),svg('<rect x="1"/>').replace('</svg>',''),svg('<rect/>')+'\nRecovery prose'];
+  for(const value of malformed){
+    assert.equal(validateSvg(value),false,value);
+    assert.equal(parseAsset({kind:'diagram',name:'diagram.svg',content:value}),null);
+    for(const ext of ['xml','html'])assert.equal(parseAsset({kind:'code',name:'code.'+ext,content:'Downloadable SVG:\n'+value}),null);
+    const inert=parseAsset({kind:'code',name:'code.txt',content:value});assert.equal(inert.content,value);
+  }
+  assert.equal(parseAsset({kind:'code',name:'code.xml',content:svg('<rect/>')}),null,'raw valid SVG must still use safe diagram route');
+  assert.ok(parseAsset({kind:'diagram',name:'diagram.svg',content:svg('<rect aria-label="encoded &lt; character"/>')}));
+  assert.ok(parseAsset({kind:'code',name:'code.xml',content:'<document><svg/></document>'}));
+  assert.ok(parseAsset({kind:'code',name:'code.html',content:'<!DOCTYPE html><html><svg></svg></html>'}));
+});
 test('download payloads accept safe source extensions and exact UTF-8 text but no paths, devices or raw SVG code images',()=>{
   const raw='  const sample = "héllo 🧪";\r\n';
   const code=parseAsset({kind:'code',name:'code.ts',content:raw});

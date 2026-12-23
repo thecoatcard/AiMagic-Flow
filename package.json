@@ -24,6 +24,7 @@
     "playwright-core": "1.59.1",
     "pptxgenjs": "4.0.1",
     "sax": "1.6.1",
+    "saxes": "5.0.1",
     "uiohook-napi": "^1.5.5"
   },
   "devDependencies": {

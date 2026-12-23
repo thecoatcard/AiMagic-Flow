@@ -2,7 +2,8 @@
 // The renderer can suggest a basename and supply text; it can never choose the
 // destination path or bypass the native, user-confirmed Save As dialog.
 const path = require('node:path');
-const sax = require('sax');
+const { SaxesParser } = require('saxes');
+const { isStandaloneSvgSource } = require('./svg-source-intent');
 const MAX_ASSET_BYTES = 2 * 1024 * 1024;
 const CODE_EXTENSIONS = new Set(['txt','js','jsx','ts','tsx','py','java','html','xml','css','scss','json','jsonc','yaml','yml','sql','sh','bash','zsh','ps1','c','cpp','cs','go','rs','php','rb','kt','swift','graphql','dockerfile','md']);
 const SVG_NS='http://www.w3.org/2000/svg', XLINK_NS='http://www.w3.org/1999/xlink', XML_NS='http://www.w3.org/XML/1998/namespace', XMLNS_NS='http://www.w3.org/2000/xmlns/';
@@ -16,7 +17,7 @@ const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:[ .]|$)/i;
 
 function validCss(css) {
   // Reject escape sequences, at-rules and obfuscated resource syntax. XML entities
-  // have already been decoded by sax. Only literal local fragment URLs may survive.
+  // have already been decoded by the strict XML parser. Only literal local fragment URLs may survive.
   if (typeof css !== 'string' || CONTROL.test(css) || /\\/.test(css)) return false;
   let clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
   if (/\/\*|\*\//.test(clean)) return false;
@@ -39,11 +40,15 @@ function validateSvg(content) {
   let nodes=0, root=false, failed=false;
   const stack=[];
   const fail=()=>{ failed=true; throw new Error('Unsafe SVG'); };
-  const parser=sax.parser(true,{xmlns:true,strictEntities:true,position:false});
-  parser.onerror=fail;
-  parser.ondoctype=fail;
-  parser.onprocessinginstruction=fail;
-  parser.onopentag=node=>{
+  // The previous sax strict mode accepted raw '<' in quoted attributes,
+  // duplicate attributes and forbidden ']]>' character data. Saxes enforces
+  // well-formed XML before the existing resource/element/attribute allowlists.
+  const parser=new SaxesParser({xmlns:true});
+  parser.on('error',fail);
+  parser.on('doctype',fail);
+  parser.on('processinginstruction',fail);
+  parser.on('xmldecl',fail);
+  parser.on('opentag',node=>{
     if (++nodes>30000 || stack.length>96 || node.uri!==SVG_NS || !SVG_ELEMENTS.has(node.local)) fail();
     if (!root) { if(node.local!=='svg'||stack.length)fail();root=true; }
     else if (!stack.length || stack.at(-1).name==='style') fail();
@@ -64,14 +69,14 @@ function validateSvg(content) {
       if (attr.uri || (!SVG_ATTRS.has(n) && !/^aria-[a-z-]+$/.test(n) && !/^data-[a-z0-9-]+$/.test(n))) fail();
       if (n==='style'||URL_ATTRS.has(n)) { if(!validCss(value))fail(); }
     }
-  };
+  });
   const text=value=>{ if(stack.at(-1)?.name==='style')stack.at(-1).css+=value; else if(!stack.length&&value.trim())fail(); };
-  parser.ontext=text;
-  parser.oncdata=text;
-  parser.onclosetag=()=>{
+  parser.on('text',text);
+  parser.on('cdata',text);
+  parser.on('closetag',()=>{
     const frame=stack.pop();
     if (!frame || (frame.name==='style'&&!validCss(frame.css))) fail();
-  };
+  });
   try {parser.write(content).close();return root&&!failed&&stack.length===0;}
   catch{return false;}
 }
@@ -82,6 +87,10 @@ function parseAsset(request) {
   if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,78}\.[A-Za-z0-9]{1,12}$/.test(name)||name.includes('..')||RESERVED_NAME.test(name)||!content.trim()||CONTROL.test(content)||Buffer.byteLength(content,'utf8')>MAX_ASSET_BYTES) return null;
   const ext=path.extname(name).slice(1).toLowerCase();
   if(kind==='diagram' ? ext!=='svg'||!validateSvg(content) : !CODE_EXTENSIONS.has(ext))return null;
+  // Never export unsanitized SVG source under a misleading markup extension.
+  // A genuine standalone SVG image must use the validated diagram route;
+  // source (including broken XML) is available only as inert .txt.
+  if(kind==='code'&&['xml','html'].includes(ext)&&isStandaloneSvgSource(content))return null;
   return {kind,name,content,ext};
 }
 function safeSelectedPath(selected,asset) {

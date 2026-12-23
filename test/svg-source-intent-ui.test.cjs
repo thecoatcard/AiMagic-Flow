@@ -87,6 +87,16 @@ if(!process.versions.electron){
   await run("document.getElementById('aiMagic-chat-messages').scrollTop=document.getElementById('aiMagic-chat-messages').scrollHeight");
   await wait("!!document.querySelectorAll('.aiMagic-chat-message.ai')[4].querySelector('.aiMagic-vector-fallback')");
   assert.equal(await run("document.querySelectorAll('.aiMagic-chat-message.ai')[4].querySelectorAll('.aiMagic-code-container').length"),0);
+  const broken='Downloadable SVG:\n~~~svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" aria-label="raw < input">\nRecovery prose\n<rect width="40" height="40"/></svg>';
+  const sixth=await ask('Draw another diagram and let me download it.',5);
+  const mixed=fence('svg',visual)+'\n\n'+fence('xml',broken);
+  send(sixth,'chat:chunk',mixed.slice(0,-3));await wait("chatStreamEl?.querySelectorAll('[data-kind=flow-svg] .aiMagic-rich-pending').length===2");
+  assert.equal(await run("chatStreamEl.querySelectorAll('.aiMagic-code-container').length"),0);
+  send(sixth,'chat:done',mixed);await wait("!chatStreaming&&!!"+lastAI+"?.querySelector('.flow-diagram-card')&&!!"+lastAI+"?.querySelector('.aiMagic-vector-fallback')");
+  assert.equal(await run(lastAI+".querySelectorAll('.aiMagic-code-container').length"),0);
+  await run(lastAI+".querySelector('.aiMagic-vector-fallback summary').click()");await wait("!!"+lastAI+"?.querySelector('.aiMagic-vector-fallback .aiMagic-download-btn')");
+  await run(lastAI+".querySelector('.aiMagic-vector-fallback .aiMagic-download-btn').click()");await delay(50);
+  assert.equal(downloads.at(-1).name,'code.txt');assert.equal(downloads.at(-1).content,broken);assert.ok(parseAsset(downloads.at(-1)));
   assert.equal(external,0);
   console.log('Real typed IPC, image-first streaming, explicit source, opt-in unsafe text, exact .svg/.txt downloads, and three-turn reload all passed.');
   win.destroy();app.exit(0);
