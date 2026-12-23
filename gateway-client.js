@@ -455,6 +455,7 @@ async function streamFlowChat({
   images,
   files,
   temperature,
+  responseFormat,
   model = DEFAULT_TEXT_MODEL,
   tools = [],
   toolProfile,
@@ -486,6 +487,13 @@ async function streamFlowChat({
   const normalizedFiles = Array.isArray(files) ? files.map(file => ({ mimeType: file.mimeType, data: file.data })) : [];
   if (normalizedFiles.length) input.files = normalizedFiles;
   if (typeof temperature === 'number') input.temperature = temperature;
+  // Structured document plans are opt-in; text chat and tool requests keep their existing shape.
+  if (responseFormat !== undefined) {
+    if (responseFormat !== 'json' || toolProfile || (Array.isArray(tools) && tools.length)) {
+      throw new GatewayError('Invalid structured response format.', { code: 'INVALID_CONFIG' });
+    }
+    input.responseFormat = responseFormat;
+  }
   // Opt-in structured tool calls. Absent fields leave the request exactly as before.
   const declarations = toolProfile ? normalizeFunctionDeclarations(functionDeclarations) : [];
   if (toolProfile) {
@@ -530,7 +538,7 @@ async function streamFlowChat({
     // Only a confirmed failed/cancelled replay may be resubmitted, within the original budget.
     if (['FAILED', 'CANCELLED'].includes(payload?.state) && !idempotencyKey && !freshRetry && !signal?.aborted) {
       return streamFlowChat({
-        gatewayUrl, accessToken, text, systemInstruction, history, images, files, temperature, model, tools, toolProfile, functionDeclarations,
+        gatewayUrl, accessToken, text, systemInstruction, history, images, files, temperature, responseFormat, model, tools, toolProfile, functionDeclarations,
         signal, onChunk, onEvent, onToolCall, onUnauthorizedRefresh, fetchImpl, freshRetry: true, continuationRetry,
       });
     }
@@ -635,7 +643,7 @@ async function streamFlowChat({
       };
     }
     if (err instanceof GatewayError && err.code === 'PROVIDER_INTERRUPTED' &&
-        !continuationRetry && !idempotencyKey && accumulated.trim() && !toolCalls.length &&
+        !responseFormat && !continuationRetry && !idempotencyKey && accumulated.trim() && !toolCalls.length &&
         !normalizedImages.length && !normalizedFiles.length &&
         !normalizedHistory.some(turn => turn.toolCalls?.length || turn.toolResults?.length) &&
         Buffer.byteLength(accumulated, 'utf8') <= 128 * 1024 && !signal?.aborted) {

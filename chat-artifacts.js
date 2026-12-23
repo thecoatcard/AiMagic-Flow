@@ -20,8 +20,16 @@ const outputBoundary=/\b(?:using|based on|from|about|on|of|with|for|explaining|d
 const formatWords=/^(?:(?:an?|the|both|all|a new|downloadable|editable)\s+)*(?:pdf|docx|word (?:document|file)|pptx?|powerpoint|slide deck|presentation|xlsx|excel (?:sheet|workbook|spreadsheet|file)|csv|txt|text file|json|odt|ods|epub|rtf|pages file|zip file|xls|pptm|docm)\b/i;
 const unsupportedFormats=/\b(?:odt|ods|epub|rtf|pages file|zip file|xls|pptm|docm)\b/i;
 function routeFiles(prompt){
-  const s=String(prompt||'').trim();
-  if(!/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:create|make|generate|prepare|produce|write|build|draft|export|give(?: me)?|save|convert|download|i (?:want|need)|turn|put|send me|summari[sz]e|analy[sz]e)\b/i.test(s))return null;
+  const s=String(prompt||'').trim().replace(/[’‘]/g,"'");
+  if(!/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:create|make|generate|prepare|produce|write|build|draft|export|give(?: me)?|save|convert|download|i (?:want|need)|turn|put|send me|summari[sz]e|analy[sz]e)\b/i.test(s)){
+    // Natural deliverable labels such as “Today’s news PPT, with article details”
+    // carry the same explicit file intent as a command. Never route a question
+    // about a format or a code-writing request just because it mentions PDF.
+    if(/^(?:what|why|when|where|who|how|is|are|do|does|can|could|would|should|define|explain|tell me|describe|compare)\b/i.test(s)||s.includes("?"))return null;
+    const noun=s.match(/^([^\n]{2,300}?)\s+(pdf|docx|word (?:document|file)|pptx?|powerpoint(?: presentation)?|slide deck|xlsx|excel (?:sheet|workbook|spreadsheet|file)|csv|txt|text file|json|epub|rtf|zip file)\b(?:\s*[,;]?\s+(with|including|containing|and|then)\s+([^\n]{1,300}))?[.!]*$/i);
+    if(!noun||/\b(?:program|script|function|parser|reader|writer|converter|generator|library|utility|app)\s+(?:for|to|that)\b/i.test(noun[1]))return null;
+    return routeFiles("Create a "+noun[2]+" on "+noun[1]+(noun[3]?" "+noun[3]+" "+noun[4]:""));
+  }
   const tutorial=/\b(?:about how to|on how to|explain(?:ing)? how to|how to use)\b/i.test(s);
   const prefix=s.split(outputBoundary)[0];
   // Explicit final output qualifiers also support "report on Java as a PDF"
@@ -61,7 +69,7 @@ function routeFiles(prompt){
   // search; this check complements publicQueryAllowed in the actual web path.
   if(web&&!app&&/\b(?:my|our)\s+(?:inbox|mail|emails?|messages?|files?|documents?|contacts?|drafts?|accounts?|calendar|records?)\b|\b(?:private|confidential)\s+(?:records?|details?|data|information)\b/i.test(s))
     return {formats:[],error:'Specify a public topic separately from private app data.'};
-  const prior=/\b(?:of|from|about|on|using|based on|convert|turn|save|export|want|need|put|make|write|summari[sz]e)\s+(?:the\s+)?(?:that|those|these|above|previous|this|it)\s*(?:notes?|answer|response|summary|report|content|information|results?|discussion|conversation|text|material|into|in|as|a\b|$)/i.test(s);
+  const prior=/\b(?:of|from|about|on|using|based on|convert|turn|save|export|want|need|put|make|write|summari[sz]e)\s+(?:the\s+)?(?:that|those|these|above|previous|this|it)\s*(?:notes?|answer|responses?|explanations?|repl(?:y|ies)|messages?|summary|report|content|information|results?|discussion|conversation|text|material|details?|tutorial|article|into|in|as|a\b|$)/i.test(s);
   // A bare follow-up such as "give downloadable ppt" means export the
   // preceding useful answer, not ask generic chat for a nonexistent tool.
   const bare=/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:create|make|generate|prepare|produce|write|build|draft|export|give(?: me)?|save|convert|download|i (?:want|need)|turn|put|send me)\s+(?:(?:an?|the|this|that|downloadable|editable|new|as|in)\s+)*(?:pdf|docx|word (?:document|file)|pptx?|powerpoint(?: (?:deck|presentation))?|slide deck|presentation|xlsx|excel (?:sheet|workbook|spreadsheet|file)|csv|txt|text file|json)(?:\s+(?:file|please))?[.!?]*$/i.test(s)&&(/\bdownloadable\b/i.test(s)||/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:give(?: me)?|export|download|convert|save|send me)\b/i.test(s));
@@ -69,7 +77,7 @@ function routeFiles(prompt){
   const synthesize=/\b(?:summari[sz](?:e|ing)|summary|digest|analysis|analy[sz]e|compare|comparison|findings|overview|brief(?:ing)?|recommendations?|research report|report)\b/i.test(s);
   const query=source==='web'?(suffix?s.slice(0,s.lastIndexOf(suffix)).replace(/\b(?:as|in|into|to)\s*$/i,'').replace(/^(?:(?:please|can you|could you|would you)\s+)*(?:create|make|generate|prepare|produce|write|build|draft|export|give(?: me)?|save|convert|download)\s+(?:an?\s+|the\s+)?(?:report|summary|brief|document|file)?\s*/i,''):s.slice(prefix.length))
     .replace(/^(?:of|on|about|for|from|with|using|based on|explaining|summari[sz]ing|describing|regarding)\s+/i,'').trim():undefined;
-  return {formats,source,app,...(query!==undefined&&{query}),...((synthesize&&source!=='model'||source==='history'&&formats.some(f=>['pdf','docx','pptx'].includes(f))&&!/\b(?:verbatim|as[ -]is|exactly as (?:written|shown)|without (?:changes|summari[sz]ing)|raw export)\b/i.test(s))&&{synthesize:true})};
+  return {formats,source,app,...(query!==undefined&&{query}),...((synthesize&&source!=='model'||source==='history'&&formats.some(f=>f==='pptx')&&!/\b(?:verbatim|as[ -]is|exactly as (?:written|shown)|without (?:changes|summari[sz]ing)|raw export)\b/i.test(s))&&{synthesize:true})};
 }
 function artifactIntent(prompt){return routeFiles(prompt)?.formats[0]||null;}
 // Only an actual substantive prior assistant answer can be reformatted;
@@ -80,7 +88,7 @@ function historyArtifactEvidence(history){
   const last=[...history].reverse().find(t=>{
     if(t?.role!=='model'||typeof t.text!=='string'||!t.text.trim())return false;
     const text=t.text.trim();
-    if(/^(?:Created [^\n]{0,220}\.(?:\s|$)|No source content was available|Verified dated news headlines may be available|Could not complete the export|The AI did not return a complete valid document plan|The document renderer could not create the file|Gateway returned HTTP|Direct (?:file generation|binary download)[\s\S]{0,250}(?:not supported|not available)|I (?:cannot|can't|am unable to) (?:directly )?(?:generate|create|provide) (?:a )?(?:downloadable|binary|file))/i.test(text))return false;
+    if(/^(?:Created [^\n]{0,220}\.(?:\s|$)|No source content was available|Verified dated news headlines may be available|Could not complete the export|The document planner|The source material or generated document|The draft did not cite|The AI did not return a complete valid document plan|The document renderer could not create the file|Gateway returned HTTP|Direct (?:file generation|binary download)[\s\S]{0,250}(?:not supported|not available)|I (?:cannot|can't|am unable to) (?:directly )?(?:generate|create|provide) (?:a )?(?:downloadable|binary|file))/i.test(text))return false;
     return true;
   });
   return last?[{heading:'Previous conversation answer (not independently verified)',text:last.text}]:[];
@@ -160,6 +168,54 @@ function evidencePlan(format,items){
   const table={headers:['Source','Content'],rows:sections.flatMap(s=>s.paragraphs.map(p=>[s.heading,p]))};
   return format==='csv'?{filename,...table}:{filename,title,sheets:[{name:'Evidence',...table}]};
 }
+function historyExportPlan(format,items){
+  const evidence=dedupeEvidence(items);
+  if(!evidence.length)throw artifactError('FLOW_ARTIFACT_SOURCE_EMPTY','No preceding answer is available.');
+  if(format!=='pdf'&&format!=='docx')return evidencePlan(format,evidence);
+  const filename='Conversation-answer.'+format,title='Previous conversation answer (not independently verified)';
+  const sections=[];
+  const addSection=heading=>{const section={heading,paragraphs:[]};sections.push(section);return section;};
+  let section=addSection('Conversation content (not independently verified)');
+  function addParagraph(value){
+    if(!value.trim())return;
+    // Do not cut a Unicode surrogate pair. Retain the actual Markdown/code
+    // text and use the renderer's line wrapping rather than deleting content.
+    for(let offset=0;offset<value.length;){
+      let end=Math.min(value.length,offset+8800);
+      if(end<value.length&&/[\uD800-\uDBFF]/.test(value[end-1]))end--;
+      const chunk=value.slice(offset,end);offset=end;
+      if(section.paragraphs.length>=150){
+        if(sections.length>=80)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Prior answer exceeds document section limits.');
+        section=addSection('Conversation content continued');
+      }
+      // A chunk made solely of line/space formatting does not carry content.
+      if(chunk.trim())section.paragraphs.push(chunk);
+    }
+  }
+  for(const item of evidence){
+    let fence=null,buffer=[];
+    const flush=()=>{if(buffer.length)addParagraph(buffer.join(''));buffer=[];};
+    for(const line of item.text.match(/[^\n]*\n|[^\n]+$/g)||[]){
+      const marker=line.match(/^ {0,3}(`{3,}|~{3,})/);
+      if(marker){
+        if(!fence)fence=marker[1];else if(marker[1][0]===fence[0]&&marker[1].length>=fence.length)fence=null;
+        buffer.push(line);continue;
+      }
+      const heading=!fence&&line.match(/^ {0,3}#{1,6}\s+(.+?)\s*$/);
+      if(heading&&heading[1].length<=170&&sections.length<80){
+        flush();section=addSection(heading[1]);continue;
+      }
+      buffer.push(line);
+      if(!fence&&/^\s*$/.test(line))flush();
+    }
+    flush();
+  }
+  // Empty headings still matter; retain their text if there is no body below.
+  const nonempty=sections.filter((part,i)=>part.paragraphs.length||i>0).map(part=>part.paragraphs.length?part:{...part,paragraphs:[part.heading]});
+  const plan={filename,title,sections:nonempty};
+  try{parsePlan(JSON.stringify(plan),format);}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Prior answer exceeds document limits.');}
+  return plan;
+}
 const schemas={
   pdf:'{"filename":"name.pdf","title":"Title","sections":[{"heading":"Section","paragraphs":["Text"],"bullets":["Item"],"tables":[{"headers":["A","B"],"rows":[["1","2"]]}]}]}',
   docx:'{"filename":"name.docx","title":"Title","sections":[{"heading":"Section","paragraphs":["Text"],"bullets":["Item"],"tables":[{"headers":["A","B"],"rows":[["1","2"]]}]}]}',
@@ -195,7 +251,13 @@ const artifactError=(code,message)=>Object.assign(Error(message),{code});
 const bad=()=>{throw artifactError('FLOW_ARTIFACT_PLAN_INVALID','The document plan was invalid or exceeded safe file limits. Request a smaller or simpler file.');};
 function artifactExportError(error){
   switch(error?.code){
-    case 'FLOW_ARTIFACT_SOURCE_LIMIT':return 'The source material or generated document exceeds the safe export limits. No partial synthesis was created for that format; narrow the request.';
+    case 'FLOW_ARTIFACT_SOURCE_EMPTY':return 'No previous answer or source content was available for the export.';
+    case 'FLOW_ARTIFACT_EVIDENCE_INVALID':return 'The draft did not cite its retrieved source content correctly. No file was created.';
+    case 'FLOW_ARTIFACT_GATEWAY_INTERRUPTED':return 'The document planner was interrupted by the model provider. It could not return a complete plan.';
+    case 'FLOW_ARTIFACT_GATEWAY_AUTH':return 'The document planner could not authenticate. Sign in again and retry.';
+    case 'FLOW_ARTIFACT_GATEWAY_QUOTA':return 'The document planner reached a request limit. Try again later.';
+    case 'FLOW_ARTIFACT_GATEWAY_FAILED':return 'The document planner could not complete its request. No file was created. Try again.';
+    case 'FLOW_ARTIFACT_SOURCE_LIMIT':return 'The source material or generated document exceeds the safe export limits. No partial document was created for that format; narrow the request.';
     case 'FLOW_ARTIFACT_PLAN_INVALID':return 'The AI did not return a complete valid document plan. No file was created. Try again or split the requested document into sections.';
     case 'FLOW_ARTIFACT_FONT_UNAVAILABLE':return 'The PDF contains text that cannot be rendered with available fonts. No text was silently removed. Try a Word document instead.';
     case 'FLOW_ARTIFACT_RENDER_FAILED':return 'The document renderer could not create the file. No file was saved.';
@@ -474,14 +536,26 @@ function downloadHandler({store,getWindow,getGeneration,showSaveDialog,getDownlo
   };
 }
 function combinedArtifactUsage(a,b){if(!a||!b)return null;const n=(v)=>Number.isFinite(v)?v:0;const tokens=u=>({input:n(u.input_tokens??u.inputTokens??u.promptTokenCount),output:n(u.output_tokens??u.outputTokens??(n(u.candidatesTokenCount)+n(u.thoughtsTokenCount)))});const x=tokens(a),y=tokens(b);return {input_tokens:x.input+y.input,output_tokens:x.output+y.output};}
+function plannerError(error){
+  if(error?.code==='PROVIDER_INTERRUPTED')return artifactError('FLOW_ARTIFACT_GATEWAY_INTERRUPTED','Model interrupted during document planning.');
+  if(error?.status===401||error?.status===403)return artifactError('FLOW_ARTIFACT_GATEWAY_AUTH','Model request was not authorized.');
+  if(error?.status===429)return artifactError('FLOW_ARTIFACT_GATEWAY_QUOTA','Model request was limited.');
+  return artifactError('FLOW_ARTIFACT_GATEWAY_FAILED','Model document request failed.');
+}
 async function generateArtifact({format,guidance,prompt,history,signal,stream,store,auth}){
   const instruction=artifactInstruction(format,guidance);
   const extra='\n\nFORMAT CHECK: for PDF and DOCX, code samples belong inside paragraphs as JSON strings with escaped newlines and quotes, not a new code property. Table rows must match header width. Do not include extra fields. Close every array and object.';
   let previousUsage=null;
   for(let attempt=0;attempt<2;attempt++){
     if(signal?.aborted)return null;
-    const retryNote=attempt?'\n\nRECOVERY: The previous completed response was not a valid complete plan. Regenerate the requested document from scratch using the exact schema. Return one complete JSON object only; do not append to the previous response. Avoid malformed code strings, keep sections focused, and preserve every requested topic. If the full requested depth cannot fit, explicitly label the scope.':'';
-    const out=await stream({...auth,model:'text_fast',text:prompt,history,systemInstruction:instruction+extra+retryNote,tools:[],signal,temperature:0.2,continuationRetry:true});
+    const retryNote=attempt?'\n\nRECOVERY: The previous response was interrupted or was not a valid complete plan. Regenerate the requested document from scratch using the exact schema. Return one complete JSON object only; do not append to the previous response. Avoid malformed code strings, keep sections focused, and preserve every requested topic. If the full requested depth cannot fit, explicitly label the scope.':'';
+    let out;
+    try{out=await stream({...auth,model:'text_fast',text:prompt,history,systemInstruction:instruction+extra+retryNote,tools:[],signal,temperature:0.2,continuationRetry:true,responseFormat:'json'});}
+    catch(error){
+      if(signal?.aborted)return null;
+      if(error?.code==='PROVIDER_INTERRUPTED'&&attempt===0)continue;
+      throw plannerError(error);
+    }
     if(out.aborted||signal?.aborted)return null;
     try{
       if(out.truncated===true)bad();
@@ -515,7 +589,12 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
     if(signal?.aborted)return null;
     const retryNote=attempt?'\n\nRECOVERY: Regenerate one valid complete plan from the same sourceData only. Cite provided [S#] labels, use exact fields and escape JSON strings. Do not extend or repair the partial prior response.':'';
     if(Buffer.byteLength(systemInstruction+retryNote,'utf8')>CHAT_LIMITS.systemInstruction)throw limitError();
-    out=await stream({...auth,model:'text_fast',text,history:[],systemInstruction:systemInstruction+retryNote,tools:[],signal,temperature:0.2,continuationRetry:true});
+    try{out=await stream({...auth,model:'text_fast',text,history:[],systemInstruction:systemInstruction+retryNote,tools:[],signal,temperature:0.2,continuationRetry:true,responseFormat:'json'});}
+    catch(error){
+      if(signal?.aborted)return null;
+      if(error?.code==='PROVIDER_INTERRUPTED'&&attempt===0)continue;
+      throw plannerError(error);
+    }
     if(out.aborted||signal?.aborted)return null;
     try{if(out.truncated===true)bad();parsed=parsePlan(out.text,format);break;}
     catch(e){if(e?.code!=='FLOW_ARTIFACT_PLAN_INVALID'||attempt!==0)throw e;previousUsage=out.usage;}
@@ -525,10 +604,10 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
   // checks reference provenance, not semantic entailment of all model claims.
   const serialized=JSON.stringify(parsed);
   const refs=[...serialized.matchAll(/\[S(\d+)\]/g)].map(m=>Number(m[1]));
-  if(!refs.length||refs.some(i=>!Number.isSafeInteger(i)||i<1||i>data.length))throw Error('Draft did not cite retrieved evidence.');
+  if(!refs.length||refs.some(i=>!Number.isSafeInteger(i)||i<1||i>data.length))throw artifactError('FLOW_ARTIFACT_EVIDENCE_INVALID','Draft did not cite retrieved evidence.');
   const allowedUrls=new Set(data.map(x=>x.url).filter(Boolean));
   const urlTexts=[...serialized.matchAll(/https?:\/\/[^\s"<>\\]+/gi)].map(m=>m[0].replace(/[),.;\]]+$/,''));
-  if(urlTexts.some(url=>!allowedUrls.has(url)&&!data.some(x=>x.text.includes(url))))throw Error('Draft contained an unsupported source URL.');
+  if(urlTexts.some(url=>!allowedUrls.has(url)&&!data.some(x=>x.text.includes(url))))throw artifactError('FLOW_ARTIFACT_EVIDENCE_INVALID','Draft contained an unsupported source URL.');
   // Append source identities directly from the retrieved records; a model
   // cannot change the labels, titles or links in this provenance appendix.
   const references=[...new Set(refs)].sort((a,b)=>a-b).map(i=>data[i-1]);
@@ -554,4 +633,27 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
   const card=await store.create(finalPlan,format,{signal});
   return {card,usage:previousUsage?combinedArtifactUsage(previousUsage,out.usage):out.usage};
 }
-module.exports={publicEvidence,appEvidence,historyArtifactEvidence,routeFiles,evidencePlan,generateEvidenceArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,artifactExportError,MAX_PLAN_BYTES,MAX_FILE_BYTES};
+// Pure export from a past answer must not depend on a second model call.
+// Only explicit transformations try the AI planner; if that planning fails,
+// do not claim a summary/rewrite was produced, return the original content.
+async function generateHistoryArtifact({format,evidence,synthesize,signal,store,...planning}){
+  if(signal?.aborted)return null;
+  let fallbackReason=null;
+  if(synthesize){
+    try{return await generateEvidenceArtifact({format,evidence,signal,store,...planning});}
+    catch(error){
+      if(signal?.aborted)return null;
+      if(!['FLOW_ARTIFACT_SOURCE_LIMIT','FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_EVIDENCE_INVALID',
+        'FLOW_ARTIFACT_GATEWAY_FAILED','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_GATEWAY_AUTH',
+        'FLOW_ARTIFACT_GATEWAY_QUOTA'].includes(error?.code))throw error;
+      fallbackReason=error.code;
+    }
+  }
+  const verbatim=/\b(?:verbatim|as[ -]is|exactly as (?:written|shown)|without (?:changes|summari[sz]ing)|raw export)\b/i.test(planning.prompt||'');
+  const raw=JSON.stringify(verbatim?evidencePlan(format,evidence):historyExportPlan(format,evidence));
+  try{parsePlan(raw,format);}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','The complete prior answer does not fit the requested file format.');}
+  if(signal?.aborted)return null;
+  const card=await store.create(raw,format,{signal});
+  return {card,localCopy:true,...(fallbackReason&&{fallbackReason})};
+}
+module.exports={publicEvidence,appEvidence,historyArtifactEvidence,historyExportPlan,routeFiles,evidencePlan,generateEvidenceArtifact,generateHistoryArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,artifactExportError,MAX_PLAN_BYTES,MAX_FILE_BYTES};

@@ -65,3 +65,28 @@ test('grounded export retries only an invalid completed plan, without refetching
  },store:{create:async()=>{saves++;return {id:'saved'}}}});
  assert.equal(calls,2);assert.equal(saves,1);assert.equal(result.card.id,'saved');
 });
+
+test('natural noun-phrase news PPT routes to detailed public research without format words as search terms',()=>{
+ const p='Today’s India and world news PPT, with article details and sources.';
+ const r=routeFiles(p);
+ assert.deepEqual(r.formats,['pptx']);assert.equal(r.source,'web');
+ const plan=planArtifactNews(r.query,p);
+ assert.equal(plan.detailed,true);assert.deepEqual(plan.regions.map(x=>x.query),["today's India news","today's world news"]);
+ assert.deepEqual(routeFiles('Java study notes PDF').formats,['pdf']);
+ assert.equal(routeFiles('my emails PDF').app,'GMAIL');
+ assert.ok(routeFiles('India news PPT and send it to my email').error);
+ for(const q of ['What is a PDF','How do I use PPT','Can you explain PDF?','What is a JSON file','Compare Java and Python PDF?'])assert.equal(routeFiles(q),null,q);
+});
+
+test('local PPT fallback preserves actual news excerpts, timestamps, source links and limited coverage',async()=>{
+ const {newsExcerptPptPlan}=require('../chat-artifact-news');
+ const r=await collectArtifactNews(plan(),{search:async q=>q.includes('India')?[india]:[world],lookup:async q=>q.includes('Parliament')?[indianExcerpt]:[]});
+ const local=parsePlan(JSON.stringify(newsExcerptPptPlan(r.evidence,r.missing)),'pptx');
+ assert.equal(local.slides.length,2);
+ assert.match(local.slides[0].bullets[0],/World/);
+ assert.match(local.slides[1].notes,/rural schools/);
+ assert.match(local.slides[1].notes,/https:\/\/example\.org\//);
+ assert.match(local.slides[1].notes,/news\.google\.com/);
+ const {renderBuffer,verifyMagic}=require('../chat-artifacts');
+ const bytes=await renderBuffer(local,'pptx');verifyMagic(bytes,'pptx');
+});

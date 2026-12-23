@@ -1202,3 +1202,20 @@ test('unknown outcome, prior tool history and a second partial failure never dis
   }),e=>e.code==='PROVIDER_INTERRUPTED');
   assert.equal(calls,2);
 });
+test('structured document stream passes JSON format explicitly, normal chat stays unchanged',async()=>{
+ const a={},b={};
+ const common={gatewayUrl:'https://gateway.aimagic.test',accessToken:'tok',text:'document plan'};
+ await streamFlowChat({...common,responseFormat:'json',fetchImpl:sseFetch(['event: completed\ndata: {"text":"{}","state":"SUCCEEDED"}\n\n'],a)});
+ await streamFlowChat({...common,fetchImpl:sseFetch(['event: completed\ndata: {"text":"Hi","state":"SUCCEEDED"}\n\n'],b)});
+ assert.equal(a.body.input.responseFormat,'json');assert.equal('responseFormat' in b.body.input,false);
+ for(const extra of [{responseFormat:'xml'},{responseFormat:'json',tools:['google_search']},{responseFormat:'json',toolProfile:'flow_apps',functionDeclarations:toolDeclarations}]){
+   await assert.rejects(streamFlowChat({...common,...extra,fetchImpl:async()=>{throw Error('must not send')}}),{code:'INVALID_CONFIG'});
+ }
+});
+test('JSON format never uses the text suffix continuation after a partial provider failure',async()=>{
+ let calls=0;
+ await assert.rejects(streamFlowChat({gatewayUrl:'https://gateway.aimagic.test',accessToken:'tok',text:'document',responseFormat:'json',
+   fetchImpl:async()=>{calls++;return {ok:true,status:200,body:makeSseStream(['event: started\ndata: {"request_id":"r-json"}\n\n','event: delta\ndata: {"text":"partial"}\n\n','event: error\ndata: {"code":"PROVIDER_INTERRUPTED","message":"temporary interruption","state":"FAILED"}\n\n'])}}
+ }),{code:'PROVIDER_INTERRUPTED'});
+ assert.equal(calls,1);
+});

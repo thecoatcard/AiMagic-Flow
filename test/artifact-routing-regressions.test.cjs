@@ -99,9 +99,9 @@ test('terse downloadable PowerPoint requests use the preceding answer and the lo
  assert.deepEqual(historyArtifactEvidence([{role:'user',text:'give downloadable ppt'}]),[]);
 });
 
-test('follow-up document formats apply design synthesis unless exact copying is requested',()=>{
+test('follow-up PDF and DOCX copy the previous answer locally; decks use design synthesis',()=>{
  for(const text of ['give downloadable pdf','give downloadable docx','give downloadable ppt']){
-   const route=routeFiles(text);assert.equal(route.source,'history');assert.equal(route.synthesize,true);
+   const route=routeFiles(text);assert.equal(route.source,'history');assert.equal(route.synthesize,text.endsWith('ppt')?true:undefined);
  }
  const exact=routeFiles('Make a PDF of the previous answer exactly as written');
  assert.equal(exact.source,'history');assert.equal(exact.synthesize,undefined);

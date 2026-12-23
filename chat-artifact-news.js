@@ -5,10 +5,10 @@ const {planNewsSearch,publicUrl,isArticleUrl,filterSearchArticles}=require('./ch
 const {publicQueryAllowed}=require('./chat-query-plan');
 const {publicEvidence}=require('./chat-artifacts');
 const clean=(text,max=300)=>String(text||'').replace(/\s+/g,' ').trim().slice(0,max);
-const DETAIL=/\b(?:detailed|in.depth|comprehensive|proper news|full (?:news|articles?|details)|not (?:only|just) headlines|more than headlines|news details)\b/i;
+const DETAIL=/\b(?:detailed|in.depth|comprehensive|proper news|full (?:news|articles?|details)|not (?:only|just) headlines|more than headlines|news details|article details|article summaries)\b/i;
 function planArtifactNews(query,prompt){
   if(!publicQueryAllowed(query)||!publicQueryAllowed(prompt))return null;
-  const subject=clean(query.replace(/\s+(?:and\s+)?(?:make sure|ensure)(?=\s)[\s\S]*$/i,'').replace(/\s+(?:and\s+)?(?:not (?:only|just) headlines|with (?:proper |full |detailed )?news details)\s*$/i,''),300);
+  const subject=clean(query.replace(/[’‘]/g,"'").replace(/\s+(?:and\s+)?(?:make sure|ensure)(?=\s)[\s\S]*$/i,'').replace(/\s+(?:and\s+)?(?:not (?:only|just) headlines|(?:with|including|containing) (?:proper |full |detailed )?(?:news|article) (?:details|summaries)(?: and sources)?)\s*[.!?]*$/i,''),300);
   if(!subject||!planNewsSearch(subject,[]))return null;
   const broad=/\b(?:india(?:n)?\s+(?:and|to|plus|as well as|&|through)\s+(?:the\s+)?(?:world|international|global)|(?:world|international|global)\s+(?:and|plus|&|as well as)\s+india(?:n)?)\b/i.test(subject);
   const fresh=/\b(?:today(?:['’]s|s)?|this morning|this evening)\b/i.test(subject)?"today's":"latest";
@@ -93,4 +93,22 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
     return {evidence,missing,aborted:false};
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
-module.exports={planArtifactNews,collectArtifactNews,matchingDetail,providesDetail};
+// Local evidence-only fallback after a confirmed unusable AI document plan.
+// Keep the original excerpt and both provenance URLs in speaker notes; a
+// short inline slide is not a claim that the full article was retrieved.
+function newsExcerptPptPlan(evidence,missing=[]){
+  const slides=[{title:'Verified news briefing',body:'Dated public excerpts, not full article bodies. Local evidence-only presentation.',bullets:missing.length?['Limited coverage: '+missing.join(', ')]:[],notes:'Prepared from retrieved, article-specific public search excerpts. No outside claims are added.'}];
+  for(const [i,item] of evidence.entries()){
+    const lines=String(item.text||'').split('\n');
+    const region=lines[0],title=lines[1],attribution=lines[2],dated=lines[3]?.replace(/^Date source: /,''),excerpt=lines[4]?.replace(/^Public search excerpt \(not full article\): /,''),url=lines[5]?.replace(/^Excerpt source: /,'');
+    if(lines.length!==6||!region||!title||!attribution?.startsWith('Reported by ')||!isArticleUrl(dated)||!isArticleUrl(url)||url!==item.url||!providesDetail(excerpt,title))throw Error('Incomplete verified news excerpt');
+    const label='[S'+(i+1)+']';
+    const body=excerpt.length<=205?excerpt:excerpt.slice(0,202).replace(/\s+\S*$/,'')+'…';
+    const notes=[label,region,title,attribution,'Retrieved excerpt (not full article): '+excerpt,'Date source: '+dated,'Excerpt source: '+url].join('\n');
+    if(notes.length>2500)throw Error('News excerpt provenance exceeds slide limits');
+    slides.push({title:clean(region+': '+title,75),body:body+' '+label,bullets:[clean(attribution,150)],notes});
+  }
+  if(slides.length<2)throw Error('No verified news excerpts');
+  return {filename:'Verified News Briefing.pptx',title:'Verified news briefing',theme:'navy',slides};
+}
+module.exports={planArtifactNews,collectArtifactNews,matchingDetail,providesDetail,newsExcerptPptPlan};

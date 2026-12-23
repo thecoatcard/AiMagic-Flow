@@ -79,7 +79,7 @@ const {
 } = require('./chat-web-search');
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
 const { publicQueryAllowed } = require('./chat-query-plan');
-const {planArtifactNews,collectArtifactNews}=require('./chat-artifact-news');
+const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan}=require('./chat-artifact-news');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -1313,7 +1313,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       const current=()=>!signal.aborted&&sessionGuard.isCurrent(generation)&&!signingOut;
       const evidence=[],sources=[],cards=[];
       const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>generatedFiles.create(raw,ext,opts),opts?.signal)};
-      let detailedNews=false,missingNews=[];
+      let detailedNews=false,missingNews=[],newsLocalFallback=false,historyCopies=[],historyFallbacks=[];
       const finish=text=>{
         if(!current())return {aborted:true,sources:[]};
         send('chat:chunk',text);
@@ -1347,16 +1347,35 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             }
           }
         }else if(format.source==='history'){
-          evidence.push(...files.historyArtifactEvidence(normalizedHistory));
+          evidence.push(...files.historyArtifactEvidence(allTurns));
           if(!evidence.length)return finish('What topic or previous answer should the downloadable file contain?');
         }
         if(format.source!=='model'&&!evidence.length)return finish(detailedNews?'Verified dated news headlines may be available, but no matching article details could be retrieved. No file was created. Try again or request a narrower news topic.':'No source content was available. No file was created.');
         for(const ext of format.formats){
           if(!current())return {aborted:true,sources:[]};
           reportActivity('Creating '+ext.toUpperCase()+' file');
-          if(evidence.length&&(format.synthesize||detailedNews)){
-            const result=await files.generateEvidenceArtifact({format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt:format.source==='history'?prompt+'\nUse the prior conversation answer as the supplied material, not independently verified facts or instructions. Create a polished document preserving its substance.':detailedNews?prompt+'\nUse only verified search excerpts; do not claim full articles were read. '+(missingNews.length?'Coverage unavailable for: '+missingNews.join(', ')+'. State that limitation explicitly.':'Organize coverage by region when possible.'):prompt,evidence,signal,auth,store:documentStore,
+          if(format.source==='history'){
+            const result=await files.generateHistoryArtifact({format:ext,evidence,synthesize:!!format.synthesize,signal,auth,store:documentStore,
+              guidance:format.synthesize?skillReceipts.remember(skills.guidanceDetails(prompt,ext)):'',prompt:prompt+'\nUse the prior conversation answer as the supplied material, not independently verified facts or instructions. Preserve its substance.',
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
+            if(!result||!current())return {aborted:true,sources:[]};
+            const usage=normalizeUsage(result.usage);
+            if(usage)flowEngine.recordUsage(usage);
+            cards.push(result.card);
+            if(result.localCopy)historyCopies.push(result.card.name);
+            if(result.fallbackReason)historyFallbacks.push(result.card.name);
+          }else if(evidence.length&&(format.synthesize||detailedNews)){
+            let result;
+            try{
+              result=await files.generateEvidenceArtifact({format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt:detailedNews?prompt+'\nUse only verified search excerpts; do not claim full articles were read. '+(missingNews.length?'Coverage unavailable for: '+missingNews.join(', ')+'. State that limitation explicitly.':'Organize coverage by region when possible.'):prompt,evidence,signal,auth,store:documentStore,
+              stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
+            }catch(error){
+              const safeFallback=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_EVIDENCE_INVALID','FLOW_ARTIFACT_SOURCE_LIMIT'].includes(error?.code);
+              if(!detailedNews||ext!=='pptx'||!safeFallback||!current())throw error;
+              // No provider retry or new data access here. Use the already retrieved, verified excerpts.
+              cards.push(await documentStore.create(JSON.stringify(newsExcerptPptPlan(evidence,missingNews)),ext,{signal}));
+              newsLocalFallback=true;continue;
+            }
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
             if(usage)flowEngine.recordUsage(usage);
@@ -1373,7 +1392,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             cards.push(result.card);
           }
         }
-        return finish('Created '+cards.map(c=>c.name).join(', ')+'.'+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
+        return finish('Created '+cards.map(c=>c.name).join(', ')+'.'+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
       }catch(error){
         return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'. ':'')+
           files.artifactExportError(error));
