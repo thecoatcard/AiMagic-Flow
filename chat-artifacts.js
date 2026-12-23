@@ -4,7 +4,7 @@
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const crypto=require('node:crypto');
-const {planResearchArtifact}=require('./chat-research-artifact');
+const {planResearchArtifact,planExplicitSourceLinks}=require('./chat-research-artifact');
 const {THEMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme}=require('./chat-artifact-palettes');
 const FORMATS=Object.freeze({pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',csv:'text/csv',txt:'text/plain',json:'application/json'});
 const MAX_PLAN_BYTES=256*1024,MAX_FILE_BYTES=12*1024*1024,MAX_ARTIFACTS=20,TTL_MS=24*60*60_000;
@@ -131,6 +131,12 @@ function routeFiles(prompt){
   if(!formats.length)return null;
   if(/\b(?:and|then)\s+(?:send|email|upload|share|publish|post)\b/i.test(routingText)||(!tutorial&&/\b(?:in|to|into)\s+(?:my\s+)?(?:notion|google sheets|gmail|drive|slack)\b/i.test(routingText)))
     return {formats:[],error:'Create and download the local file first, then request the separate connected-app action with its review.'};
+
+  const explicitSource=planExplicitSourceLinks(s);
+  if(explicitSource){
+    if(explicitSource.blocked||restrictions.noWeb)return {formats:[],error:'The exact requested public source is not supported or cannot be safely retrieved. No file was created without verified evidence.'};
+    return {formats,source:'web',app:null,query:explicitSource.query,research:explicitSource,synthesize:true};
+  }
 
   // Ownership and explicit input-source grammar establish a private source.
   // "About Slack" and "how to use Notion" are public subjects, not sources.

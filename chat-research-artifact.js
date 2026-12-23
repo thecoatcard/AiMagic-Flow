@@ -26,6 +26,20 @@ function planResearchArtifact(prompt){
    blocked:!publicQueryAllowed(raw)||PRIVATE.test(raw)||ACTION.test(raw)||queries.length>MAX_QUERIES||queries.some(q=>q.length>300||!publicQueryAllowed(q))};
 }
 
+// Explicit source links in a file-first request are retrieval instructions,
+// not merely a title hint. Keep URL selection user-authored and avoid
+// sending arbitrary URL hosts, private links, or secrets to a fetcher.
+const DIRECT_FETCH=/\b(?:retrieve|read|fetch|visit|open|consult|use|verify|research)\s+(?:the\s+|only\s+)*(?:official\s+|public\s+)*(?:guide|source|page|documentation|article|report|website|link|paper|manual|site)\b|\b(?:based on|from)\s+(?:the\s+)?(?:official\s+|public\s+)*(?:guide|source|page|documentation|article|report|website|link|paper|manual|site)\b/i;
+function planExplicitSourceLinks(prompt){
+ const raw=String(prompt||'');
+ if(!DIRECT_FETCH.test(raw))return null;
+ const urls=[...new Set([...raw.matchAll(/https?:\/\/[^\s<>"'`]+/gi)].map(m=>m[0].replace(/[),.;!?]+$/,'')))];
+ if(!urls.length)return null;
+ const safe=urls.map(value=>safeOfficialUrl(value));
+ return {query:urls[0],queries:urls,explicitUrls:safe.filter(Boolean),officialOnly:true,exactDate:/\b(?:exact (?:release |launch |publication )?date|release date)\b/i.test(raw),
+   blocked:!publicQueryAllowed(raw)||PRIVATE.test(raw)||ACTION.test(raw)||urls.length>MAX_PAGES||safe.some(url=>!url)};
+}
+
 // Canonical paths for explicitly named official-document families. These
 // are URL resolvers, not canned subject facts. Versions are bounded integers.
 // Do not fetch arbitrary result URLs or accept model-generated hostnames.
@@ -45,11 +59,17 @@ function officialDocument(query){
  return null;
 }
 function safeOfficialUrl(value){
+ let original;try{original=new URL(value);}catch{return null;}
+ if(original.search||original.hash)return null;
  const url=publicUrl(value);if(!url)return null;
  const u=new URL(url);
- if(u.search||u.hash)return null;
  if(u.hostname==='openjdk.org'&&/^\/projects\/jdk\/[1-9]\d?\/$/.test(u.pathname))return u.href;
  if(u.hostname==='docs.oracle.com'&&/^\/en\/java\/javase\/[1-9]\d?\/migrate\/(?:index|significant-changes-jdk-release|preparing-migration)\.html$/.test(u.pathname))return u.href;
+ // Curated official documentation origins with bounded path syntax. This is
+ // a source safety allowlist, not subject-specific content or a model URL.
+ if(u.hostname==='spring.io'&&/^\/guides\/(?:gs|tutorials|topicals)\/[a-z0-9-]{1,120}\/?$/.test(u.pathname)){u.pathname=u.pathname.replace(/\/?$/,'/');return u.href;}
+ const docHosts=new Set(['docs.spring.io','docs.python.org','developer.mozilla.org','learn.microsoft.com','docs.aws.amazon.com','cloud.google.com','kubernetes.io','go.dev','doc.rust-lang.org','www.postgresql.org','nodejs.org','react.dev','www.typescriptlang.org','developer.android.com']);
+ if(docHosts.has(u.hostname)&&/^\/[A-Za-z0-9_./~-]{2,400}$/.test(u.pathname)&&!u.pathname.includes('//'))return u.href;
  return null;
 }
 function decode(value){
@@ -103,7 +123,7 @@ async function fetchOfficialPage(page,{fetchImpl=globalThis.fetch,signal,timeout
 }
 async function collectResearchArtifact(plan,{search,fetchImpl=globalThis.fetch,signal,onActivity=()=>{}}={}){
  if(!plan||plan.blocked||signal?.aborted)return {evidence:[],missing:[],status:signal?.aborted?'cancelled':'blocked'};
- const sources=plan.queries.map(officialDocument);
+ const sources=plan.explicitUrls?plan.explicitUrls.map(url=>({name:url,pages:[{url,release:/^https:\/\/openjdk\.org\/projects\/jdk\//.test(url)}]})):plan.queries.map(officialDocument);
  if(plan.officialOnly&&sources.some(x=>!x))return {evidence:[],missing:plan.queries.filter((_,i)=>!sources[i]),status:'unverified_official_source'};
  if(sources.every(Boolean)){
   const pages=sources.flatMap((source,i)=>source.pages.map(page=>({...page,source:i})));
@@ -119,7 +139,7 @@ async function collectResearchArtifact(plan,{search,fetchImpl=globalThis.fetch,s
   if(signal?.aborted)return {evidence:[],missing:[],status:'cancelled'};
   const verifiedDate=evidence.find(x=>x.dateEvidence)?.dateEvidence||null;
   if(plan.exactDate&&!verifiedDate)missing.push('Exact General Availability date');
-  return {evidence,missing,verifiedDate,requiredGroups:pages.map(page=>[page.url]),status:missing.length?'insufficient':'ok'};
+  return {evidence,missing,verifiedDate,requiredGroups:pages.map(page=>[page.url]),...(plan.explicitUrls&&{explicitUrls:plan.explicitUrls}),status:missing.length?'insufficient':'ok'};
  }
  const evidence=[],missing=[],requiredGroups=[];
  for(const query of plan.queries){
@@ -148,6 +168,10 @@ function validateResearchArtifact(plan,result){
  // Each requested official source family must be cited in the actual file,
  // not merely the chat's source chips. Source appendix uses canonical URLs.
  if(result.requiredGroups?.some(group=>!group.some(url=>text.includes(url))))return false;
+ if(result.explicitUrls&&Array.isArray(plan.slides)){
+  const visible=JSON.stringify(plan.slides.map(({notes,...slide})=>slide));
+  if(result.explicitUrls.some(url=>!visible.includes(url)&&!(url.endsWith('/')&&visible.includes(url.slice(0,-1)))))return false;
+ }
  return true;
 }
-module.exports={planResearchArtifact,collectResearchArtifact,validateResearchArtifact,officialDocument,safeOfficialUrl,exactGaDate};
+module.exports={planResearchArtifact,planExplicitSourceLinks,collectResearchArtifact,validateResearchArtifact,officialDocument,safeOfficialUrl,exactGaDate};
