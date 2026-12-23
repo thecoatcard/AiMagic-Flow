@@ -250,6 +250,7 @@ function artifactInstruction(format,guidance=''){
 const artifactError=(code,message)=>Object.assign(Error(message),{code});
 const bad=()=>{throw artifactError('FLOW_ARTIFACT_PLAN_INVALID','The document plan was invalid or exceeded safe file limits. Request a smaller or simpler file.');};
 function artifactExportError(error){
+  if(error?.resumeParts>0)return 'The document planner did not finish. No file was created. Repeat the exact request soon (checkpoint expires after 15 minutes) to resume '+error.resumeParts+' validated section group(s), rather than start over.';
   switch(error?.code){
     case 'FLOW_ARTIFACT_SOURCE_EMPTY':return 'No previous answer or source content was available for the export.';
     case 'FLOW_ARTIFACT_EVIDENCE_INVALID':return 'The draft did not cite its retrieved source content correctly. No file was created.';
@@ -548,6 +549,38 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
 // Explicit long-document requests use bounded independent planning parts; a
 // small request still goes through the original single-plan path.
 const MAX_LONG_PAGES=40,MIN_LONG_PAGES=10,MAX_LONG_PARTS=6;
+
+// Ephemeral, bounded, account-session scoped checkpoints. Never store credentials,
+// raw prompts, partial model output, or files here. Only validated section plans
+// are kept after known safe draft failures; user must explicitly repeat request.
+const LONG_CHECKPOINT_TTL=15*60_000,MAX_LONG_CHECKPOINTS=3,MAX_LONG_RESUMES=2;
+const longCheckpoints=new Map();
+function clearLongCheckpoints(){
+  for(const entry of longCheckpoints.values())clearTimeout(entry.timer);
+  longCheckpoints.clear();
+}
+function dropLongCheckpoint(key){
+  const old=longCheckpoints.get(key);if(old)clearTimeout(old.timer);
+  longCheckpoints.delete(key);
+}
+function checkpointKey({resumeScope,prompt,format,guidance}){
+  if(typeof resumeScope!=='string'||!resumeScope||resumeScope.length>2048)return null;
+  return crypto.createHash('sha256').update(JSON.stringify([resumeScope,String(prompt).trim(),format,guidance||''])).digest('hex');
+}
+function takeLongCheckpoint(key){
+  const entry=key&&longCheckpoints.get(key);
+  if(!entry)return null;
+  dropLongCheckpoint(key);
+  return Date.now()<entry.expires?entry.value:null;
+}
+function saveLongCheckpoint(key,value,expires){
+  if(!key||Date.now()>=expires||Buffer.byteLength(JSON.stringify(value),'utf8')>MAX_PLAN_BYTES)return false;
+  dropLongCheckpoint(key);
+  while(longCheckpoints.size>=MAX_LONG_CHECKPOINTS)dropLongCheckpoint(longCheckpoints.keys().next().value);
+  const timer=setTimeout(()=>dropLongCheckpoint(key),expires-Date.now());timer.unref?.();
+  longCheckpoints.set(key,{value,expires,timer});return true;
+}
+
 const normTopic=value=>String(value||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 function explicitDocumentTopics(prompt){
   const text=String(prompt||'');
@@ -657,8 +690,13 @@ async function generateLongArtifact(options,spec){
   if(signal?.aborted)return null;
   let outline,usage=null,usageKnown=true;
   const addUsage=value=>{if(!value)usageKnown=false;else usage=usage?combinedArtifactUsage(usage,value):value;};
-  if(spec.topics.length>=spec.parts){
-    // Balanced contiguous partitions preserve the user's stated ordering.
+  const key=options.currentScope?.()===options.resumeScope?checkpointKey(options):null;
+  const saved=takeLongCheckpoint(key);
+  const expires=saved?.expires||null;
+  const resumes=saved?saved.resumes+1:0;
+  const sections=saved?.sections||[],titles=saved?.titles||[];
+  if(saved){outline=saved.outline;usageKnown=false;await stage('Resume '+saved.completed+' validated document section group(s)',async()=>{});}
+  else if(spec.topics.length>=spec.parts){
     outline={title:'',parts:Array.from({length:spec.parts},(_,i)=>{
       const topics=spec.topics.slice(Math.floor(i*spec.topics.length/spec.parts),Math.floor((i+1)*spec.topics.length/spec.parts));
       return {heading:'Part '+(i+1),topics};
@@ -668,14 +706,23 @@ async function generateLongArtifact(options,spec){
     if(!result||signal?.aborted)return null;
     outline=result.outline;addUsage(result.usage);
   }
-  const sections=[],titles=[];
-  const perTarget=Math.ceil(spec.targetWords/spec.parts),perMin=Math.max(150,Math.floor(spec.minWords/spec.parts)),perMax=Math.ceil(perTarget*1.45);
-  // Sequential provider calls respect account/model concurrency admission;
-  // each part is independent and bounded. A failed part saves no partial file.
-  for(let i=0;i<outline.parts.length;i++){
+  const baseTarget=Math.ceil(spec.targetWords/spec.parts),baseMin=Math.max(150,Math.floor(spec.minWords/spec.parts)),baseMax=Math.ceil(baseTarget*1.45);
+  const queue=saved?.queue||outline.parts.map((part,i)=>({...part,index:i,portion:1}));
+  let completed=saved?.completed||0,splitUsed=saved?.splitUsed||false;
+  // If resuming a multi-topic failed part, halve it once per request. Successful
+  // prior parts are retained; no extra hidden calls happen on initial failure.
+  if(saved&&!splitUsed&&queue[0]?.topics.length>=2){
+    const part=queue.shift(),mid=Math.ceil(part.topics.length/2);
+    const groups=[part.topics.slice(0,mid),part.topics.slice(mid)];
+    queue.unshift(...groups.map((topics,i)=>({...part,heading:part.heading+' '+(i+1)+'/2',topics,portion:part.portion*topics.length/part.topics.length})));
+    splitUsed=true;
+  }
+  const resumed=completed;
+  while(queue.length){
     if(signal?.aborted)return null;
-    const part=outline.parts[i];
-    const label='Write document part '+(i+1)+' of '+outline.parts.length;
+    const part=queue[0],i=part.index;
+    const perTarget=Math.ceil(baseTarget*part.portion),perMin=Math.floor(baseMin*part.portion),perMax=Math.ceil(baseMax*part.portion);
+    const label='Write document part '+(i+1)+' of '+outline.parts.length+(part.portion<1?' ('+part.heading.split(' ').slice(-1)[0]+')':'');
     const stagePrompt=JSON.stringify({originalRequest:prompt,documentOutline:outline.parts.map(p=>({heading:p.heading,topics:p.topics})),
       currentPart:i+1,totalParts:outline.parts.length,assignedTopics:part.topics,minimumWords:perMin,approximateWordTarget:perTarget,maximumWords:perMax})
       +'\nGenerate only this part as one complete validated '+format.toUpperCase()+' plan, not an outline or excerpt. Each assigned topic must have its own clearly identifiable section heading, using the exact supplied topic words. Write at least '+perMin+' substantive words, targeting approximately '+perTarget+' words and avoiding more than '+perMax+' words for this part. Preserve each assigned topic; meet the budget by removing repetition and unnecessary filler, not meaningful coverage. Follow the original request for actual explanations, practical examples, questions and answers where applicable. For study notes, prioritize point-wise bullets with one useful idea per bullet, concise 2-4 sentence explanations rather than walls of text, worked examples and review points. '+(format==='pdf'?'Use optional linear step diagrams for core processes when useful (e.g. execution flow); each diagram has a short title and 3–8 concise steps, at most two per section. No arbitrary SVG, Mermaid, or images. ':'')+'Use useful comparison tables only; avoid redundant tables, repeated headings, banner/title pages, excessive blank lines and long uninterrupted paragraphs. Put code examples in fenced Markdown code blocks inside paragraph strings (for example three backticks followed by java, newline, code, newline, three backticks); use genuine indented code and keep code blocks distinct from explanatory paragraphs. Do not repeat material from other parts. Page count varies with rendering; do not claim this part or the document meets an exact page count. Do not invent private facts, citations, or retrieved research.';
@@ -683,12 +730,25 @@ async function generateLongArtifact(options,spec){
     const capture={create:async(raw,ext)=>parsePlan(raw,ext)};
     if(Buffer.byteLength(artifactInstruction(format,guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)
       throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Long document guidance exceeds gateway limits.');
-    const result=await stage(label,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],
-      store:capture,validatePlan:plan=>validateLongPart(plan,part,perMin,perMax)}));
+    let result;
+    try{result=await stage(label,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],
+      store:capture,validatePlan:plan=>validateLongPart(plan,part,perMin,perMax)}));}
+    catch(error){
+      if(signal?.aborted)return null;
+      const safe=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED'].includes(error?.code);
+      // currentScope checks the main-process identity/generation once more,
+      // including any change while the provider request was in flight.
+      if(safe&&completed>0&&resumes<MAX_LONG_RESUMES&&options.currentScope?.()===options.resumeScope&&
+          saveLongCheckpoint(key,{outline,queue,sections,titles,completed,resumes,splitUsed,expires:expires||Date.now()+LONG_CHECKPOINT_TTL},expires||Date.now()+LONG_CHECKPOINT_TTL)){
+        error.resumeParts=completed;
+      }
+      throw error;
+    }
     if(!result||signal?.aborted)return null;
     titles.push(result.card.title);
     sections.push(...result.card.sections);
     addUsage(result.usage);
+    completed++;queue.shift();
   }
   if(signal?.aborted)return null;
   // Validate the complete assembled artifact before writing to the real store.
@@ -704,7 +764,7 @@ async function generateLongArtifact(options,spec){
   if(signal?.aborted)return null;
   const card=await stage('Render complete long document',()=>store.create(raw,format,{signal}));
   if(signal?.aborted)return null;
-  return {card,usage:usageKnown?usage:null,longDocument:{parts:outline.parts.length,words,targetPages:[spec.min,spec.max]}};
+  return {card,usage:usageKnown?usage:null,longDocument:{parts:outline.parts.length,words,targetPages:[spec.min,spec.max],...(resumed&&{resumedParts:resumed})}};
 }
 async function generateArtifact(options){
   if(options.signal?.aborted)return null;
@@ -797,4 +857,4 @@ async function generateHistoryArtifact({format,evidence,synthesize,signal,store,
   const card=await store.create(raw,format,{signal});
   return {card,localCopy:true,...(fallbackReason&&{fallbackReason})};
 }
-module.exports={publicEvidence,appEvidence,historyArtifactEvidence,historyExportPlan,routeFiles,evidencePlan,generateEvidenceArtifact,generateHistoryArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,longDocumentSpec,artifactExportError,MAX_PLAN_BYTES,MAX_FILE_BYTES};
+module.exports={publicEvidence,appEvidence,historyArtifactEvidence,historyExportPlan,routeFiles,evidencePlan,generateEvidenceArtifact,generateHistoryArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,longDocumentSpec,artifactExportError,clearLongCheckpoints,MAX_PLAN_BYTES,MAX_FILE_BYTES};

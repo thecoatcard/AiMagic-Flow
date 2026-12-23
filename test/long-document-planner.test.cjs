@@ -88,3 +88,68 @@ test('PDF-only linear diagrams are optional, strictly bounded text data; DOCX re
   assert.throws(()=>a.parsePlan(JSON.stringify({...base,sections:[{heading:'JVM',diagrams:Array(3).fill(base.sections[0].diagrams[0])}]}),'pdf'),{code:'FLOW_ARTIFACT_PLAN_INVALID'});
   assert.throws(()=>a.parsePlan(JSON.stringify({...base,filename:'Study.docx'}),'docx'),{code:'FLOW_ARTIFACT_PLAN_INVALID'});
 });
+
+test('failed final part checkpoints three validated groups; exact repeat resumes split final part and renders actual complete PDF',async()=>{
+  a.clearLongCheckpoints();
+  const stages=[],calls=[],store=a.makeStore({owner:()=> 'fixture'});
+  let first=true,saves=0;
+  const scope='account:session1';
+  const base={format:'pdf',prompt:exact,resumeScope:scope,currentScope:()=>scope,
+    stream:async args=>{
+      const assignment=JSON.parse(args.text.split('\n')[0]).assignedTopics;
+      calls.push(assignment);
+      if(first&&assignment.includes('streams'))throw Object.assign(Error('interrupted'),{code:'PROVIDER_INTERRUPTED'});
+      return{text:JSON.stringify(partPlan(args)),usage:{input_tokens:100,output_tokens:1000}};
+    },store:{create:async(raw,ext,opts)=>{saves++;assert.deepEqual(a.parsePlan(raw,ext).sections.map(x=>x.heading),topics);return store.create(raw,ext,opts)}},
+    runStage:async(label,fn)=>{stages.push(label);return fn()}
+  };
+  await assert.rejects(a.generateArtifact(base),error=>{
+    assert.equal(error.code,'FLOW_ARTIFACT_GATEWAY_INTERRUPTED');assert.equal(error.resumeParts,3);
+    assert.match(a.artifactExportError(error),/Repeat the exact request/);return true;
+  });
+  assert.equal(saves,0);assert.equal(calls.length,5);
+  first=false;calls.length=0;stages.length=0;
+  const result=await a.generateArtifact(base);
+  assert.deepEqual(calls,[['streams'],['JVM internals']]);assert.equal(saves,1);assert.equal(result.longDocument.resumedParts,3);assert.equal(result.usage,null);
+  assert.match(stages[0],/Resume 3 validated/);
+  const file=await store.read(result.card.id);assert.equal(file.bytes.subarray(0,5).toString(),'%PDF-');
+  if(process.env.FLOW_LONG_DOC_RESUME_FIXTURE)await fs.writeFile(process.env.FLOW_LONG_DOC_RESUME_FIXTURE,file.bytes);
+  calls.length=0;await a.generateArtifact(base);assert.equal(calls.length,4,'completed checkpoint is consumed');
+  a.clearLongCheckpoints();
+});
+test('invalid and truncated final parts resume only exact scope, format, prompt, and guidance; cancellation clears checkpoint',async()=>{
+  for(const fail of ['invalid','truncated']){
+    a.clearLongCheckpoints();
+    let calls=0,first=true,active='A',saves=0;
+    const base={format:'pdf',prompt:exact,guidance:'g',resumeScope:'A',currentScope:()=>active,
+      stream:async args=>{
+        calls++;const t=JSON.parse(args.text.split('\n')[0]).assignedTopics;
+        if(first&&t.includes('streams'))return {text:fail==='invalid'?'not JSON':JSON.stringify(partPlan(args)),truncated:fail==='truncated'};
+        return {text:JSON.stringify(partPlan(args))};
+      },store:{create:async()=>{saves++;return{id:'ok'}}}};
+    await assert.rejects(a.generateArtifact(base),e=>e.resumeParts===3);
+    assert.equal(saves,0);first=false;calls=0;active='B';
+    await a.generateArtifact({...base,resumeScope:'B'});assert.equal(calls,4);
+    active='A';calls=0;await a.generateArtifact({...base,guidance:'changed'});assert.equal(calls,4);
+    calls=0;await a.generateArtifact({...base,prompt:exact+' Extra'});assert.equal(calls,4);
+    a.clearLongCheckpoints();calls=0;await a.generateArtifact(base);assert.equal(calls,4);
+  }
+});
+test('checkpoint never created for unknown, auth/quota, cancelled or stale scope failures',async()=>{
+  for(const error of [{code:'OUTCOME_UNKNOWN'},{status:401},{status:429},{code:'PROVIDER_INTERRUPTED',stale:true},{cancel:true}]){
+    a.clearLongCheckpoints();let calls=0,active='A',first=true;
+    const ctl=new AbortController();
+    const base={format:'pdf',prompt:exact,resumeScope:'A',currentScope:()=>active,signal:ctl.signal,
+      stream:async args=>{
+        calls++;if(first&&calls>=2){
+          if(error.cancel){ctl.abort();return {aborted:true};}
+          if(error.stale)active='B';
+          throw Object.assign(Error('fixture'),error);
+        }
+        return {text:JSON.stringify(partPlan(args))};
+      },store:{create:async()=>({id:'ok'})}};
+    if(error.cancel)assert.equal(await a.generateArtifact(base),null);
+    else await assert.rejects(a.generateArtifact(base),e=>!e.resumeParts);
+    calls=0;first=false;active='A';await a.generateArtifact({...base,signal:undefined});assert.equal(calls,4);
+  }
+});

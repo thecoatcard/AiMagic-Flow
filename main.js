@@ -505,7 +505,7 @@ flowGates.subscribe((name, on) => {
 function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   // Anything still in flight (a refresh, for example) now belongs to the old session.
   scheduledTasks?.stop();
-  generatedFiles.clear(); artifactOpener.clear();
+  generatedFiles.clear(); artifactOpener.clear(); files.clearLongCheckpoints();
   sessionGuard.bump();
   quickAsk?.cancelAll();
   quickAskPanel?.reset();
@@ -1417,7 +1417,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             const raw=JSON.stringify(files.evidencePlan(ext,evidence));
             cards.push(await documentStore.create(raw,ext,{signal}));
           }else{
-            const result=await files.generateArtifact({format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
+            const resumeScope=()=>current()&&approvalAccount()?JSON.stringify([gatewayAuth.baseUrl,approvalAccount(),generation]):null;
+            const result=await files.generateArtifact({resumeScope:resumeScope(),currentScope:resumeScope,format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
@@ -1650,6 +1651,7 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('auth:verify-otp', async (_e, payload) => {
+    files.clearLongCheckpoints();
     if (signingOut) return { ok: false, error: 'Please wait for sign-out to finish.' };
     const generation = sessionGuard.current();
     // Checked first: a one-time code must not be spent when the session cannot be stored safely.
@@ -1682,7 +1684,7 @@ app.whenReady().then(() => {
       }
       scheduledTasks?.stop();
       void liveVoiceService?.end('account-change');
-      generatedFiles.clear(); artifactOpener.clear();
+      generatedFiles.clear(); artifactOpener.clear(); files.clearLongCheckpoints();
       sessionGuard.bump();
       quickAsk?.cancelAll();
       quickAskPanel?.reset();
@@ -1705,6 +1707,7 @@ app.whenReady().then(() => {
   ipcMain.handle('auth:logout', async () => {
     if (signingOut) return { ok: false, error: 'Sign-out in progress.' };
     signingOut = true;
+    files.clearLongCheckpoints();
     scheduledTasks?.stop();
     controlController.endSession('session_end');
     readAloud.stop();
@@ -1718,7 +1721,7 @@ app.whenReady().then(() => {
       await Promise.race([refreshInFlight.catch(() => null), new Promise((resolve) => setTimeout(resolve, 8000))]);
     }
     // From here on, any refresh that is still running is stale and its result is dropped.
-    generatedFiles.clear(); artifactOpener.clear();
+    generatedFiles.clear(); artifactOpener.clear(); files.clearLongCheckpoints();
     sessionGuard.bump();
     const { baseUrl, refreshToken, installationId } = gatewayAuth;
     let serverRevoked = false;
@@ -1953,6 +1956,7 @@ app.whenReady().then(() => {
   ipcMain.handle('chat:generate-title',(e,prompt)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?chatTitleGenerator.request(prompt):null);
   ipcMain.on('chat:start', (_e, req) => {chatTitleGenerator.cancel();return startChat(req);});
   ipcMain.on('chat:stop', () => {
+    files.clearLongCheckpoints();
     if (chatAbort) {
       chatAbort.abort();
       chatAbort = null;
