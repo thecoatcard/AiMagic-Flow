@@ -45,6 +45,7 @@ function toolName(call) {
 
 function createChatPerformance({emit = () => {}, now = () => performance.now(), enabled = true} = {}) {
   let metrics = null, sequence = 0;
+  const skills = new Set();
   function send(channel,value){ if(enabled) emit(channel,value); }
 
   // One measurement per completed visible answer-only model request. Includes
@@ -84,8 +85,12 @@ function createChatPerformance({emit = () => {}, now = () => performance.now(), 
   function observedTool(label) {
     send('chat:tool-activity',{id:'tool-' + (++sequence),label,phase:'finish',status:'done'});
   }
+  function appliedSkill(id,name) {
+    if(typeof id!=='string'||!id||typeof name!=='string'||!name||skills.has(id))return;
+    skills.add(id);send('chat:tool-activity',{id:'skill-'+id,label:'Skill selected: '+name,kind:'skill',phase:'finish',status:'done'});
+  }
   function publishMetrics() { if(metrics) send('chat:metrics',metrics); }
-  return { measureStream,trackTool,observedTool,publishMetrics };
+  return { measureStream,trackTool,observedTool,appliedSkill,publishMetrics };
 }
 
 module.exports = { createChatPerformance, measuredOutputRate, toolName, toolOutcome };

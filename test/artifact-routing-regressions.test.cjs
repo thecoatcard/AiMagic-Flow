@@ -82,3 +82,28 @@ test('grounded synthesis rejects whole UTF-8 packet above gateway cap before dis
   await assert.rejects(generateEvidenceArtifact({...common,format:'pptx',evidence:[{heading:'Record',text:'evidence'}],stream:async()=>({text:JSON.stringify(fullDeck)})}),{code:'FLOW_ARTIFACT_SOURCE_LIMIT'});
   assert.equal(saves,0);
 });
+
+test('terse downloadable PowerPoint requests use the preceding answer and the local synthesis route',()=>{
+ const {historyArtifactEvidence}=require('../chat-artifacts');
+ for(const text of ['give downloadable ppt','give me a downloadable ppt','give me a ppt about this','download ppt','export as ppt']){
+   const route=routeFiles(text);
+   assert.equal(route.source,'history',text);assert.deepEqual(route.formats,['pptx']);assert.equal(route.synthesize,true);
+ }
+ assert.equal(routeFiles('give ppt on Java').source,'model');
+ assert.equal(routeFiles('Create an Excel sheet').source,'model');
+ assert.equal(routeFiles("give me a downloadable ppt on today's India news").source,'web');
+ assert.ok(routeFiles('give downloadable ppt and send it to my email').error);
+ const good={role:'model',text:'Polymorphism: one interface, multiple implementations.'};
+ const history=[good,{role:'user',text:'give downloadable ppt'},{role:'model',text:'Gateway returned HTTP 520. Try again.'},{role:'model',text:'Direct file generation or binary download attachment is not supported in this chat environment.'}];
+ assert.deepEqual(historyArtifactEvidence(history),[{heading:'Previous conversation answer (not independently verified)',text:good.text}]);
+ assert.deepEqual(historyArtifactEvidence([{role:'user',text:'give downloadable ppt'}]),[]);
+});
+
+test('follow-up document formats apply design synthesis unless exact copying is requested',()=>{
+ for(const text of ['give downloadable pdf','give downloadable docx','give downloadable ppt']){
+   const route=routeFiles(text);assert.equal(route.source,'history');assert.equal(route.synthesize,true);
+ }
+ const exact=routeFiles('Make a PDF of the previous answer exactly as written');
+ assert.equal(exact.source,'history');assert.equal(exact.synthesize,undefined);
+ assert.equal(routeFiles('Make a PDF of my emails').synthesize,undefined);
+});

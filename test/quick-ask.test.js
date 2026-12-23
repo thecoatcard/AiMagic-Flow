@@ -195,3 +195,9 @@ test('Quick Ask sends only typed, argument-free tool labels to the ambient pill,
   assert.deepEqual(events.map(e=>e.type),['state','finished']);
   assert.ok(events.every(e=>!JSON.stringify(e).includes('Gmail action')));
 });
+
+test('Quick Ask displays local skill receipt in ambient status without tool or approval fabrication',async()=>{
+ const labels=[],events=[];const e={id:'skill-anthropic-pptx',kind:'skill',label:'Skill selected: PowerPoint',phase:'finish',status:'done'};
+ const ask=createQuickAsk({available:()=>true,getGeneration:()=>1,publish:x=>events.push(x),runChat:async(_,ctx)=>{ctx.emit('chat:tool-activity',e);ctx.emit('chat:tool-activity',e);ctx.emit('chat:done','Answer');}});
+ assert.equal(await ask.run('Make slides',{onActivity:l=>labels.push(l)}),'Answer');assert.deepEqual(labels,['Working on Quick Ask','Skill selected: PowerPoint']);assert.deepEqual(events.map(x=>x.type),['state','finished']);
+});

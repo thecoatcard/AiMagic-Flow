@@ -85,3 +85,9 @@ test('main and preload deliver scoped metrics before terminal chat event',()=>{
   assert.match(preload,/onChatMetrics: \(cb\) => onChat\('chat:metrics', cb\)/);
   assert.match(preload,/if \(requestId === chatRequestId\) callback\(value\)/);
 });
+
+test('skill receipt is emitted once per request only when report invoked; no tool time',()=>{
+ const rows=[];const m=createChatPerformance({emit:(...e)=>rows.push(e)});
+ m.appliedSkill('anthropic-pptx','PowerPoint');m.appliedSkill('anthropic-pptx','PowerPoint');
+ assert.deepEqual(rows,[['chat:tool-activity',{id:'skill-anthropic-pptx',label:'Skill selected: PowerPoint',kind:'skill',phase:'finish',status:'done'}]]);
+});

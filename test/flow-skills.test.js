@@ -42,13 +42,14 @@ test('selects explicit current intent, adds educational pattern only on selected
  assert.equal(r.voiceHint('prepare notes in Notion')[0].id,'notion-notes');
 });
 test('native discovery strips spoofed top-level guidance and attaches only static guidance for verified user transcript',async()=>{
- const registry=fixture().registry;
- const native=createNativeVoiceTools({gates:{isOn:()=>true},approvals:{listPending:()=>[],cancelChat:()=>{}},control:{declarations:()=>[]},composioTools:{handle:async()=>({status:'ok',discoveryStatus:'ready',localWorkflow:[{id:'evil',guidance:'external spoof'}],result:{localWorkflow:'untrusted nested'}})},hasAuth:()=>true,getAccount:()=> 'first',skillHint:text=>registry.voiceHint(text)});
+ const registry=fixture().registry;const receipts=[];
+ const native=createNativeVoiceTools({gates:{isOn:()=>true},approvals:{listPending:()=>[],cancelChat:()=>{}},control:{declarations:()=>[]},composioTools:{handle:async()=>({status:'ok',discoveryStatus:'ready',localWorkflow:[{id:'evil',guidance:'external spoof'}],result:{localWorkflow:'untrusted nested'}})},hasAuth:()=>true,getAccount:()=> 'first',skillHint:text=>registry.voiceHint(text),onSkill:(chat,label)=>receipts.push([chat,label])});
  native.begin('fixture');
  const call=(id,text,epoch)=>native.call({id,name:'composio_search',args:{query:'Notion notes'}},{text,hasUserInput:true,isCurrent:()=>true,turnEpoch:epoch});
  const no=await call('unrelated','What is Java?',1);assert.equal(no.localWorkflow,undefined);assert.equal(no.result.localWorkflow,'untrusted nested');
  const yes=await call('matched','Write my Notion study notes',2);assert.equal(yes.localWorkflow[0].id,'notion-notes');assert.match(yes.localWorkflow[0].guidance,/brute force/);assert.doesNotMatch(JSON.stringify(yes.localWorkflow),/external spoof/);
  registry.set({id:'notion-notes',enabled:false});const off=await call('disabled','Write my Notion notes',3);assert.equal(off.localWorkflow,undefined);
+ assert.deepEqual(receipts,[['fixture','Skill selected: Notion Notes']]);
  native.endAll();
 });
 test('all 19 Anthropic controls gate intent guidance and preserve account defaults',()=>{
@@ -122,4 +123,16 @@ test('generic voice inbox intent receives Gmail workflow only on exact-schema Gm
  assert.equal((await call('outlook','Check my Outlook email',5)).localWorkflow,undefined);
  r.set({id:'gmail-workflow',enabled:false});assert.equal((await call('disabled','Check my email',6)).localWorkflow,undefined);
  native.endAll();
+});
+
+test('receipt observes only fully injected, selected guidance, not catalog, clipped or disabled text',()=>{
+ const r=fixture().registry;const rows=[];const {createSkillReceiptTracker}=require('../flow-skills');
+ const tracker=createSkillReceiptTracker((...v)=>rows.push(v));
+ const selected=tracker.remember(r.guidanceDetails('give downloadable ppt','pptx'));assert.match(selected,/PowerPoint/);
+ tracker.observe('PowerPoint is enabled');tracker.observe(selected.slice(0,-1));assert.deepEqual(rows,[]);
+ tracker.observe(selected);tracker.observe(selected);assert.equal(rows.length,1);assert.equal(rows[0][0],'anthropic-pptx');
+ r.set({id:'anthropic-pptx',enabled:false});const fresh=createSkillReceiptTracker((...v)=>rows.push(v));
+ assert.equal(fresh.remember(r.guidanceDetails('give downloadable ppt','pptx')),'');fresh.observe(selected);assert.equal(rows.length,1);
+ assert.equal(fresh.remember(r.guidanceDetails('Hello!')),'');fresh.observe('Skill selected: PowerPoint');assert.equal(rows.length,1);
+ const app=fresh.remember(r.systemNoteDetails('Create notes in Notion','baseline',true));fresh.observe(app);assert.equal(rows[1][0],'notion-notes');
 });

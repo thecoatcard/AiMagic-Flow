@@ -79,18 +79,29 @@ function createSkills({getAccount,isSignedIn,store}){
   }catch{return {ok:false,error:'Could not save skill preferences.'};}
  }
  function select(text){const key=account();if(!key)return [];try{const t=intentText(text),saved=states(key);return SKILLS.filter(s=>state(s,saved).enabled&&matches(s,t)).map(s=>({id:s.id,name:s.name,toolkit:s.toolkit,note:noteFor(s,t)}));}catch{return [];}}
- function systemNote(text, mandatoryNotionNote='',appOnly=false){const active=select(text).filter(s=>!appOnly||s.toolkit!=='anthropic');const selected=active.map(s=>'Curated workflow ('+s.name+'), guidance only; existing scope and review always apply. '+s.note).join('\n\n');return [selected,mandatoryNotionNote&&!active.some(s=>s.id==='notion-notes')&&matches(SKILLS[0],intentText(text))?mandatoryNotionNote:''].filter(Boolean).join('\n\n');}
- function guidance(text,format){
-   const key=account();
-   if(!key)return '';
-   try{
-     const saved=states(key),t=intentText(text);
-     return anthropicSkills.filter(s=>state(s,saved).enabled&&
-       (format&&s.category==='Documents'?s.id==='anthropic-'+format&&!excluded(s,t)&&!allSkillsExcluded(t):matches(s,t)))
-       .sort((a,b)=>Number(b.id==='anthropic-'+format)-Number(a.id==='anthropic-'+format))
-       .slice(0,5).map(s=>s.name+' guidance: '+s.note).join('\n').slice(0,3500);
-   }catch{return '';}
+ function systemNoteDetails(text, mandatoryNotionNote='',appOnly=false){
+   const active=select(text).filter(s=>!appOnly||s.toolkit!=='anthropic');
+   const entries=active.map(s=>({id:s.id,name:s.name,fragment:'Curated workflow ('+s.name+'), guidance only; existing scope and review always apply. '+s.note}));
+   const fallback=mandatoryNotionNote&&!active.some(s=>s.id==='notion-notes')&&matches(SKILLS[0],intentText(text))?mandatoryNotionNote:'';
+   return {text:[...entries.map(s=>s.fragment),fallback].filter(Boolean).join('\n\n'),entries};
  }
+ function systemNote(...args){return systemNoteDetails(...args).text;}
+ function guidanceDetails(text,format){
+   const key=account();if(!key)return {text:'',entries:[]};
+   try{
+     const saved=states(key),t=intentText(text),entries=[];
+     let size=0;
+     for(const s of anthropicSkills.filter(s=>state(s,saved).enabled&&
+       (format&&s.category==='Documents'?s.id==='anthropic-'+format&&!excluded(s,t)&&!allSkillsExcluded(t):matches(s,t)))
+       .sort((a,b)=>Number(b.id==='anthropic-'+format)-Number(a.id==='anthropic-'+format)).slice(0,5)){
+       const fragment=s.name+' guidance: '+s.note;
+       if(size+fragment.length+(entries.length?1:0)>3500)break;
+       entries.push({id:s.id,name:s.name,fragment});size+=fragment.length+1;
+     }
+     return {text:entries.map(s=>s.fragment).join('\n'),entries};
+   }catch{return {text:'',entries:[]};}
+ }
+ function guidance(...args){return guidanceDetails(...args).text;}
  function catalogNote(text){
    const t=intentText(text);
    if(!/\b(?:what|which|list|show|tell me|available|enabled|installed|disabled)\b[^.!?\n]{0,100}\bskills?\b|\bskills?\s+(?:are|do i have|available|enabled|installed|disabled)\b/i.test(t))return '';
@@ -109,6 +120,24 @@ function createSkills({getAccount,isSignedIn,store}){
    }
    return active.length?active.map(s=>({id:s.id,guidance:s.note})):undefined;
  }
- return {list,set,select,systemNote,voiceHint,guidance,catalogNote};
+ return {list,set,select,systemNote,systemNoteDetails,voiceHint,guidance,guidanceDetails,catalogNote};
 }
-module.exports={createSkills};
+// Track only curated fragments that were selected by this request's registry
+// and actually included in a model-bound instruction. Never inspect generated
+// text, retrieved content or skill names alone as evidence of use.
+function createSkillReceiptTracker(onApplied){
+ const candidates=new Map(),emitted=new Set();
+ function remember(details){
+   for(const row of details?.entries||[])if(known.has(row.id)&&typeof row.fragment==='string'&&row.fragment)candidates.set(row.id+'\0'+row.fragment,row);
+   return details?.text||'';
+ }
+ function observe(systemInstruction){
+   if(typeof systemInstruction!=='string')return;
+   for(const row of candidates.values())if(!emitted.has(row.id)&&systemInstruction.includes(row.fragment)){
+     emitted.add(row.id);onApplied(row.id,known.get(row.id).name);
+   }
+ }
+ return {remember,observe};
+}
+const skillActivityName=id=>known.get(id)?.name;
+module.exports={createSkills,createSkillReceiptTracker,skillActivityName};

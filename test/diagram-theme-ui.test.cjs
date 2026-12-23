@@ -89,8 +89,9 @@ if(!process.versions.electron){
     await waitFor(()=>!!document.querySelector('.aiMagic-mermaid svg')&&!document.querySelector('[aria-busy=true]'));
     const geometry=await run(()=>{
       const svg=document.querySelector('.aiMagic-mermaid svg');
-      const rects=[...svg.querySelectorAll('.node rect.label-container')].map(r=>{const s=r.getBoundingClientRect(),l=r.parentElement.querySelector('.label text').getBoundingClientRect();return Math.min(l.left-s.left,s.right-l.right,l.top-s.top,s.bottom-l.bottom)});
-      const titles=[...svg.querySelectorAll('.cluster')].map(g=>{const r=g.querySelector('rect').getBoundingClientRect(),label=[...svg.querySelectorAll('.cluster-label')].find(l=>l.dataset.flowClusterTitle===g.id)||g.querySelector('.cluster-label'),t=label.querySelector('text').getBoundingClientRect();return {top:t.top-r.top,bottom:r.bottom-t.bottom,foreground:!g.contains(label)};});
+      const scale=svg.getBoundingClientRect().width/svg.viewBox.baseVal.width;
+      const rects=[...svg.querySelectorAll('.node rect.label-container')].map(r=>{const s=r.getBoundingClientRect(),l=r.parentElement.querySelector('.label text').getBoundingClientRect();return Math.min(l.left-s.left,s.right-l.right,l.top-s.top,s.bottom-l.bottom)/scale});
+      const titles=[...svg.querySelectorAll('.cluster')].map(g=>{const r=g.querySelector('rect').getBoundingClientRect(),label=[...svg.querySelectorAll('.cluster-label')].find(l=>l.dataset.flowClusterTitle===g.id)||g.querySelector('.cluster-label'),t=label.querySelector('text').getBoundingClientRect();return {top:(t.top-r.top)/scale,bottom:(r.bottom-t.bottom)/scale,foreground:!g.contains(label)};});
       return {rects,titles,font:getComputedStyle(svg.querySelector('.node text')).fontSize};
     });
     assert.ok(geometry.rects.every(m=>m>=8), 'Node labels remain inset '+JSON.stringify(geometry));
@@ -181,18 +182,51 @@ if(!process.versions.electron){
     // Export only a synthetic fixture through the stub bridge for main-process validator compatibility.
     const exportDir=process.env.AIMAGIC_DIAGRAM_SNAPSHOT_DIR;
     if(exportDir){const verified=fs.realpathSync(exportDir),temp=fs.realpathSync(os.tmpdir());assert.ok(verified.startsWith(temp+path.sep));fs.writeFileSync(path.join(verified,'diagram-export-fixture.svg'),payload.content);}
-    // A narrow real viewport should scroll wide diagrams at normal font size, not shrink them.
-    win.setSize(520,680);
-    await render([fence('flowchart LR\n A["A particularly long multi-line label that needs comfortable text spacing"] -->|A useful long edge label| B["Second long process to verify scrolling and padding"]\n B --> C["Third stage"]')]);
-    await waitFor(()=>document.querySelectorAll('.aiMagic-mermaid svg').length===1&&!document.querySelector('[aria-busy=true]'));
-    const narrow=await run(()=>{const host=document.querySelector('.aiMagic-mermaid'),svg=host.querySelector('svg'),node=svg.querySelector('.node rect.label-container'),label=node.parentElement.querySelector('.label text');
-      const box=node.getBoundingClientRect(),txt=label.getBoundingClientRect(),rows=[...label.querySelectorAll(':scope > tspan.text-outer-tspan')].map(r=>parseFloat(r.getAttribute('y')));
-      const originalWidth=svg.viewBox.baseVal.width,renderedWidth=svg.getBoundingClientRect().width;host.scrollLeft=host.scrollWidth;
-      return {scrollWidth:host.scrollWidth,clientWidth:host.clientWidth,scrollLeft:host.scrollLeft,tabIndex:host.tabIndex,originalWidth,renderedWidth,font:getComputedStyle(label).fontSize,rows,clearance:Math.min(txt.left-box.left,box.right-txt.right,txt.top-box.top,box.bottom-txt.bottom)};
-    });
-    assert.ok(narrow.scrollWidth>narrow.clientWidth && narrow.scrollLeft>0 && narrow.tabIndex===0,JSON.stringify(narrow));
-    assert.ok(narrow.renderedWidth>=narrow.originalWidth-.5 && narrow.font==='15px',JSON.stringify(narrow));
-    assert.ok(narrow.clearance>=7 && narrow.rows.length>1 && narrow.rows[1]-narrow.rows[0]>1.1,JSON.stringify(narrow));
+    // The full inline composition must fit both horizontally and vertically at
+    // every palette and real viewport size; expanded mode remains intrinsic.
+    const pipeline='flowchart LR\n A["Java source code and compilation"] -->|Compile to bytecode| B["Java bytecode portable classes"]\n B --> C["Class loading and verification"]\n C --> D["Java Virtual Machine execution environment"]\n D --> E["Operating system and native hardware"]';
+    const tall='flowchart TD\n A["Source"] --> B["Compile"] --> C["Verify"] --> D["Class load"] --> E["Interpret"] --> F["Optimize"] --> G["Run"] --> H["Finish"]';
+    await render([fence(pipeline),fence(tall)]);
+    await waitFor(()=>document.querySelectorAll('.aiMagic-mermaid svg').length===2&&!document.querySelector('[aria-busy=true]'));
+    const fit=()=>run(()=>[...document.querySelectorAll('.aiMagic-mermaid')].map(host=>{
+      const svg=host.querySelector('svg'),r=svg.getBoundingClientRect(),h=host.getBoundingClientRect(),v=svg.viewBox.baseVal;
+      const nodes=[...svg.querySelectorAll('.node')].map(n=>n.getBoundingClientRect());
+      host.scrollLeft=host.scrollWidth;
+      return {originalWidth:v.width,originalHeight:v.height,width:r.width,height:r.height,scaleX:r.width/v.width,scaleY:r.height/v.height,
+        scrollWidth:host.scrollWidth,clientWidth:host.clientWidth,scrollLeft:host.scrollLeft,tabIndex:host.tabIndex,
+        contained:r.left>=h.left-1&&r.right<=h.right+1&&r.top>=h.top-1&&r.bottom<=h.bottom+1,
+        centered:Math.abs((r.left+r.right-h.left-h.right)/2)<2,
+        allNodes:nodes.length>3&&nodes.every(n=>n.left>=r.left-1&&n.right<=r.right+1&&n.top>=r.top-1&&n.bottom<=r.bottom+1),
+        maxHeight:Math.min(480,Math.max(200,window.innerHeight*.55)),labelCount:nodes.length};
+    }));
+    for(const theme of palettes){
+      const previous=(await read()).id;
+      await win.webContents.executeJavaScript(`(()=>{const root=document.documentElement,t=${JSON.stringify(theme)};root.classList.remove('theme-dark','theme-light');delete root.dataset.palette;if(['dark','light'].includes(t))root.classList.add('theme-'+t);else if(t!=='system'){root.dataset.palette=t;root.classList.add(t==='coatcard-light'?'theme-light':'theme-dark')}})()`);
+      const deadline=Date.now()+12000;for(;;){const current=await run(()=>({id:document.querySelector('.aiMagic-mermaid svg')?.id,busy:!!document.querySelector('[aria-busy=true]')}));if(current.id&&current.id!==previous&&!current.busy)break;assert.ok(Date.now()<deadline,'Fit theme update '+theme);await delay(30);}
+      for(const width of [520,1100]){
+        win.setContentSize(width,680);
+        const until=Date.now()+3000;for(;;){const actual=await run(()=>window.innerWidth);if(width===520?actual<750:actual>800)break;assert.ok(Date.now()<until,`Resize not applied: requested ${width}, actual ${actual}`);await delay(20);}
+        const metrics=await fit();assert.equal(metrics.length,2);
+        for(const m of metrics){assert.ok(m.scrollWidth<=m.clientWidth+1&&m.scrollLeft===0&&m.tabIndex===0,JSON.stringify(m));assert.ok(m.contained&&m.centered&&m.allNodes,JSON.stringify(m));assert.ok(m.height<=m.maxHeight+1&&m.width<=m.originalWidth+1&&Math.abs(m.scaleX-m.scaleY)<.004,JSON.stringify(m));}
+        assert.ok(metrics[0].scaleX<1&&metrics[1].height<=metrics[1].maxHeight+1);
+        console.log('fit',theme,width,metrics.map(m=>`${Math.round(m.width)}x${Math.round(m.height)}@${m.scaleX.toFixed(2)}`).join(', '));
+      }
+    }
+    win.setContentSize(520,680);await delay(60);
+    const [original]=await fit();
+    await run(()=>document.querySelector('.flow-diagram-expand').click());
+    await waitFor(()=>!!document.querySelector('.flow-diagram-dialog[open] svg'));
+    const expandedFit=()=>run(()=>{const viewport=document.querySelector('.flow-diagram-dialog .flow-diagram-viewport'),svg=viewport.querySelector('svg');viewport.scrollLeft=viewport.scrollWidth;return {width:svg.getBoundingClientRect().width,original:svg.viewBox.baseVal.width,scrollWidth:viewport.scrollWidth,clientWidth:viewport.clientWidth,scrollLeft:viewport.scrollLeft};});
+    const full=await expandedFit();assert.ok(full.width>=original.originalWidth-.5&&full.scrollWidth>full.clientWidth&&full.scrollLeft>0,JSON.stringify(full));
+    await run(()=>document.querySelector('[aria-label="Zoom in"]').click());const zoomed=await expandedFit();assert.ok(zoomed.width>=full.width*1.24);
+    await run(()=>document.querySelector('.flow-diagram-reset').click());assert.ok(Math.abs((await expandedFit()).width-full.width)<1);
+    await run(()=>document.querySelector('.flow-diagram-dialog .flow-diagram-download').click());await waitFor(()=>window.savedDiagrams.length===3);
+    const savedFit=await run(()=>{const d=new DOMParser().parseFromString(window.savedDiagrams[2].content,'image/svg+xml').documentElement;return {width:Number(d.getAttribute('width')),height:Number(d.getAttribute('height')),viewBox:d.getAttribute('viewBox'),style:d.getAttribute('style')};});
+    assert.equal(savedFit.width,Math.ceil(original.originalWidth));assert.equal(savedFit.height,Math.ceil(original.originalHeight));assert.equal(savedFit.style,null);
+    await run(()=>document.querySelector('.flow-diagram-close').click());
+    await run(()=>document.querySelector('.flow-diagram-card .flow-diagram-download').click());await waitFor(()=>window.savedDiagrams.length===4);
+    const inlineSave=await run(()=>{const d=new DOMParser().parseFromString(window.savedDiagrams[3].content,'image/svg+xml').documentElement;return {width:Number(d.getAttribute('width')),height:Number(d.getAttribute('height')),viewBox:d.getAttribute('viewBox'),style:d.getAttribute('style')};});
+    assert.deepEqual(inlineSave,savedFit);
     const snapshotDir=process.env.AIMAGIC_DIAGRAM_SNAPSHOT_DIR;
     if(snapshotDir){
       win.setSize(1380,850);

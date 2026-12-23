@@ -101,10 +101,8 @@ function cleanRenderedSvg(svg, palette, shapes) {
     rect.setAttribute('x', values[0]-5); rect.setAttribute('y', values[1]-3);
     rect.setAttribute('width', values[2]+10); rect.setAttribute('height', values[3]+6);
   }
-  const width = Number((element.getAttribute('viewBox') || '').split(/\s+/)[2]);
-  // Keep the SVG at its measured CSS pixel width. Wide diagrams scroll instead
-  // of scaling a 15px label into tiny, unreadable text on smaller windows.
-  if (Number.isFinite(width) && width > 0) element.style.minWidth = Math.ceil(width) + 'px';
+  // Intrinsic geometry stays in viewBox; inline previews fit their frame and
+  // the expanded viewer chooses readable intrinsic zoom independently.
   element.setAttribute('role','img');
   if (!element.hasAttribute('aria-label') && !element.hasAttribute('aria-labelledby')) element.setAttribute('aria-label','Diagram');
   return new XMLSerializer().serializeToString(element);

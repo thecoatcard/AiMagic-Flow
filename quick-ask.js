@@ -49,7 +49,7 @@ function createQuickAsk({ available, getGeneration, runChat, publish = () => {},
     }
     if (event.type === 'resolved') {
       if (event.decision !== 'approved') active.outcomes.set(String(event.callId || ''), 'not_run');
-      active.status = [...active.tools.values()].at(-1) || 'Working on Quick Ask';
+      active.status = [...active.tools.values()].at(-1) || [...active.skillLabels].at(-1) || 'Working on Quick Ask';
       active.onActivity?.(active.status);
       post({ type: 'state', id: active.id, status: active.status });
     }
@@ -63,7 +63,7 @@ function createQuickAsk({ available, getGeneration, runChat, publish = () => {},
     if (active) return 'Another Quick Ask is working. Stop it in Flow or wait for the answer.';
     const controller = new AbortController();
     const entry = { id: 'quick-ask-' + makeId(), generation: getGeneration(), controller, onActivity,
-      status: 'Working on Quick Ask', answer: '', error: '', done: false, outcomes: new Map(), tools: new Map(), toolIds: new Set() };
+      status: 'Working on Quick Ask', skillLabels: new Set(), answer: '', error: '', done: false, outcomes: new Map(), tools: new Map(), toolIds: new Set() };
     active = entry;
     const cancelSource = () => cancel(entry.id);
     signal?.addEventListener('abort', cancelSource, { once: true });
@@ -77,6 +77,12 @@ function createQuickAsk({ available, getGeneration, runChat, publish = () => {},
         // the expanded window is reserved for a pending approval, answer or error.
         if (!value || typeof value.id !== 'string' || !value.id || value.id.length > 256 || entry.toolIds.size >= 100 && !entry.toolIds.has(value.id)) return;
         const label = typeof value.label === 'string' ? value.label.trim().slice(0,80) : '';
+        if(value.kind==='skill'){
+          if(value.phase!=='finish'||value.status!=='done'||!label.startsWith('Skill selected: ')||entry.toolIds.has(value.id))return;
+          entry.toolIds.add(value.id);entry.skillLabels.add(label);
+          if(entry.status!=='Waiting for your approval'&&!entry.tools.size){entry.status=label;onActivity?.(label);}
+          return;
+        }
         if (value.phase === 'start' && label && !entry.toolIds.has(value.id)) {
           entry.toolIds.add(value.id); entry.tools.set(value.id,label);
         } else if (value.phase === 'finish' && entry.tools.has(value.id)) entry.tools.delete(value.id);
@@ -89,7 +95,7 @@ function createQuickAsk({ available, getGeneration, runChat, publish = () => {},
           return;
         } else return;
         if (entry.status !== 'Waiting for your approval') {
-          entry.status = [...entry.tools.values()].at(-1) || 'Working on Quick Ask';
+          entry.status = [...entry.tools.values()].at(-1) || [...entry.skillLabels].at(-1) || 'Working on Quick Ask';
           onActivity?.(entry.status);
         }
       } else if (channel === 'chat:done') {

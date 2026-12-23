@@ -1213,6 +1213,18 @@ function appendDownload(host,file) {
         } catch { status.textContent = 'Could not save this file.'; }
         finally { button.disabled = false; }
       };
+      const open=document.createElement('button');
+      open.className='btn primary';
+      open.textContent='Open';
+      open.title='Open a read-only temporary copy in your default app. Edits do not update this chat file.';
+      open.onclick=async()=>{
+        open.disabled=true;
+        try{
+          const result=await window.api.openGeneratedFile(file.id);
+          if(!result.cancelled)status.textContent=result.ok?'Opened a temporary copy. Edits do not update this chat file.':result.error||'Could not open this file.';
+        }catch{status.textContent='Could not open this file.';}
+        finally{open.disabled=false;}
+      };
       const remove=document.createElement('button');
       remove.className='btn';
       remove.textContent='Delete file';
@@ -1223,7 +1235,10 @@ function appendDownload(host,file) {
           else status.textContent='This file is no longer available.';
         }catch{status.textContent='Could not delete file.';}
       };
-      card.append(label,status,button,remove);
+      const actions=document.createElement('div');
+      actions.className='generated-file-actions';
+      actions.append(open,button,remove);
+      card.append(label,status,actions);
       host.append(card);
 }
 

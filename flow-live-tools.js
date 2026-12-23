@@ -2,6 +2,7 @@
 
 const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
+const { skillActivityName } = require('./flow-skills');
 const { toolActivityLabel, voiceSheetIntent } = require('./flow-composio-tools');
 const { searchDuckDuckGo, isStockPriceIntent, extractStockTicker, fetchYahooStockQuote } = require('./chat-web-search');
 const { publicQueryAllowed, planPublicSearch, researchPublicSearch } = require('./chat-query-plan');
@@ -45,15 +46,15 @@ const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|c
 
 // New desktop calls never use a text model/delegate. Tools run inside the same
 // existing verified Composio + control modules, and return data by Live call ID.
-function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,getGeneration=()=>0,onActivity=()=>{},searchPublic,skillHint=()=>undefined,newsResearch=collectNewsEvidence,stockQuote=fetchYahooStockQuote,deadlines=CALL_DEADLINES}){
- let chatId='',account='',generation=0,authGeneration=0,ledger=new Map(),actions=new Map(),searchScope=null,searchByTurn=new Map(),declinedTurns=new Set();
+function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,getGeneration=()=>0,onActivity=()=>{},onSkill=()=>{},searchPublic,skillHint=()=>undefined,newsResearch=collectNewsEvidence,stockQuote=fetchYahooStockQuote,deadlines=CALL_DEADLINES}){
+ let chatId='',account='',generation=0,authGeneration=0,ledger=new Map(),actions=new Map(),searchScope=null,searchByTurn=new Map(),declinedTurns=new Set(),skillReceipts=new Set();
  const enabledNames=()=>[
    ...(gates.isOn('apps')?NAMES.slice(0,2):[]),
    'web_search',
    ...(control.declarations().length?['control_start']:[]),
  ];
  function begin(id){
-  chatId=String(id||'');account=String(getAccount()||'');authGeneration=getGeneration();generation++;ledger=new Map();actions=new Map();declinedTurns=new Set();searchScope=null;searchByTurn=new Map();
+  chatId=String(id||'');account=String(getAccount()||'');authGeneration=getGeneration();generation++;ledger=new Map();actions=new Map();declinedTurns=new Set();skillReceipts=new Set();searchScope=null;searchByTurn=new Map();
  }
  function validOwner(owner){return !!chatId&&owner.generation===generation&&owner.chatId===chatId&&!!account&&account===String(getAccount()||'')&&authGeneration===getGeneration()&&hasAuth();}
  function progress(owner,call,result){if(validOwner(owner)&&!owner.signal.aborted)onActivity(owner.chatId,toolActivityLabel(call,result));}
@@ -132,7 +133,10 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
      // discovery results, never from provider prose, model query, or guesses.
      const exact=call.name==='composio_search'&&Array.isArray(response.tools)?response.tools.filter(t=>t?.schemaStatus==='available'&&plain(t.inputSchema)&&/^GMAIL_[A-Z0-9_]+$/.test(t.tool||'')&&t.toolkit==='gmail'):[];
      const hint=skillHint(authorization.text,{discoveredToolkit:exact.length?'gmail':undefined});
-     if(hint&&ctx.isUserRequestCurrent()&&Buffer.byteLength(JSON.stringify({...response,localWorkflow:hint}),'utf8')<=MAX_RESULT_BYTES)response.localWorkflow=hint;
+     if(hint&&ctx.isUserRequestCurrent()&&Buffer.byteLength(JSON.stringify({...response,localWorkflow:hint}),'utf8')<=MAX_RESULT_BYTES){
+       response.localWorkflow=hint;
+       for(const row of hint){const name=skillActivityName(row.id),key=owner.turn+':'+row.id;if(name&&!skillReceipts.has(key)){skillReceipts.add(key);onSkill(owner.chatId,'Skill selected: '+name);}}
+     }
    }
    progress(owner,call,response);
    return response;

@@ -189,3 +189,9 @@ test('native observed finish-only receipt records no inferred time and ignores d
   assert.equal(model.tool({...evidence,phase:'start'}),-1);
   assert.deepEqual(model.finish().steps,[{label:'Google Search',status:'done',ms:null}]);
 });
+test('skill receipt is a distinct completed local event without tool duration',()=>{
+ const m=new ToolActivityModel();const skill={id:'skill-anthropic-pptx',label:'Skill selected: PowerPoint',kind:'skill',phase:'finish',status:'done',durationMs:900};
+ assert.equal(m.tool({...skill,phase:'start'}),-1);assert.equal(m.tool(skill),0);assert.equal(m.tool(skill),-1);
+ m.tool({id:'tool-1',label:'Web search',phase:'start'});m.tool({id:'tool-1',phase:'finish',status:'done',durationMs:100});m.finish();
+ assert.deepEqual(parseToolSnapshot(m.toJSON()).steps,[{label:'Skill selected: PowerPoint',kind:'skill',status:'done',ms:null},{label:'Web search',status:'done',ms:100}]);
+});

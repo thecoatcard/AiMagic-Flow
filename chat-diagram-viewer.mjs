@@ -79,6 +79,19 @@ async function download(svg, control, status) {
   }catch(error){status.textContent=error?.message||'Could not save the diagram.';}
   finally {control.disabled=false;}
 }
+// Proportional preview: never enlarge beyond the original dimensions, never
+// crop a viewBox, and cap tall diagrams while preserving the entire composition.
+function fitInline(svg) {
+  const box=intrinsic(svg);
+  const aspect=box.width/box.height;
+  svg.setAttribute('width',String(box.width));
+  svg.setAttribute('height',String(box.height));
+  svg.setAttribute('preserveAspectRatio','xMidYMid meet');
+  svg.style.minWidth='0';
+  svg.style.maxWidth='100%';
+  svg.style.width=`min(100%, ${box.width}px, calc(clamp(200px, 55vh, 480px) * ${aspect}))`;
+  svg.style.height='auto';
+}
 function resizeViewer(viewer) {
   if (!viewer.svg) return;
   const box=intrinsic(viewer.svg);
@@ -157,6 +170,7 @@ export function refreshDiagramViewer() {
 }
 export function mountStaticDiagram(host,svgMarkup,render) {
   const svg=importStatic(svgMarkup);
+  fitInline(svg);
   const card=label('','flow-diagram-card');
   const bar=label('','flow-diagram-bar');
   const title=label('Diagram','flow-diagram-bar-title','span');
@@ -166,7 +180,7 @@ export function mountStaticDiagram(host,svgMarkup,render) {
   expand.setAttribute('aria-label','Expand diagram');
   const save=button('Download','btn quiet flow-diagram-download',()=>download(svg,save,status));
   save.setAttribute('aria-label','Download diagram as SVG');
-  const canvas=label('','aiMagic-mermaid');canvas.tabIndex=0;canvas.setAttribute('aria-label','Diagram, scroll horizontally if needed or click to expand');
+  const canvas=label('','aiMagic-mermaid');canvas.tabIndex=0;canvas.setAttribute('aria-label','Diagram preview, fit to frame; expand for full-size detail');
   canvas.append(svg);
   svg.addEventListener('click',()=>{if(!window.getSelection()?.toString())openViewer(host,render,expand);});
   controls.append(status,expand,save);bar.append(title,controls);card.append(bar,canvas);

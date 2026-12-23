@@ -183,6 +183,7 @@ const latexBracketExtension = {
     return { type: 'latexBracket', raw, formula: source.slice(open.length, end), displayMode };
   },
   renderer(token) {
+    if (streamingRender) return escapeHtml(token.raw);
     try {
       return katex.renderToString(token.formula, { displayMode: token.displayMode, throwOnError: true, strict: 'ignore' });
     } catch {
@@ -204,6 +205,7 @@ const latexDisplayExtension = {
     return { type: 'latexDisplay', raw: match[0], formula: match[1] };
   },
   renderer(token) {
+    if (streamingRender) return escapeHtml(token.raw);
     try {
       return katex.renderToString(token.formula, { displayMode: true, throwOnError: true, strict: 'ignore' });
     } catch {
@@ -213,7 +215,18 @@ const latexDisplayExtension = {
 };
 
 marked.use({ renderer, gfm: true, breaks: false, extensions: [latexBracketExtension, latexDisplayExtension] });
-marked.use(markedKatex({ throwOnError: false, nonStandard: false }));
+// Math markup creates dozens of DOM nodes per formula. Like code highlighting,
+// defer KaTeX expansion until the final answer; render the exact escaped source
+// while streaming, so long answers never rebuild every completed formula per chunk.
+const katexExtension = markedKatex({ throwOnError: false, nonStandard: false });
+marked.use({ ...katexExtension, extensions: katexExtension.extensions.map(extension => ({
+  ...extension,
+  renderer(token) {
+    return streamingRender
+      ? escapeHtml(token.raw)
+      : extension.renderer.call(this, token);
+  },
+})) });
 
 function renderChatMarkdown(source, { streaming = false } = {}) {
   if (typeof source !== 'string' || !source) return '';

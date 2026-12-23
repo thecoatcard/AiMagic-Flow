@@ -139,3 +139,18 @@ test('complete code blocks expose safe language-specific download names without 
   }
   assert.doesNotMatch(renderChatMarkdown('```python\nprint(1)',{streaming:true}),/aiMagic-download-btn/);
 });
+
+test('math streams as escaped source and expands all delimiter forms only once the reply is complete', () => {
+  const text = 'Inline $x^2$ and \\(\\alpha_1\\).\n\n$$\n\\frac{1}{2}\n$$\n\n\\[\\sqrt{x}\\]\n\n$<img src=x onerror=alert(1)>$';
+  const partial = renderChatMarkdown(text, { streaming: true });
+  assert.doesNotMatch(partial, /class="katex(?:"|-display")/);
+  assert.match(partial, /\$x\^2\$/);
+  assert.match(partial, /\\alpha_1/);
+  assert.match(partial, /\\frac\{1\}\{2\}/);
+  assert.match(partial, /\\sqrt\{x\}/);
+  assert.doesNotMatch(partial, /<img/);
+  assert.match(partial, /&lt;img/);
+  const complete = renderChatMarkdown('Inline $x^2$ and \\(\\alpha_1\\).\n\n$$\n\\frac{1}{2}\n$$\n\n\\[\\sqrt{x}\\]');
+  assert.ok((complete.match(/class="katex"/g) || []).length >= 4);
+  assert.match(complete, /class="katex-display"/);
+});

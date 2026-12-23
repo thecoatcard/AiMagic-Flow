@@ -59,6 +59,8 @@ if (!process.versions.electron) {
     const first=await waitRequest(1);
     const fence='\x60\x60\x60';
     const early='FIRST_VISIBLE\n\n'+fence+'javascript\nconst sample = 1;\n'+fence+'\n\n![Fixture image](https://fixture.invalid/image.png)';
+    send(first,'chat:tool-activity',{id:'skill-anthropic-pptx',kind:'skill',label:'Skill selected: PowerPoint',phase:'finish',status:'done'});
+    send(first,'chat:tool-activity',{id:'skill-anthropic-pptx',kind:'skill',label:'Skill selected: PowerPoint',phase:'finish',status:'done'});
     send(first,'chat:chunk',early);
     for (const message of ['Preparing your request','Requesting an answer','Writing the response']) send(first,'chat:activity',{message});
     for(let i=0;i<20;i++) {
@@ -71,7 +73,7 @@ if (!process.versions.electron) {
     assert.equal(await run("chatStreamEl.querySelector('.aiMagic-image-fallback')!==null"),true);
     assert.equal(await run("chatStreamEl.querySelector('.aiMagic-download-btn')===null"),true);
     assert.equal(externalRequests,0);
-    await wait("chatActivityView?.model.steps.length===20 && chatActivityView?.model.steps[19]?.status==='done'");
+    await wait("chatActivityView?.model.steps.length===21 && chatActivityView?.model.steps[20]?.status==='done'");
     assert.equal(await run("rowPaints.filter(x=>!x.finished).every(x=>x.n<=1)"),true);
     const final=early+'\n\nFINAL_VISIBLE';
     send(first,'chat:chunk','\n\nFINAL_VISIBLE');
@@ -81,8 +83,11 @@ if (!process.versions.electron) {
     assert.equal(await run("document.querySelector('.aiMagic-download-btn')!==null"),true);
     assert.equal(await run("document.querySelector('.aiMagic-markdown-fragment .hljs-keyword')!==null"),true);
     assert.equal(await run("document.querySelector('.wl').dataset.state"),'done');
-    assert.equal(await run("document.querySelectorAll('.wl-step').length"),20);
+    assert.equal(await run("document.querySelectorAll('.wl-step').length"),21);
     assert.equal(await run("document.querySelector('.wl-metric').textContent"),'80 tokens/s');
+    assert.equal(await run("document.querySelectorAll('.wl-step[data-kind=skill]').length"),1);
+    assert.equal(await run("document.querySelector('.wl-step[data-kind=skill] .wl-step-time').textContent"),'');
+    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-label').includes('Skill selected: PowerPoint')"),true);
     assert.equal(await run("document.querySelector('.wl-step[data-status=failed] .wl-step-time').textContent"),'1s');
     assert.equal(await run("document.querySelector('.wl-step[data-status=unknown] .wl-step-time').textContent.includes('Unconfirmed')"),true);
     assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-label').includes('20 tool calls')"),true);
@@ -113,8 +118,11 @@ if (!process.versions.electron) {
     }
     await run("applyTheme('dark')");
     await run("openConversation(activeConversationId)");
-    assert.equal(await run("document.querySelectorAll('.wl-step').length"),20);
+    assert.equal(await run("document.querySelectorAll('.wl-step').length"),21);
     assert.equal(await run("document.querySelector('.wl-metric').textContent"),'80 tokens/s');
+    assert.equal(await run("document.querySelectorAll('.wl-step[data-kind=skill]').length"),1);
+    assert.equal(await run("document.querySelector('.wl-step[data-kind=skill] .wl-step-time').textContent"),'');
+    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-label').includes('Skill selected: PowerPoint')"),true);
     assert.equal(await run("document.getElementById('chat-history-list').querySelector('.chat-history-open')===null"),true);
     await run("navigateToPage('chat-history')");
     await wait("document.getElementById('chat-history-list').textContent.includes('Fixture history title')");

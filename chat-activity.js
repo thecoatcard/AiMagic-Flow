@@ -160,6 +160,13 @@
     tool(event) {
       if (this.finished || !event || typeof event.id !== 'string' || !event.id || event.id.length > 256) return -1;
       const index = this.indices.get(event.id);
+      if (event.kind==='skill') {
+        const label=typeof event.label==='string'?cleanLabel(event.label):'';
+        if(index!==undefined||event.phase!=='finish'||event.status!=='done'||!label.startsWith('Skill selected: ')||this.steps.length>=MAX_STEPS)return -1;
+        this.indices.set(event.id,this.steps.length);
+        this.steps.push({label,kind:'skill',status:'done',ms:null});
+        return this.steps.length-1;
+      }
       if (event.phase === 'start') {
         const label = typeof event.label === 'string' ? cleanLabel(event.label) : '';
         if (index !== undefined || !label || this.steps.length >= MAX_STEPS) return -1;
@@ -206,7 +213,8 @@
     if (!raw || raw.v !== TOOL_VERSION || !OUTCOMES.has(raw.outcome) || !Array.isArray(raw.steps)) return null;
     const steps = raw.steps.slice(0, MAX_STEPS).map(s => ({
       label: typeof s?.label === 'string' ? cleanLabel(s.label) : '',
-      status: TOOL_OUTCOMES.has(s?.status) ? s.status : 'unknown', ms: measuredMs(s?.ms),
+      ...(s?.kind==='skill'&&s?.status==='done'&&typeof s?.label==='string'&&s.label.startsWith('Skill selected: ')?{kind:'skill'}:{}),
+      status: TOOL_OUTCOMES.has(s?.status) ? s.status : 'unknown', ms: s?.kind==='skill'?null:measuredMs(s?.ms),
     }));
     if (steps.some(s => !s.label)) return null;
     const metrics = raw.outcome === 'done' ? parseMetrics(raw.metrics) : null;
@@ -400,6 +408,7 @@
           row = this.rows[i] = { li, state, label, time };
           row.label.textContent = step.label;
           row.label.title = step.label;
+          if(step.kind==='skill')row.li.dataset.kind='skill';
         }
         if (row.li.dataset.status !== step.status) {
           row.li.dataset.status = step.status;
@@ -415,6 +424,8 @@
     _paintToolSummary(snapshot, finished) {
       const steps = snapshot.steps;
       const count = steps.length;
+      const skills=steps.filter(s=>s.kind==='skill');
+      const toolCount=count-skills.length;
       const active = steps.findLast(s => s.status === 'active');
       this.el.hidden = !count && (finished ? !snapshot.metrics : this.startedOutput === true);
       this.loading.hidden = count > 0 || finished || this.startedOutput === true;
@@ -425,15 +436,16 @@
         this.metric.textContent = metricText(snapshot.metrics);
         this.metric.title = 'Observed output tokens divided by the final answer model stream duration (including startup/network; excludes tools)';
       }
-      const summary = count ? `${count} ${count === 1 ? 'tool call' : 'tool calls'}` : '';
+      const skillSummary=skills.length===1?skills[0].label:skills.length?`${skills.length} skills`:'';
+      const summary = toolCount ? `${toolCount} ${toolCount === 1 ? 'tool call' : 'tool calls'}` : '';
       const outcomes = ['failed', 'cancelled', 'unknown'].flatMap(status => {
         const n = steps.filter(s => s.status === status).length;
         return n ? [`${n} ${status === 'unknown' ? 'unconfirmed' : status === 'cancelled' ? 'stopped' : 'failed'}`] : [];
       });
-      const label = [!finished && active ? active.label : null, summary, ...outcomes].filter(Boolean).join(' · ');
+      const label = [!finished && active ? active.label : null, skillSummary, summary, ...outcomes].filter(Boolean).join(' · ');
       if (count) {
         this._setText(label);
-        this.head.setAttribute('aria-label', `${label}; toggle tool history`);
+        this.head.setAttribute('aria-label', `${label}; toggle activity history`);
       }
       this.sr.textContent = [label || (this.loading.hidden ? '' : 'Working…'), !this.metric.hidden ? this.metric.textContent : ''].filter(Boolean).join(' · ');
     }

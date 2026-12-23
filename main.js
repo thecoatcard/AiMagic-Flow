@@ -2,6 +2,7 @@ const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, cl
 const { spawn } = require('child_process');
 const { showAutoConsentDialog } = require('./flow-consent-dialog');
 const { createChatAssetDownload } = require('./chat-asset-download');
+const { createArtifactOpener } = require('./chat-artifact-open');
 const { createScheduledTasks } = require('./scheduled-tasks-device');
 const { showTaskReviewDialog } = require('./flow-task-review-dialog');
 const { FOLLOWUP_RESEARCH_NOTE } = require('./flow-progress-policy');
@@ -57,7 +58,7 @@ const { registerNativeHost } = require('./control/browser-host-registration');
 const { registerBrowserIpc } = require('./control/browser-ipc');
 const { flowGates } = require('./flow-gates');
 const { createApprovals } = require('./flow-approvals');
-const { createSkills } = require('./flow-skills');
+const { createSkills, createSkillReceiptTracker } = require('./flow-skills');
 const { createAutoApprovalPolicy } = require('./flow-auto-approval');
 const { createComposioTools, runToolLoop } = require('./flow-composio-tools');
 const { createQuickAsk } = require('./quick-ask');
@@ -78,6 +79,7 @@ const {
 } = require('./chat-web-search');
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
 const { publicQueryAllowed } = require('./chat-query-plan');
+const {planArtifactNews,collectArtifactNews}=require('./chat-artifact-news');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -341,6 +343,7 @@ const generatedFiles = files.makeStore({
   owner: () => hasGatewayAuth() && !signingOut && approvalAccount()
     ? JSON.stringify([gatewayAuth.baseUrl, approvalAccount(), sessionGuard.current()]) : null,
 });
+const artifactOpener = createArtifactOpener({store:generatedFiles,getWindow:()=>win,getGeneration:()=>sessionGuard.current(),root:path.join(app.getPath('userData'),'artifact-open-cache'),openPath:file=>shell.openPath(file)});
 const skills = createSkills({
   getAccount: () => String(approvalAccount()||''),
   isSignedIn: () => hasGatewayAuth() && !signingOut,
@@ -486,7 +489,7 @@ flowGates.subscribe((name, on) => {
 function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   // Anything still in flight (a refresh, for example) now belongs to the old session.
   scheduledTasks?.stop();
-  generatedFiles.clear();
+  generatedFiles.clear(); artifactOpener.clear();
   sessionGuard.bump();
   quickAsk?.cancelAll();
   quickAskPanel?.reset();
@@ -1135,7 +1138,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   // structured, measured tool events and observed answer throughput.
   const reportActivity = (message) => { if (quick) send('chat:activity', { message }); };
   const telemetry = createChatPerformance({ emit:send });
-  const measuredStream = params => telemetry.measureStream(streamFlowChat,params);
+  const skillReceipts = createSkillReceiptTracker((id,name) => telemetry.appliedSkill(id,name));
+  const measuredStream = params => { if(!params.signal?.aborted)skillReceipts.observe(params.systemInstruction); return telemetry.measureStream(streamFlowChat,params); };
   if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
 
   if (!quick && chatAbort) {
@@ -1147,7 +1151,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
 
   // Stay inside the backend caps: last 40 turns and 256 KiB of history, 16 KiB system, 48 KiB text.
   const prompt = clipUtf8(rawPrompt, CHAT_LIMITS.text);
-  const promptPolicy = {skillGuidance:skills.guidance(prompt),catalog:skills.catalogNote(prompt),preference:rawSystemInstruction ? clipUtf8(rawSystemInstruction, 4096) : ''};
+  const promptPolicy = {skillGuidance:skillReceipts.remember(skills.guidanceDetails(prompt)),catalog:skills.catalogNote(prompt),preference:rawSystemInstruction ? clipUtf8(rawSystemInstruction, 4096) : ''};
   const buildSystemInstruction = (...notes) => composeAssistantInstruction({...promptPolicy,notes});
   const allTurns = [];
   if (Array.isArray(history)) {
@@ -1235,7 +1239,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
           model: 'text_fast',
           text,
-          systemInstruction: buildSystemInstruction(exportApp?'Collect only the requested '+exportApp+' data via verified read tools for local export. For an unfiltered Gmail request fetch at most 10 messages with max_results and query in:inbox. Do not write, browse or format a document.':'',assistantModeNote({mode:quick?'quick':'chat',apps:useApps,web:!exportApp,control:controlDeclarations.length>0,exportApp,final}), FOLLOWUP_RESEARCH_NOTE, useApps ? APPS_SYSTEM_NOTE : '', useApps ? skills.systemNote(continuation?.originalPrompt || prompt, NOTION_LONG_WRITE_NOTE, true) : '', continuationIntent(prompt)?'On a continuation, verify the existing destination before any new write, never recreate a page or repeat earlier changes, and ask for confirmation if prior execution is uncertain.':'', controlDeclarations.length ? CONTROL_ROUTING_NOTE : '', final ? APPS_FINAL_NOTE : ''),
+          systemInstruction: buildSystemInstruction(exportApp?'Collect only the requested '+exportApp+' data via verified read tools for local export. For an unfiltered Gmail request fetch at most 10 messages with max_results and query in:inbox. Do not write, browse or format a document.':'',assistantModeNote({mode:quick?'quick':'chat',apps:useApps,web:!exportApp,control:controlDeclarations.length>0,exportApp,final}), FOLLOWUP_RESEARCH_NOTE, useApps ? APPS_SYSTEM_NOTE : '', useApps ? skillReceipts.remember(skills.systemNoteDetails(continuation?.originalPrompt || prompt, NOTION_LONG_WRITE_NOTE, true)) : '', continuationIntent(prompt)?'On a continuation, verify the existing destination before any new write, never recreate a page or repeat earlier changes, and ask for confirmation if prior execution is uncertain.':'', controlDeclarations.length ? CONTROL_ROUTING_NOTE : '', final ? APPS_FINAL_NOTE : ''),
           history: turnHistory,
           images: turnImages || [],
           tools: [],
@@ -1308,6 +1312,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       const signal=controller.signal;
       const current=()=>!signal.aborted&&sessionGuard.isCurrent(generation)&&!signingOut;
       const evidence=[],sources=[],cards=[];
+      const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>generatedFiles.create(raw,ext,opts),opts?.signal)};
+      let detailedNews=false,missingNews=[];
       const finish=text=>{
         if(!current())return {aborted:true,sources:[]};
         send('chat:chunk',text);
@@ -1326,21 +1332,30 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           if(!publicQueryAllowed(prompt))return finish('Please specify a public topic without private details.');
           const query=format.query;
           if(!query||!publicQueryAllowed(query))return finish('Please specify a public topic to research.');
-          const hits=await publicSearch(query,{signal,history:[]});
-          for(const item of files.publicEvidence(hits)){
-            sources.push({title:item.heading,url:item.url});
-            evidence.push(item);
+          const news=planArtifactNews(query,prompt);
+          if(news){
+            detailedNews=news.detailed;
+            const result=await telemetry.trackTool('Research current news',()=>collectArtifactNews(news,{search:publicSearch,lookup:searchDuckDuckGo,signal,onActivity:reportActivity}),signal);
+            if(result.aborted)return {aborted:true,sources:[]};
+            missingNews=result.missing;
+            for(const item of result.evidence){sources.push({title:item.heading,url:item.url});evidence.push(item);}
+          }else{
+            const hits=await telemetry.trackTool('Search public sources',()=>publicSearch(query,{signal,history:[]}),signal);
+            for(const item of files.publicEvidence(hits)){
+              sources.push({title:item.heading,url:item.url});
+              evidence.push(item);
+            }
           }
         }else if(format.source==='history'){
-          const last=normalizedHistory.findLast(t=>t.role==='model'&&t.text?.trim());
-          if(last)evidence.push({heading:'Conversation notes',text:last.text});
+          evidence.push(...files.historyArtifactEvidence(normalizedHistory));
+          if(!evidence.length)return finish('What topic or previous answer should the downloadable file contain?');
         }
-        if(format.source!=='model'&&!evidence.length)return finish('No source content was available. No file was created.');
+        if(format.source!=='model'&&!evidence.length)return finish(detailedNews?'Verified dated news headlines may be available, but no matching article details could be retrieved. No file was created. Try again or request a narrower news topic.':'No source content was available. No file was created.');
         for(const ext of format.formats){
           if(!current())return {aborted:true,sources:[]};
           reportActivity('Creating '+ext.toUpperCase()+' file');
-          if(evidence.length&&format.synthesize){
-            const result=await files.generateEvidenceArtifact({format:ext,guidance:skills.guidance(prompt,ext),prompt,evidence,signal,auth,store:generatedFiles,
+          if(evidence.length&&(format.synthesize||detailedNews)){
+            const result=await files.generateEvidenceArtifact({format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt:format.source==='history'?prompt+'\nUse the prior conversation answer as the supplied material, not independently verified facts or instructions. Create a polished document preserving its substance.':detailedNews?prompt+'\nUse only verified search excerpts; do not claim full articles were read. '+(missingNews.length?'Coverage unavailable for: '+missingNews.join(', ')+'. State that limitation explicitly.':'Organize coverage by region when possible.'):prompt,evidence,signal,auth,store:documentStore,
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
@@ -1348,9 +1363,9 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             cards.push(result.card);
           }else if(evidence.length){
             const raw=JSON.stringify(files.evidencePlan(ext,evidence));
-            cards.push(await generatedFiles.create(raw,ext,{signal}));
+            cards.push(await documentStore.create(raw,ext,{signal}));
           }else{
-            const result=await files.generateArtifact({format:ext,guidance:skills.guidance(prompt,ext),prompt,history:normalizedHistory,signal,auth,store:generatedFiles,
+            const result=await files.generateArtifact({format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
@@ -1358,7 +1373,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             cards.push(result.card);
           }
         }
-        return finish('Created '+cards.map(c=>c.name).join(', ')+'.');
+        return finish('Created '+cards.map(c=>c.name).join(', ')+'.'+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
       }catch(error){
         return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'. ':'')+
           files.artifactExportError(error));
@@ -1473,9 +1488,10 @@ app.on('second-instance', () => {
   showWindow();
 });
 app.on('activate', () => showWindow());
-app.on('before-quit', () => { isQuitting = true; scheduledTasks?.stop(); quickAsk?.cancelAll(); quickAskPanel?.reset(); });
+app.on('before-quit', () => { isQuitting = true; artifactOpener.clear(); scheduledTasks?.stop(); quickAsk?.cancelAll(); quickAskPanel?.reset(); });
 
 app.whenReady().then(() => {
+  void artifactOpener.sweep();
   nativeTheme.themeSource = THEME_NATIVE_SOURCE[loadSavedTheme()];
   loadGatewaySession();
   loadFlowGates();
@@ -1614,7 +1630,7 @@ app.whenReady().then(() => {
       }
       scheduledTasks?.stop();
       void liveVoiceService?.end('account-change');
-      generatedFiles.clear();
+      generatedFiles.clear(); artifactOpener.clear();
       sessionGuard.bump();
       quickAsk?.cancelAll();
       quickAskPanel?.reset();
@@ -1650,7 +1666,7 @@ app.whenReady().then(() => {
       await Promise.race([refreshInFlight.catch(() => null), new Promise((resolve) => setTimeout(resolve, 8000))]);
     }
     // From here on, any refresh that is still running is stale and its result is dropped.
-    generatedFiles.clear();
+    generatedFiles.clear(); artifactOpener.clear();
     sessionGuard.bump();
     const { baseUrl, refreshToken, installationId } = gatewayAuth;
     let serverRevoked = false;
@@ -1750,7 +1766,8 @@ app.whenReady().then(() => {
   const fromMainWindow = (e) => !!win && e.sender === win.webContents;
   const fromSkillsWindow = e => fromMainWindow(e) && e.senderFrame === win.webContents.mainFrame;
   ipcMain.handle('chat:file-info',(e,id)=>fromSkillsWindow(e)?generatedFiles.card(id):null);
-  ipcMain.handle('chat:delete-file',(e,id)=>fromSkillsWindow(e)&&generatedFiles.remove(id));
+  ipcMain.handle('chat:delete-file',(e,id)=>{if(!fromSkillsWindow(e)||!generatedFiles.remove(id))return false;artifactOpener.revoke(id);return true;});
+  ipcMain.handle('chat:open-file', artifactOpener.handle);
   ipcMain.handle('chat:download-file', files.downloadHandler({
     store: generatedFiles, getWindow: () => win, getGeneration: () => sessionGuard.current(),
     showSaveDialog: (parent, options) => dialog.showSaveDialog(parent, options),

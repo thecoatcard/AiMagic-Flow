@@ -371,6 +371,14 @@ function createLiveVoice({
     run.progressTimer?.unref?.();
   }
 
+  // Local skill receipts use the same visible activity timeline without a fake
+  // tool invocation or synthesized progress interruption.
+  function reportSkill(chatId,label) {
+    const run=cur;
+    if(!run||run.ended||run.chatId!==chatId||typeof label!=='string'||!label.startsWith('Skill selected: '))return;
+    say({type:'notice',chatId,message:label});
+  }
+
   function reportProgress(chatId, label) {
     const run = cur;
     if (!run || run.ended || run.chatId !== chatId || !progressPhrase(label)) return;
@@ -773,7 +781,7 @@ function createLiveVoice({
   const audioBusy = () => active() || !!closing;
   const snapshot = () => (cur ? { state: computeState(cur), muted: cur.muted, busy: delegate.pendingCount() > 0, chatId: cur.chatId } : { state: 'idle', muted: false, busy: false, chatId: '' });
 
-  return { start, end, interrupt, setMuted, confirmPublicProof, onPlaybackIdle, refresh, reportProgress, owns, active, audioBusy, snapshot };
+  return { start, end, interrupt, setMuted, confirmPublicProof, onPlaybackIdle, refresh, reportProgress, reportSkill, owns, active, audioBusy, snapshot };
 }
 
 module.exports = { STATES, MSG, friendlyError, createLiveVoice };

@@ -43,6 +43,7 @@ function createLiveVoiceService({
   const delegate = createNativeVoiceTools({
     gates, approvals, composioTools, control, hasAuth, getAccount, getGeneration, searchPublic, newsResearch, skillHint,
     onActivity: (chatId,message) => service.reportProgress(chatId,message),
+    onSkill: (chatId,label) => service.reportSkill(chatId,label),
   });
   const service = createLiveVoice({
     delegate,

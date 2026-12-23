@@ -163,7 +163,7 @@ if (!process.versions.electron) {
     win.webContents.send('chat:file',{requestId:requests[0].requestId,value:{...card,id:'stale'}});
     win.webContents.send('chat:done',{requestId,value:'Created notes.pdf.'});
     await waitFor(()=>!!document.querySelector('.generated-file button'));
-    await run(()=>document.querySelector('.generated-file button').click());
+    await run(()=>[...document.querySelectorAll('.generated-file button')].find(button=>button.textContent==='Download').click());
     await waitFor(()=>document.querySelector('.generated-file small').textContent==='Saved');
     assert.equal(savedId,card.id);
     ipcMain.handle('chat:file-info',(_event,id)=>id===card.id?card:null);
