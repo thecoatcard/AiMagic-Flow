@@ -25,14 +25,17 @@ if(!process.versions.electron){
     const card=await store.create(JSON.stringify({filename:'notes.txt',text:'नमस्ते Java'}),'txt');
     fs.writeFileSync(idFile,card.id);
     vault.put('task','chat',{checkpoint:{blocked:true,originalPrompt:'private notes'}});
+    const checkpoint={version:1,key:'fixture',expires:Date.now()+60000,value:{title:'private deck group',slides:[{title:'Validated slide'}]}};vault.put('artifact-checkpoint','fixture',checkpoint);
+    assert.throws(()=>vault.put('artifact-checkpoint','expired',{...checkpoint,expires:Date.now()-1}));
     for(const file of fs.readdirSync(path.join(root,'records'),{recursive:true}).filter(f=>f.endsWith('.bin'))){
       const data=fs.readFileSync(path.join(root,'records',file));
-      assert.ok(!data.includes('notes.txt')&&!data.includes('private notes'));
+      assert.ok(!data.includes('notes.txt')&&!data.includes('private notes')&&!data.includes('private deck group'));
     }
   }else{
     const id=fs.readFileSync(idFile,'utf8');
-    account='bob';assert.equal(await store.read(id),null);assert.equal(vault.get('task','chat'),null);
+    account='bob';assert.equal(await store.read(id),null);assert.equal(vault.get('task','chat'),null);assert.equal(vault.get('artifact-checkpoint','fixture'),null);
     account='alice';assert.equal(vault.get('task','chat').checkpoint.originalPrompt,'private notes');
+    assert.equal(vault.get('artifact-checkpoint','fixture').value.title,'private deck group');vault.remove('artifact-checkpoint','fixture');assert.equal(vault.get('artifact-checkpoint','fixture'),null);
     assert.equal((await store.read(id)).bytes.toString(),'नमस्ते Java');
     assert.equal(store.remove(id),true);assert.equal(await store.read(id),null);
   }
