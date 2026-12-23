@@ -37,7 +37,7 @@ test('real artifact entry passes curated guidance, schema and no tools; disabled
  const {registry:r}=fixture();const prompt='Make a PPT on Java';
  const on=r.guidance(prompt,'pptx');
  const instruction=artifactInstruction('pptx',on);
- assert.match(instruction,/PowerPoint/);assert.match(instruction,/75 characters max/);assert.match(instruction,/navy, forest, teal, charcoal or berry/);
+ assert.match(instruction,/PowerPoint/);assert.match(instruction,/75 characters max/);for(const theme of ['navy','forest','teal','charcoal','berry','amber','plum','terracotta'])assert.match(instruction,new RegExp(`\\b${theme}\\b`));assert.match(instruction,/Do not habitually choose navy or blue\/white/);
  r.set({id:'anthropic-pptx',enabled:false});assert.match(r.guidance(prompt,'pptx'),/Visual Presentation guidance:/);r.set({id:'aimagic-visual-presentation',enabled:false});assert.equal(r.guidance(prompt,'pptx'),'');
  const off=artifactInstruction('pptx',r.guidance(prompt,'pptx'));
  assert.doesNotMatch(off,/PowerPoint.*guidance:/);assert.match(off,/one takeaway per slide/);assert.match(off,/Do not claim a file was produced/);
