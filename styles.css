@@ -1388,6 +1388,16 @@ nav .sidebar-chat-delete {
 .aiMagic-rich-pending { padding: 14px; border: 1px dashed var(--line); border-radius: var(--radius-md); color: var(--ink-2); font-size: 12.5px; text-align: center; }
 
 .aiMagic-chart {
+  /* Distinct, restrained chart series with opaque colors adapted to the active scheme.
+     First series retains the application's selected accent without sacrificing contrast. */
+  --chart-series-1: color-mix(in srgb, light-dark(#245eaa, #84b3ff) 78%, var(--brand));
+  --chart-series-2: light-dark(#138060, #6bd7ab);
+  --chart-series-3: light-dark(#b05b13, #ffb675);
+  --chart-series-4: light-dark(#79530b, #e8cc77);
+  --chart-series-5: light-dark(#7353b0, #c9b1ff);
+  --chart-series-6: light-dark(#127883, #62d7df);
+  --chart-series-7: light-dark(#a63d75, #f3a7d2);
+  --chart-series-8: light-dark(#52677b, #b0c3d5);
   position: relative;
   margin: 0 auto;
   max-width: 720px;

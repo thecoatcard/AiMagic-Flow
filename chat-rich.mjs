@@ -73,7 +73,7 @@ function compact(value) {
   return String(+value.toFixed(2));
 }
 
-const color = (index) => PALETTE[index % PALETTE.length];
+const color = (index) => { const i = index % PALETTE.length; return "var(--chart-series-"+(i+1)+", "+PALETTE[i]+")"; };
 const attr = (value) => escapeHtml(value);
 
 function legend(items) {
