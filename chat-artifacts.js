@@ -760,6 +760,11 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     let bytes;
     try{bytes=await render(plan,format,{targetPages});verifyMagic(bytes,format);}catch(e){if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE')throw e;throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document rendering failed.');}
     if(signal?.aborted||owner()!==account)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
+    // Preserve the validated deck scene with its card, not model markup.
+    const previewPlan=format==='pptx'?{...plan,slides:plan.slides.map(({notes,...slide})=>slide)}:undefined;
+    return persist(account,plan.filename,format,bytes,previewPlan);
+  }
+  function persist(account,name,format,bytes,previewPlan,derivedFrom){
     let total=bytes.length;
     for(const [id,record] of records){
       if(!find(id))records.delete(id);
@@ -772,11 +777,7 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     }
     const id=crypto.randomUUID();
     const createdAt=now();
-    // Keep a bounded, validated, non-executable preview plan in the same
-    // encrypted account record as the actual deck. Speaker notes stay in
-    // the PPTX only and are not duplicated into preview responses.
-    const previewPlan=format==='pptx'?{...plan,slides:plan.slides.map(({notes,...slide})=>slide)}:undefined;
-    const card=Object.freeze({id,name:plan.filename,format,bytes:bytes.length,expiresAt:createdAt+TTL_MS,...(previewPlan&&{slideCount:plan.slides.length})});
+    const card=Object.freeze({id,name,format,bytes:bytes.length,expiresAt:createdAt+TTL_MS,...(previewPlan&&{slideCount:previewPlan.slides.length}),...(derivedFrom&&{derivedFrom})});
     try{vault?.put('file',id,{card,createdAt,bytes:bytes.toString('base64'),...(previewPlan&&{previewPlan})});}catch{throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','Secure document storage failed.');}
     records.set(id,{account,card,bytes,createdAt:now(),...(previewPlan&&{previewPlan})});
     return card;
@@ -797,10 +798,50 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
       return {index,slideCount:plan.slides.length,title:plan.slides[index].title,svgDataUrl:'data:image/svg+xml;base64,'+Buffer.from(svg).toString('base64')};
     }catch{return null;}
   }
-  return {create,read,preview,remove(id){
+  // A dependent file is derived using the same validated scene as the deck
+  // associated with an already-published source card. Never use arbitrary
+  // model-selected IDs, user names, external URLs or PDF/SVG markup.
+  async function derivePdf(sourceId,{signal,onPage}={}){
+    const account=owner(),source=find(sourceId);
+    if(!account||!source||source.card.format!=='pptx'||!source.previewPlan)
+      throw artifactError('FLOW_ARTIFACT_SOURCE_EMPTY','The source presentation is no longer available.');
+    if(signal?.aborted)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
+    let bytes,name;
+    try{
+      const plan=parsePlan(JSON.stringify(source.previewPlan),'pptx',{assembledDeck:source.card.slideCount>40});
+      if(plan.slides.length!==source.card.slideCount)throw Error('Source page count does not match.');
+      name=filename(source.card.name.replace(/\.pptx$/i,'.pdf'),'pdf');
+      bytes=await require('./chat-pptx-pdf-mirror').renderPresentationPdf(plan,{signal,maxBytes:MAX_FILE_BYTES,onPage});
+      verifyMagic(bytes,'pdf');
+    }catch(e){
+      if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE'||e?.code==='FLOW_ARTIFACT_CANCELLED')throw e;
+      throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Slide PDF rendering failed.');
+    }
+    if(signal?.aborted||owner()!==account||!find(sourceId))throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
+    return persist(account,name,'pdf',bytes,undefined,sourceId);
+  }
+  const bundleCheckpoints=new Map(),bundleId=id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);
+  function bundleRead(id){
+    if(!owner()||!bundleId(id))return null;
+    const record=vault?vault.get('artifact-bundle',id):bundleCheckpoints.get(id);
+    if(!record||record.account!==owner()||!Number.isSafeInteger(record.expiresAt)||record.expiresAt<=now())return null;
+    return record.value;
+  }
+  function bundleWrite(id,value){
+    const account=owner();if(!account||!bundleId(id)||Buffer.byteLength(JSON.stringify(value))>16*1024)throw Error('Invalid bundle checkpoint.');
+    const record={account,expiresAt:now()+TTL_MS,value};
+    if(vault)vault.put('artifact-bundle',id,record);
+    else{
+      bundleCheckpoints.delete(id);
+      while(bundleCheckpoints.size>=MAX_ARTIFACTS)bundleCheckpoints.delete(bundleCheckpoints.keys().next().value);
+      bundleCheckpoints.set(id,record);
+    }
+  }
+  function bundleRemove(id){if(owner()&&bundleId(id)){vault?.remove('artifact-bundle',id);bundleCheckpoints.delete(id);}}
+  return {create,read,preview,derivePdf,bundleRead,bundleWrite,bundleRemove,remove(id){
     if(!find(id))return false;
     vault?.remove('file',id);records.delete(id);return true;
-  },clear:()=>records.clear(),card:id=>find(id)?.card||null};
+  },clear:()=>{records.clear();bundleCheckpoints.clear();},card:id=>find(id)?.card||null};
 }
 function downloadHandler({store,getWindow,getGeneration,showSaveDialog,getDownloadsPath}){
   let busy=false;
