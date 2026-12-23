@@ -112,6 +112,44 @@ if (!process.versions.electron) {
         if(['coatcard-dark','coatcard-light','high-contrast'].includes(theme))await screenshot(size+'-'+theme);
       }
     }
+    // Test4 adds a positioned toggle and visible active conversation title.
+    // Check the true text range (rather than the full heading box) at the
+    // responsive breakpoints, and keyboard focus contrast using computed colors.
+    for(const width of [720,760,761,820,1100,1249,1250,1280,1440]){
+      win.setContentSize(width,650);await delay(260);
+      for(const collapsed of [false,true]){
+        await win.webContents.executeJavaScript('setRailCollapsed('+collapsed+')');await delay(270);
+        const m=await run(()=>{
+          const button=document.getElementById('chat-rail-toggle'),title=document.getElementById('flow-chat-title');
+          const r=document.createRange();r.selectNodeContents(title);
+          const b=button.getBoundingClientRect(),t=r.getBoundingClientRect();
+          return {toggleRight:b.right,titleLeft:t.left,titleWidth:t.width,expanded:button.getAttribute('aria-expanded')};
+        });
+        assert.ok(m.titleLeft>=m.toggleRight-1,'heading/toggle collision '+width+' '+collapsed+' '+JSON.stringify(m));
+        assert.equal(m.expanded,String(!collapsed));
+      }
+    }
+    await win.webContents.executeJavaScript('setRailCollapsed(false)');await delay(260);
+    for(const theme of ['dark','light','coatcard-dark','coatcard-light','solarized-dark-like','high-contrast']){
+      await win.webContents.executeJavaScript('applyTheme('+JSON.stringify(theme)+')');await delay(230);
+      await run(()=>{const input=document.getElementById('aiMagic-chat-input');input.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true}));input.focus();});await delay(230);
+      const focus=await run(()=>{
+        const box=document.querySelector('.aimagic-composer'),input=document.getElementById('aiMagic-chat-input');
+        const cv=document.createElement('canvas');cv.width=cv.height=1;const ctx=cv.getContext('2d',{willReadFrequently:true});
+        const rgb=c=>{ctx.clearRect(0,0,1,1);ctx.fillStyle='#000';ctx.fillStyle=c;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3)};
+        const lum=c=>rgb(c).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+        const ratio=(a,b)=>{const r=[lum(a),lum(b)].sort((x,y)=>y-x);return (r[0]+.05)/(r[1]+.05)};
+        const s=getComputedStyle(box);
+        return {mode:document.documentElement.hasAttribute('data-flow-keyboard-focus'),active:document.activeElement===input,inFocus:box.matches(':focus-within'),border:s.borderColor,background:s.backgroundColor,ratio:ratio(s.borderTopColor,s.backgroundColor),outline:s.outlineStyle,shadow:s.boxShadow};
+      });
+      console.log('Keyboard focus',theme,JSON.stringify(focus));
+      assert.ok(focus.ratio>=3,theme+' composer focus indicator contrast '+focus.ratio);
+      if(theme!=='high-contrast'){
+        await run(()=>document.getElementById('aiMagic-chat-input').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true})));await delay(230);
+        assert.equal(await run(()=>getComputedStyle(document.querySelector('.aimagic-composer')).boxShadow),'none',theme+' pointer focus should not have a bright inset ring');
+      }
+
+    }
     const debug=win.webContents.debugger;
     debug.attach('1.3');
     await debug.sendCommand('DOM.enable');await debug.sendCommand('CSS.enable');

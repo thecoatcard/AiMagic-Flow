@@ -144,6 +144,11 @@ $('sideResetWindowBtn').onclick = () => window.api.resetWindow();
 
 // ── Hamburger Sidebar Toggle ─────────────────────────────────────────────────
 
+// Textareas match :focus-visible even after pointer clicks in Chromium.
+// Mark explicit keyboard navigation so the composer uses the single
+// accessible border only for keyboard users; ordinary clicks stay quiet.
+document.addEventListener('keydown',event=>{if(event.key==='Tab')document.documentElement.setAttribute('data-flow-keyboard-focus','');},true);
+document.addEventListener('pointerdown',()=>document.documentElement.removeAttribute('data-flow-keyboard-focus'),true);
 const RAIL_KEY = 'aimagic_rail_collapsed';
 const shellEl = document.querySelector('.aimagic-shell');
 const railEl = document.querySelector('.aimagic-shell .rail');

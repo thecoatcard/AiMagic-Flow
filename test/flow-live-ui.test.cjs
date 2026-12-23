@@ -109,6 +109,18 @@ if(!process.versions.electron){
     send({type:'transcript',chatId:callId,role:'input',id:'3',text:'stale'});await delay(50);
     assert.equal(await run(()=>document.querySelectorAll('.flow-voice-caption').length),2);
     assert.deepEqual(calls,['start',['mute',true],['mute',false],fileCall,imageCall,['exit-file',callId],'end']);
+    // A direct authenticated account switch can arrive before the old Live
+    // idle event. The pending file belongs to the prior account and must
+    // disappear synchronously on session update, even without that event.
+    await run(()=>document.getElementById('aiMagic-live-voice-btn').click());
+    send({type:'state',state:'listening',chatId:callId,muted:false,busy:false,fileAttachment:true});
+    await until(()=>document.getElementById('voice-attach').checkVisibility());
+    await run(()=>{const dt=new DataTransfer();dt.items.add(new File(['fixture'],'private-before-switch.txt',{type:'text/plain'}));const input=document.getElementById('voice-attachment-input');input.files=dt.files;input.dispatchEvent(new Event('change'));});
+    await until(()=>document.getElementById('voice-attachment-name').textContent==='private-before-switch.txt');
+    w.webContents.send('auth:session-changed',{authenticated:true,phase:'authenticated',email:'second@example.invalid'});
+    await until(()=>acctSession?.email==='second@example.invalid');
+    assert.equal(await run(()=>document.getElementById('voice-attachment-name').textContent),'','old account attachment filename retained');
+    assert.equal(await run(()=>document.getElementById('voice-attachment-panel').hidden),true,'old account attachment panel retained');
     w.destroy();app.exit(0);
   }).catch(e=>{console.error(e);app.exit(1)});
 }
