@@ -152,7 +152,10 @@ async function readJsonSafe(response) {
 }
 
 function createIdempotencyKey(explicit) {
-  if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
+  if (explicit !== undefined && explicit !== null) {
+    if(typeof explicit!=='string'||!LIVE_ID.test(explicit.trim()))throw new GatewayError('Invalid request identifier.',{code:'INVALID_CONFIG'});
+    return explicit.trim();
+  }
   return crypto.randomUUID();
 }
 
@@ -180,50 +183,96 @@ function clipUtf8(value, maxBytes) {
 
 const TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const TOOL_JSON_MAX_BYTES = 16 * 1024;
+const TOOL_JSON_MAX_DEPTH = 12;
+const TOOL_MAX_CALLS = 16;
+const TOOL_MAX_ID = 128;
 const FUNCTION_DECLARATION_LIMIT = 16;
 const TOOL_PROFILES = Object.freeze(['flow_apps', 'flow_control']);
 
 function jsonBytes(value) {
-  try { return Buffer.byteLength(JSON.stringify(value) ?? 'null', 'utf8'); } catch { return Infinity; }
+  // Mirror the deployed gateway requestContract.js plain-JSON depth and width
+  // limits. Checking serialized size alone admits small but deeply nested schemas.
+  const seen = new Set();
+  function plain(item, depth) {
+    if (item === null || typeof item === 'string' || typeof item === 'boolean') return true;
+    if (typeof item === 'number') return Number.isFinite(item);
+    if (typeof item !== 'object' || depth > TOOL_JSON_MAX_DEPTH || seen.has(item)) return false;
+    seen.add(item);
+    const valid = Array.isArray(item) ? item.every(entry => plain(entry, depth + 1))
+      : (Object.getPrototypeOf(item) === Object.prototype || Object.getPrototypeOf(item) === null)
+        && Object.values(item).every(entry => plain(entry, depth + 1));
+    seen.delete(item);
+    return valid;
+  }
+  try { return plain(value, 0) ? Buffer.byteLength(JSON.stringify(value), 'utf8') : Infinity; }
+  catch { return Infinity; }
 }
-
-// Tool calls and results are structured data. Anything oversized or malformed is dropped, never truncated mid-JSON.
+function validToolIdentity(c) {
+  return c && typeof c.id === 'string' && c.id.length > 0 && c.id.length <= TOOL_MAX_ID
+    && typeof c.name === 'string' && TOOL_NAME.test(c.name);
+}
+function validToolCall(c) {
+  return validToolIdentity(c) && c.args && typeof c.args === 'object' && !Array.isArray(c.args)
+    && jsonBytes(c.args) <= TOOL_JSON_MAX_BYTES
+    && (!Object.hasOwn(c,'thoughtSignature') || typeof c.thoughtSignature === 'string'
+      && c.thoughtSignature.length > 0 && c.thoughtSignature.length <= 4096);
+}
+function invalidToolHistory() {
+  return new GatewayError('The earlier tool steps cannot be safely sent. Check the current app state before continuing.', {code:'INVALID_CONFIG'});
+}
+function compactToolResult(value) {
+  if (jsonBytes(value) <= TOOL_JSON_MAX_BYTES) return value;
+  const result={truncated:true};
+  // Preserve only fixed receipt metadata. A successful/unknown write must
+  // never be transformed into an apparent pending action by losing status.
+  for (const key of ['source','classification','handling','status','outcome','reason','message']) {
+    const field=value?.[key];
+    if (typeof field==='string') result[key]=clipUtf8(field, key==='message'?1024:128);
+  }
+  // A complete small but deeply nested external result can travel as escaped
+  // JSON text. Larger output is only a clearly marked bounded preview.
+  if(Object.keys(result).length>1){
+    let json='';
+    try { json=JSON.stringify(value)||''; } catch {}
+    if(json){
+      const baseBytes=Buffer.byteLength(JSON.stringify(result),'utf8');
+      // String escaping can grow JSON up to 6x, reduce until the entire
+      // wrapper fits the actual byte cap (not a character-count estimate).
+      let preview=clipUtf8(json,TOOL_JSON_MAX_BYTES-baseBytes-128);
+      while(preview&&jsonBytes({...result,preview,previewComplete:preview===json})>TOOL_JSON_MAX_BYTES)preview=clipUtf8(preview,Math.floor(Buffer.byteLength(preview,'utf8')*0.75));
+      if(preview){result.preview=preview;result.previewComplete=preview===json;}
+    }
+  }
+  return result;
+}
 function normalizeToolCalls(calls) {
   if (!Array.isArray(calls)) return [];
-  return calls
-    .filter((c) => c && typeof c.id === 'string' && c.id && TOOL_NAME.test(String(c.name))
-      && c.args && typeof c.args === 'object' && !Array.isArray(c.args) && jsonBytes(c.args) <= TOOL_JSON_MAX_BYTES)
-    .map((c) => ({
-      id: c.id,
-      name: c.name,
-      args: c.args,
-      ...(typeof c.thoughtSignature === 'string' && c.thoughtSignature && c.thoughtSignature.length <= 4096 && { thoughtSignature: c.thoughtSignature }),
-    }));
+  if(calls.length>TOOL_MAX_CALLS)throw invalidToolHistory();
+  return calls.filter(validToolCall).map(c=>({
+    id:c.id,name:c.name,args:c.args,
+    ...(c.thoughtSignature&&{thoughtSignature:c.thoughtSignature}),
+  }));
 }
-
 function normalizeToolResults(results) {
   if (!Array.isArray(results)) return [];
-  return results
-    .filter((r) => r && typeof r.id === 'string' && r.id && TOOL_NAME.test(String(r.name)))
-    .map((r) => ({
-      id: r.id,
-      name: r.name,
-      result: jsonBytes(r.result) <= TOOL_JSON_MAX_BYTES ? (r.result ?? null) : { truncated: true },
-    }));
+  if(results.length>TOOL_MAX_CALLS)throw invalidToolHistory();
+  return results.filter(validToolIdentity).map(r=>({
+    id:r.id,name:r.name,result:compactToolResult(r.result??null),
+  }));
+}
+function normalizeFunctionDeclarations(list) {
+  if (!Array.isArray(list)||!list.length||list.length>FUNCTION_DECLARATION_LIMIT) return [];
+  const names=new Set(),out=[];
+  for(const d of list){
+    if(!d||typeof d.name!=='string'||!TOOL_NAME.test(d.name)||names.has(d.name)
+      ||!d.parameters||typeof d.parameters!=='object'||Array.isArray(d.parameters)
+      ||jsonBytes(d.parameters)>8*1024)return [];
+    names.add(d.name);
+    out.push({name:d.name,description:clipUtf8(d.description||'',1024),parameters:d.parameters});
+  }
+  return out;
 }
 
-function normalizeFunctionDeclarations(list) {
-  if (!Array.isArray(list)) return [];
-  return list
-    .filter((d) => d && TOOL_NAME.test(String(d.name)) && d.parameters && typeof d.parameters === 'object'
-      && jsonBytes(d.parameters) <= 8 * 1024)
-    .slice(0, FUNCTION_DECLARATION_LIMIT)
-    .map((d) => ({
-      name: d.name,
-      description: clipUtf8(d.description || '', 1024),
-      parameters: d.parameters,
-    }));
-}
 
 // Keeps the newest turns: at most 40 turns and 256 KiB. A single huge turn is clipped to fit.
 function normalizeHistory(history) {
@@ -232,11 +281,12 @@ function normalizeHistory(history) {
   for (const item of history) {
     if (!item) continue;
     const calls = normalizeToolCalls(item.toolCalls);
+    if(Array.isArray(item.toolCalls)&&item.toolCalls.length&&!calls.length)throw invalidToolHistory();
     const results = normalizeToolResults(item.toolResults);
     const role = item.role === 'model' ? 'model' : 'user';
     const hasTool = role === 'model' ? calls.length > 0 : results.length > 0;
     const text = typeof item.text === 'string' ? item.text : '';
-    if (!text && !hasTool) continue;
+    if (!text.trim() && !hasTool) continue;
     const turn = { role, text };
     if (role === 'model' && calls.length) turn.toolCalls = calls;
     if (role === 'user' && results.length) turn.toolResults = results;
@@ -261,6 +311,18 @@ function normalizeHistory(history) {
   }
   // Never start with tool results whose model call was cut off.
   while (kept.length && kept[0].toolResults) kept.shift();
+  // A retained tool result must match the exact preceding model call.
+  // Never silently detach a potentially side-effecting receipt from its ID.
+  for (let i=0;i<kept.length;i++) {
+    const turn=kept[i];
+    if(turn.toolCalls){
+      const results=kept[i+1]?.toolResults;
+      if(!results||results.length!==turn.toolCalls.length)throw invalidToolHistory();
+      const ids=new Set(turn.toolCalls.map(c=>c.id));
+      if(ids.size!==turn.toolCalls.length||new Set(results.map(r=>r.id)).size!==results.length
+        ||!turn.toolCalls.every(c=>results.some(r=>r.id===c.id&&r.name===c.name)))throw invalidToolHistory();
+    }else if(turn.toolResults&&!kept[i-1]?.toolCalls)throw invalidToolHistory();
+  }
   return kept;
 }
 
@@ -479,8 +541,10 @@ async function streamFlowChat({
   const input = {
     text: clipUtf8(text, CHAT_LIMITS.text),
   };
-  if (systemInstruction) input.systemInstruction = clipUtf8(systemInstruction, CHAT_LIMITS.systemInstruction);
+  if (typeof systemInstruction==='string' && systemInstruction.trim()) input.systemInstruction = clipUtf8(systemInstruction, CHAT_LIMITS.systemInstruction);
   const normalizedHistory = normalizeHistory(history);
+  if(!input.text.trim())throw new GatewayError('Request text is required.',{code:'INVALID_CONFIG'});
+  if(!toolProfile&&normalizedHistory.some(turn=>turn.toolCalls||turn.toolResults))throw invalidToolHistory();
   if (normalizedHistory.length) input.history = normalizedHistory;
   const normalizedImages = normalizeImages(images);
   if (normalizedImages.length) input.images = normalizedImages;
@@ -572,13 +636,12 @@ async function streamFlowChat({
       return;
     }
     if (event === 'tool_call') {
-      if (typeof data?.id === 'string' && data.id && TOOL_NAME.test(String(data.name))
-        && data.args && typeof data.args === 'object' && !Array.isArray(data.args)) {
-        const sig = typeof data.thought_signature === 'string' ? data.thought_signature : '';
-        const call = { id: data.id, name: data.name, args: data.args, ...(sig && { thoughtSignature: sig }) };
-        toolCalls.push(call);
-        onToolCall?.(call);
-      }
+      const sig=typeof data?.thought_signature==='string'?data.thought_signature:'';
+      const call={id:data?.id,name:data?.name,args:data?.args,...(sig&&{thoughtSignature:sig})};
+      if(!validToolCall(call)||toolCalls.length>=TOOL_MAX_CALLS||toolCalls.some(previous=>previous.id===call.id))
+        throw new GatewayError('The model returned an invalid tool step. No new tool action was taken.',{code:'INVALID_TOOL_CALL'});
+      toolCalls.push(call);
+      onToolCall?.(call);
       return;
     }
     if (event === 'completed') {
