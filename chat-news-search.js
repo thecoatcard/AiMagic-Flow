@@ -273,7 +273,8 @@ async function collectNewsEvidence(plan,{fetchImpl=globalThis.fetch,searchFallba
       const alt=async()=>{
         if(!newsRss||controller.signal.aborted)return null;
         try{const topicText=preferExcerpts&&!plan.range&&topic.topicTerms?.length?topic.topicTerms.map(t=>t==='ai'?'AI technology':t).join(' ')+' announcements companies research':topic.query;
-          const text=topicText+(plan.range?' after:'+plan.range.start+' before:'+plan.range.end:'');
+          // News RSS does not reliably honor web-search after:/before: syntax. Query the literal years, then apply the existing strict range filter locally.
+          const text=topicText+(plan.range?' '+plan.range.start.slice(0,4)+' '+String(Number(plan.range.end.slice(0,4))-1):'');
           const raw=await newsRss(text,{news:true,signal:controller.signal,region:plan.gl.toLowerCase()+'-en',limit:15,withStatus:true});
           return {stories:filterBingNews(raw?.results,plan,topic),rawCount:raw?.results?.length||0,status:raw?.status};
         }catch{return null;}
