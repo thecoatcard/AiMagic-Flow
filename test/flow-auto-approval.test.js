@@ -205,3 +205,35 @@ test('verified GitHub exact named repository content read permits routine docs a
  for(const [a,p,prior] of [[args,'continue',first],[args,'Read README.md',first],[args,'Read docs.md from Gmail',first],[args,'Read docs.md from another project',first],[args,'Read other/docs.md from GitHub thecoatcard/AiMagicBackend repository',''],[args,'Read docs.md in OtherRepo repository',first],[args,'Read docs.md from other/OtherRepo',first],[{...args,owner:'other'},first,''],[{...args,repo:'another'},first,''],[{...args,path:'.env'},'Read .env from GitHub thecoatcard/AiMagicBackend repository',''],[{...args,path:'secret.txt'},'Read secret.txt from GitHub thecoatcard/AiMagicBackend repository',''],[{...args,path:'src/credentials.js'},'Read src/credentials.js from GitHub thecoatcard/AiMagicBackend repository',''],[{...args,path:'../docs.md'},first,''],[{...args,path:''},first,''],[{...args,ref:'other'},first,''],[{...args,account_id:'other'},first,''],[args,'Do not read docs.md from GitHub thecoatcard/AiMagicBackend repository','']])assert.equal(withinUserRequest(tool,a,p,'read',prior),false,JSON.stringify([a,p,prior]));
  const proof={kind:'composio',operation:tool,details:{risk:'read'},version:'v1',exactArgs:args,verifiedRead:true,verifiedSchema:true,verifiedConnection:true,withinUserRequest:true};const {preApprovalKind}=require('../flow-auto-approval');assert.equal(preApprovalKind(proof),null);assert.equal(preApprovalKind({...proof,verifiedReadConnection:true}),'verified_read');assert.equal(preApprovalKind({...proof,verifiedReadConnection:true,operation:'GITHUB_CREATE_OR_UPDATE_FILE'}),null);
 });
+
+test('explicit terminal mutation prohibitions permit only the exact current connected GitHub read',()=>{
+ const {withinUserRequest,safeRequestText}=require('../flow-auto-approval');
+ const tool='GITHUB_GET_REPOSITORY_CONTENT',args={owner:'thecoatcard',repo:'AiMagicBackend',path:'docs.md'};
+ const base='Use my connected GitHub account to read docs.md in the public repository thecoatcard/AiMagicBackend and list the three main features';
+ const text=base+'. Read only: do not edit, send, or make changes.';
+ assert.equal(safeRequestText(text),false,'global negation guard is unchanged');
+ assert.equal(withinUserRequest(tool,args,text,'read'),true,'exact signed-in QA report');
+ for(const p of [base+'. Read-only: never edit or delete.',"Read docs.md from GitHub thecoatcard/AiMagicBackend repository. Read only: don't modify or push."])
+   assert.equal(withinUserRequest(tool,args,p,'read'),true,p);
+ const negatives=[
+  [{...args,path:'README.md'},text],[{...args,path:'Docs.md'},text],[{...args,path:'other/docs.md'},text],
+  [{...args,repo:'AnotherRepo'},text],[{...args,owner:'another'},text],[{...args,ref:'main'},text],[{...args,account_id:'foreign'},text],
+  [{...args,path:'.env'},text.replace('docs.md','.env')],[{...args,path:'auth/settings.md'},text.replace('docs.md','auth/settings.md')],
+  [{...args,path:'../docs.md'},text.replace('docs.md','../docs.md')],
+  [args,text.replace('to read docs.md','to not read docs.md')],[args,text.replace('to read docs.md','to read other.md and identify docs.md')],
+  [args,text.replace('thecoatcard/AiMagicBackend','thecoatcard/AnotherRepo and another/AiMagicBackend')],
+  [args,text.replace('thecoatcard/AiMagicBackend','thecoatcard/AiMagicBackend/main')],
+  [args,text.replace('do not edit','do not read')],[args,text.replace('or make changes','then send a message')],
+  [args,text+' Send a message.'],[args,text.replace('and list the three main features','and modify the file')],
+  [args,text.replace('and list the three main features','and list the features and write a report')],
+  [args,text.replace('and list the three main features','and list the features, then edit the file')],
+  [args,'Quoted text: '+text],[args,'> '+text],[args,'Read docs.md. Read only: do not edit.'],
+  [args,'Read docs.md from another project. Read only: do not edit.'],
+  [args,text.replace('my connected GitHub account','another connected GitHub account')],
+  [args,text.replace('my connected GitHub account','my connected GitLab account')],
+ ];
+ for(const [a,p] of negatives)assert.equal(withinUserRequest(tool,a,p,'read','Read docs.md from GitHub thecoatcard/AiMagicBackend repository'),false,JSON.stringify([a,p]));
+ assert.equal(withinUserRequest('GITHUB_CREATE_OR_UPDATE_FILE',args,text,'write'),false);
+ assert.equal(withinUserRequest('GITHUB_GET_REPOSITORY',{owner:args.owner,repo:args.repo},text,'read'),false);
+ assert.equal(withinUserRequest('GMAIL_FETCH_EMAILS',{query:'unread'},'Read my Gmail unread messages. Read only: do not send.','read'),false);
+});

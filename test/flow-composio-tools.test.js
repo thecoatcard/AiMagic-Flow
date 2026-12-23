@@ -1359,6 +1359,28 @@ test('typed GitHub repository content uses exact personal read proof without app
  await search(t,'GitHub repository content');const result=await propose(t,'github-read',G,args);assert.equal(result.status,'done');assert.equal(t.cards().length,0);assert.equal(t.executes()[0].body.readConnectionMarker,marker);assert.ok(t.calls.some(c=>c.path.includes('toolkit=github&readProof=1')));
  const pending=propose(t,'wrong',G,{...args,path:'other.md'});await t.flush();assert.equal(t.cards().length,1);t.click('declined');assert.equal((await pending).status,'not_run');assert.equal(t.executes().length,1);
 });
+test('signed-in QA exact GitHub read-only wording traverses discovery, authoritative schema, fresh connection and one read',async()=>{
+ const G='GITHUB_GET_REPOSITORY_CONTENT',W='GITHUB_CREATE_OR_UPDATE_FILE',marker='b'.repeat(64),args={owner:'thecoatcard',repo:'AiMagicBackend',path:'docs.md'};
+ const prompt='Use my connected GitHub account to read docs.md in the public repository thecoatcard/AiMagicBackend and list the three main features. Read only: do not edit, send, or make changes.';
+ const schema={type:'object',properties:{owner:{type:'string'},repo:{type:'string'},path:{type:'string'},ref:{type:'string'}},required:['owner','repo','path']};
+ const fixture=(over={})=>setup({auto:true,userRequest:prompt,search:{results:[{primaryToolSlugs:[G,W]}],toolSchemas:{[G]:{inputSchema:schema},[W]:{inputSchema:schema}}},meta:{[G]:{version:'v1',readOnly:true},[W]:{version:'w1',readOnly:false}},statusFn:async()=>({toolkit:'github',connectionState:'connected',readConnectionMarker:marker}),executeFn:()=>({resultType:'completed',data:{content:'Fixture features only'},readConnectionMarker:marker}),...over});
+ const t=fixture(),transcript=[];let turn=0;
+ const running=runToolLoop({prompt,chatId:'qa-github',signal:t.ctx.signal,
+  streamTurn:async()=> (async function*(){switch(turn++){case 0:yield{toolCall:{id:'discover',name:'composio_search',args:{query:'GitHub repository content'}}};break;case 1:yield{toolCall:{id:'read',name:'composio_propose_action',args:{tool:G,arguments:args,summary:'Read docs.md'}}};break;default:yield{text:'Three verified features.'};}})(),
+  handle:async(call,ctx)=>{assert.equal(ctx.userRequest,prompt);const result=await t.tools.handle(call,ctx);transcript.push(result);return result;}});
+ for(let i=0;i<100&&!t.executes().length&&!t.cards().length;i++)await t.flush();
+ if(t.cards().length)t.click('declined');
+ const result=await running;
+ assert.equal(result.text,'Three verified features.');assert.equal(transcript.length,2);assert.equal(transcript[1].status,'done');assert.equal(t.cards().length,0);
+ assert.equal(t.executes().length,1);assert.deepEqual(t.executes()[0].body,{tool:G,arguments:args,readConnectionMarker:marker});
+ assert.ok(t.calls.some(c=>c.path.includes('/v1/composio/tool-meta?tool='+G)));assert.ok(t.calls.some(c=>c.path.includes('toolkit=github&readProof=1')));
+ // The exact same valid current wording must not auto-approve wrong paths,
+ // ref/account overrides, mutation operations or missing connection proofs.
+ for(const [kind,tool,changed,over] of [['wrong-path',G,{...args,path:'other.md'},{}],['wrong-repo',G,{...args,repo:'AnotherRepo'},{}],['unrequested-ref',G,{...args,ref:'main'},{}],['write',W,args,{}],['missing-marker',G,args,{statusFn:async()=>({toolkit:'github',connectionState:'connected'})}],['different-connection',G,args,{statusFn:async()=>({toolkit:'gmail',connectionState:'connected',readConnectionMarker:marker})}]]){
+   const h=fixture(over);await search(h,'GitHub repository content');const pending=propose(h,kind,tool,changed);await h.flush();
+   assert.equal(h.cards().length,1,kind);assert.equal(h.executes().length,0,kind);h.click('declined');assert.equal((await pending).status,'not_run',kind);assert.equal(h.executes().length,0,kind);
+ }
+});
 test('verified read continuation preserves bounded evidence without repeating any external call',async()=>{
  const {createContinuationLedger,selectContinuation,completeReadContinuation,TEXT_ONLY_NOTE}=require('../flow-chat-continuation');
  const {streamFlowChat}=require('../gateway-client');

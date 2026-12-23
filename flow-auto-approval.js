@@ -196,8 +196,27 @@ function githubSafeContentArgs(args){
  if(!/\.(?:md|mdx|rst|txt|adoc|js|mjs|cjs|jsx|ts|tsx|java|kt|py|go|rs|cs|cpp|c|h|rb|php|swift|html|css|scss|sql)$/i.test(path)||/(?:^|[/_.-])(?:env|vault|auth|keystore|keychain|config|settings|backup|account)(?:$|[/_.-])/i.test(path)||/secret|credential|password|token|private[-_]?key|api[-_]?key|id[-_]rsa|id[-_]ed25519/i.test(path))return false;
  return true;
 }
+// An explicit terminal read-only prohibition is not a negation of the read.
+// This exception applies only to the exact current GitHub file read. Keep the
+// global NEGATION/WRITE_INTENT checks unchanged for all other operations and
+// for inherited scope. Parse both clauses, never blindly delete negated words.
+const GITHUB_READ_ONLY_MUTATION='(?:edit|modify|write|update|delete|remove|send|post|publish|commit|push|merge|share|create|make (?:any )?changes)';
+const GITHUB_READ_ONLY_TAIL=new RegExp('\\.\\s*read[ -]only\\s*:\\s*(?:do not|don[\'\u2019]t|never)\\s+'+GITHUB_READ_ONLY_MUTATION+'(?:\\s*(?:,\\s*(?:(?:and|or)\\s+)?|\\s+(?:and|or)\\s+)'+GITHUB_READ_ONLY_MUTATION+')*[.!]?\\s*$','i');
+function githubExplicitReadOnly(args,request){
+ if(typeof request!=='string'||request.length>1000||EXTERNAL_CONTENT.test(request)||SENSITIVE_TEXT.test(request)||args.ref!==undefined)return false;
+ const prohibition=GITHUB_READ_ONLY_TAIL.exec(request);
+ if(!prohibition)return false;
+ const core=request.slice(0,prohibition.index).trim();
+ if(!safeRequestText(core)||WRITE_INTENT.test(core)||/\b(?:edit|modify|changes?|commit|push|merge|execute|run|grant|permissions?|deploy|gmail|notion|slack|google drive|google docs|google sheets|calendar|outlook)\b/i.test(core))return false;
+ // One literal file after a positive read verb, in one fully qualified repo.
+ // The optional final summary/list instruction cannot authorize another read.
+ // A ref, different owner/path, or extra account selector remains manual.
+ const match=/^(?:please\s+)?(?:(use\s+my\s+connected\s+github\s+account\s+to)\s+)?(?:read|fetch|retrieve|view|show me|open|check|review|get)\s+(?:the file\s+)?([a-z0-9_.\/-]+)\s+(?:in|from|of)\s+(?:the\s+)?(?:(github)\s+)?(?:public\s+)?(?:repo(?:sitory)?\s+)?([a-z0-9-]+)\/([a-z0-9_.-]+)(?:\s+repo(?:sitory)?)?(?:\s+and\s+(?:list|summari[sz]e|describe|explain|identify|outline|tell me|give me|show me)\s+[a-z0-9][a-z0-9 ,'-]{0,160})?$/i.exec(core);
+ return !!match&&!!(match[1]||match[3])&&match[2]===args.path&&match[4].toLowerCase()===args.owner.toLowerCase()&&match[5].toLowerCase()===args.repo.toLowerCase();
+}
 function githubContentScope(args,text,previous){
  if(!githubSafeContentArgs(args))return false;
+ if(!safeRequestText(text))return githubExplicitReadOnly(args,text);
  const {owner,repo,path,ref}=args;
  const spoken=value=>String(value||'').replace(/\s+dot\s+/gi,'.').replace(/\s+slash\s+/gi,'/');
  const esc=value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
@@ -220,9 +239,10 @@ function githubContentScope(args,text,previous){
 }
 function withinUserRequest(operation, args, text, risk, previousUserRequest='') {
   if (risk === 'read') {
-    if (!safeReadName(operation) || !safeRequestText(text) || hasSensitiveValue(args,operation)) return false;
+    if (!safeReadName(operation)) return false;
+    if(operation===GITHUB_CONTENT)return !hasSensitiveValue(args,operation)&&githubContentScope(args,text,previousUserRequest);
+    if(!safeRequestText(text)||hasSensitiveValue(args,operation))return false;
     if (GOOGLE_READS.has(operation)) return googleDirectScope(operation,args,text);
-    if(operation===GITHUB_CONTENT)return githubContentScope(args,text,previousUserRequest);
     // A direct export of the user's own recent inbox is a bounded read.
     if(operation==='GMAIL_FETCH_EMAILS'&&
        /^(?:please )?(?:create|make|generate) (?:an? )?(?:pdf|docx|xlsx|pptx?|txt|csv) (?:using|from|of) my (?:recent |latest )?(?:emails|gmail|inbox)[.!?]*$/i.test(text.trim())){

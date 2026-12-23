@@ -770,6 +770,17 @@ test('native GitHub named repo read and explicit next-turn file read need no car
  h.session().h.onTurnComplete();h.speak('Read .env from GitHub thecoatcard/AiMagicBackend repository');await h.discover('github-secret-discover','GitHub repository content');await h.action('github-secret',GITHUB,{...args,path:'.env'});assert.equal(h.cards.length,1);h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();assert.equal(h.session().frames.find(x=>x.id==='github-secret').response.status,'not_run');assert.equal(h.executes.length,2);await h.svc.end();
 });
 
+test('native GitHub exact current read-only prohibition permits named file and not unrequested paths',async()=>{
+ const h=fixture({compact:true}),args={owner:'thecoatcard',repo:'AiMagicBackend',path:'docs.md'};
+ await h.svc.start();try{
+  h.speak('Use my connected GitHub account to read docs.md in the public repository thecoatcard/AiMagicBackend and list the three main features. Read only: do not edit, send, or make changes.');
+  await h.discover('github-readonly-discover','GitHub repository content');
+  const result=await h.action('github-readonly',GITHUB,args);assert.equal(result?.status,'done');assert.equal(h.cards.length,0);assert.equal(h.executes.length,1);assert.equal(h.executes[0].readConnectionMarker,MARKER);
+  await h.action('github-unasked',GITHUB,{...args,path:'README.md'});assert.equal(h.cards.length,1);assert.equal(h.executes.length,1);h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();
+  assert.equal(h.session().frames.find(x=>x.id==='github-unasked').response.status,'not_run');assert.equal(h.executes.length,1);
+ }finally{await h.svc.end();}
+});
+
 test('exact reported native turn: named GitHub repo receipt grounds feature follow-up implicit docs.md only on same owner and repo',async()=>{
  const h=fixture({compact:true});await h.svc.start();h.speak('check my GitHub for AiMagic backend. And explain me what it is.');await h.discover('repo-find','GitHub repository search');
  const list=await h.action('repo-list',GIT_LIST,{});assert.equal(list.status,'done');assert.equal(h.cards.length,0);
