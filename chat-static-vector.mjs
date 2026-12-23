@@ -10,9 +10,9 @@ const PAINTS=new Set(['linearGradient','radialGradient','pattern']);
 const TILE_SHAPES=new Set(['rect','circle','ellipse','line']);
 let vectorSerial=0;
 const TEXT=new Set(['text','tspan','title','desc']);
-const COMMON=new Set('fill stroke color stroke-width stroke-linecap stroke-linejoin opacity fill-opacity stroke-opacity font-size font-weight text-anchor dominant-baseline'.split(' '));
+const COMMON=new Set('fill stroke color stroke-width stroke-linecap stroke-linejoin stroke-dasharray opacity fill-opacity stroke-opacity font-size font-weight font-style font-family text-anchor dominant-baseline'.split(' '));
 const GEOMETRY={
-  svg:new Set(['viewBox','width','height']),g:new Set(),rect:new Set(['x','y','width','height','rx','ry']),
+  svg:new Set(['viewBox','width','height','role','aria-label','preserveAspectRatio']),g:new Set(),rect:new Set(['x','y','width','height','rx','ry']),
   circle:new Set(['cx','cy','r']),ellipse:new Set(['cx','cy','rx','ry']),line:new Set(['x1','y1','x2','y2']),
   polyline:new Set(['points']),polygon:new Set(['points']),path:new Set(['d']),
   text:new Set(['x','y','dx','dy']),tspan:new Set(['x','y','dx','dy']),title:new Set(),desc:new Set(),
@@ -71,6 +71,9 @@ function attribute(name,value,tag,doc,cache,defs,inDefinitions){
   if(value.length>4096||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value))fail();
   if(!GEOMETRY[tag].has(name)&&(!COMMON.has(name)||PAINTS.has(tag)||tag==='defs'||tag==='stop'))fail();
   const s=value.trim();
+  if(name==='role'){if(tag!=='svg'||s!=='img')fail();return 'img';}
+  if(name==='aria-label'){if(tag!=='svg'||!s||s.length>180)fail();return s;}
+  if(name==='preserveAspectRatio'){if(tag!=='svg'||!(/^(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max)(?: (?:meet|slice))?)$/.test(s)))fail();return s;}
   if(name==='id'){if(!PAINTS.has(tag)||!defs.has(s))fail();return defs.get(s);}
   if(['fill','stroke','color'].includes(name)){
     const local=/^url\(#([A-Za-z][A-Za-z0-9_-]{0,39})\)$/.exec(s);
@@ -87,6 +90,17 @@ function attribute(name,value,tag,doc,cache,defs,inDefinitions){
   if(name==='d'){
     if(!/^[Mm][MmLlHhVvCcSsQqTtAaZz0-9eE+.,\s-]+$/.test(s))fail();
     const n=s.match(NUM_IN)||[];if(!n.length||n.length>256||!n.every(finite))fail();return s;
+  }
+  if(name==='stroke-dasharray'){
+    if(s==='none')return s;
+    const list=values(s,1,32);if(list.some(n=>n<0)||!list.some(n=>n>0))fail();return list.join(' ');
+  }
+  if(name==='font-style'){if(!['normal','italic'].includes(s))fail();return s;}
+  if(name==='font-family'){
+    const local=/^(?:segoe ui|arial|inter|roboto|helvetica|sans-serif|system-ui|monospace|verdana|tahoma)$/i;
+    const names=s.split(',').map(n=>n.trim().replace(/^["']|["']$/g,''));
+    if(!names.length||names.length>5||!names.every(n=>local.test(n)))fail();
+    return names[0].toLowerCase()==='monospace'?'monospace':'Segoe UI, Arial, sans-serif';
   }
   if(name==='stroke-linecap'){if(!['butt','round','square'].includes(s))fail();return s;}
   if(name==='stroke-linejoin'){if(!['miter','round','bevel'].includes(s))fail();return s;}
@@ -156,7 +170,7 @@ export function renderStaticVector(code,doc=document){
   };
   const root=visit(parsed.documentElement,null,0);
   root.setAttribute('role','img');
-  root.setAttribute('aria-label',root.querySelector('title')?.textContent?.slice(0,180)||'Explanatory vector diagram');
+  root.setAttribute('aria-label',root.querySelector('title')?.textContent?.trim().slice(0,180)||root.getAttribute('aria-label')||'Explanatory vector diagram');
   if(!root.hasAttribute('fill'))root.setAttribute('fill',resolveColor('ink',doc,cache));
   root.setAttribute('font-family','Segoe UI, Arial, sans-serif');
   return new XMLSerializer().serializeToString(root);

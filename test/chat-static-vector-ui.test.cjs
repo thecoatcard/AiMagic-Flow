@@ -90,13 +90,15 @@ if(!process.versions.electron){
   await run("document.querySelector('.flow-diagram-close').click()");await wait("!document.querySelector('.flow-diagram-dialog')");
   // Typical model raw SVG with bounded local paint definitions is rendered,
   // never duplicated as code. Repeated source IDs are rewritten per diagram.
-  const painted=svg('<title>Local paint fixture</title><defs><linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="primary"/><stop offset="100%" stop-color="storage"/></linearGradient><radialGradient id="glow"><stop offset="0" stop-color="terminal"/><stop offset="1" stop-color="neutral"/></radialGradient><pattern id="gridDots" patternUnits="userSpaceOnUse" width="24" height="24"><circle cx="3" cy="3" r="1" fill="neutral-border"/></pattern></defs><rect x="0" y="0" width="640" height="240" fill="url(#bgGrad)"/><rect x="0" y="0" width="640" height="240" fill="url(#gridDots)"/><circle cx="320" cy="120" r="70" fill="url(#glow)"/><text x="320" y="120" font-size="18" text-anchor="middle" fill="ink">Local paints</text>');
+  const painted=svg('<defs><linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="primary"/><stop offset="100%" stop-color="storage"/></linearGradient><radialGradient id="glow"><stop offset="0" stop-color="terminal"/><stop offset="1" stop-color="neutral"/></radialGradient><pattern id="gridDots" patternUnits="userSpaceOnUse" width="24" height="24"><circle cx="3" cy="3" r="1" fill="neutral-border"/></pattern></defs><rect x="0" y="0" width="640" height="240" fill="url(#bgGrad)"/><rect x="0" y="0" width="640" height="240" fill="url(#gridDots)"/><circle cx="320" cy="120" r="70" fill="url(#glow)"/><text x="320" y="120" font-size="18" text-anchor="middle" fill="ink" font-family="Arial, sans-serif" font-style="italic">Local paints</text><line x1="10" y1="10" x2="630" y2="10" stroke="edge" stroke-dasharray="6 3"/>').replace('<svg ','<svg role="img" aria-label="Java hierarchy with local paints" preserveAspectRatio="xMidYMid meet" ');
   await render(fence('svg',painted).slice(0,-3),true);
   assert.ok(await run("document.querySelector('[data-kind=flow-svg] .aiMagic-rich-pending')&&!document.querySelector('#out pre')"));
   await render(fence('svg',painted)+'\n\n'+fence('svg',painted));
   assert.equal(await run("document.querySelectorAll('.flow-diagram-card').length"),2);
   assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),0);
   assert.equal(await run("new Set([...document.querySelectorAll('#out defs [id]')].map(n=>n.id)).size"),6);
+  assert.equal(await run("document.querySelector('#out .flow-diagram-card svg').getAttribute('aria-label')"),'Java hierarchy with local paints');
+  assert.equal(await run("document.querySelector('#out .flow-diagram-card line').getAttribute('stroke-dasharray')"),'6 3');
   assert.ok(await run("[...document.querySelectorAll('#out .flow-diagram-card svg')].every(s=>[...s.querySelectorAll('[fill^=url]')].every(n=>s.querySelector('#'+n.getAttribute('fill').slice(5,-1))))"));
   await run("document.querySelector('.flow-diagram-card .flow-diagram-download').click()");await wait("savedVectors.length===4");assert.ok(parseAsset(await run('savedVectors[3]')));
   await render(fence('svg',painted),false,true);assert.equal(await run("document.querySelectorAll('.aiMagic-code-container').length"),1);
@@ -119,7 +121,7 @@ if(!process.versions.electron){
     svg('<defs><pattern id="p" patternUnits="userSpaceOnUse" width=".01" height=".01"><circle r="1"/></pattern></defs>'),
     svg('<defs><linearGradient id="p"><stop offset="0" stop-color="url(#p)"/><stop offset="1" stop-color="ink"/></linearGradient></defs>'),
     svg('<defs><linearGradient id="x"><stop offset="0" stop-color="ink"/><stop offset="1" stop-color="surface"/></linearGradient><radialGradient id="x"><stop offset="0" stop-color="ink"/><stop offset="1" stop-color="surface"/></radialGradient></defs>'),
-    svg('<rect fill="url(#unknown)" width="10" height="10"/>'),
+    svg('<rect fill="url(#unknown)" width="10" height="10"/>'),svg('<rect font-family="evil, url(https://example.invalid)"/>'),svg('<rect role="button"/>'),svg('<rect aria-label="no"/>'),svg('<rect stroke-dasharray="-1 2"/>'),
     svg('<defs><linearGradient id="x"><stop offset="0" stop-color="ink"/><stop offset="1" stop-color="surface"/></linearGradient></defs><rect fill="url(#x) url(https://evil.invalid)" width="10" height="10"/>'),
   ];
   await render(attacks.map(c=>fence('flow-svg',c)).join('\n\n')+'\n\n'+fence('svg',example));

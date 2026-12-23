@@ -245,8 +245,11 @@ if(!process.versions.electron){
       fence('flowchart TD\nA --> B\nstyle A fill:url(https://example.invalid/evil.png)'),
       fence('flowchart TD\nA@{img:"https://example.invalid/p.png",shape:img} --> B'),
     ]);
+    await waitFor(()=>document.querySelectorAll('.aiMagic-vector-fallback').length===4);
+    assert.equal(await run(()=>document.querySelectorAll('.aiMagic-code-container').length),0);
+    assert.equal(await run(()=>document.querySelectorAll('.aiMagic-vector-fallback [role=status]').length),4);
+    await run(()=>document.querySelectorAll('.aiMagic-vector-fallback summary').forEach(el=>el.click()));
     await waitFor(()=>document.querySelectorAll('.aiMagic-code-container').length===4);
-    assert.equal(await run(()=>[...document.querySelectorAll('[role=status]')].filter(n=>n.textContent.includes('Source shown below.')).length),4);
     const fallbackSources=await run(()=>[...document.querySelectorAll('.aiMagic-code-container .aiMagic-copy-btn')].map(n=>AiMagicMessageRenderer.decodeCode(n.dataset.code)));
     assert.ok(fallbackSources.some(s=>s.includes('style A fill:url(https://example.invalid/evil.png)')));
     assert.ok(fallbackSources.some(s=>s.includes('click A \"https://example.invalid\"')));

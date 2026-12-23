@@ -655,7 +655,7 @@ async function chatSend() {
   generatedFiles = [];
   chatStreamSources = [];
   chatStreamQuote = null;
-  chatStreamEl = chatAppendBubble('ai', '', true, undefined, undefined, undefined, undefined, window.FlowSvgSourceIntent?.wantsSvgSource(displayText) === true);
+  chatStreamEl = chatAppendBubble('ai', '', true, undefined, undefined, undefined, undefined, window.FlowSvgSourceIntent?.wantsSvgSource(displayText) === true, window.FlowSvgSourceIntent?.wantsMermaidSource(displayText) === true);
 
   window.api.startChat({
     prompt: rawPrompt || CHAT_DEFAULT_PROMPT,
@@ -801,7 +801,7 @@ function looksLikeMarkdown(text) {
   return typeof text === 'string' && MARKDOWN_SIGNS.some((sign) => sign.test(text));
 }
 
-function chatAppendBubble(role, text, streaming = false, sources = [], quote = null, activity = null, fileIds = [], svgSource = false) {
+function chatAppendBubble(role, text, streaming = false, sources = [], quote = null, activity = null, fileIds = [], svgSource = false, mermaidSource = false) {
   const msgsEl = $('aiMagic-chat-messages');
   const welcome = msgsEl.querySelector('.aiMagic-chat-welcome');
   if (welcome) welcome.remove();
@@ -819,16 +819,19 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
     chatActivityView = view;
     chatStreamEl = answer;
     chatSvgSourceByHost.set(answer,svgSource);
+    chatMermaidSourceByHost.set(answer,mermaidSource);
   } else if (role === 'user') {
     if (looksLikeMarkdown(text)) {
       bubble.classList.add('is-markdown');
       chatSvgSourceByHost.set(bubble,true);
+      chatMermaidSourceByHost.set(bubble,true);
       paintChatMarkdown(bubble, text);
     } else {
       bubble.innerHTML = `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
     }
   } else {
     chatSvgSourceByHost.set(bubble,svgSource);
+    chatMermaidSourceByHost.set(bubble,mermaidSource);
     paintChatMarkdown(bubble, text);
     appendChatQuote(bubble, quote);
     appendChatSources(bubble, sources);
@@ -1127,10 +1130,13 @@ function openConversation(id) {
   clearDeferredChatVisuals();
   $('aiMagic-chat-messages').replaceChildren();
   if (!chatHistory.length) $('aiMagic-chat-messages').innerHTML = WELCOME_HTML;
-  let svgSource = false;
+  let svgSource = false, mermaidSource = false;
   for (const message of chatHistory) {
-    if (message.role === 'user') svgSource = window.FlowSvgSourceIntent?.wantsSvgSource(message.text) === true;
-    chatAppendBubble(message.role, message.text, false, message.sources, message.quote, message.activity, message.fileIds, svgSource);
+    if (message.role === 'user') {
+      svgSource = window.FlowSvgSourceIntent?.wantsSvgSource(message.text) === true;
+      mermaidSource = window.FlowSvgSourceIntent?.wantsMermaidSource(message.text) === true;
+    }
+    chatAppendBubble(message.role, message.text, false, message.sources, message.quote, message.activity, message.fileIds, svgSource, mermaidSource);
   }
   navigateToPage('chat');
   $('aiMagic-chat-input')?.focus();
@@ -1370,6 +1376,7 @@ let mathStyle;
 let richObserver;
 const chatMarkdownSlots = new WeakMap();
 const chatSvgSourceByHost = new WeakMap();
+const chatMermaidSourceByHost = new WeakMap();
 
 function loadChatMarkdown() {
   if (window.AiMagicMessageRenderer) return Promise.resolve(window.AiMagicMessageRenderer);
@@ -1451,11 +1458,11 @@ function paintChatMarkdown(host, text, streaming = false) {
     if (state.paintedText === state.text && state.paintedStreaming === state.streaming && state.paintedEngine === engine) return;
     if (engine) {
       view.classList.remove('is-plain');
-      view.innerHTML = engine.render(state.text, { streaming: state.streaming, svgSource: chatSvgSourceByHost.get(host) === true });
+      view.innerHTML = engine.render(state.text, { streaming: state.streaming, svgSource: chatSvgSourceByHost.get(host) === true, mermaidSource: chatMermaidSourceByHost.get(host) === true });
       enhanceRenderedContent(view, engine, state.streaming);
     } else {
       view.classList.add('is-plain');
-      view.textContent = chatSvgSourceByHost.get(host) !== true && window.FlowSvgSourceIntent?.mayContainVector(state.text) ? 'Rendering visual…' : state.text;
+      view.textContent = window.FlowSvgSourceIntent?.mayContainVector(state.text) ? 'Rendering visual…' : state.text;
     }
     if (state.streaming) {
       const cursor = document.createElement('span');

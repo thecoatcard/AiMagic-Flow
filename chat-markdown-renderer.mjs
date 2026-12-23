@@ -103,7 +103,7 @@ function renderCode({ text, lang = '', label: forcedLabel, forceCode = false }) 
     if (svgSourceRender) language = 'svg';
     else language = 'flow-svg';
   }
-  if (!forceCode && RICH_KINDS.has(language) && !(svgSourceRender && isVector)) {
+  if (!forceCode && RICH_KINDS.has(language) && !(svgSourceRender && isVector) && !(language==='mermaid' && mermaidSourceRender)) {
     // Drawn after the answer is complete (see hydrate). While it streams, only a placeholder shows.
     return `<div class="aiMagic-rich" data-kind="${language}" data-src="${encodeCode(text)}"><div class="aiMagic-rich-pending">${RICH_LABEL[language]}…</div></div>`;
   }
@@ -135,6 +135,7 @@ function safeHref(value, { image = false } = {}) {
 
 let streamingRender = false;
 let svgSourceRender = false;
+let mermaidSourceRender = false;
 let rawFenceContents = [];
 
 function normalizeLineEndings(text) {
@@ -237,20 +238,22 @@ marked.use({ ...katexExtension, extensions: katexExtension.extensions.map(extens
   },
 })) });
 
-function renderChatMarkdown(source, { streaming = false, svgSource = false } = {}) {
+function renderChatMarkdown(source, { streaming = false, svgSource = false, mermaidSource = false } = {}) {
   if (typeof source !== 'string' || !source) return '';
   try {
     streamingRender = streaming;
     svgSourceRender = svgSource === true;
+    mermaidSourceRender = mermaidSource === true;
     rawFenceContents = [...source.matchAll(/^ {0,3}(`{3,}|~{3,})[^\r\n]*\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?:\r?\n|$)/gm)]
       .map((match) => match[2].replace(/\r?\n$/, ''));
     return marked.parse(source);
   } catch {
-    if(!svgSource && /(?:flow-svg|<\s*svg\b|(?:`{3,}|~{3,})\s*svg\b)/i.test(source)) return '<p>Visual response could not be rendered safely.</p>';
+    if((!svgSource && /(?:flow-svg|<\s*svg\b|(?:`{3,}|~{3,})\s*svg\b)/i.test(source))||(!mermaidSource&&/(?:`{3,}|~{3,})\s*mermaid\b/i.test(source))) return '<p>Visual response could not be rendered safely.</p>';
     return `<p>${escapeHtml(source).replace(/\r?\n/g, '<br>')}</p>`;
   } finally {
     streamingRender = false;
     svgSourceRender = false;
+    mermaidSourceRender = false;
     rawFenceContents = [];
   }
 }
@@ -295,23 +298,23 @@ function renderDiagram(host, code) {
     .catch(error => {
       if (!host.isConnected || diagramVersions.get(host) !== version) return;
       const message = error?.message === 'Unsupported diagram directives'
-        ? 'Diagram uses unsupported elements or exceeds the safe size limit. Source shown below.'
-        : 'Diagram could not be rendered. Source shown below.';
-      host.outerHTML = `<div class="aiMagic-rich-pending" role="status">${escapeHtml(message)}</div>` + renderPlainCode(code, 'mermaid');
+        ? 'Diagram uses unsupported elements or exceeds the safe size limit.'
+        : 'Diagram could not be rendered.';
+      showVectorFallback(host,code,'mermaid',message);
     });
 }
 
-function showVectorFallback(host,code) {
+function showVectorFallback(host,code,kind='flow-svg',message='Vector diagram could not be rendered safely.') {
   const panel=document.createElement('div');panel.className='aiMagic-vector-fallback';
-  const status=document.createElement('div');status.setAttribute('role','status');status.textContent='Vector diagram could not be rendered safely.';
+  const status=document.createElement('div');status.setAttribute('role','status');status.textContent=message;
   const details=document.createElement('details');const summary=document.createElement('summary');summary.textContent='Reveal source (text only)';
   details.append(summary);panel.append(status,details);
   // Only generate escaped/highlighted code after an explicit user disclosure.
   details.addEventListener('toggle',()=>{
     if(!details.open||details.querySelector('.aiMagic-code-container'))return;
-    const body=document.createElement('div');body.innerHTML=renderPlainCode(code,'flow-svg');details.append(body);
+    const body=document.createElement('div');body.innerHTML=renderPlainCode(code,kind);details.append(body);
   });
-  delete host.dataset.kind;delete host.dataset.src;
+  delete host.dataset.kind;delete host.dataset.src;host.removeAttribute('aria-busy');
   host.replaceChildren(panel);
 }
 function renderVector(host, code) {
