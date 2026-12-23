@@ -7,6 +7,8 @@
   if (!toggle || !window.api?.autoApprovalStatus) return;
   window.api.onConsentBackdrop?.(open => document.documentElement.classList.toggle('consent-dialog-open', open === true));
   let current = { enabled: false, available: false, configured: false };
+  toggle.disabled = true;
+  status.textContent = 'Checking approval availability…';
   let busy = false, serial = 0, disposed = false;
   function paint(value) {
     const enabled = value?.enabled === true && value?.available === true;
@@ -14,13 +16,20 @@
     toggle.setAttribute('aria-checked', String(current.configured));
     toggle.disabled = busy || (!current.available && !current.configured);
     banner.hidden = !enabled;
-    status.textContent = value?.storageError ? 'Could not save the preference. Routine writes are off for now.' : enabled ? 'On until turned off on this account.' : current.configured ? 'Paused while connected apps are disabled.'
-      : current.available ? 'Off. Writes require review; verified reads are pre-approved.' : 'Sign in and enable connected apps first.';
+    const unavailable = {
+      sign_in_required: 'Sign in to AiMagic to enable routine write approval.',
+      apps_disabled: current.configured ? 'Paused. Enable connected apps above to resume.' : 'Turn on “Let chat use my connected apps” above first.',
+      account_identity_required: 'Sign in again to verify your account for persistent approval.',
+      secure_storage_unavailable: 'Secure local storage is unavailable. Routine writes require review.',
+    };
+    status.textContent = value?.storageError ? 'Could not save the preference. Routine writes are off for now.' : enabled ? 'On until turned off on this account.'
+      : current.available ? 'Off. Writes require review; verified reads are pre-approved.' : unavailable[value?.unavailableReason] || 'Could not verify approval availability. Reopen Connected apps to retry.';
   }
   async function sync() {
     if (disposed) return;
     const seq = ++serial;
-    try { const result = await window.api.autoApprovalStatus(); if (!disposed && seq === serial && result?.ok) paint(result); } catch {}
+    try { const result = await window.api.autoApprovalStatus(); if (!disposed && seq === serial) paint(result?.ok ? result : {}); }
+    catch { if (!disposed && seq === serial) paint({}); }
   }
   async function set(enabled) {
     if (busy || disposed) return;

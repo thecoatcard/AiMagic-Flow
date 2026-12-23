@@ -176,6 +176,7 @@ function getPublicSessionStatus() {
 function notifySessionChanged() {
   scheduledTasks?.sync();
   sendWindowMessage('auth:session-changed', getPublicSessionStatus());
+  sendWindowMessage('approval:auto-status', autoApproval.status());
 }
 
 function saveGatewaySession(session) {
@@ -357,11 +358,8 @@ const skills = createSkills({
   },
 });
 let autoConsentGeneration = 0;
-const consentKey = () => {
-  const id = gatewayAuth.user?.id || gatewayAuth.user?._id;
-  return hasGatewayAuth() && typeof id === 'string' && id && gatewayAuth.baseUrl
-    ? JSON.stringify([gatewayAuth.baseUrl,id]) : '';
-};
+const { flowConsentKey, flowConsentUnavailableReason } = require('./flow-approval-identity');
+const consentKey = () => flowConsentKey(gatewayAuth,hasGatewayAuth());
 const approvalVault = require('./flow-vault').vault({
   root:path.join(app.getPath('userData'),'private-approval-consent'), crypto:safeStorage, owner:consentKey,
 });
@@ -369,7 +367,8 @@ const autoApproval = createAutoApprovalPolicy({
   getAccount: approvalAccount,
   isAvailable: () => hasGatewayAuth() && flowGates.isOn('apps'),
   getConsentKey: consentKey,
-  canPersist: () => safeStorage.isEncryptionAvailable(),
+  canPersist: isSecureStorageAvailable,
+  getUnavailableReason: () => flowConsentUnavailableReason({signedIn:hasGatewayAuth(),appsEnabled:flowGates.isOn('apps'),consentKey:consentKey(),secureStorageAvailable:isSecureStorageAvailable()}),
   store: {
     read: () => approvalVault.get('consent','routine-writes'),
     write: (_,value) => approvalVault.put('consent','routine-writes',value),

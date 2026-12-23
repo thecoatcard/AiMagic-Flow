@@ -301,7 +301,7 @@ function preApprovalKind(request) {
   }
   return null;
 }
-function createAutoApprovalPolicy({ getAccount, isAvailable = () => true, getConsentKey = getAccount, canPersist = () => true, store } = {}) {
+function createAutoApprovalPolicy({ getAccount, isAvailable = () => true, getConsentKey = getAccount, canPersist = () => true, getUnavailableReason = () => null, store } = {}) {
   const memory = new Map();
   const persistence = store || { read: key => memory.get(key), write: (key,value) => memory.set(key,value) };
   const revoked = new Set();
@@ -319,7 +319,7 @@ function createAutoApprovalPolicy({ getAccount, isAvailable = () => true, getCon
         configured = saved?.version === 1 && saved?.enabled === true && Object.keys(saved).length === 2;
       } catch {}
     }
-    return { available, configured, enabled: available && configured, expiresAt: null, ...(storageErrors.has(key) && {storageError:true}) };
+    return { available, configured, enabled: available && configured, expiresAt: null, unavailableReason: available ? null : (getUnavailableReason() || null), ...(storageErrors.has(key) && {storageError:true}) };
   }
   function enable(expectedAccount) {
     const key = consentKey();
