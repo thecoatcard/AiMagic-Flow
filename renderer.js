@@ -483,7 +483,10 @@ function acctApplySession(session) {
   $('acct-signedin').hidden = !signedIn;
   $('aimagic-key-banner').hidden = signedIn;
   $('acct-sub').textContent = signedIn ? 'You are signed in.' : 'Sign in to use AiMagic AI features.';
-  if (signedIn) $('acct-email-shown').textContent = session.email || '';
+  if (signedIn) {
+    $('acct-email-shown').textContent = session.email || '';
+    void restoreControlApproval();
+  }
 }
 
 async function acctRefresh() {
@@ -2103,6 +2106,7 @@ window.api.onError(chatStreamError);
 
 // Review cards for connected-app actions. Main owns the decision. This only draws and forwards clicks.
 const approvalCards = new Map();
+const resolvedApprovalIds = new Set();
 const voiceCards = new Map();
 const isControlStepCard = (card) => card.kind === 'control' && /^(desktop|browser)\./.test(card.operation || '');
 function clearApprovalCards(cards, include = () => true) {
@@ -2135,12 +2139,17 @@ function settleApproval(cards, evt) {
 window.api.onApproval?.(handleApprovalEvent);
 function handleApprovalEvent(evt) {
   if (!evt) return;
+  if (evt.type === 'resolved' && evt.id) {
+    resolvedApprovalIds.add(evt.id);
+    if (resolvedApprovalIds.size > 512) resolvedApprovalIds.delete(resolvedApprovalIds.values().next().value);
+  }
   if (evt.type === 'auto-approved' && evt.kind === 'composio') {
     const label = typeof evt.title === 'string' && evt.title.trim() ? evt.title.trim() : 'Routine app action';
     if (typeof showNotice === 'function') showNotice(`Auto-approved: ${label}`, 'ok');
     return;
   }
   if (evt.type === 'request') {
+    if (!evt.id || approvalCards.has(evt.id) || resolvedApprovalIds.has(evt.id)) return;
     const host = evt.kind === 'control' && /^(desktop|browser)\./.test(evt.operation || '')
       ? $('control-review') : chatStreamEl?.parentElement;
     if (!host || !window.FlowApprovalCard) return;
@@ -2157,12 +2166,22 @@ function handleApprovalEvent(evt) {
     if(pendingChatVisible()||host.id==='control-review')scrollChatToBottom();
   } else settleApproval(approvalCards, evt);
 }
-window.api.approvalPending?.().then((res) => {
-  if (!res?.ok || !Array.isArray(res.items)) return;
-  for (const item of res.items) {
-    if (item?.id && !approvalCards.has(item.id)) handleApprovalEvent({ type: 'request', ...item });
-  }
-}).catch(() => {});
+async function restoreControlApproval() {
+  const owner=voiceHistoryOwner(acctSession), revision=accountSessionRevision;
+  const current=()=>!!owner && owner===historyOwner && owner===voiceHistoryOwner(acctSession) && revision===accountSessionRevision;
+  if (!current() || !window.api.approvalPending || !window.controlApi?.state) return;
+  try {
+    const res=await window.api.approvalPending();
+    if (!current() || !res?.ok || !Array.isArray(res.items) || !res.items.length) return;
+    const state=await window.controlApi.state();
+    if (!current() || !state?.ok || state.state !== 'awaiting_approval' || !state.taskId) return;
+    const item=res.items.find(i => i?.id && isControlStepCard(i) && i.chatId === 'control:' + state.taskId && i.callId === `${state.taskId}:${state.step}` && Number.isFinite(i.expiresAt) && i.expiresAt>Date.now() && !approvalCards.has(i.id) && !resolvedApprovalIds.has(i.id));
+    if (item) {
+      controlUpdate(state);
+      handleApprovalEvent({ ...item, type:'request' });
+    }
+  } catch {}
+}
 // Shared control: target, current action and a visible Stop. Updates come from the main process only.
 const CONTROL_STATE_TEXT = {
   observing: 'Looking', proposing: 'Thinking', awaiting_approval: 'Waiting for your approval', executing: 'Working',

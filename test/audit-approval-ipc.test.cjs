@@ -1,0 +1,36 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const main=fs.readFileSync(require.resolve('../main.js'),'utf8'), renderer=fs.readFileSync(require.resolve('../renderer.js'),'utf8');
+const section=(source,from,to)=>{const a=source.indexOf(from),b=source.indexOf(to,a);assert.ok(a>=0&&b>a);return source.slice(a,b);};
+const pending=section(main,"  ipcMain.handle('approval:pending'","  ipcMain.handle('gates:get'");
+const chat=section(main,"  ipcMain.on('chat:start'","  ipcMain.on('window:hide'");
+function control(id='review',step=2){return{id,kind:'control',operation:'desktop.click',chatId:'control:task-1',callId:'task-1:'+step,expiresAt:Date.now()+30000};}
+function handlers({state={taskId:'task-1',step:2,state:'awaiting_approval'},items=[],signedIn=true,signingOut=false}={}){
+ const map={},calls=[];const env={ipcMain:{on:(k,fn)=>map[k]=fn,handle:(k,fn)=>map[k]=fn},fromMainWindow:e=>e?.sender==='main'&&e?.frame==='top',hasGatewayAuth:()=>signedIn,signingOut,controlController:{getState:()=>state},flowApprovals:{listPending:()=>items},startChat:req=>calls.push(['start',req]),files:{clearLongCheckpoints:()=>calls.push(['clear'])},chatAbort:{abort:()=>calls.push(['abort'])}};
+ vm.runInNewContext(pending+chat,env);return{map,calls};
+}
+const top={sender:'main',frame:'top'};
+test('only main top frame can start or cancel a chat; malformed payload does nothing',()=>{
+ const{map,calls}=handlers();for(const e of [{sender:'other',frame:'top'},{sender:'main',frame:'subframe'}]){map['chat:start'](e,{prompt:'x'});map['chat:stop'](e);}
+ for(const req of [null,[],42,'bad'])map['chat:start'](top,req);assert.deepEqual(calls,[]);
+ map['chat:start'](top,{prompt:'ok'});map['chat:stop'](top);assert.deepEqual(calls,[['start',{prompt:'ok'}],['clear'],['abort']]);
+});
+test('pending snapshot exposes the exact awaiting independent control step only',()=>{
+ const exact=control(),items=[exact,control('old',1),{...control('voice'),chatId:'voice-call'},{...control('app'),kind:'composio',operation:'GMAIL_SEND_EMAIL'}, {...control('other'),callId:'task-2:2'}];
+ const {map}=handlers({items});const res=map['approval:pending'](top);assert.deepEqual(res.items.map(i=>i.id),['review']);
+ assert.equal(map['approval:pending']({sender:'main',frame:'subframe'}).ok,false);
+ assert.deepEqual(JSON.parse(JSON.stringify(handlers({items,state:{state:'idle'}}).map['approval:pending'](top).items)),[]);
+ assert.equal(handlers({items,signingOut:true}).map['approval:pending'](top).ok,false);
+});
+const restore=section(renderer,'async function restoreControlApproval()','// Shared control:');
+async function restoreFixture({item=control(),state={ok:true,state:'awaiting_approval',taskId:'task-1',step:2},switched=false,resolved=false,unauth=false}={}){
+ const calls=[];let resolve;const env={acctSession:{authenticated:!unauth,owner:'a'},historyOwner:'a',accountSessionRevision:0,voiceHistoryOwner:s=>s?.authenticated?s.owner:'',approvalCards:new Map(),resolvedApprovalIds:new Set(resolved?[item.id]:[]),isControlStepCard:i=>i.kind==='control'&&/^(desktop|browser)\./.test(i.operation),window:{api:{approvalPending:()=>new Promise(r=>resolve=r)},controlApi:{state:async()=>state}},controlUpdate:()=>calls.push('control'),handleApprovalEvent:i=>calls.push(i.id)};
+ const run=vm.runInNewContext(restore+'\nrestoreControlApproval();',env);if(!unauth){if(switched){env.historyOwner='b';env.acctSession={authenticated:true,owner:'b'};env.accountSessionRevision++;}resolve({ok:true,items:[item]});}await run;return calls;
+}
+test('renderer only mounts current control snapshot and ignores account switches, completed and stale results',async()=>{
+ assert.deepEqual(await restoreFixture(),['control','review']);
+ for(const opts of [{switched:true},{resolved:true},{unauth:true},{state:{ok:true,state:'done',taskId:'task-1',step:2}},{item:control('old',1)},{item:{...control(),expiresAt:0}},{item:{...control(),kind:'composio'}}])assert.deepEqual(await restoreFixture(opts),[]);
+});

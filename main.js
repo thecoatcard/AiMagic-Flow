@@ -2008,9 +2008,16 @@ app.whenReady().then(() => {
       return { ok: !status.storageError, ...status };
     } finally { autoConsentPromptOpen = false; }
   });
-  ipcMain.handle('approval:pending', (e) => fromMainWindow(e)
-    ? { ok: true, items: flowApprovals.listPending().filter(i => !quickAsk?.owns(i.chatId) || (i.kind === 'control' && /^(desktop|browser)\./.test(i.operation || ''))).map((i) => ({ ...i, requestId: chatRequestIds.get(i.chatId) })) }
-    : { ok: false, error: 'Not allowed.' });
+  ipcMain.handle('approval:pending', (e) => {
+    if (!fromMainWindow(e) || !hasGatewayAuth() || signingOut) return { ok: false, error: 'Not allowed.' };
+    // Renderer reload stops an interrupted chat instead of restoring its IPC
+    // request. Only an independent, still-awaiting control step can be restored.
+    const state = controlController.getState();
+    const items = state.state === 'awaiting_approval' && state.taskId
+      ? flowApprovals.listPending().filter(i => i.kind === 'control' && /^(desktop|browser)\./.test(i.operation || '') && i.chatId === 'control:' + state.taskId && i.callId === `${state.taskId}:${state.step}`)
+      : [];
+    return { ok: true, items };
+  });
   ipcMain.handle('gates:get', (e) => fromMainWindow(e) ? { ok: true, gates: flowGates.snapshot() } : { ok: false, error: 'Not allowed.' });
   ipcMain.handle('gates:set', (e, name, on) => {
     if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
@@ -2084,11 +2091,12 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?readAloud.stop('chat'):false);
   ipcMain.handle('chat:generate-title',(e,prompt)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?chatTitleGenerator.request(prompt):null);
-  ipcMain.on('chat:start', (_e, req) => {
-  if (!req || typeof req !== 'object' || Array.isArray(req)) return;
-  startChat(req);
-});
-  ipcMain.on('chat:stop', () => {
+  ipcMain.on('chat:start', (e, req) => {
+    if (!fromMainWindow(e) || !req || typeof req !== 'object' || Array.isArray(req)) return;
+    startChat(req);
+  });
+  ipcMain.on('chat:stop', (e) => {
+    if (!fromMainWindow(e)) return;
     files.clearLongCheckpoints();
     if (chatAbort) {
       chatAbort.abort();
