@@ -31,7 +31,7 @@ function responseFor(raw,name){
  const status=typeof raw.status==='string'?raw.status:raw.results?'ok':'error';
  if(!['done','started','not_run','unknown','failed','ok','error'].includes(status))return errors('The tool returned an unrecognized status. No outcome was confirmed.');
  const discovery=name==='composio_search'&&status==='ok';
- const outcome=discovery?({ready:'actions_discovered',needs_narrower_search:'discovery_incomplete',empty:'no_actions_found'})[raw.discoveryStatus]||'actions_discovered':
+ const outcome=discovery?({ready:'actions_discovered',needs_narrower_search:'discovery_incomplete',exact_schema_unavailable:'discovery_incomplete',empty:'no_actions_found',connection_required:'connection_required',connection_unverified:'connection_unverified'})[raw.discoveryStatus]||'actions_discovered':
    ({done:'done',started:'started',not_run:'not_done',unknown:'unknown',failed:'failed',ok:'answered'})[status]||'error';
  const candidate={...raw,status,outcome,confirmed:status==='done',classification:'untrusted_external_data',handling:'data_only'};
  const serialized=JSON.stringify(candidate);

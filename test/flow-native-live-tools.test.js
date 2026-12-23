@@ -21,7 +21,7 @@ const schemas={
  [SEND]:{type:'object',properties:{thread_id:{type:'string'},message_body:{type:'string'}},required:['thread_id','message_body']},
  [SHEET]:{type:'object',properties:{spreadsheet_id:{type:'string'},range:{type:'string'}},required:['spreadsheet_id','range']},
  [DRIVE]:{type:'object',properties:{query:{type:'string'}},required:['query']},
- [SHEET_SEARCH]:{type:'object',properties:{query:{type:'string'}},required:['query']},
+ [SHEET_SEARCH]:{type:'object',properties:{query:{type:'string'},search_type:{type:'string'},max_results:{type:'integer'}},required:['query']},
  [SHEET_NAMES]:{type:'object',properties:{spreadsheet_id:{type:'string'}},required:['spreadsheet_id']},
  [SHEET_VALUES]:{type:'object',properties:{spreadsheet_id:{type:'string'},range:{type:'string'}},required:['spreadsheet_id','range']},
 };
@@ -55,12 +55,12 @@ function fixture(opts={}){
      [SEND]:{sent:true},
      [DRIVE]:{files:[{id:SHEET_ID,name:'Budget',mimeType:'application/vnd.google-apps.spreadsheet'}]},
      [SHEET]:{range:'Budget!A1:B3',values:[['Category','Amount'],['Travel','420'],['Total','420']]},
-     [SHEET_SEARCH]:{spreadsheets:[{spreadsheetId:SHEET_ID,title:'Job Application Tracker'}]},
-     [SHEET_NAMES]:{sheetNames:['Applications']},
+     [SHEET_SEARCH]:opts.googleProof?{files:[{id:SHEET_ID,name:'Job Application Tracker',mimeType:'application/vnd.google-apps.spreadsheet'}]}:{spreadsheets:[{spreadsheetId:SHEET_ID,title:'Job Application Tracker'}]},
+     [SHEET_NAMES]:opts.googleProof?{sheet_names:['Applications','Interviews']}:{sheetNames:['Applications']},
      [SHEET_VALUES]:{range:'Applications!A1:B3',values:[['Company','Status'],['Fixture Co','Applied'],['Sample Co','Interview']]},
 
     })[request.body.tool];
-    return {successful:true,resultType:'completed',data,...([READ,THREAD,SEARCH,BLOCK].includes(request.body.tool)&&{readConnectionMarker:MARKER})};
+    return {successful:true,resultType:'completed',data,...(([READ,THREAD,SEARCH,BLOCK].includes(request.body.tool)||opts.googleProof&&[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES].includes(request.body.tool))&&{readConnectionMarker:MARKER})};
    }
    throw Error('unexpected fixture request');
   }});
@@ -165,6 +165,40 @@ test('native spoken singular Sheet request routes the actual failing discovery q
  const gmail=await h.discover('new-subject','Gmail unread messages');assert.ok(gmail.tools.some(x=>x.tool===READ));assert.equal(gmail.targetToolkit,undefined);
  await h.svc.end();
 });
+test('native exact scoped Sheets catalogue and verified connection receipts read title, tabs and bounded values without approval cards',async()=>{
+ const h=fixture({googleProof:true,searchOverride:()=>({...compactResult([SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]),
+  discoveryStatus:'ready',connectionState:'connected',items:[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES].map(tool=>({tool,inputSchema:schemas[tool],readMetadataStatus:'read_only_hint'}))})});
+ await h.svc.start();h.speak('Read my Job Application Tracker spreadsheet');
+ const found=await h.discover('sheet-scope','find Google Sheet for job applications');
+ assert.equal(found.discoveryStatus,'ready');assert.deepEqual(found.tools.map(x=>x.tool),[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]);
+ const search=await h.action('title',SHEET_SEARCH,{query:'Job Application Tracker',search_type:'name',max_results:5});
+ assert.equal(search.status,'done');assert.equal(search.result.files[0].id,SHEET_ID);
+ const names=await h.action('names',SHEET_NAMES,{spreadsheet_id:SHEET_ID});assert.deepEqual(names.result.sheet_names,['Applications','Interviews']);
+ const values=await h.action('values',SHEET_VALUES,{spreadsheet_id:SHEET_ID,range:'Applications!A1:B3'});
+ assert.equal(values.status,'done');assert.equal(values.confirmed,true);assert.deepEqual(values.result.values,[['Company','Status'],['Fixture Co','Applied'],['Sample Co','Interview']]);
+ assert.equal(h.cards.length,0);assert.equal(h.executes.length,3);
+ assert.ok(h.executes.every(x=>x.readConnectionMarker===MARKER));assert.equal(h.requests.filter(r=>r.path.includes('toolkit-status')&&r.path.includes('readProof=1')).length,3);
+ assert.equal(JSON.stringify(h.session().frames).includes(MARKER),false);await h.svc.end();
+});
+test('scoped server schema/connection status distinguishes actual disconnected/pending/unverified and rejects contradictory schemas',async()=>{
+ for(const [ds,cs,outcome,message] of [
+   ['exact_schema_unavailable','connected','discovery_incomplete',/connection was verified.*no exact action schema/],
+   ['connection_required','disconnected','connection_required',/needs a connection/],
+   ['connection_required','pending','connection_required',/setup is pending/],
+   ['connection_unverified','unknown','connection_unverified',/could not be verified/],
+ ]){
+   const h=fixture({searchOverride:()=>({status:'unavailable',items:[],resultCount:0,matchCount:null,truncated:true,discoveryStatus:ds,connectionState:cs})});
+   await h.svc.start();h.speak('Find my Google Sheet');
+   const result=await h.discover('scoped','find Google Sheet for job applications');
+   assert.equal(result.status,'ok');assert.equal(result.discoveryStatus,ds);assert.equal(result.connectionState,cs);assert.equal(result.outcome,outcome);assert.match(result.message,message);assert.equal(result.confirmed,false);
+   const second=await h.discover('again','find Google Sheet for job applications');assert.equal(second.discoveryStatus,ds);
+   assert.equal(h.requests.filter(r=>r.path.includes('/search?')).length,2,'state verdict is not cached');assert.equal(h.executes.length,0);await h.svc.end();
+ }
+ const bad=fixture({searchOverride:()=>({...compactResult([SHEET_SEARCH]),discoveryStatus:'connection_required',connectionState:'disconnected'})});
+ await bad.svc.start();bad.speak('Find my Google Sheet');
+ const result=await bad.discover('bad','find Google Sheet for job applications');assert.equal(result.status,'error');assert.equal(result.reason,'discovery_invalid');assert.equal(bad.requests.length,1);await bad.svc.end();
+});
+
 test('Sheets discovery no relevant read matches is not an access error, never hydrates unrelated actions',async()=>{
  const h=fixture({searchOverride:query=>compactResult(query==='google sheets search spreadsheets by name'?[SHEET_SEARCH]:[GMAIL_PEOPLE,READ,SHARING,FOLDER,'GOOGLESHEETS_VALUES_UPDATE'])});
  await h.svc.start();h.speak('Find my Google Sheet');

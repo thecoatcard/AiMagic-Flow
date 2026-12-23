@@ -69,6 +69,9 @@ const SHEETS_QUERY = 'google sheets get spreadsheet rows find values search shee
 function voiceSheetIntent(userRequest, previousUserRequest, query) {
   const user = String(userRequest || '').trim(), previous = String(previousUserRequest || '').trim();
   if (SHEETS_INTENT.test(user)) {
+    if (/\b(?:excel|onedrive|libreoffice|numbers)\b/i.test(user)&&!/\bgoogle\s*sheets?\b/i.test(user)) return null;
+    // Preserve specialist discovery rather than forcing ordinary values reads.
+    if (/\b(?:charts?|developer metadata|table schema|conditional formatting|validation|filters?)\b/i.test(user)) return null;
     // A request that names two apps can still search either one independently.
     // Only override the model's app when that alternative was not requested.
     for (const app of [/\b(?:gmail|google mail)\b/i,/\b(?:google docs?|googledocs)\b/i,/\bcalendar\b/i,/\bnotion\b/i,/\bslack\b/i,/\bgithub\b/i,/\bteams\b/i,/\boutlook\b/i,/\bdropbox\b/i]) {
@@ -351,6 +354,26 @@ function createComposioTools({
         entries = JSON.parse(cached.json);
       } else {
         const response = await request(`/v1/composio/search?q=${encodeURIComponent(discoveryQuery)}&view=flow`, { signal });
+        // A scoped server discovery verdict is distinct from an HTTP/network
+        // failure. Never cache a connection verdict or treat it as an action's
+        // execution/approval proof. Reject contradictory states and schemas.
+        if (response?.discoveryStatus !== undefined || response?.connectionState !== undefined) {
+          if (signal?.aborted || !isAppsAvailable() || account !== syncAccount() || epoch !== scopeEpoch || source==='voice'&&!isUserRequestCurrent())
+            return envelope({status:'not_run',reason:'cancelled',message:'The account or connected-app request changed. Search again.'});
+          const ds=response.discoveryStatus, cs=response.connectionState;
+          const valid = Array.isArray(response.items) && (
+            ds==='ready' && cs==='connected' && response.status==='available' && response.items.length>0 ||
+            ds==='exact_schema_unavailable' && cs==='connected' && response.items.length===0 ||
+            ds==='connection_required' && ['disconnected','pending'].includes(cs) && response.items.length===0 ||
+            ds==='connection_unverified' && cs==='unknown' && response.items.length===0);
+          if (!valid) return envelope({status:'error',reason:'discovery_invalid',message:'App discovery returned inconsistent connection or schema information. No connection or action outcome was verified.'});
+          if(ds!=='ready'){
+            const message=ds==='exact_schema_unavailable'?'The app connection was verified, but no exact action schema was available. Search for the specific capability; this is not a connection failure.'
+              :ds==='connection_required'?(cs==='pending'?'App connection setup is pending. Finish setup in Settings before trying again.':'This app needs a connection. Check the app in Settings before trying again.')
+              :'The app ownership or connection could not be verified. No app access or action was confirmed.';
+            return envelope({status:'ok',tools:[],discoveryStatus:ds,connectionState:cs,message});
+          }
+        }
         if (response?.status === 'unavailable') return envelope({ status: 'error', message: 'The app search could not be completed. Try again.' });
         if (voicePlan && (!isPlainObject(response) || (!Array.isArray(response.items) && !Array.isArray(response.results) && !isPlainObject(response.toolSchemas))))
           return envelope({status:'error',reason:'discovery_invalid',message:'Google Sheets discovery returned an invalid response. No app connection outcome was verified.'});
