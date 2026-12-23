@@ -233,6 +233,22 @@ if (!process.versions.electron) {
     assert.equal(await run("!document.querySelector('.aiMagic-error').textContent.includes('press Enter')"),true);
     assert.equal(await run("chatHistory.at(-2).text"),'Uncertain write fixture');
     assert.equal(await run("chatHistory.at(-1).text"),'Check earlier app actions before retrying.');
+    // A partial answer is kept, and Continue is only dispatched by an explicit send.
+    await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Design a fixture architecture';chatSend()");
+    const partialError=await waitRequest(7);
+    send(partialError,'chat:chunk','FIRST_RELIABLE_SECTION');
+    await wait("chatStreamEl?.textContent.includes('FIRST_RELIABLE_SECTION')");
+    send(partialError,'chat:error',{message:'The stream stopped before confirmation.',retrySafe:true,resumeSafe:true});
+    await wait("!chatStreaming&&document.getElementById('aiMagic-chat-input').value==='Continue'");
+    assert.ok(await run("chatHistory.at(-1).text.includes('FIRST_RELIABLE_SECTION')"));
+    assert.equal(requests.length,7);
+    assert.equal(await run("document.querySelector('.aiMagic-error').textContent.includes('Press Enter to continue')"),true);
+    await run("chatSend()");const resume=await waitRequest(8);
+    assert.notEqual(resume,partialError);assert.equal(requests[7].prompt,'Continue');
+    assert.ok(requests[7].history.some(t=>t.role==='model'&&t.text.includes('FIRST_RELIABLE_SECTION')));
+    send(resume,'chat:chunk','RESUMED_SECTION');send(resume,'chat:done','RESUMED_SECTION');
+    await wait("!chatStreaming&&document.getElementById('aiMagic-chat-messages').textContent.includes('RESUMED_SECTION')");
+    assert.ok(await run("document.getElementById('aiMagic-chat-messages').textContent.includes('FIRST_RELIABLE_SECTION')"));
     await run("startNewChat();chatAppendBubble('model','Legacy fixture',false,[],null,{v:1,outcome:'done',ms:2000,steps:[{label:'Preparing your request',ms:2000,status:'done'}]})");
     assert.equal(await run("document.querySelector('.wl')===null"),true);
     await win.loadFile(path.join(root,'index.html'));await wait("historyReady&&document.getElementById('aiMagic-chat-input').checkVisibility()");

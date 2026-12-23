@@ -69,7 +69,7 @@ const { createLiveVoiceService } = require('./flow-voice-wiring');
 const { createReadAloud } = require('./flow-read-aloud');
 const { createChatEventBatcher } = require('./chat-event-batcher');
 const { createChatPerformance, toolName } = require('./chat-performance');
-const { chatFailureMessage } = require('./chat-error-policy');
+const { chatFailureMessage, resolveChatOutcome } = require('./chat-error-policy');
 const {createContinuationLedger,selectContinuation,completeReadContinuation,TEXT_ONLY_NOTE}=require('./flow-chat-continuation');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 const {
@@ -1586,7 +1586,13 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         send('chat:error', quick ? failure.message : failure);
       } else send('chat:done', null);
     } else {
-      const failure = chatFailureMessage(e, formatGatewayError(e), potentialWrite||continuationLedger.blocked);
+      const unsafeReplay=potentialWrite||continuationLedger.blocked;
+      if(!quick && sessionGuard.isCurrent(generation)&&!signingOut&&!controller.signal.aborted){
+        await resolveChatOutcome(e,{signal:controller.signal,lookup:(id,signal)=>fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId:id,signal})});
+        if(e&&typeof e==='object'&&!unsafeReplay&&!documentAttachments&&!images.length&&!controller.signal.aborted) e.textResumeAllowed=true;
+      }
+      if(controller.signal.aborted||!sessionGuard.isCurrent(generation)||signingOut){if(unsafeReplay)send('chat:error',chatFailureMessage({code:'REQUEST_CANCELLED'},'Stopped before the final answer was confirmed.',true));else send('chat:done',null);return;}
+      const failure = chatFailureMessage(e, formatGatewayError(e), unsafeReplay);
       send('chat:error', quick ? failure.message : failure);
     }
   } finally {

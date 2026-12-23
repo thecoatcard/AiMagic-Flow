@@ -1567,6 +1567,7 @@ function chatStreamError(value) {
   if(!chatStreaming||!pendingChat||pendingChat.owner!==historyOwner)return;
   const run=pendingChat,visible=pendingChatVisible();
   const retrySafe=typeof value==='string'||value?.retrySafe===true;
+  const resumeSafe=retrySafe&&value?.resumeSafe===true&&!!chatStreamBuffer.trim();
   let message=typeof value==='string'?value:typeof value?.message==='string'?value.message:'AiMagic could not finish the answer.';
   cancelPendingStreamPaint();
   const activity=finishChatActivity('failed');endAllApprovalCards('cancelled');
@@ -1578,8 +1579,8 @@ function chatStreamError(value) {
   savePendingHistory(run);
   const inputEl=$('aiMagic-chat-input');
   if(visible&&retrySafe&&inputEl&&chatLastPrompt&&!inputEl.value.trim()){
-    inputEl.value=chatLastPrompt;resizeChatInput();
-    message=chatLastHadFiles?`${message} Reattach your files before retrying.`:`${message} Your message is back in the box, press Enter to try again.`;
+    inputEl.value=resumeSafe&&!chatLastHadFiles?'Continue':chatLastPrompt;resizeChatInput();
+    message=resumeSafe&&!chatLastHadFiles?`${message} Press Enter to continue the partial answer.`:chatLastHadFiles?`${message} Reattach your files before retrying.`:`${message} Your message is back in the box, press Enter to try again.`;
   }
   if(visible&&chatStreamEl){
     paintChatMarkdown(chatStreamEl,chatStreamBuffer);
