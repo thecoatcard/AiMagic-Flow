@@ -23,20 +23,45 @@
     if(new RegExp('^'+source+'(?:\\b|$)').test(text))return true;
     return new RegExp('\\b(?:show|give|provide|write|generate|return|output|print|display|share|send|produce|want|need)\\b[^.!?;:]{0,65}\\b'+source+'\\b').test(text);
   }
-  // SVG-like code is still source when recovery prose, a broken fence or an
-  // XML declaration comes before its root. Inspect the first real markup tag;
-  // ordinary HTML/XML documents containing a nested SVG stay ordinary code.
+  // Classify a standalone (possibly malformed) SVG without treating valid
+  // surrounding XML/HTML as an image. This is a lexical check only; never
+  // expand XML entities, load external content or relax the diagram validator.
   function isStandaloneSvgSource(value){
     if(typeof value!=='string')return false;
-    const markup=value.replace(/<!--(?:(?!--)[\s\S])*-->|<\?[^?]*\?>/g,'');
+    const markup=value.replace(/<!--(?:(?!--)[\s\S])*-->|<\?[^?]*\?>|<!\[CDATA\[[\s\S]*?\]\]>/g,'');
+    const candidate=/<\s*(?:[A-Za-z_][\w.-]*:)?svg(?=[\s/>"'=]|$)/i;
     const first=/<\s*(?:!DOCTYPE\s+([A-Za-z_][\w:.-]*)|([A-Za-z_][\w:.-]*))(?=[\s/>"'=]|$)/i.exec(markup);
     if(!first)return false;
     const root=(first[1]||first[2]).toLowerCase().split(':').at(-1);
     if(root==='svg')return true;
-    // If recovery prose before a broken <svg> includes angle-bracket tokens
-    // (e.g. <note>), still treat it as SVG source unless it is a real HTML doc.
+    if(!candidate.test(markup))return false;
+    // The explicit HTML document root has always been ordinary code.
     if(root==='html')return false;
-    return /<\s*svg\b/i.test(markup);
+    // Exempt only a complete, balanced non-SVG wrapper. A preceding stray
+    // <note> or recovery tag must not disguise a standalone broken diagram.
+    const stack=[];
+    const tags=/<(\/?)([A-Za-z_][\w:.-]*)(?:\s+[A-Za-z_][\w:.-]*\s*=\s*(?:"[^"<]*"|'[^'<]*'))*\s*(\/?)>/y;
+    let cursor=0,roots=0,sawNestedSvg=false;
+    while(cursor<markup.length){
+      const next=markup.indexOf('<',cursor);
+      const prose=markup.slice(cursor,next<0?undefined:next);
+      if(!stack.length&&prose.trim())return true;
+      if(next<0)break;
+      tags.lastIndex=next;
+      const token=tags.exec(markup);
+      if(!token)return true;
+      const [,closing,name,selfClosing]=token;
+      if(closing){
+        if(selfClosing||stack.pop()!==name)return true;
+      }else{
+        const isSvg=name.toLowerCase().split(':').at(-1)==='svg';
+        if(!stack.length){if(++roots>1||isSvg)return true;}
+        else if(isSvg)sawNestedSvg=true;
+        if(!selfClosing)stack.push(name);
+      }
+      cursor=tags.lastIndex;
+    }
+    return !(roots===1&&!stack.length&&sawNestedSvg);
   }
   // Safe plain-text placeholder while Markdown's lazy bundle loads; never briefly
   // expose model SVG just because the renderer isn't ready yet.

@@ -16,3 +16,20 @@ test('standalone SVG detection catches malformed recovery fences without classif
  for(const value of ['<svg','Downloadable SVG:\n<svg xmlns="..."','Recovery prose\n~~~svg\n<svg viewBox="bad < input"','<?xml version="1.0"?>\n<!-- comment -->\n<svg>','<!DOCTYPE svg [<!ENTITY foo SYSTEM "file:///private">]><svg>','<s:svg xmlns:s="..."></s:svg>'])assert.ok(isStandaloneSvgSource(value),value);
  for(const value of ['<document><svg></svg></document>','<html><svg></svg></html>','<!DOCTYPE html><html><svg></svg></html>','<svg-example></svg-example>','not XML','<!-- <svg> --> <config/>'])assert.equal(isStandaloneSvgSource(value),false,value);
 });
+
+test('only balanced non-SVG wrappers qualify as ordinary nested markup',()=>{
+ for(const source of [
+   '<document data="a > b"><svg/><section><svg></svg></section></document>',
+   '<?xml version="1.0"?><document><!-- <svg/> --><svg/></document>',
+   '<document><![CDATA[<svg>]]><s:svg xmlns:s="urn:example"/></document>',
+   '<div><svg>example</svg></div>',
+ ])assert.equal(isStandaloneSvgSource(source),false,source);
+ for(const source of [
+   '<note>Recovery prose <svg viewBox="broken">',
+   '<note>Recovery prose</note>\n<svg>',
+   '<note><svg/></wrong>',
+   '<document><svg/></document>\n<svg>',
+   'Recovery <note><svg/></note>',
+ ])assert.equal(isStandaloneSvgSource(source),true,source);
+});
+
