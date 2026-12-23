@@ -14,7 +14,8 @@ test('exact reported news PPT separates delivery requirements from India and wor
  assert.deepEqual(p.regions.map(r=>r.query),["today's India news","today's world news"]);
  assert.equal(planArtifactNews("today's news and my inbox",prompt),null);
  assert.equal(planArtifactNews('latest Java version','make a PDF of latest Java version'),null);
- assert.equal(planArtifactNews("today's India news","make a PPT of today's India news").detailed,false);
+ assert.equal(planArtifactNews("today's India news","make a PPT of today's India news").detailed,true);
+ assert.equal(planArtifactNews("today's India news","make a PPT of today's India news, headlines only").detailed,false);
 });
 test('detailed report enriches actual regional stories and excludes unrelated search results',async()=>{
  const queries=[],lookups=[];

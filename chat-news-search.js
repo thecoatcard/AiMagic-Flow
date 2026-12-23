@@ -24,11 +24,14 @@ function newsDateRange(text,now,zone){
   if(start>end||end>currentYear||end-start>4)return null;
   return {start:start+'-01-01',end:(end+1)+'-01-01'};
 }
+const IT_NEWS_CONTEXT=/(?:\b(?:IT\s+(?:news|headlines|industry|sector|companies|jobs|developments)|(?:news|headlines|current affairs|updates?)\s+(?:(?:related\s+to|about|on|of|for|from|in)\s+)?IT)\b|^IT$)/;
+const TECH_ARTICLE=/\b(?:information technology|technology|tech|software|hardware|cloud computing|cloud services|data cent(?:er|re)s?|artificial intelligence|AI|machine learning|cybersecurity|security breach|ransomware|semiconductors?|chipmakers?|chips?|processors?|computing|smartphones?|IT services|IT sector|IT industry|digital infrastructure|digital services|Microsoft|OpenAI|Google|Alphabet|Apple|Nvidia|Intel|AMD|Oracle|Amazon Web Services|AWS|Meta Platforms|IBM|Infosys|Wipro|TCS)\b/i;
+const NON_NEWS_TECH=/\b(?:Stephen King|Pennywise|horror (?:movie|film|series)|box office|movie review|film review|dictionary|word definition|meaning of IT|definition of IT|what does IT mean|what is information technology)\b/i;
 const TODAY = /\b(?:today(?:['’]s|s)?|this morning|this evening)\b/i;
 const FRESH = /\b(?:today(?:['’]s|s)?|latest|current|currently|breaking|recent|now|this morning|this evening)\b/i;
 const PRIVATE_OR_ACTION = /\b(?:gmail|outlook|inbox|my emails?|my mails?|my messages?|my files?|my notes?|my documents?|my drafts?|attached|attachment|uploaded|screenshot|my company|my account|my contacts?|send|reply|forward|post|publish|draft|schedule|delete|edit|write (?:a|an|the) (?:mail|email|message)|subscribe|book|buy)\b/i;
 const HISTORICAL = /\b(?:yesterday|last week|last month|last year|in 20\d{2}|on \d{1,2} (?:january|february|march|april|may|june|july|august|september|october|november|december))\b/i;
-const NEWS_FILLER=new Set(("i want you to get me please can could would tell show give find fetch bring what is are the a an in of from for about on as and or with at how today todays latest current currently recent breaking news headlines briefing roundup daily coverage comprehensive top stories morning evening this now national politics political policy policies affairs government updates update details detailed full summary india indian").split(' '));
+const NEWS_FILLER=new Set(("i want you to get me please can could would tell show give find fetch bring what is are the a an in of from for about on as and or with at how it today todays latest current currently recent breaking news headlines briefing roundup daily coverage comprehensive top stories morning evening this now national politics political policy policies affairs government updates update details detailed full summary india indian").split(' '));
 const clean = (s, max=300) => String(s||'').replace(/\s+/g,' ').trim().slice(0,max);
 function calendarDay(time, zone) {
   const parts = new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(time));
@@ -53,17 +56,18 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   // Generic "news" can also mean what is current. "Explain national politics"
   // alone is a stable question and should not run a latest-headlines search.
   if (!FRESH.test(text) && !/\b(?:news|headlines|current affairs|top stories|daily briefing|stories)\b/i.test(text)) return null;
+  const techScope=IT_NEWS_CONTEXT.test(text)||/\bIT\s+(?:today(?:['’]s)?|latest|recent|daily)\s+news\b/.test(text)||/\b(?:information technology|technology|tech industry|tech sector)\b/i.test(text);
   const national=/\b(?:national politics|policy|policies|current affairs|political|government)\b/i.test(text);
   // Preserve named subjects instead of forcing every country query into
   // generic politics/policy buckets. Exclude only the words used to request
   // a broad briefing, not the actual news topic.
-  const subject = text.replace(YEAR_RANGE,' ').replace(SINGLE_YEAR,' ').replace(/\b(?:20\d{2}|slide[s]?|pptx?|story|sources?|urls?|dates?|articles?|dated|major|recent|latest|presentation|requested|create|five|three|two|one|[0-9]+)\b/gi,' ').replace(country.re || /$^/g,' ').toLowerCase()
+  const subject = (techScope?text.replace(/\bIT\b/g,' technology '):text).replace(YEAR_RANGE,' ').replace(SINGLE_YEAR,' ').replace(/\b(?:20\d{2}|slide[s]?|pptx?|story|sources?|urls?|dates?|articles?|dated|major|recent|latest|presentation|requested|create|provide|related|include|including|containing|five|three|two|one|[0-9]+)\b/gi,' ').replace(country.re || /$^/g,' ').toLowerCase()
     .match(/[a-z0-9][a-z0-9-]{1,}/g)?.filter(w=>!NEWS_FILLER.has(w))||[];
-  const topicTerms=[...new Set(subject)];
+  const topicTerms=[...new Set(subject)].filter(w=>!techScope||!['it','technology','information','tech','industry','sector','world','global','international'].includes(w));
   const explicitTopic=topicTerms.length>0;
   const queryScope=country.name==='World'?'world':country.name;
   const globalBriefing=country===DEFAULT_COUNTRY&&topicTerms.every(w=>['world','global','international'].includes(w));
-  const topics=globalBriefing?[
+  const topics=techScope?[{name:'Technology and IT',query:clean((country===DEFAULT_COUNTRY?'':queryScope+' ')+(topicTerms.length?topicTerms.join(' ')+' ':'')+'technology IT industry news',160),terms:null,topicTerms,technology:true}]:globalBriefing?[
     {name:'International affairs',query:'international diplomacy government news',terms:/\b(?:government|minist(?:er|ry)|president|prime minister|diplomat|diplomatic|diplomacy|summit|election|parliament|legislation|united nations|senate|cabinet|treaty|agreement|sanction|coalition)\b/i},
     {name:'Global economy',query:'global economy markets trade news',terms:/\b(?:economy|economic|markets?|trade|finance|inflation|central bank|budget|investment|shares|stocks|currency|rates|tariffs|oil|growth)\b/i},
     {name:'World current affairs',query:'world news latest',terms:null},
@@ -122,6 +126,7 @@ function dateIsValid(ms,plan) {
 }
 function relevantStory(title, snippet, topic, plan, publisher) {
   const text=title+' '+snippet;
+  if(topic.technology&&(!TECH_ARTICLE.test(text)||NON_NEWS_TECH.test(title)||/\b(?:dictionary|glossary)\b/i.test(title)))return false;
   if(topic.terms&&!topic.terms.test(text))return false;
   if(topic.topicTerms?.length){
     const stem=w=>w.replace(/(?:ies)$/,'y').replace(/(?:s)$/,'');
@@ -299,4 +304,4 @@ async function runPublicNewsRequest({plan,signal,onActivity=()=>{},sendText=()=>
   onActivity('Writing the response');sendText(text);
   return {text,usage:null,sources:stories.map(x=>({title:x.title,url:x.url})),aborted:false,searchProvider:stories.length?'Public news search':null};
 }
-module.exports={NEWS_INTENT,planNewsSearch,publicUrl,isArticleUrl,parseNewsFeed,filterSearchArticles,diversify,collectNewsEvidence,renderNewsDigest,runPublicNewsRequest,boundedResponseText};
+module.exports={NEWS_INTENT,IT_NEWS_CONTEXT,planNewsSearch,publicUrl,isArticleUrl,parseNewsFeed,filterSearchArticles,diversify,collectNewsEvidence,renderNewsDigest,runPublicNewsRequest,boundedResponseText};
