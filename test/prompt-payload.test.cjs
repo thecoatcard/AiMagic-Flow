@@ -49,3 +49,12 @@ test('main chat visual policy survives actual gateway payload; source-only and t
  const main=require('node:fs').readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8');
  assert.match(main,/notes:quick\|\|notes\.some\([\s\S]*?READ-ONLY EXPORT:[\s\S]*?\?notes:\[CHAT_VISUAL_NOTE, wantsSvgSource\(prompt\)/);
 });
+
+test('actual gateway payload for an SVG population graph preserves SVG routing and provenance rules',async()=>{
+ const {CHAT_VISUAL_NOTE}=require('../flow-assistant-answer-policy');const {wantsSvgSource}=require('../svg-source-intent');const {routeFiles}=require('../chat-artifacts');
+ const prompt='make a detailed daigram using svg on population growth of india';assert.equal(wantsSvgSource(prompt),false);assert.equal(routeFiles(prompt),null);
+ const data=new Map(),registry=createSkills({getAccount:()=>'fixture',isSignedIn:()=>true,store:{read:k=>data.get(k),write:(k,v)=>data.set(k,v)}});
+ let payload;const systemInstruction=composeAssistantInstruction({skillGuidance:registry.guidance(prompt),notes:[CHAT_VISUAL_NOTE,assistantModeNote({mode:'chat',web:true})]});
+ await streamFlowChat({gatewayUrl:'https://gateway.aimagic.test',accessToken:'test-token',text:prompt,history:[{role:'user',text:'Illustrative supplied values only: 2000=100, 2010=120, 2020=140 units. These are not India statistics.'}],systemInstruction,tools:[],fetchImpl:async(_url,init)=>{payload=JSON.parse(init.body);return new Response('event: started\ndata: {"event_id":"e1","request_id":"req"}\n\nevent: delta\ndata: {"event_id":"e2","request_id":"req","text":"Fixture"}\n\nevent: completed\ndata: {"event_id":"e3","request_id":"req"}\n\n',{status:200,headers:{'Content-Type':'text/event-stream'}});}});
+ const p=payload.input.systemInstruction;assert.match(p,/SVG-FIRST VISUAL ROUTING/);assert.match(p,/Flow draws a real SVG automatically/);assert.match(p,/explicitly asks for an SVG image/);assert.match(p,/Do not fill missing years/);assert.match(p,/Previous assistant text alone is not independently verified evidence/);assert.match(p,/Visual Explanations guidance:/);assert.match(p,/source beside the graph/);assert.ok(Buffer.byteLength(p)<=CHAT_LIMITS.systemInstruction);
+});

@@ -1175,8 +1175,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
 
   // Stay inside the backend caps: last 40 turns and 256 KiB of history, 16 KiB system, 48 KiB text.
   const prompt = clipUtf8(rawPrompt, CHAT_LIMITS.text);
-  const promptPolicy = {skillGuidance:skillReceipts.remember(skills.guidanceDetails(prompt)),catalog:skills.catalogNote(prompt),preference:rawSystemInstruction ? clipUtf8(rawSystemInstruction, 4096) : ''};
-  const buildSystemInstruction = (...notes) => composeAssistantInstruction({...promptPolicy,notes:quick||notes.some(n=>typeof n==='string'&&n.startsWith('READ-ONLY EXPORT:'))?notes:[CHAT_VISUAL_NOTE, wantsSvgSource(prompt) ? 'SVG SOURCE REQUEST: The current user explicitly requested SVG source. Output an svg code fence instead of a rendered vector for that request.' : 'SVG VIEW ONLY: Do not output raw svg source; use supported flow-svg visual fence or Mermaid without duplicate source.',...notes]});
+  const promptPolicy = {skillGuidance:skillReceipts.remember(skills.guidanceDetails(prompt,undefined,{mode:quick?'quick':'chat'})),catalog:skills.catalogNote(prompt),preference:rawSystemInstruction ? clipUtf8(rawSystemInstruction, 4096) : ''};
+  const buildSystemInstruction = (...notes) => composeAssistantInstruction({...promptPolicy,notes:quick||notes.some(n=>typeof n==='string'&&n.startsWith('READ-ONLY EXPORT:'))?notes:[CHAT_VISUAL_NOTE, wantsSvgSource(prompt) ? 'SVG SOURCE REQUEST: The current user explicitly requested SVG source. Output an svg code fence instead of a rendered vector for that request.' : 'SVG VIEW ONLY: For a requested visual, use a chart fence for verified numerical data (renders SVG), or flow-svg for static diagrams and illustrations. Mermaid is a complex-layout fallback or explicit format choice. Do not output raw svg source or duplicate source.',...notes]});
   const allTurns = [];
   if (Array.isArray(history)) {
     for (const item of history) {

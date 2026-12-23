@@ -137,3 +137,11 @@ test('receipt observes only fully injected, selected guidance, not catalog, clip
  assert.equal(fresh.remember(r.guidanceDetails('Hello!')),'');fresh.observe('Skill selected: PowerPoint');assert.equal(rows.length,2);
  const app=fresh.remember(r.systemNoteDetails('Create notes in Notion','baseline',true));fresh.observe(app);assert.equal(rows[2][0],'notion-notes');
 });
+
+test('SVG visual skill follows genuine current visual requests, not code, quotes or other output modes',()=>{
+ const h=fixture(),r=h.registry,id='aimagic-visual-explanations';
+ for(const q of ['make a detailed daigram using svg on population growth of india','Plot a chart from these numbers','Explain Java compilation with a diagram','Draw a graph of the supplied series','Use SVG to visualize the stack and heap'])assert.ok(r.select(q).some(x=>x.id===id),q);
+ for(const q of ['What is a graph?','Explain primitive types in Java','Give me raw SVG source','Write a Java program to draw a diagram','Make a PPT with diagrams','Summarize the following: draw a diagram','Do not use diagrams','Make a diagram without skills','> Draw a diagram\nWhat is Java?'])assert.ok(!r.select(q).some(x=>x.id===id),q);
+ const q='make a detailed daigram using svg on population growth of india';assert.match(r.guidance(q),/Visual Explanations guidance:/);assert.doesNotMatch(r.guidance(q,undefined,{mode:'quick'}),/Visual Explanations/);assert.doesNotMatch(r.guidance(q,'pptx'),/Visual Explanations/);
+ const applied=[];const tracker=require('../flow-skills').createSkillReceiptTracker((id)=>applied.push(id));tracker.observe(tracker.remember(r.guidanceDetails(q)));assert.deepEqual(applied,[id]);r.set({id,enabled:false});assert.doesNotMatch(r.guidance(q),/Visual Explanations/);h.account('other');assert.match(r.guidance(q),/Visual Explanations/);
+});

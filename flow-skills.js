@@ -6,17 +6,20 @@ const crypto=require('node:crypto');
 const NOTION_BASE='Resolve the exact destination with a focused named search; if no unique parent is specified or identifiable, ask for one parent/page. Discover exact actions and verified schemas rather than guessing IDs or properties. Read only the intended page/blocks. For writing, plan the requested sections, create one titled page after review, reuse its confirmed ID, and append in non-overlapping ordered batches (argument JSON below 8 KiB, at most 95 children per batch, text items at most 1,900 characters). Use native headings 1–3, structured paragraphs, lists, and labeled code blocks when helpful. Keep review requirements intact. Never recreate or repeat already confirmed content; stop at declined/failed/unknown writes and report confirmed and remaining sections. Verify the exact destination and receipt, including returned page ID/link when available.';
 const STUDY=' For explicitly requested educational/study/interview notes, explain foundations before advanced concepts, use a practical example, define unfamiliar terms, and add useful comparisons, misconceptions, or revision questions. For coding problems, compare brute force, improved and optimized approaches only if meaningful; include complexity, a dry run, and the requested language. Match requested length and depth; do not turn ordinary meeting/task notes into a textbook or invent source facts.';
 const {anthropicSkills}=require('./anthropic-skills');
+const {wantsSvgSource,wantsMermaidSource}=require('./svg-source-intent');
 const visualPresentationTrigger=/\b(?:pptx?|powerpoint|slide deck|presentation)\b/i;
 const visualPresentationNote=(()=>{
  try{return require('node:fs').readFileSync(require('node:path').join(__dirname,'document-skills','aimagic','visual-presentation','SKILL.md'),'utf8').split('## Guidance')[1].trim();}
  catch{return 'Design a readable presentation for the requested audience with a coherent theme, concise content, meaningful editable shapes and grounded claims. Use only the validated local schema.';}
 })();
 const visualPresentationSkill=Object.freeze({id:'aimagic-visual-presentation',name:'Visual Presentation',description:'Plan an editable visual slide deck with a matching in-chat preview.',toolkit:'aimagic',category:'Documents',version:'1.0.0',permissions:Object.freeze(['Local curated design guidance only; no connected apps or added permissions.']),defaultInstalled:true,defaultEnabled:true,trigger:visualPresentationTrigger,note:visualPresentationNote});
+const visualExplanationsSkill=Object.freeze({id:'aimagic-visual-explanations',name:'Visual Explanations',description:'Draw grounded, accessible SVG charts and explanatory diagrams directly in chat.',toolkit:'aimagic',category:'Design',version:'1.0.0',permissions:Object.freeze(['Local curated visual guidance only; no added tools or permissions.']),defaultInstalled:true,defaultEnabled:true,trigger:/\b(?:svg|diagrams?|daigrams?|charts?|graphs?|schematics?|infographics?|timelines?|visuali[sz](?:e|ation))\b/i,note:'Choose the SVG-first path: a chart block for verified numeric series, flow-svg for static explanatory visuals, Mermaid only for a complex layout or an explicit Mermaid request. Do not output duplicate raw source. Use a clear focal point, labels, ample margins and semantic theme colors. Include units, dates and attributable sources for factual data; separate estimates from observed values; never invent missing data. If a dataset is unavailable or unverifiable, say so and do not fabricate a graph.'});
 const SKILLS=Object.freeze([
  Object.freeze({id:'notion-notes',name:'Notion Notes',description:'Find, organize and publish clear notes in the right Notion page.',toolkit:'notion',category:'Notes',version:'1.0.0',permissions:Object.freeze(['Connected Notion search/read','Reviewed Notion page and block changes']),defaultInstalled:true,note:NOTION_BASE}),
  Object.freeze({id:'gmail-workflow',name:'Gmail Workflow',description:'Find relevant emails and prepare replies grounded in the right thread.',toolkit:'gmail',category:'Communication',version:'1.0.0',permissions:Object.freeze(['Connected Gmail search/read','Reviewed draft and send actions']),defaultInstalled:true,note:'Search narrowly by sender, subject or date; verify the exact thread and latest message before summarizing or drafting. Distinguish received, sent, and draft messages. Use only confirmed recipients and user-approved attachments. No send/reply without existing manual review, and do not describe a draft as sent. Report the verified outcome or uncertainty.'}),
  Object.freeze({id:'sheets-workflow',name:'Google Sheets Workflow',description:'Locate the correct spreadsheet and range before analyzing or updating rows.',toolkit:'googlesheets',category:'Productivity',version:'1.0.0',permissions:Object.freeze(['Connected Google Sheets search/read','Reviewed spreadsheet changes']),defaultInstalled:true,note:'Search spreadsheets by name, confirm the exact spreadsheet and tab, then read only relevant cell ranges. Preserve formulas, formatting and unrelated cells. Ask if multiple destination ranges match; use bounded, reviewed targeted updates and verify the resulting range. Do not claim a write succeeded without its receipt.'}),
  visualPresentationSkill,
+ visualExplanationsSkill,
  ...anthropicSkills,
 ]);
 const known=new Map(SKILLS.map(s=>[s.id,s]));
@@ -49,6 +52,13 @@ function excluded(s,text) {
 function allSkillsExcluded(text){return /\b(?:without (?:using )?(?:any )?|(?:do not|don't|dont|never) (?:use|apply|load|search for) (?:any )?|skip (?:all )?|no )skills?\b/i.test(text);}
 function matches(s,text){
  if(excluded(s,text)||allSkillsExcluded(text))return false;
+ if(s.id===visualExplanationsSkill.id){
+   if(!skillMention(s,text)||wantsSvgSource(text)||wantsMermaidSource(text))return false;
+   // Do not select design guidance for a definition, quoted sample, coding
+   // task, or a separate document deliverable with its own format guidance.
+   if(/^\s*(?:what (?:is|are|does)|define|meaning of|how does|summari[sz]e|translate|the following|quoted)\b/i.test(text)||/\b(?:pptx?|powerpoint|slide deck|pdf|docx|xlsx|spreadsheet|word document|program|script|function|parser|library)\b/i.test(text))return false;
+   return /\b(?:draw|create|make|design|build|prepare|produce|generate|show|display|illustrate|visuali[sz]e|explain|give|use|plot|render|convert)\b/i.test(text)||/^\s*(?:a\s+)?(?:svg|diagram|daigram|chart|graph|schematic|infographic|timeline)\b/i.test(text);
+ }
  if(s.toolkit==='aimagic'){
    // Only an explicit presentation deliverable, not explanations of PPTX,
    // parser/program requests or unrelated topic mentions.
@@ -100,12 +110,12 @@ function createSkills({getAccount,isSignedIn,store}){
    return {text:[...entries.map(s=>s.fragment),fallback].filter(Boolean).join('\n\n'),entries};
  }
  function systemNote(...args){return systemNoteDetails(...args).text;}
- function guidanceDetails(text,format){
+ function guidanceDetails(text,format,{mode='chat'}={}){
    const key=account();if(!key)return {text:'',entries:[]};
    try{
      const saved=states(key),t=intentText(text),entries=[];
      let size=0;
-     const guidanceSkills=[visualPresentationSkill,...anthropicSkills];
+     const guidanceSkills=[visualPresentationSkill,...(format||mode!=='chat'?[]:[visualExplanationsSkill]),...anthropicSkills];
      for(const s of guidanceSkills.filter(s=>state(s,saved).enabled&&
        (format&&s.category==='Documents'?(s.id==='anthropic-'+format||(format==='pptx'&&s.id===visualPresentationSkill.id))&&!excluded(s,t)&&!allSkillsExcluded(t):matches(s,t)))
        .sort((a,b)=>Number(b.id==='anthropic-'+format||b.id===visualPresentationSkill.id)-Number(a.id==='anthropic-'+format||a.id===visualPresentationSkill.id)).slice(0,5)){
