@@ -774,6 +774,7 @@ async function generateFlow({
   onUnauthorizedRefresh,
   fetchImpl = globalThis.fetch,
   freshRetry = false,
+  retry = true,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -815,12 +816,12 @@ async function generateFlow({
       }),
       body,
       signal,
-    }),
+    }, retry ? {} : {delaysMs:[],retryTimeout:false,retryJsonErrors:false}),
   });
 
   if (!response.ok) {
     const error = await readErrorResponse(response);
-    if (isUnknownReplay(error) && !idempotencyKey && !freshRetry && !signal?.aborted) {
+    if (retry && isUnknownReplay(error) && !idempotencyKey && !freshRetry && !signal?.aborted) {
       return generateFlow({
         gatewayUrl, accessToken, operation, text, systemInstruction, images, temperature, model, tools,
         signal, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
@@ -831,7 +832,7 @@ async function generateFlow({
 
   const payload = await response.json();
   if (payload?.state && typeof payload?.text !== 'string') {
-    if (isDeadReplay(payload) && !idempotencyKey && !freshRetry && !signal?.aborted) {
+    if (retry && isDeadReplay(payload) && !idempotencyKey && !freshRetry && !signal?.aborted) {
       return generateFlow({
         gatewayUrl, accessToken, operation, text, systemInstruction, images, temperature, model, tools,
         signal, onUnauthorizedRefresh, fetchImpl, freshRetry: true,

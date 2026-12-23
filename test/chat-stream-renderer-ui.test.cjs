@@ -78,7 +78,8 @@ if (!process.versions.electron) {
     tracker.observe(guidance);tracker.observe(guidance);
     await wait("document.querySelector('.wl-step[data-kind=skill]')!==null&&document.querySelector('.wl-panel').getBoundingClientRect().height>0");
     assert.equal(await run("document.querySelector('.wl-empty').hidden"),true);
-    assert.match(await run("document.querySelector('.wl-step[data-kind=skill]').textContent"),/Skill selected: PowerPoint/);
+    assert.match(await run("Array.from(document.querySelectorAll('.wl-step[data-kind=skill]'),e=>e.textContent).join(' | ')"),/Skill selected: PowerPoint/);
+    assert.match(await run("Array.from(document.querySelectorAll('.wl-step[data-kind=skill]'),e=>e.textContent).join(' | ')"),/Skill selected: Visual Presentation/);
     let endTool;const waiting=telemetry.trackTool('Fixture action 0',()=>new Promise(resolve=>endTool=resolve));
     await wait("document.querySelector('.wl-step[data-status=active]')!==null");
     assert.match(await run("document.querySelector('.wl-step[data-status=active]').textContent"),/Fixture action 0/);
@@ -96,7 +97,7 @@ if (!process.versions.electron) {
     assert.equal(await run("chatStreamEl.querySelector('.aiMagic-image-fallback')!==null"),true);
     assert.equal(await run("chatStreamEl.querySelector('.aiMagic-download-btn')===null"),true);
     assert.equal(externalRequests,0);
-    await wait("chatActivityView?.model.steps.length===21 && chatActivityView?.model.steps[20]?.status==='done'");
+    await wait("chatActivityView?.model.steps.length===22 && chatActivityView?.model.steps[21]?.status==='done'");
     assert.equal(await run("rowPaints.filter(x=>!x.finished).every(x=>x.n<=1)"),true);
     const final=early+'\n\nFINAL_VISIBLE';
     send(first,'chat:chunk','\n\nFINAL_VISIBLE');
@@ -106,11 +107,11 @@ if (!process.versions.electron) {
     assert.equal(await run("document.querySelector('.aiMagic-download-btn')!==null"),true);
     assert.equal(await run("document.querySelector('.aiMagic-markdown-fragment .hljs-keyword')!==null"),true);
     assert.equal(await run("document.querySelector('.wl').dataset.state"),'done');
-    assert.equal(await run("document.querySelectorAll('.wl-step').length"),21);
+    assert.equal(await run("document.querySelectorAll('.wl-step').length"),22);
     assert.equal(await run("document.querySelector('.wl-metric').textContent"),'80 tokens/s');
-    assert.equal(await run("document.querySelectorAll('.wl-step[data-kind=skill]').length"),1);
+    assert.equal(await run("document.querySelectorAll('.wl-step[data-kind=skill]').length"),2);
     assert.equal(await run("document.querySelector('.wl-step[data-kind=skill] .wl-step-time').textContent"),'');
-    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-label').includes('Skill selected: PowerPoint')"),true);
+    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-label').includes('2 skills')"),true);
     assert.equal(await run("document.querySelector('.wl-step[data-status=failed] .wl-step-time').textContent"),'1s');
     assert.equal(await run("document.querySelector('.wl-step[data-status=unknown] .wl-step-time').textContent.includes('Unconfirmed')"),true);
     assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-label').includes('20 tool calls')"),true);
@@ -148,11 +149,11 @@ if (!process.versions.electron) {
     win.setContentSize(740,540);
     await run("applyTheme('dark')");
     await run("openConversation(activeConversationId)");
-    assert.equal(await run("document.querySelectorAll('.wl-step').length"),21);
+    assert.equal(await run("document.querySelectorAll('.wl-step').length"),22);
     assert.equal(await run("document.querySelector('.wl-metric').textContent"),'80 tokens/s');
-    assert.equal(await run("document.querySelectorAll('.wl-step[data-kind=skill]').length"),1);
+    assert.equal(await run("document.querySelectorAll('.wl-step[data-kind=skill]').length"),2);
     assert.equal(await run("document.querySelector('.wl-step[data-kind=skill] .wl-step-time').textContent"),'');
-    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-label').includes('Skill selected: PowerPoint')"),true);
+    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-label').includes('2 skills')"),true);
     assert.equal(await run("document.getElementById('chat-history-list').querySelector('.chat-history-open')===null"),true);
     await run("navigateToPage('chat-history')");
     await wait("document.getElementById('chat-history-list').textContent.includes('Fixture history title')");
@@ -235,7 +236,7 @@ if (!process.versions.electron) {
     await run("startNewChat();chatAppendBubble('model','Legacy fixture',false,[],null,{v:1,outcome:'done',ms:2000,steps:[{label:'Preparing your request',ms:2000,status:'done'}]})");
     assert.equal(await run("document.querySelector('.wl')===null"),true);
     await win.loadFile(path.join(root,'index.html'));await wait("historyReady&&document.getElementById('aiMagic-chat-input').checkVisibility()");
-    await run('openConversation('+JSON.stringify(firstConversation)+')');await wait("document.querySelectorAll('.wl-step').length===21");
+    await run('openConversation('+JSON.stringify(firstConversation)+')');await wait("document.querySelectorAll('.wl-step').length===22");
     assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-expanded')"),'true');assert.equal(await run("document.querySelector('.wl-metric').textContent"),'80 tokens/s');assert.ok(await run("document.querySelector('.wl-elapsed').checkVisibility()"));
     win.destroy(); app.exit(0);
   }).catch(error=>{console.error(error);app.exit(1);});

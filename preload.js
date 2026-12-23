@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('api', {
   setTheme: (mode) => ipcRenderer.send('settings:theme', mode),
   capture: () => ipcRenderer.invoke('capture'),
   startChat: (req) => ipcRenderer.send('chat:start', { ...req, requestId: ++chatRequestId }),
+  generateChatTitle: (prompt) => ipcRenderer.invoke('chat:generate-title', prompt),
   stopChat: () => ipcRenderer.send('chat:stop'),
   readAloud: (id,text) => ipcRenderer.invoke('chat:read-aloud',{id,text}),
   stopReadAloud: () => ipcRenderer.invoke('chat:stop-read-aloud'),

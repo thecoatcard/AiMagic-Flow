@@ -1122,6 +1122,15 @@ liveVoiceService = createLiveVoiceService({
 });
 
 // Streams a generation through the AiMagic gateway to the renderer: chat:chunk / chat:done / chat:error.
+const chatTitleGenerator = require('./chat-title').createGenerator({
+  getScope:()=>sessionGuard.current(),isAvailable:()=>hasGatewayAuth()&&!signingOut,
+  generate:async ({text,systemInstruction,signal,tools})=>{
+    const auth=requireSignedInGatewayAuth();
+    return generateFlow({gatewayUrl:auth.gatewayUrl,accessToken:auth.accessToken,onUnauthorizedRefresh:auth.onUnauthorizedRefresh,
+      operation:FLOW_OPERATIONS.SOLVE,model:'text_fast',text,systemInstruction,temperature:0,tools,signal,retry:false,
+      idempotencyKey:require('node:crypto').randomUUID()});
+  },
+});
 const toolContinuations = new Map();
 const continuationIntent = text => /^(?:please\s+)?(?:continue|keep going|carry on|finish (?:it|the rest)|resume)(?:\s+please)?[.!?]*$/i.test(String(text||'').trim());
 async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId }, quick = null) {
@@ -1926,7 +1935,8 @@ app.whenReady().then(() => {
     return readAloud.start('chat',req.text,error=>sendWindowMessage('chat:read-aloud-ended',{id:req.id,...(error&&{error})}));
   });
   ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?readAloud.stop('chat'):false);
-  ipcMain.on('chat:start', (_e, req) => startChat(req));
+  ipcMain.handle('chat:generate-title',(e,prompt)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?chatTitleGenerator.request(prompt):null);
+  ipcMain.on('chat:start', (_e, req) => {chatTitleGenerator.cancel();return startChat(req);});
   ipcMain.on('chat:stop', () => {
     if (chatAbort) {
       chatAbort.abort();

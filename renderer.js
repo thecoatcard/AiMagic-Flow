@@ -873,6 +873,7 @@ function normalizeSavedConversations(items) {
     id:c.id,title:String(c.title||'Previous conversation'),createdAt:String(c.createdAt||''),
     updatedAt:String(c.updatedAt||c.createdAt||''),
     ...(typeof c.voiceOwner==='string'&&c.voiceOwner?{voiceOwner:c.voiceOwner}:{}),
+    ...(['pending','requested','generated','fallback'].includes(c.titleState)?{titleState:c.titleState}:{}),
     messages:c.messages.filter(m=>m&&['user','model'].includes(m.role)&&typeof m.text==='string'),
   })):[];
 }
@@ -938,14 +939,16 @@ function saveChatHistory() {
     return;
   }
   const now = new Date().toISOString();
-  const firstUser = chatHistory.find((item) => item.role === 'user' && item.text);
+  const firstUser = chatHistory.find(item=>item.role==='user'&&AimagicChatTitles.substantive(item.text));
   let conversation = conversations.find((item) => item.id === activeConversationId);
   if (!conversation) {
-    conversation = { id: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`, title: '', createdAt: now, updatedAt: now, messages: [] };
+    conversation = { id: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`, title: AimagicChatTitles.fallback(firstUser?.text), titleState:'pending', createdAt: now, updatedAt: now, messages: [] };
     activeConversationId = conversation.id;
     conversations.unshift(conversation);
   }
-  conversation.title = String(firstUser?.text || 'New conversation').replace(/\s+/g, ' ').slice(0, 90);
+  // Existing and generated titles are never overwritten by later messages. A
+  // greeting-only new chat can acquire a substantive fallback on its first topic.
+  if(conversation.titleState==='pending'&&conversation.title==='New conversation'&&firstUser)conversation.title=AimagicChatTitles.fallback(firstUser.text);
   conversation.updatedAt = now;
   conversation.messages = chatHistory.slice();
   conversations.sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt));
@@ -957,6 +960,29 @@ function saveChatHistory() {
     reportHistoryError('Could not save chat history. Device storage may be full.');
   }
   renderChatHistory();
+}
+
+// The first completed reply permits a single asynchronous local title request.
+// A save/restart or second response never retries a requested title; no assistant
+// response text, attachment content, or tool results are sent for naming.
+function queueConversationTitle(conversation){
+  if(!conversation||conversation.titleState!=='pending'||!conversations.includes(conversation)||!historyOwner||!acctSession?.authenticated||historyOwner!==voiceHistoryOwner(acctSession))return;
+  const firstIndex=conversation.messages.findIndex(m=>m.role==='user'&&AimagicChatTitles.substantive(m.text));
+  if(firstIndex<0||!conversation.messages.slice(firstIndex+1).some(m=>m.role==='model'&&m.text))return;
+  const first=conversation.messages[firstIndex];
+  const text=AimagicChatTitles.context(first.text),owner=historyOwner,originalTitle=conversation.title;
+  conversation.titleState=text&&window.api.generateChatTitle?'requested':'fallback';
+  try{writeHistoryFor(conversation);}catch{conversation.titleState='fallback';return;}
+  if(conversation.titleState!=='requested')return;
+  const current=()=>historyOwner===owner&&voiceHistoryOwner(acctSession)===owner&&conversations.includes(conversation)&&conversation.titleState==='requested'&&conversation.title===originalTitle;
+  Promise.resolve().then(()=>current()?window.api.generateChatTitle(text):null).catch(()=>null).then(value=>{
+    if(!current())return;
+    const title=AimagicChatTitles.validate(value,text);
+    if(title)conversation.title=title;
+    conversation.titleState=title?'generated':'fallback';
+    try{writeHistoryFor(conversation);}catch{conversation.title=originalTitle;conversation.titleState='fallback';return;}
+    renderChatHistory();
+  });
 }
 
 // Cache only normalized searchable text for the current conversation revision.
@@ -1355,6 +1381,7 @@ function chatStreamDone(fullText) {
   chatHistory.push({ role: 'model', text: finalText, ...(fullText&&generatedFiles.length?{fileIds:generatedFiles.map(f=>f.id)}:{}), sources: chatStreamSources, quote: chatStreamQuote, ...(activity ? { activity } : {}) });
   chatStreamBuffer = '';
   saveChatHistory();
+  if(!chatStopRequested&&fullText)queueConversationTitle(conversations.find(c=>c.id===activeConversationId));
   if (pinned) scrollChatToBottom();
 }
 
@@ -2196,14 +2223,15 @@ function commitVoiceHistory(e) {
   if(conversation&&conversation.voiceOwner!==binding.owner)return;
   const now=new Date().toISOString();
   if(!conversation){
-    conversation={id:binding.conversationId,voiceOwner:binding.owner,title:'Live Voice',createdAt:now,updatedAt:now,messages:[]};
+    conversation={id:binding.conversationId,voiceOwner:binding.owner,title:'Live Voice',titleState:'pending',createdAt:now,updatedAt:now,messages:[]};
     conversations.unshift(conversation);
   }
   if(conversation.messages.some(m=>m.voiceCommit===marker))return;
   const voiceTurn=e.role==='output'&&typeof e.turnId==='string'&&/^\d{1,12}:\d{1,12}$/.test(e.turnId)?e.chatId+':'+e.turnId:'';
   conversation.messages=[...conversation.messages,{role:e.role==='input'?'user':'model',text,voiceCommit:marker,...(voiceTurn&&{voiceTurn})}];
   const first=conversation.messages.find(m=>m.role==='user'&&m.text);
-  conversation.title=String(first?.text||'Live Voice').replace(/\s+/g,' ').slice(0,90);
+  const subject=conversation.messages.find(m=>m.role==='user'&&AimagicChatTitles.substantive(m.text));
+  if(conversation.titleState==='pending'&&['Live Voice','New conversation'].includes(conversation.title)&&subject)conversation.title=AimagicChatTitles.fallback(subject.text);
   conversation.updatedAt=now;
   if(activeConversationId===conversation.id)chatHistory=conversation.messages.slice();
   conversations.sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
@@ -2213,6 +2241,7 @@ function commitVoiceHistory(e) {
     $('chat-history-status').textContent='';
   }catch{reportHistoryError('Could not save Live Voice conversation. Device storage may be full.');}
   renderChatHistory();
+  if(e.role==='output')queueConversationTitle(conversation);
 }
 function clearPublicQueryReview(reviewId){
   if(!publicQueryReview||(reviewId&&publicQueryReview.id!==reviewId))return;
