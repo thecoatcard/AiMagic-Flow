@@ -29,7 +29,7 @@ if(!process.versions.electron){
    +'<g fill="ink"><text x="507" y="174" font-size="16" font-weight="600">Object A  ·  User</text><text x="507" y="196" font-size="13">name: "Ada"</text><text x="507" y="214" font-size="13">id: 101</text><text x="507" y="268" font-size="16" font-weight="600">Object B  ·  ArrayList</text><text x="507" y="290" font-size="13">size: 2</text><text x="507" y="308" font-size="13">elements: [A, …]</text></g>'
    +'<g stroke="edge" stroke-width="2"><line x1="349" y1="205" x2="485" y2="205"/><line x1="349" y1="299" x2="485" y2="299"/></g><g fill="edge"><polygon points="485 200 491 205 485 210"/><polygon points="485 294 491 299 485 304"/><text x="420" y="195" font-size="12" text-anchor="middle">reference</text><text x="420" y="289" font-size="12" text-anchor="middle">reference</text></g>'
    +'<g fill="ink" font-size="13"><text x="44" y="347">Each thread has its own stack.</text><text x="491" y="347">Reachable objects may be shared.</text></g><text x="24" y="397" fill="muted" font-size="12">Illustrative concept; actual JVM memory layout depends on implementation.</text></svg>';
-  const render=async(text,streaming=false)=>run(`(()=>{const out=document.getElementById('out');out.innerHTML=AiMagicMessageRenderer.render(${JSON.stringify(text)},{streaming:${streaming}});if(!${streaming})AiMagicMessageRenderer.hydrate(out);})()`);
+  const render=async(text,streaming=false,svgSource=false)=>run(`(()=>{const out=document.getElementById('out');out.innerHTML=AiMagicMessageRenderer.render(${JSON.stringify(text)},{streaming:${streaming},svgSource:${svgSource}});if(!${streaming})AiMagicMessageRenderer.hydrate(out);})()`);
   const safeText='Java source becomes bytecode, which the JVM executes.\n\n'+fence('flow-svg',example);
   await render(safeText,true);assert.ok(await run("document.querySelector('[data-kind=flow-svg] .aiMagic-rich-pending')&&!document.querySelector('[data-kind=flow-svg] svg')"));
   await render(safeText);await wait("!!document.querySelector('[data-kind=flow-svg] .flow-diagram-card svg')");
@@ -88,6 +88,20 @@ if(!process.versions.electron){
   await run("document.querySelector('.flow-diagram-dialog .flow-diagram-download').click()");
   await wait("savedVectors.length===3");assert.ok(parseAsset(await run('savedVectors[2]')));
   await run("document.querySelector('.flow-diagram-close').click()");await wait("!document.querySelector('.flow-diagram-dialog')");
+  // Typical model raw SVG with bounded local paint definitions is rendered,
+  // never duplicated as code. Repeated source IDs are rewritten per diagram.
+  const painted=svg('<title>Local paint fixture</title><defs><linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="primary"/><stop offset="100%" stop-color="storage"/></linearGradient><radialGradient id="glow"><stop offset="0" stop-color="terminal"/><stop offset="1" stop-color="neutral"/></radialGradient><pattern id="gridDots" patternUnits="userSpaceOnUse" width="24" height="24"><circle cx="3" cy="3" r="1" fill="neutral-border"/></pattern></defs><rect x="0" y="0" width="640" height="240" fill="url(#bgGrad)"/><rect x="0" y="0" width="640" height="240" fill="url(#gridDots)"/><circle cx="320" cy="120" r="70" fill="url(#glow)"/><text x="320" y="120" font-size="18" text-anchor="middle" fill="ink">Local paints</text>');
+  await render(fence('svg',painted).slice(0,-3),true);
+  assert.ok(await run("document.querySelector('[data-kind=flow-svg] .aiMagic-rich-pending')&&!document.querySelector('#out pre')"));
+  await render(fence('svg',painted)+'\n\n'+fence('svg',painted));
+  assert.equal(await run("document.querySelectorAll('.flow-diagram-card').length"),2);
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),0);
+  assert.equal(await run("new Set([...document.querySelectorAll('#out defs [id]')].map(n=>n.id)).size"),6);
+  assert.ok(await run("[...document.querySelectorAll('#out .flow-diagram-card svg')].every(s=>[...s.querySelectorAll('[fill^=url]')].every(n=>s.querySelector('#'+n.getAttribute('fill').slice(5,-1))))"));
+  await run("document.querySelector('.flow-diagram-card .flow-diagram-download').click()");await wait("savedVectors.length===4");assert.ok(parseAsset(await run('savedVectors[3]')));
+  await render(fence('svg',painted),false,true);assert.equal(await run("document.querySelectorAll('.aiMagic-code-container').length"),1);
+  assert.equal(await run("document.querySelector('.aiMagic-download-btn').dataset.fileName"),'code.txt');
+  assert.equal(await run("document.querySelectorAll('.flow-diagram-card').length"),0);
   const attacks=[
     svg('<script>window.__pwned=1</script>'),svg('<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">evil</div></foreignObject>'),
     svg('<image href="https://example.invalid/x"/>'),svg('<a href="javascript:alert(1)"><text>bad</text></a>'),
@@ -100,11 +114,21 @@ if(!process.versions.electron){
     svg('<path d="M0 0 L1e309 3"/>'),svg('<g>'.repeat(14)+'</g>'.repeat(14)),svg('<rect/>'.repeat(301)),svg('<text>'+'a'.repeat(70000)+'</text>'),
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 20"><text>bad</text></svg>',
     '<svg xmlns="http://www.w3.org/2000/svg"><text>bad</text></svg>',
+    svg('<defs><linearGradient id="p" href="https://example.invalid"><stop offset="0" stop-color="ink"/><stop offset="1" stop-color="surface"/></linearGradient></defs>'),
+    svg('<defs><pattern id="p" patternUnits="userSpaceOnUse" width="12" height="12"><rect fill="url(#p)" width="10" height="10"/></pattern></defs><rect fill="url(#p)" width="100" height="100"/>'),
+    svg('<defs><pattern id="p" patternUnits="userSpaceOnUse" width=".01" height=".01"><circle r="1"/></pattern></defs>'),
+    svg('<defs><linearGradient id="p"><stop offset="0" stop-color="url(#p)"/><stop offset="1" stop-color="ink"/></linearGradient></defs>'),
+    svg('<defs><linearGradient id="x"><stop offset="0" stop-color="ink"/><stop offset="1" stop-color="surface"/></linearGradient><radialGradient id="x"><stop offset="0" stop-color="ink"/><stop offset="1" stop-color="surface"/></radialGradient></defs>'),
+    svg('<rect fill="url(#unknown)" width="10" height="10"/>'),
+    svg('<defs><linearGradient id="x"><stop offset="0" stop-color="ink"/><stop offset="1" stop-color="surface"/></linearGradient></defs><rect fill="url(#x) url(https://evil.invalid)" width="10" height="10"/>'),
   ];
   await render(attacks.map(c=>fence('flow-svg',c)).join('\n\n')+'\n\n'+fence('svg',example));
-  assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card').length"),0);
-  assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),attacks.length+1);
-  assert.equal(await run("document.querySelectorAll('#out .aiMagic-rich-pending[role=status]').length"),attacks.length);
+  assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card').length"),1);
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),0);
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-vector-fallback [role=status]').length"),attacks.length);
+  await run("document.querySelector('#out .aiMagic-vector-fallback summary').click()");
+  await wait("!!document.querySelector('#out .aiMagic-vector-fallback .aiMagic-code-container')");
+  assert.equal(await run("document.querySelector('#out .aiMagic-vector-fallback .aiMagic-download-btn').dataset.fileName"),'code.txt');
   assert.ok(await run("!document.querySelector('#out img,#out iframe,#out script,#out foreignObject')"));
   assert.equal(await run("window.__pwned||0"),0);
   assert.equal(external,0);console.log('18 theme/viewport fits, 9 expanded semantic palettes, three native-validated SVG exports, '+attacks.length+' hostile cases safely shown as source.');

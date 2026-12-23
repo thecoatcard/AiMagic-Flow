@@ -73,7 +73,7 @@
       const template=document.createElement('template');
       // The shared renderer escapes source HTML and sanitizes links. Parse its output
       // in an inert template so no external media can load, even briefly.
-      template.innerHTML=renderer.render(text);
+      template.innerHTML=renderer.render(text,{svgSource:window.FlowSvgSourceIntent?.wantsSvgSource(question.textContent)===true});
       for(const img of template.content.querySelectorAll('img')){
         const fallback=document.createElement('span');fallback.className='qa-image-fallback';
         fallback.textContent=img.alt || 'Image omitted';img.replaceWith(fallback);
@@ -86,6 +86,7 @@
       // Quick Ask has no download or executable-widget bridge. Display their exact
       // source as readable code rather than hydrating interactive content here.
       for(const rich of template.content.querySelectorAll('.aiMagic-rich')){
+        if(rich.dataset.kind==='flow-svg'){const label=document.createElement('span');label.className='qa-image-fallback';label.textContent='Vector diagram not shown in Quick Ask. Use main chat for the image.';rich.replaceWith(label);continue;}
         const pre=document.createElement('pre'),code=document.createElement('code');
         try{code.textContent=renderer.decodeCode(rich.dataset.src);}catch{code.textContent='Content unavailable';}
         pre.append(code);rich.replaceWith(pre);

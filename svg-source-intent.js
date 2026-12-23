@@ -1,0 +1,31 @@
+/* Deliberately conservative: only the latest genuine user turn, not prior model
+ * messages or attached/quoted samples, can request a visible SVG source block. */
+(function(root,factory){
+  const api=factory();
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  else root.FlowSvgSourceIntent=api;
+})(typeof self!=='undefined'?self:this,function(){
+  'use strict';
+  function wantsSvgSource(value){
+    if(typeof value!=='string')return false;
+    let text=value.slice(0,6000)
+      .replace(/^ {0,3}(```+|~~~+)[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*(?:\r?\n|$)|(?![\s\S]))/gm,' ')
+      .replace(/^\s*>.*$/gm,' ')
+      .replace(/"[^"\n]*"|\u201c[^\u201d\n]*\u201d|\u2018[^\u2019\n]*\u2019/g,' ')
+      .replace(/(^|[\s:(])'[^'\n]+'(?=$|[\s.,:;!?])/g,' ')
+      .replace(/`([^`\n]*)`/g,(_m,x)=>/^(?:\.?svg|<svg>|svg (?:code|source|markup))$/i.test(x.trim())?x:' ');
+    text=text.replace(/\b(?:quoted (?:text|request|prompt)|following (?:text|request|prompt)|example (?:text|request)|prompt injection|here is (?:a|the) (?:prompt|quote|example))\s*[:\n][\s\S]*$/i,'');
+    text=text.replace(/\b(?:it|document|file|email|page|sample|article|text|message)\s+(?:says|reads|contains|asks|mentions)\b[\s\S]*$/i,'');
+    text=text.toLowerCase().replace(/\u2019/g,"'").replace(/\s+/g,' ').trim();
+    if(!text||/\b(?:don't|do not|never|avoid|without|no|not)\b.{0,55}\b(?:svg|code|source|markup)\b/.test(text))return false;
+    const source='(?:raw\\s+)?(?:svg\\s+(?:source(?:\\s+code)?|code|markup|xml)|(?:source(?:\\s+code)?|code|markup|xml)\\s+(?:of|for|in|of the|for the)\\s+(?:raw\\s+)?svg)';
+    if(new RegExp('^'+source+'(?:\\b|$)').test(text))return true;
+    return new RegExp('\\b(?:show|give|provide|write|generate|return|output|print|display|share|send|produce|want|need)\\b[^.!?;:]{0,65}\\b'+source+'\\b').test(text);
+  }
+  // Safe plain-text placeholder while Markdown's lazy bundle loads; never briefly
+  // expose model SVG just because the renderer isn't ready yet.
+  function mayContainVector(value){
+    return typeof value==='string'&&/(?:^|\n) {0,3}(?:```+|~~~+)\s*(?:flow-svg|svg)\b|<\s*svg\b/i.test(value);
+  }
+  return {wantsSvgSource,mayContainVector};
+});

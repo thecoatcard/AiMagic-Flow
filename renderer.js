@@ -655,7 +655,7 @@ async function chatSend() {
   generatedFiles = [];
   chatStreamSources = [];
   chatStreamQuote = null;
-  chatStreamEl = chatAppendBubble('ai', '', true);
+  chatStreamEl = chatAppendBubble('ai', '', true, undefined, undefined, undefined, undefined, window.FlowSvgSourceIntent?.wantsSvgSource(displayText) === true);
 
   window.api.startChat({
     prompt: rawPrompt || CHAT_DEFAULT_PROMPT,
@@ -801,7 +801,7 @@ function looksLikeMarkdown(text) {
   return typeof text === 'string' && MARKDOWN_SIGNS.some((sign) => sign.test(text));
 }
 
-function chatAppendBubble(role, text, streaming = false, sources = [], quote = null, activity = null, fileIds = []) {
+function chatAppendBubble(role, text, streaming = false, sources = [], quote = null, activity = null, fileIds = [], svgSource = false) {
   const msgsEl = $('aiMagic-chat-messages');
   const welcome = msgsEl.querySelector('.aiMagic-chat-welcome');
   if (welcome) welcome.remove();
@@ -818,14 +818,17 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
     bubble.append(view.el, answer);
     chatActivityView = view;
     chatStreamEl = answer;
+    chatSvgSourceByHost.set(answer,svgSource);
   } else if (role === 'user') {
     if (looksLikeMarkdown(text)) {
       bubble.classList.add('is-markdown');
+      chatSvgSourceByHost.set(bubble,true);
       paintChatMarkdown(bubble, text);
     } else {
       bubble.innerHTML = `<div style="white-space:pre-wrap;">${escapeHtml(text)}</div>`;
     }
   } else {
+    chatSvgSourceByHost.set(bubble,svgSource);
     paintChatMarkdown(bubble, text);
     appendChatQuote(bubble, quote);
     appendChatSources(bubble, sources);
@@ -1124,7 +1127,11 @@ function openConversation(id) {
   clearDeferredChatVisuals();
   $('aiMagic-chat-messages').replaceChildren();
   if (!chatHistory.length) $('aiMagic-chat-messages').innerHTML = WELCOME_HTML;
-  chatHistory.forEach((message) => chatAppendBubble(message.role, message.text, false, message.sources, message.quote, message.activity, message.fileIds));
+  let svgSource = false;
+  for (const message of chatHistory) {
+    if (message.role === 'user') svgSource = window.FlowSvgSourceIntent?.wantsSvgSource(message.text) === true;
+    chatAppendBubble(message.role, message.text, false, message.sources, message.quote, message.activity, message.fileIds, svgSource);
+  }
   navigateToPage('chat');
   $('aiMagic-chat-input')?.focus();
   scrollChatToBottom();
@@ -1362,6 +1369,7 @@ let chatMarkdownLoad;
 let mathStyle;
 let richObserver;
 const chatMarkdownSlots = new WeakMap();
+const chatSvgSourceByHost = new WeakMap();
 
 function loadChatMarkdown() {
   if (window.AiMagicMessageRenderer) return Promise.resolve(window.AiMagicMessageRenderer);
@@ -1443,11 +1451,11 @@ function paintChatMarkdown(host, text, streaming = false) {
     if (state.paintedText === state.text && state.paintedStreaming === state.streaming && state.paintedEngine === engine) return;
     if (engine) {
       view.classList.remove('is-plain');
-      view.innerHTML = engine.render(state.text, { streaming: state.streaming });
+      view.innerHTML = engine.render(state.text, { streaming: state.streaming, svgSource: chatSvgSourceByHost.get(host) === true });
       enhanceRenderedContent(view, engine, state.streaming);
     } else {
       view.classList.add('is-plain');
-      view.textContent = state.text;
+      view.textContent = chatSvgSourceByHost.get(host) !== true && window.FlowSvgSourceIntent?.mayContainVector(state.text) ? 'Rendering visual…' : state.text;
     }
     if (state.streaming) {
       const cursor = document.createElement('span');

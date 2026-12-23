@@ -286,3 +286,9 @@
   .aimagic-frame .aiMagic-approval-body { max-height:24vh; }
   .aimagic-frame .aiMagic-approval-card { padding:8px 10px; margin:4px 0; }
 }
+
+/* Unsupported static vectors disclose escaped source only on demand. */
+.aiMagic-vector-fallback { padding:10px 12px; border:1px solid var(--line); border-radius:var(--radius-md); color:var(--ink-2); background:var(--panel); }
+.aiMagic-vector-fallback details { margin-top:5px; }
+.aiMagic-vector-fallback summary { cursor:pointer; color:var(--ink); width:fit-content; max-width:100%; font-size:12px; }
+.aiMagic-vector-fallback summary:focus-visible { outline:2px solid var(--brand); outline-offset:2px; }

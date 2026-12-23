@@ -1,10 +1,14 @@
 /* Model-authored static vectors are an intentionally tiny SVG subset. Parse
  * inert XML, reject anything outside the grammar, and rebuild in a detached
- * document. No CSS, scripts, external references, URL-bearing attrs or IDs. */
+ * document. No CSS, scripts, external references or source IDs in mounted DOM.
+ * A bounded root defs may provide strictly rewritten local paints only. */
 import { makeDiagramPalette } from './chat-diagram-theme.mjs';
 const NS='http://www.w3.org/2000/svg';
 const XMLNS='http://www.w3.org/2000/xmlns/';
-const TAGS=new Set('svg g rect circle ellipse line polyline polygon path text tspan title desc'.split(' '));
+const TAGS=new Set('svg g rect circle ellipse line polyline polygon path text tspan title desc defs linearGradient radialGradient stop pattern'.split(' '));
+const PAINTS=new Set(['linearGradient','radialGradient','pattern']);
+const TILE_SHAPES=new Set(['rect','circle','ellipse','line']);
+let vectorSerial=0;
 const TEXT=new Set(['text','tspan','title','desc']);
 const COMMON=new Set('fill stroke color stroke-width stroke-linecap stroke-linejoin opacity fill-opacity stroke-opacity font-size font-weight text-anchor dominant-baseline'.split(' '));
 const GEOMETRY={
@@ -12,6 +16,9 @@ const GEOMETRY={
   circle:new Set(['cx','cy','r']),ellipse:new Set(['cx','cy','rx','ry']),line:new Set(['x1','y1','x2','y2']),
   polyline:new Set(['points']),polygon:new Set(['points']),path:new Set(['d']),
   text:new Set(['x','y','dx','dy']),tspan:new Set(['x','y','dx','dy']),title:new Set(),desc:new Set(),
+  defs:new Set(),linearGradient:new Set(['id','x1','y1','x2','y2','gradientUnits']),
+  radialGradient:new Set(['id','cx','cy','r','fx','fy','fr','gradientUnits']),
+  stop:new Set(['offset','stop-color','stop-opacity']),pattern:new Set(['id','x','y','width','height','patternUnits','patternContentUnits']),
 };
 const SEMANTIC={ink:'ink',muted:'muted',primary:'primary','primary-border':'primaryBorder',decision:'decision','decision-border':'decisionBorder',storage:'storage','storage-border':'storageBorder',terminal:'terminal','terminal-border':'terminalBorder',neutral:'neutral','neutral-border':'neutralBorder',edge:'edge'};
 const PALETTE_KEY=Symbol('palette');
@@ -41,6 +48,7 @@ function themeColor(key,doc,cache) {
 }
 function resolveColor(value,doc,cache) {
   if(value==='none')return value;
+  if(value==='white')return '#ffffff';if(value==='black')return '#000000';
   if(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value))return value;
   const key=value==='currentColor'?'ink':value;
   if(Object.hasOwn(SEMANTIC,key)){
@@ -59,11 +67,21 @@ function resolveColor(value,doc,cache) {
   if(!Object.hasOwn(THEME,key))fail();
   return themeColor(key,doc,cache);
 }
-function attribute(name,value,tag,doc,cache){
+function attribute(name,value,tag,doc,cache,defs,inDefinitions){
   if(value.length>4096||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value))fail();
-  if(!COMMON.has(name)&&!GEOMETRY[tag].has(name))fail();
+  if(!GEOMETRY[tag].has(name)&&(!COMMON.has(name)||PAINTS.has(tag)||tag==='defs'||tag==='stop'))fail();
   const s=value.trim();
-  if(['fill','stroke','color'].includes(name))return resolveColor(s,doc,cache);
+  if(name==='id'){if(!PAINTS.has(tag)||!defs.has(s))fail();return defs.get(s);}
+  if(['fill','stroke','color'].includes(name)){
+    const local=/^url\(#([A-Za-z][A-Za-z0-9_-]{0,39})\)$/.exec(s);
+    if(local){if(inDefinitions||tag==='svg'||name==='color'||!defs.has(local[1]))fail();return 'url(#'+defs.get(local[1])+')';}
+    return resolveColor(s,doc,cache);
+  }
+  if(name==='stop-color')return resolveColor(s,doc,cache);
+  if(name==='gradientUnits'){if(!['userSpaceOnUse','objectBoundingBox'].includes(s))fail();return s;}
+  if(name==='patternUnits'||name==='patternContentUnits'){if(s!=='userSpaceOnUse')fail();return s;}
+  if(name==='offset'){const percent=s.endsWith('%'),n=percent?s.slice(0,-1):s;if(!finite(n)||Number(n)<0||Number(n)>(percent?100:1))fail();return s;}
+  if(PAINTS.has(tag)&&tag!=='pattern'&&s.endsWith('%')){const n=s.slice(0,-1);if(!finite(n)||Math.abs(Number(n))>1000||(['r','fr'].includes(name)&&Number(n)<0))fail();return s;}
   if(name==='viewBox'){const [x,y,w,h]=values(s,4,4);if(w<1||h<1||w>4096||h>4096)fail();return [x,y,w,h].join(' ');}
   if(name==='points'){const p=values(s,4,512);if(p.length%2)fail();return p.join(' ');}
   if(name==='d'){
@@ -89,16 +107,39 @@ export function renderStaticVector(code,doc=document){
   if(parsed.querySelector('parsererror')||parsed.doctype||parsed.documentElement?.localName!=='svg')fail();
   // Reject anything outside the root, including processing instructions.
   if([...parsed.childNodes].some(n=>n!==parsed.documentElement&&(n.nodeType!==3||n.textContent.trim())))fail();
+  const rawRoot=parsed.documentElement;
+  const viewBox=values(rawRoot.getAttribute('viewBox')||'',4,4);
+  if(viewBox[2]<1||viewBox[3]<1||viewBox[2]>4096||viewBox[3]>4096)fail();
+  const definitions=[...rawRoot.children].filter(n=>n.localName==='defs');
+  if(definitions.length>1)fail();
+  const defs=new Map(), prefix='flowVector'+(++vectorSerial)+'_';
+  for(const def of definitions){
+    if(def.children.length>16)fail();
+    for(const paint of def.children){
+      const id=paint.getAttribute('id')||'';
+      if(!PAINTS.has(paint.localName)||!/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(id)||defs.has(id))fail();
+      defs.set(id,prefix+defs.size);
+    }
+  }
   const safe=doc.implementation.createDocument(NS,'svg',null);
   let count=0;const cache=new Map();
-  const visit=(node,parent,depth)=>{
+  const visit=(node,parent,depth,inDefinitions=false)=>{
     const tag=node.localName;
     if(++count>300||depth>12||node.namespaceURI!==NS||node.prefix||!TAGS.has(tag)||(depth===0?tag!=='svg':tag==='svg'))fail();
+    const parentTag=node.parentElement?.localName;
+    if(tag==='defs'&&parentTag!=='svg'||PAINTS.has(tag)&&parentTag!=='defs'||tag==='stop'&&!['linearGradient','radialGradient'].includes(parentTag))fail();
+    if(parentTag==='defs'&&!PAINTS.has(tag)||['linearGradient','radialGradient'].includes(parentTag)&&tag!=='stop'||parentTag==='pattern'&&!TILE_SHAPES.has(tag))fail();
+    const isDefinition=inDefinitions||tag==='defs';
+    if(tag==='linearGradient'||tag==='radialGradient'){if(node.children.length<2||node.children.length>16)fail();}
+    if(tag==='pattern'){
+      const w=node.getAttribute('width')||'',h=node.getAttribute('height')||'';
+      if(node.getAttribute('patternUnits')!=='userSpaceOnUse'||!finite(w)||!finite(h)||Number(w)<8||Number(h)<8||Number(w)>4096||Number(h)>4096||!node.children.length||node.children.length>8||Math.ceil(viewBox[2]/Number(w))*Math.ceil(viewBox[3]/Number(h))>4096)fail();
+    }
     const out=depth===0?safe.documentElement:safe.createElementNS(NS,tag);
     for(const a of node.attributes){
       if(a.namespaceURI===XMLNS&&depth===0&&a.name==='xmlns'&&a.value===NS)continue;
       if(a.namespaceURI||a.prefix)fail();
-      out.setAttribute(a.name,attribute(a.name,a.value,tag,doc,cache));
+      out.setAttribute(a.name,attribute(a.name,a.value,tag,doc,cache,defs,isDefinition));
     }
     if(depth===0&&!out.hasAttribute('viewBox'))fail();
     if(depth!==0)parent.appendChild(out);
@@ -107,8 +148,8 @@ export function renderStaticVector(code,doc=document){
         if(!TEXT.has(tag)&&child.textContent.trim())fail();
         if(TEXT.has(tag)){if(child.textContent.length>1500)fail();out.appendChild(safe.createTextNode(child.textContent));}
       }else if(child.nodeType===1){
-        if((TEXT.has(tag)&&!(tag==='text'&&child.localName==='tspan'))||(!['svg','g','text'].includes(tag)))fail();
-        visit(child,out,depth+1);
+        if((TEXT.has(tag)&&!(tag==='text'&&child.localName==='tspan'))||(!['svg','g','text','defs','linearGradient','radialGradient','pattern'].includes(tag)))fail();
+        visit(child,out,depth+1,isDefinition);
       }else fail();
     }
     return out;

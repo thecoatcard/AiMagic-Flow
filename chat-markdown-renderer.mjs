@@ -92,12 +92,18 @@ function codeDownloadName(language) {
 }
 
 function renderPlainCode(text, kind) {
-  return renderCode({ text, lang: PLAIN_LANGUAGE[kind] || '', label: kind });
+  return renderCode({ text, lang: PLAIN_LANGUAGE[kind] || '', label: kind, forceCode: true });
 }
 
-function renderCode({ text, lang = '', label: forcedLabel }) {
-  const language = normalizedLanguage(lang);
-  if (RICH_KINDS.has(language)) {
+function startsWithSvg(text) { return /^\s*(?:<\?xml[^>]*>\s*|<!--[\s\S]*?-->\s*)*(?:<svg\b|<!DOCTYPE\s+svg\b)/i.test(text); }
+function renderCode({ text, lang = '', label: forcedLabel, forceCode = false }) {
+  let language = normalizedLanguage(lang);
+  const isVector = language === 'svg' || language === 'flow-svg' || ((!language || ['xml','html'].includes(language)) && startsWithSvg(text));
+  if (!forceCode && isVector) {
+    if (svgSourceRender) language = 'svg';
+    else language = 'flow-svg';
+  }
+  if (!forceCode && RICH_KINDS.has(language) && !(svgSourceRender && isVector)) {
     // Drawn after the answer is complete (see hydrate). While it streams, only a placeholder shows.
     return `<div class="aiMagic-rich" data-kind="${language}" data-src="${encodeCode(text)}"><div class="aiMagic-rich-pending">${RICH_LABEL[language]}…</div></div>`;
   }
@@ -128,6 +134,7 @@ function safeHref(value, { image = false } = {}) {
 }
 
 let streamingRender = false;
+let svgSourceRender = false;
 let rawFenceContents = [];
 
 function normalizeLineEndings(text) {
@@ -144,6 +151,7 @@ const renderer = {
     return renderCode({ ...token, text: preserveCodeLineEndings(token.text) });
   },
   html({ text }) {
+    if(startsWithSvg(text))return renderCode({text,lang:'svg'});
     return escapeHtml(text);
   },
   link({ href, title, tokens }) {
@@ -229,17 +237,20 @@ marked.use({ ...katexExtension, extensions: katexExtension.extensions.map(extens
   },
 })) });
 
-function renderChatMarkdown(source, { streaming = false } = {}) {
+function renderChatMarkdown(source, { streaming = false, svgSource = false } = {}) {
   if (typeof source !== 'string' || !source) return '';
   try {
     streamingRender = streaming;
+    svgSourceRender = svgSource === true;
     rawFenceContents = [...source.matchAll(/^ {0,3}(`{3,}|~{3,})[^\r\n]*\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?:\r?\n|$)/gm)]
       .map((match) => match[2].replace(/\r?\n$/, ''));
     return marked.parse(source);
   } catch {
+    if(!svgSource && /(?:flow-svg|<\s*svg\b|(?:`{3,}|~{3,})\s*svg\b)/i.test(source)) return '<p>Visual response could not be rendered safely.</p>';
     return `<p>${escapeHtml(source).replace(/\r?\n/g, '<br>')}</p>`;
   } finally {
     streamingRender = false;
+    svgSourceRender = false;
     rawFenceContents = [];
   }
 }
@@ -259,7 +270,7 @@ function refreshHydratedDiagrams() {
     }
     for (const host of document.querySelectorAll('.aiMagic-rich[data-kind="flow-svg"][data-ready]')) {
       try { renderVector(host,decodeCode(host.dataset.src)); }
-      catch { host.outerHTML=vectorFallback(decodeCode(host.dataset.src)); }
+      catch { showVectorFallback(host,decodeCode(host.dataset.src)); }
     }
   });
 }
@@ -290,8 +301,18 @@ function renderDiagram(host, code) {
     });
 }
 
-function vectorFallback(code) {
-  return '<div class="aiMagic-rich-pending" role="status">Vector diagram could not be rendered safely. Source shown below.</div>'+renderPlainCode(code,'flow-svg');
+function showVectorFallback(host,code) {
+  const panel=document.createElement('div');panel.className='aiMagic-vector-fallback';
+  const status=document.createElement('div');status.setAttribute('role','status');status.textContent='Vector diagram could not be rendered safely.';
+  const details=document.createElement('details');const summary=document.createElement('summary');summary.textContent='Reveal source (text only)';
+  details.append(summary);panel.append(status,details);
+  // Only generate escaped/highlighted code after an explicit user disclosure.
+  details.addEventListener('toggle',()=>{
+    if(!details.open||details.querySelector('.aiMagic-code-container'))return;
+    const body=document.createElement('div');body.innerHTML=renderPlainCode(code,'flow-svg');details.append(body);
+  });
+  delete host.dataset.kind;delete host.dataset.src;
+  host.replaceChildren(panel);
 }
 function renderVector(host, code) {
   const render=()=>renderStaticVector(code);
@@ -319,7 +340,7 @@ function hydrate(container) {
     } else if (kind === 'widget') {
       mountWidget(host, code, window.AiMagicWidgetFrameUrl || FRAME_URL);
     } else if (kind === 'flow-svg') {
-      try { renderVector(host,code); } catch { host.outerHTML=vectorFallback(code); }
+      try { renderVector(host,code); } catch { showVectorFallback(host,code); }
     } else if (kind === 'mermaid') {
       renderDiagram(host, code);
     }

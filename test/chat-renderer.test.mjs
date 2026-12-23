@@ -131,7 +131,7 @@ test('complete code blocks expose safe language-specific download names without 
   for(const [lang,name] of Object.entries({python:'code.py',typescript:'code.ts',javascript:'code.js','c++':'code.cpp',csharp:'code.cs',bash:'code.sh',powershell:'code.ps1',svg:'code.txt',madeup:'code.txt',exe:'code.txt'})){
     assert.equal(codeDownloadName(lang),name);
     const code='  const example = "héllo";\r\n';
-    const html=renderChatMarkdown('```'+lang+'\n'+code+'\n```');
+    const html=renderChatMarkdown('```'+lang+'\n'+code+'\n```',{svgSource:lang==='svg'});
     assert.match(html,new RegExp('data-file-name="'+name.replace('.','\\.')+'"'));
     assert.match(html,/class="aiMagic-download-btn"[^>]*aria-label="Download/);
     assert.match(html,/class="aiMagic-copy-btn"/);
