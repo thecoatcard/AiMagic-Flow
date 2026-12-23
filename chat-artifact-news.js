@@ -144,7 +144,7 @@ function splitExcerpt(text,limit){
 // Local evidence-only composition: source excerpts never become a fabricated
 // full article or a new opinion. The optional curated PowerPoint guidance
 // adds a concise regional overview and structured speaker notes.
-function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false}={}){
+function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false,requestedSlides=null}={}){
   const slides=[{title:'Verified news briefing',body:'Dated public excerpts, not full article bodies.',bullets:missing.length?['Limited coverage: '+missing.join(', ')]:['Source-linked reporting; coverage is not exhaustive.'],notes:'Prepared locally from retrieved article-specific search excerpts. No outside claims are added.'}];
   const references=[],regions=new Map();
   for(const [i,item] of evidence.entries()){
@@ -160,22 +160,43 @@ function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false}={})
     references.push({label,title,attribution,url,dated});regions.set(region,(regions.get(region)||0)+1);
   }
   if(slides.length<2)throw Error('No verified news excerpts');
-  if(presentationGuidance){
-    slides.splice(1,0,{title:'Coverage at a glance',body:'Verified stories by region',bullets:[...regions].map(([region,count])=>region+': '+count+' retrieved '+(count===1?'story':'stories')),notes:'Each article slide has one story and the complete retrieved excerpt in speaker notes. Missing sections remain explicitly disclosed.'});
+  const overview={title:'Coverage at a glance',body:'Verified stories by region',bullets:[...regions].map(([region,count])=>region+': '+count+' retrieved '+(count===1?'story':'stories')),notes:'Each article slide has one story and the complete retrieved excerpt in speaker notes. Missing sections remain explicitly disclosed.'};
+  // References must be visible, not hidden only in speaker notes. Preserve the complete
+  // exact URLs in notes even if a particularly long URL needs multiple visible lines.
+  // Pack without silently dropping any publisher, date or URL text.
+  const groups=[];
+  for(const x of references){
+    const short=x.attribution.replace(/^Reported by /,'').replace('; dated news feed ',' | ').replace(/(\d{4}-\d{2}-\d{2})T[^\s]+/,'$1');
+    const pieces=splitExcerpt(x.label+' '+short+'\n'+x.url,150);
+    const note=[x.label+' '+x.title,x.attribution,'Date source: '+x.dated,'Excerpt: '+x.url,''].join('\n');
+    if(note.length>2500)throw Error('News excerpt provenance exceeds slide limits');
+    for(let j=0;j<pieces.length;j+=4)groups.push({bullets:pieces.slice(j,j+4),notes:note});
   }
-  for(let i=0;i<references.length;i+=4){
-    const batch=references.slice(i,i+4);
-    const notes=batch.flatMap(x=>[x.label+' '+x.title,x.attribution,'Date source: '+x.dated,'Excerpt: '+x.url,'']).join('\n');
-    // Keep an exact per-source slide when very long URLs would exceed notes.
-    if(notes.length>2500){
-      for(const x of batch)slides.push({title:'Source '+x.label,body:clean(x.title,220),bullets:[clean(x.attribution,150)],notes:[x.url,x.dated].join('\n')});
-    }else slides.push({title:'Sources '+(i/4+1),body:'Article-specific attribution and links',bullets:batch.map(x=>clean(x.label+' '+x.title,150)),notes});
+  const sourceSlides=[];
+  for(const group of groups){
+    const prev=sourceSlides.at(-1);
+    if(prev&&prev.bullets.length+group.bullets.length<=4&&prev.notes.length+group.notes.length+1<=2500){prev.bullets.push(...group.bullets);prev.notes+='\n'+group.notes;}
+    else sourceSlides.push({title:'Sources '+(sourceSlides.length+1),body:'Publisher, verified date and article URL',bullets:[...group.bullets],notes:group.notes});
+  }
+  // An explicit total includes the cover and source slides. Do not insert an
+  // optional overview merely because a presentation skill was selected.
+  if(requestedSlides===null){if(presentationGuidance)slides.splice(1,0,overview);}
+  else if(slides.length+sourceSlides.length===requestedSlides-1)slides.splice(1,0,overview);
+  else if(!missing.length&&slides.length+sourceSlides.length===requestedSlides+1)slides.shift();
+  slides.push(...sourceSlides);
+  if(requestedSlides!==null&&slides.length!==requestedSlides){
+    throw Object.assign(Error('Verified stories and visible source details do not fit the requested exact slide count without padding or omitting content.'),{code:'FLOW_NEWS_EXACT_COUNT',availableSlides:slides.length,requestedSlides});
   }
   return {filename:'Verified News Briefing.pptx',title:'Verified news briefing',theme:presentationGuidance?'teal':'navy',slides};
+}
+function newsCoverageError(plan,evidence,prompt,formats){
+  if(!formats?.includes('pptx')||!plan?.requestedStories||evidence.length>=plan.requestedStories)return null;
+  if(/\b(?:partial briefing|partial deck|as many as (?:you can|available)|whatever (?:you can|is available))\b/i.test(prompt))return null;
+  return 'Only '+evidence.length+' of '+plan.requestedStories+' requested dated stories could be verified. No PPTX was created rather than filling it with unrelated or unverified stories. Retry with a narrower topic, broader date range, or explicitly request a partial briefing.';
 }
 // Factual reported-news decks already have verified evidence. Do not require
 // a second expensive model request unless the user asks for an AI analysis.
 function shouldComposeNewsLocally(format,detailed,synthesize){
   return format==='pptx'&&detailed===true&&!synthesize;
 }
-module.exports={planArtifactNews,collectArtifactNews,matchingDetail,providesDetail,isEditorialHeadline,newsExcerptPptPlan,shouldComposeNewsLocally};
+module.exports={planArtifactNews,collectArtifactNews,matchingDetail,providesDetail,isEditorialHeadline,newsExcerptPptPlan,newsCoverageError,shouldComposeNewsLocally};

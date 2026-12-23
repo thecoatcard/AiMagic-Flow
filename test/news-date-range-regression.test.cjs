@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 const {routeFiles,parsePlan,renderBuffer,verifyMagic}=require('../chat-artifacts');
-const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan}=require('../chat-artifact-news');
+const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsCoverageError}=require('../chat-artifact-news');
 const {planNewsSearch,collectNewsEvidence,filterSearchArticles}=require('../chat-news-search');
 const now=Date.UTC(2026,11,23,12);
 function hit(title,date,n){return {title,url:'https://example'+n+'.org/news/artificial-intelligence-research-release-'+(123456+n),snippet:date+' - Researchers published evaluation details, improved language processing capabilities, reviewed benchmarks and announced public availability for developers across multiple regions.'};}
@@ -21,8 +21,25 @@ test('historical sources strictly match inclusive requested years with bounded p
  const collected=await collectNewsEvidence(p,{fetchImpl:async raw=>{const u=new URL(raw);assert.equal(u.hostname,'news.google.com');assert.match(u.searchParams.get('q'),/after:2024-01-01 before:2026-01-01/);return {ok:true,text:async()=>'<rss></rss>'};},searchFallback:async(raw,opts)=>{queries++;assert.match(raw,/after:2024-01-01 before:2026-01-01/);assert.equal(opts.timeFilter,undefined);return hits;}});
  assert.equal(queries,1);assert.equal(collected.length,3);
  const evidence=await collectArtifactNews(a,{search:async()=>collected,lookup:async()=>{throw Error('already detailed')}});assert.equal(evidence.evidence.length,3);assert.deepEqual(evidence.missing,[]);
- const out=parsePlan(JSON.stringify(newsExcerptPptPlan(evidence.evidence,evidence.missing)),'pptx');assert.equal(out.slides.length,5);
+ const out=parsePlan(JSON.stringify(newsExcerptPptPlan(evidence.evidence,evidence.missing,{presentationGuidance:true,requestedSlides:5})),'pptx');assert.equal(out.slides.length,5);
  const bytes=await renderBuffer(out,'pptx');verifyMagic(bytes,'pptx');
+ const zip=await require('jszip').loadAsync(bytes);
+ assert.equal(Object.keys(zip.files).filter(p=>/^ppt\/slides\/slide\d+\.xml$/.test(p)).length,5);
+ const xml=await zip.file('ppt/slides/slide5.xml').async('string');
+ const svg=require('../chat-pptx-renderer').renderSlideSvg(out,4);
+ for(const [i,hit] of hits.slice(0,3).entries()){
+   const day=collected.find(x=>x.url===hit.url).publishedAt.slice(0,10);
+   const url=hits[i].url;
+   assert.ok(out.slides.at(-1).bullets.some(b=>b.includes(url)&&b.includes(day)),JSON.stringify(out.slides.at(-1).bullets));
+   assert.ok(xml.includes(day)&&svg.includes(day));
+   assert.ok(xml.includes('example'+(i+1)+'.org')&&svg.includes('example'+(i+1)+'.org'));
+ }
+ assert.ok(out.slides.at(-1).bullets.every(b=>/example\d+\.org/.test(b)));
+ assert.throws(()=>newsExcerptPptPlan(evidence.evidence,[],{presentationGuidance:true,requestedSlides:20}),{code:'FLOW_NEWS_EXACT_COUNT'});
+ const partial=evidence.evidence.slice(0,1);
+ assert.match(newsCoverageError(a,partial,q,['pptx']),/Only 1 of 3.*No PPTX was created/);
+ assert.equal(newsCoverageError(a,partial,q+'; partial briefing is fine',['pptx']),null);
+ assert.equal(newsCoverageError(a,evidence.evidence,q,['pptx']),null);
  assert.match(out.slides.at(-1).notes,/example1\.org/);assert.match(out.slides.at(-1).notes,/example2\.org/);assert.match(out.slides.at(-1).notes,/example3\.org/);
 });
 test('an unrelated historical query cannot use current news or a private prompt',()=>{

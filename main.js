@@ -82,7 +82,7 @@ const {
 } = require('./chat-web-search');
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
 const { publicQueryAllowed, searchStatusMessage } = require('./chat-query-plan');
-const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,shouldComposeNewsLocally}=require('./chat-artifact-news');
+const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsCoverageError,shouldComposeNewsLocally}=require('./chat-artifact-news');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -1384,7 +1384,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       let detailedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[];
       const localNewsPlan=()=>{
         const selected=skills.guidanceDetails(prompt,'pptx').entries.find(x=>x.id==='anthropic-pptx');
-        const plan=newsExcerptPptPlan(evidence,missingNews,{presentationGuidance:!!selected});
+        const plan=newsExcerptPptPlan(evidence,missingNews,{presentationGuidance:!!selected,requestedSlides:files.exactPptxSlideCount(prompt)});
         if(selected)telemetry.appliedSkill(selected.id,selected.name);
         return plan;
       };
@@ -1414,6 +1414,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             missingNews=result.missing;
             if(!result.evidence.length)return finish(searchStatusMessage(result.status)+'. No file was created.');
             for(const item of result.evidence){sources.push({title:item.heading,url:item.url});evidence.push(item);}
+            const incompleteNews=newsCoverageError(news,evidence,prompt,format.formats);if(incompleteNews)return finish(incompleteNews);
           }else{
             const searchResult=await telemetry.trackTool('Search public sources',()=>publicSearch(query,{signal,history:[],withStatus:true}),signal);
             if(signal?.aborted)return {aborted:true,sources:[]};
@@ -1476,7 +1477,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         return finish('Created '+cards.map(c=>c.name).join(', ')+'.'+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
       }catch(error){
         return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'. ':'')+
-          files.artifactExportError(error));
+          (error?.code==='FLOW_NEWS_EXACT_COUNT'?'Verified content and visible sources do not fit exactly '+error.requestedSlides+' slides without padding or omission. No PPTX was created. Try '+error.availableSlides+' slides or adjust the requested number of stories.':files.artifactExportError(error)));
       }
     })() : documentAttachments ? await (async () => {
       const result = await documentRequest({ stream: measuredStream, auth, prompt, systemInstruction:buildSystemInstruction(assistantModeNote({mode:quick?'quick':'chat',attachments:true})),
