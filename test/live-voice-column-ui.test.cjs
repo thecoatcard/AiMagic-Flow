@@ -26,7 +26,7 @@ if(!process.versions.electron){
    'auth:session-status':()=>account,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
    'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
    'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,enabled:false,available:true}),
-   'dictation:status':()=>({state:'hidden'}),'voice:start':()=>{callId='fixture-voice-'+(++serial);state('listening');return{ok:true,chatId:callId}},
+   'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]}),'chat:generate-title':()=> 'Release Checklist','voice:start':()=>{callId='fixture-voice-'+(++serial);state('listening');return{ok:true,chatId:callId}},
    'voice:end':()=>{state('idle');return{ok:true}},'voice:mute':()=>({ok:true}),
   };
   for(const [ch,fn] of Object.entries(handlers))ipcMain.handle(ch,(_e,...args)=>fn(...args));
@@ -86,7 +86,7 @@ if(!process.versions.electron){
   w.setContentSize(1440,900);await delay(300);
   await run("setRailCollapsed(false)");await delay(300);
   const open=await measure();
-  assert.equal(await run("document.getElementById('flow-chat-title').textContent"),oldUser);
+  assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Release Checklist');
   await run("document.getElementById('chat-rail-toggle').click()");await delay(350);
   const closed=await measure();
   const page=await run("(()=>{const r=document.querySelector('.aimagic-chat-page').getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,transition:getComputedStyle(document.querySelector('.aimagic-composer-inner')).transitionDuration}})()");
