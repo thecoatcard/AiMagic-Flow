@@ -44,6 +44,19 @@ if(!process.versions.electron){require('node:test')('real Electron AI conversati
  assert.equal(await run("document.querySelector('.sidebar-chat-open[aria-current=page]').textContent"),'Software Testing Study Guide');
  assert.equal(await run('JSON.parse(localStorage.getItem(ownerHistoryKey(historyOwner))).find(c=>c.id==='+JSON.stringify(guideId)+').title'),'Software Testing Study Guide');
  assert.equal(titles.length,7);
+ // A busy/cancelled-before-dispatch response schedules real bounded retries.
+ // Generic null remains terminal and the original failure assertion stays intact.
+ const deferred=await start('Prepare a concurrency study guide');await finish(deferred);await count(titles,8);
+ const deferredId=await run('activeConversationId');titles[7].resolve({status:'deferred'});
+ await wait("conversations.find(c=>c.id===activeConversationId)?.titleRetries===1");
+ assert.equal(await run('JSON.parse(localStorage.getItem(ownerHistoryKey(historyOwner))).find(c=>c.id==='+JSON.stringify(deferredId)+').titleRetries'),1);
+ await count(titles,9);titles[8].resolve({status:'deferred'});await wait("conversations.find(c=>c.id===activeConversationId)?.titleRetries===2");
+ await count(titles,10);titles[9].resolve({status:'deferred'});await wait("conversations.find(c=>c.id===activeConversationId)?.titleState==='fallback'");
+ await delay(1150);assert.equal(titles.length,10);
+ await w.loadFile(path.join(root,'index.html'));await wait("historyReady&&acctSession?.email==='first@example.invalid'&&conversations.some(c=>c.id==="+JSON.stringify(deferredId)+")");
+ assert.equal(await run('conversations.find(c=>c.id==='+JSON.stringify(deferredId)+').titleRetries'),2);
+ assert.equal(await run('conversations.find(c=>c.id==='+JSON.stringify(deferredId)+').titleState'),'fallback');assert.equal(titles.length,10);
+ const recovered=await start('Explain Java concurrency');await finish(recovered);await count(titles,11);titles[10].resolve({status:'deferred'});await count(titles,12);titles[11].resolve('Java Concurrency Basics');await wait("document.getElementById('flow-chat-title').textContent==='Java Concurrency Basics'");
  w.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
 }

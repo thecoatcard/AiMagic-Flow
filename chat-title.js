@@ -100,16 +100,26 @@
  function createGenerator({generate,getScope,isAvailable=()=>true,timeoutMs=10000,idleDelayMs=0}={}){
   let active=null;
   function cancel(){if(active){active.controller.abort();active=null;}}
-  async function request(prompt){
-   const text=context(prompt),scope=getScope?.();if(!text||!isAvailable()||scope==null||active)return null;
+  async function request(prompt,{reportDeferral=false}={}){
+   const text=context(prompt),scope=getScope?.();if(!text||scope==null)return null;
+   const deferred=()=>reportDeferral&&getScope?.()===scope?{status:'deferred'}:null;
+   if(!isAvailable()||active)return deferred();
+   let dispatched=false;
    const controller=new AbortController(),entry={scope,controller};active=entry;
    const timer=setTimeout(()=>controller.abort(),timeoutMs+idleDelayMs);timer.unref?.();
    let idleTimer;
    let abort;const stopped=new Promise(resolve=>{abort=()=>resolve(null);controller.signal.addEventListener('abort',abort,{once:true});});
    try{
     const idle=idleDelayMs>0?new Promise(resolve=>{idleTimer=setTimeout(resolve,idleDelayMs);idleTimer.unref?.()}):Promise.resolve();
-    const job=idle.then(()=>active===entry&&!controller.signal.aborted&&isAvailable()&&getScope?.()===scope?generate({text,systemInstruction:SYSTEM,signal:controller.signal,tools:[]}):null).then(result=>validate(result?.text,text)||null,()=>null);
+    const job=idle.then(()=>{
+     if(active!==entry||controller.signal.aborted||!isAvailable()||getScope?.()!==scope)return null;
+     dispatched=true;
+     return generate({text,systemInstruction:SYSTEM,signal:controller.signal,tools:[]});
+    }).then(result=>validate(result?.text,text)||null,()=>null);
     const title=await Promise.race([job,stopped]);
+    if(!dispatched)return deferred();
+    // Once a provider request starts, any failure, invalid text, timeout, or
+    // cancellation is terminal. Never repeat an allocated title request.
     return active===entry&&!controller.signal.aborted&&isAvailable()&&getScope?.()===scope?title:null;
    }finally{clearTimeout(idleTimer);clearTimeout(timer);controller.signal.removeEventListener('abort',abort);if(active===entry)active=null;}
   }

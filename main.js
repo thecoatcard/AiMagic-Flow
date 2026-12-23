@@ -2090,7 +2090,7 @@ app.whenReady().then(() => {
     return readAloud.start('chat',req.text,error=>sendWindowMessage('chat:read-aloud-ended',{id:req.id,...(error&&{error})}));
   });
   ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?readAloud.stop('chat'):false);
-  ipcMain.handle('chat:generate-title',(e,prompt)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?chatTitleGenerator.request(prompt):null);
+  ipcMain.handle('chat:generate-title',(e,prompt)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?chatTitleGenerator.request(prompt,{reportDeferral:true}):null);
   ipcMain.on('chat:start', (e, req) => {
     if (!fromMainWindow(e) || !req || typeof req !== 'object' || Array.isArray(req)) return;
     startChat(req);

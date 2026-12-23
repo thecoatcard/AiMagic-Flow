@@ -976,6 +976,7 @@ function normalizeSavedConversations(items) {
     ...(typeof c.chatOwner==='string'&&c.chatOwner?{chatOwner:c.chatOwner}:{}),
     ...(typeof c.legacyRecoveryId==='string'&&c.legacyRecoveryId?{legacyRecoveryId:c.legacyRecoveryId}:{}),
     ...(['pending','requested','generated','fallback'].includes(c.titleState)?{titleState:c.titleState}:{}),
+    ...(Number.isInteger(c.titleRetries)&&c.titleRetries>0&&c.titleRetries<=2?{titleRetries:c.titleRetries}:{}),
     messages:c.messages.filter(m=>m&&['user','model'].includes(m.role)&&typeof m.text==='string').map(m=>{
       const copy={...m};
       // A renderer/app restart cannot verify or reattach an old main-process
@@ -1126,9 +1127,9 @@ function saveChatHistory({scopeNew=false}={}) {
   renderChatHistory();
 }
 
-// The first completed reply permits a single asynchronous local title request.
-// A save/restart or second response never retries a requested title; no assistant
-// response text, attachment content, or tool results are sent for naming.
+// The first confirmed reply permits one asynchronous title provider call.
+// A proven pre-dispatch deferral can retry twice, never an allocated request.
+// No assistant response text, attachment content, or tool results are sent.
 function queueConversationTitle(conversation){
   if(!conversation||conversation.titleState!=='pending'||!conversations.includes(conversation)||!historyOwner||!acctSession?.authenticated||historyOwner!==voiceHistoryOwner(acctSession))return;
   const firstIndex=conversation.messages.findIndex(m=>m.role==='user'&&AimagicChatTitles.substantive(m.text));
@@ -1151,10 +1152,14 @@ function queueConversationTitle(conversation){
     if(!current())return;
     const title=AimagicChatTitles.validate(value,text);
     if(title){conversation.title=title;conversation.titleState='generated';}
-    else if(value===null&&(conversation.titleRetries||0)<2){conversation.titleRetries=(conversation.titleRetries||0)+1;conversation.titleState='pending';}
+    else if(value?.status==='deferred'&&(conversation.titleRetries||0)<2){conversation.titleRetries=(conversation.titleRetries||0)+1;conversation.titleState='pending';}
     else{conversation.titleState='fallback';}
     try{writeHistoryFor(conversation);}catch{conversation.title=originalTitle;conversation.titleState='fallback';return;}
     if(title)renderChatHistory();
+    else if(conversation.titleState==='pending')setTimeout(()=>{
+      // No retry after rename, deletion, account switch, or another completed title.
+      if(historyOwner===owner&&voiceHistoryOwner(acctSession)===owner&&conversations.includes(conversation)&&conversation.titleState==='pending'&&conversation.title===originalTitle)queueConversationTitle(conversation);
+    },1000);
   });
 }
 

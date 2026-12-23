@@ -53,3 +53,17 @@ test('low-priority title canceled before dispatch on foreground request or accou
  one=g.request('Create a Java Roadmap');assert.equal(await one,'Java Roadmap');assert.equal(calls,1);
  clearTimeout(keep);
 });
+
+
+test('only proven pre-dispatch deferral is differentiated for the renderer; dispatched failure is terminal',async()=>{
+ let available=false,scope=1,calls=0,fail=false,resolveProvider;
+ const g=createGenerator({getScope:()=>scope,isAvailable:()=>available,idleDelayMs:10,generate:()=>{calls++;if(fail)throw Error('provider failure');return new Promise(resolve=>resolveProvider=resolve);}});
+ const keep=setTimeout(()=>{},100);
+ assert.deepEqual(await g.request('Create a Java roadmap',{reportDeferral:true}),{status:'deferred'});assert.equal(calls,0);
+ available=true;
+ const one=g.request('Create a Java roadmap',{reportDeferral:true});g.cancel();assert.deepEqual(await one,{status:'deferred'});assert.equal(calls,0);
+ const stale=g.request('Create a Java roadmap',{reportDeferral:true});scope++;assert.equal(await stale,null);assert.equal(calls,0);
+ fail=true;assert.equal(await g.request('Create a Java roadmap',{reportDeferral:true}),null);assert.equal(calls,1);
+ fail=false;const started=g.request('Create a Java roadmap',{reportDeferral:true});while(!resolveProvider)await new Promise(r=>setTimeout(r,2));g.cancel();assert.equal(await started,null);assert.equal(calls,2);resolveProvider({text:'Java Roadmap'});
+ clearTimeout(keep);
+});
