@@ -147,3 +147,19 @@ test('the UI never enables auto-approval on load and shows a visible way to stop
   nodes.get('auto-approval-stop').handlers.click();await flush();
   assert.deepEqual(calls,[true,false]);assert.equal(nodes.get('auto-approval-banner').hidden,true);
 });
+
+test('exact Google reads require the fresh connection-proof flag and narrowly match requested resources',()=>{
+  const t=setup();
+  const sheet='GOOGLESHEETS_VALUES_GET',id='sheetFixture1234';
+  const req={...t.read,operation:sheet,exactArgs:{spreadsheet_id:id,range:'Applications!A1:D5'}};
+  assert.equal(t.auto.shouldApprove(req),false);
+  assert.equal(t.auto.shouldApprove({...req,verifiedReadConnection:true}),true);
+  assert.equal(withinUserRequest(sheet,req.exactArgs,`Read spreadsheet ${id} range Applications!A1:D20`,'read'),true);
+  for(const args of [{...req.exactArgs,range:'Applications!A1:E20'},{...req.exactArgs,range:'Other!A1:D5'},{...req.exactArgs,range:'Applications!A:Z'},{...req.exactArgs,spreadsheet_id:id+'x'}])
+    assert.equal(withinUserRequest(sheet,args,`Read spreadsheet ${id} range Applications!A1:D20`,'read'),false);
+  assert.equal(withinUserRequest(sheet,req.exactArgs,`Read spreadsheet ${id} cell Applications!A1`,'read'),false);
+  assert.equal(withinUserRequest(sheet,{...req.exactArgs,range:'Applications!A1'},`Read spreadsheet ${id} cell Applications!A1`,'read'),true);
+  assert.equal(withinUserRequest('GOOGLESHEETS_SEARCH_SPREADSHEETS',{query:'Job Tracker',search_type:'content'},'Read Job Tracker spreadsheet','read'),false);
+  assert.equal(withinUserRequest('GOOGLEDRIVE_LIST_FILES',{q:"name contains 'Job Tracker' or trashed = false"},'Find Job Tracker file in Drive','read'),false);
+  assert.equal(withinUserRequest('GOOGLESHEETS_VALUES_UPDATE',{...req.exactArgs},`Read spreadsheet ${id}`,'read'),false);
+});

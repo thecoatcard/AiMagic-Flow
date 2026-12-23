@@ -8,7 +8,7 @@
 const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
 const { randomUUID } = require('node:crypto');
-const { createReadProvenance, SEARCH: PROVENANCE_SEARCH, DETAIL: PROVENANCE_DETAIL, BLOCKS: PROVENANCE_BLOCKS } = require('./flow-read-provenance');
+const { createReadProvenance, SEARCH: PROVENANCE_SEARCH, BLOCKS: PROVENANCE_BLOCKS, PROOF_REQUIRED, hasDetail: hasProvenanceDetail } = require('./flow-read-provenance');
 const { withinUserRequest, preApprovalKind, safeReadName } = require('./flow-auto-approval');
 
 const MAX_TOOL_ROUNDS = 6;
@@ -523,19 +523,21 @@ function createComposioTools({
         exactArgs, version: meta.version || undefined, canTrust: false,
         verifiedRead: meta.verifiedRead === true, verifiedWrite: meta.verifiedWrite === true,
         verifiedSchema: meta.schemaStatus === 'available' && automaticSchemaMatch(meta.inputSchema,exactArgs),
-        verifiedConnection: false,
+        verifiedConnection: false, verifiedReadConnection: false,
         withinUserRequest: isUserRequestCurrent() && (directScope || !!derivedMarker),
         forceManual: attempt !== 0, signal,
       };
       // A catalogue flag or model-provided account ID is never ownership
       // proof. Ask the authenticated broker for an exact personal connection
       // immediately before a potential automatic approval.
-      if (preApprovalKind({ ...proof, verifiedConnection: true })) {
+      if (preApprovalKind({ ...proof, verifiedConnection: true, verifiedReadConnection: true })) {
         try {
-          const scopeProof=readScope&&(PROVENANCE_SEARCH.has(tool)||PROVENANCE_DETAIL[tool]);
+          const scopeProof=PROOF_REQUIRED.has(tool)||readScope&&(PROVENANCE_SEARCH.has(tool)||hasProvenanceDetail(tool));
           const status = await request(`/v1/composio/toolkit-status?toolkit=${encodeURIComponent(toolkit)}${scopeProof?'&readProof=1':''}`, { signal });
           proof.verifiedConnection = status?.toolkit === toolkit && status?.connectionState === 'connected';
           readConnectionMarker=proof.verifiedConnection&&/^[a-f0-9]{64}$/.test(status?.readConnectionMarker||'')?status.readConnectionMarker:null;
+          proof.verifiedReadConnection=!!readConnectionMarker;
+          if(PROOF_REQUIRED.has(tool)&&!readConnectionMarker)proof.verifiedConnection=false;
           if(derivedMarker&&(!provenance.current(readScope,ctx)||derivedMarker!==readConnectionMarker)){
             proof.withinUserRequest=directScope;
             if(!directScope)proof.verifiedConnection=false;
@@ -583,8 +585,8 @@ function createComposioTools({
         // Keep opaque IDs in a separate bounded structured list, never parse
         // tool instruction text or the truncated preview. Server receipt
         // proves the very same connection was used for the successful read.
-        const references=res?.resultType==='completed'&&decision.automatic===true&&meta.verifiedRead&&proof.verifiedSchema&&proof.verifiedConnection&&readConnectionMarker&&res?.readConnectionMarker===readConnectionMarker&&(PROVENANCE_SEARCH.has(tool)||(PROVENANCE_BLOCKS.has(tool)&&derivedMarker===readConnectionMarker))
-          ? provenance.record(readScope,tool,res.data,readConnectionMarker,ctx):[];
+        const references=res?.resultType==='completed'&&decision.automatic===true&&meta.verifiedRead&&proof.verifiedSchema&&proof.verifiedConnection&&readConnectionMarker&&res?.readConnectionMarker===readConnectionMarker&&(PROVENANCE_SEARCH.has(tool)||(PROVENANCE_BLOCKS.has(tool)&&(derivedMarker===readConnectionMarker||(PROOF_REQUIRED.has(tool)&&directScope))))
+          ? provenance.record(readScope,tool,res.data,readConnectionMarker,ctx,exactArgs):[];
         // The connection receipt is transport-only, even when the provider
         // omits data and the old compatibility path returns its outer object.
         const publicResult=isPlainObject(res)&&Object.hasOwn(res,'readConnectionMarker')

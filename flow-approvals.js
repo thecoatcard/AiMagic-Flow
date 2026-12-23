@@ -45,7 +45,7 @@ function createApprovals({
   }
 
   function request({
-    chatId, callId, kind, title, app, account, accountLabel, operation, details, exactArgs, version, canTrust = false, verifiedRead = false, verifiedWrite = false, verifiedSchema = false, verifiedConnection = false, withinUserRequest = false, forceManual = false, signal,
+    chatId, callId, kind, title, app, account, accountLabel, operation, details, exactArgs, version, canTrust = false, verifiedRead = false, verifiedWrite = false, verifiedSchema = false, verifiedConnection = false, verifiedReadConnection = false, withinUserRequest = false, forceManual = false, signal,
   } = {}) {
     if (kind !== 'composio' && kind !== 'control') throw new Error('Invalid approval kind.');
     const id = crypto.randomUUID();
@@ -71,7 +71,7 @@ function createApprovals({
     // The central policy is a mandatory guard even if a caller supplies a
     // broader/stale consent callback. Old per-tool trust cannot bypass it.
     const requestProof = { chatId, callId, kind, account, operation, details, exactArgs, version,
-      verifiedRead, verifiedWrite, verifiedSchema, verifiedConnection, withinUserRequest, forceManual, signal };
+      verifiedRead, verifiedWrite, verifiedSchema, verifiedConnection, verifiedReadConnection, withinUserRequest, forceManual, signal };
     const automaticKind = preApprovalKind(requestProof);
     let auto = false;
     if (automaticKind && !hadPending && !declinedActions.has(actionKey)) {

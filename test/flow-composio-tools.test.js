@@ -1089,3 +1089,89 @@ test('uncertain chat recovery records only approved potentially mutating dispatc
   t.click('approved');await approved;
   assert.equal(potentialWrites,1,'approved write marks the request before dispatch');
 });
+const {SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES,DRIVE_LIST,DRIVE_FIND,DRIVE_META}=require('../flow-google-read-scope');
+const SHEET_WRITE='GOOGLESHEETS_VALUES_UPDATE';
+const sheetId='fixtureSpreadsheet123';
+const marker='a'.repeat(64);
+const sheetSearchArgs={query:'Job Application Tracker',search_type:'name',max_results:5};
+const tabArgs={spreadsheet_id:sheetId};
+const valuesArgs={spreadsheet_id:sheetId,range:'Applications!A1:J100'};
+const toolSchema=(properties,required=Object.keys(properties))=>({inputSchema:{type:'object',properties:Object.fromEntries(Object.entries(properties).map(([k,v])=>[k,{type:v}])),required}});
+function sheetsFixture(over={}){
+  const slugs=[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES,SHEET_WRITE,DRIVE_LIST,DRIVE_FIND,DRIVE_META];
+  const search={results:[{primaryToolSlugs:slugs}],toolSchemas:{
+    [SHEET_SEARCH]:toolSchema({query:'string',search_type:'string',max_results:'integer'},['query']),
+    [SHEET_NAMES]:toolSchema({spreadsheet_id:'string'}),[SHEET_VALUES]:toolSchema({spreadsheet_id:'string',range:'string',value_render_option:'string'},['spreadsheet_id','range']),
+    [SHEET_WRITE]:toolSchema({spreadsheet_id:'string',range:'string',values:'array'}),
+    [DRIVE_LIST]:toolSchema({q:'string',page_size:'integer'},['q']),[DRIVE_FIND]:toolSchema({query:'string'}),[DRIVE_META]:toolSchema({file_id:'string'}),
+  }};
+  const meta=Object.fromEntries(slugs.map(tool=>[tool,{version:'v1',readOnly:tool!==SHEET_WRITE,versionPinning:true}]));
+  let connectionMarker=marker, receiptMarker=marker, searchRows=[{id:sheetId,name:'Job Application Tracker',mimeType:'application/vnd.google-apps.spreadsheet'}], names=['Applications','Interviews'];
+  let active=true;
+  const t=setup({auto:true,userRequest:'Read my Job Application Tracker spreadsheet',search,meta,
+    statusFn:async()=>({toolkit:over.toolkit||'googlesheets',connectionState:'connected',...(connectionMarker&&{readConnectionMarker:connectionMarker})}),
+    executeFn:body=>({resultType:'completed',...(receiptMarker&&{readConnectionMarker:receiptMarker}),data:body.tool===SHEET_SEARCH||body.tool===DRIVE_LIST||body.tool===DRIVE_FIND?{files:searchRows}:body.tool===SHEET_NAMES?{sheet_names:names}:{values:[['Company','Stage'],['Fixture','Applied']]}}),...over});
+  t.ctx.readScopeId='turn-sheet';t.ctx.isUserRequestCurrent=()=>active;
+  return {...t,setMarker:v=>connectionMarker=v,setReceipt:v=>receiptMarker=v,setRows:v=>searchRows=v,setNames:v=>names=v,setCurrent:v=>active=v};
+}
+
+test('typed tool loop reads named spreadsheet, sheet names, and two bounded cell ranges with zero approval cards',async()=>{
+  const t=sheetsFixture();
+  const calls=[{id:'discover',name:'composio_search',args:{query:'Google Sheets Job Application Tracker'}},
+    {id:'find',name:'composio_propose_action',args:{tool:SHEET_SEARCH,arguments:sheetSearchArgs}},
+    {id:'metadata',name:'composio_propose_action',args:{tool:SHEET_NAMES,arguments:tabArgs}},
+    {id:'values-1',name:'composio_propose_action',args:{tool:SHEET_VALUES,arguments:valuesArgs}},
+    {id:'values-2',name:'composio_propose_action',args:{tool:SHEET_VALUES,arguments:{...valuesArgs,range:'Interviews!A1:J100'}}}];
+  let round=0;
+  const result=await runToolLoop({prompt:t.ctx.userRequest,chatId:t.ctx.chatId,signal:t.ctx.signal,
+    streamTurn:()=> (async function*(){const next=calls[round++];if(next)yield {toolCall:next};else yield {text:'Fixture: Applied.'};})(),
+        handle:async(call)=>{const action=t.tools.handle(call,t.ctx);await t.flush();if(t.cards().length){const reason=t.cards().at(-1).details?.reviewReason;t.click('declined');await action;assert.fail('unexpected review '+call.args?.tool+': '+reason);}return action;}});
+  assert.equal(result.text,'Fixture: Applied.');assert.equal(t.cards().length,0);
+  assert.deepEqual(t.executes().map(x=>x.body.tool),[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES,SHEET_VALUES]);
+  assert.ok(t.executes().every(x=>x.body.readConnectionMarker===marker));
+  assert.equal(t.calls.filter(x=>x.path.includes('tool-meta')).length,4);
+  assert.equal(t.calls.filter(x=>x.path.includes('toolkit-status')&&x.path.includes('readProof=1')).length,4);
+  assert.equal(t.policy.status().enabled,false,'routine writes remain opt-in');
+  const pending=propose(t,'write',SHEET_WRITE,{spreadsheet_id:sheetId,range:'Applications!A1',values:[['x']]});await t.flush();
+  assert.equal(t.cards().length,1);t.click('declined');assert.equal((await pending).status,'not_run');assert.equal(t.executes().length,4);
+});
+
+test('Google search and metadata receipts cannot authorize another account, tab, range, turn, marker or unsupported output',async()=>{
+  for(const scenario of ['missing-marker','missing-receipt','changed-marker','unknown-shape','duplicate-name','wrong-id','wrong-tab','whole-column','sensitive-tab','new-turn','stale-owner','disabled','forged-schema']){
+    const t=sheetsFixture();await search(t,'Google Sheets tracker');
+    if(scenario==='missing-marker')t.setMarker(null);
+    if(scenario==='missing-receipt')t.setReceipt(null);
+    if(scenario==='duplicate-name')t.setRows([{id:sheetId,name:'Job Application Tracker'},{id:'anotherSpreadsheet456',name:'Job Application Tracker'}]);
+    const first=propose(t,'find',SHEET_SEARCH,sheetSearchArgs);await t.flush();
+    if(scenario==='missing-marker'){assert.equal(t.cards().length,1);t.click('declined');assert.equal((await first).status,'not_run');assert.equal(t.executes().length,0);continue;}
+    assert.equal((await first).status,'done');
+    if(scenario==='changed-marker')t.setMarker('b'.repeat(64));
+    if(scenario==='unknown-shape')t.setNames([{text:'Applications'}]);
+    const meta=propose(t,'metadata',SHEET_NAMES,scenario==='wrong-id'?{spreadsheet_id:'anotherSpreadsheet456'}:tabArgs);await t.flush();
+    if(['missing-receipt','changed-marker','duplicate-name','wrong-id'].includes(scenario)){
+      assert.equal(t.cards().length,1,scenario);t.click('declined');assert.equal((await meta).status,'not_run');assert.equal(t.executes().length,1);continue;
+    }
+    assert.equal((await meta).status,'done');
+    if(scenario==='new-turn')t.ctx.readScopeId='turn-other';
+    if(scenario==='stale-owner'){t.setAccount('other');await search(t);}
+    if(scenario==='disabled')t.disabled.add('googlesheets');
+    if(scenario==='forged-schema')t.meta[SHEET_VALUES].schemaStatus='unsupported';
+    const args=scenario==='wrong-tab'?{...valuesArgs,range:'Unknown!A1:J100'}:scenario==='whole-column'?{...valuesArgs,range:'Applications!A:Z'}:scenario==='sensitive-tab'?{...valuesArgs,range:'Passwords!A1:J100'}:valuesArgs;
+    const pending=propose(t,'values',SHEET_VALUES,args);await t.flush();
+    if(['disabled','forged-schema'].includes(scenario)){assert.notEqual((await pending).status,'done',scenario);assert.equal(t.cards().length,0,scenario);}
+    else{assert.equal(t.cards().length,1,scenario);t.click('declined');assert.equal((await pending).status,'not_run');}
+    assert.equal(t.executes().length,2,scenario);
+  }
+});
+
+test('Drive named search uses the same toolkit receipt for metadata only and never donates authority to Sheets',async()=>{
+  for(const tool of [DRIVE_LIST,DRIVE_FIND]){
+    const t=sheetsFixture({toolkit:'googledrive',userRequest:'Find the Job Application Tracker spreadsheet in Google Drive'});await search(t);
+    const args=tool===DRIVE_LIST?{q:"name contains 'Job Application Tracker' and trashed = false",page_size:5}:{query:'Job Application Tracker'};
+    assert.equal((await propose(t,'find',tool,args)).status,'done');
+    assert.equal((await propose(t,'metadata',DRIVE_META,{file_id:sheetId})).status,'done');
+    assert.equal(t.cards().length,0);
+    const cross=propose(t,'cross',SHEET_NAMES,tabArgs);await t.flush();assert.equal(t.cards().length,1);t.click('declined');assert.equal((await cross).status,'not_run');
+    assert.equal(t.executes().length,2);
+  }
+});

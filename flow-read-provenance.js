@@ -1,3 +1,4 @@
+const Google = require('./flow-google-read-scope');
 const wire = /^[a-f0-9]{64}$/;
 const gmailId = /^[A-Za-z0-9_-]{8,128}$/;
 const notionId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -17,12 +18,16 @@ const DETAIL = {
   NOTION_FETCH_BLOCK_METADATA: ['block_id','notion-block'],
   NOTION_GET_BLOCK: ['block_id','notion-block'],
 };
-const SEARCH = new Set(['GMAIL_FETCH_EMAILS','NOTION_SEARCH','NOTION_SEARCH_NOTION_PAGE']);
-const BLOCKS = new Set(['NOTION_FETCH_BLOCK_CONTENTS','NOTION_LIST_BLOCK_CHILDREN']);
+const SEARCH = new Set(['GMAIL_FETCH_EMAILS','NOTION_SEARCH','NOTION_SEARCH_NOTION_PAGE',...Google.SEARCH]);
+const BLOCKS = new Set(['NOTION_FETCH_BLOCK_CONTENTS','NOTION_LIST_BLOCK_CHILDREN',Google.SHEET_NAMES]);
+const PROOF_REQUIRED = Google.GOOGLE_READS;
+const hasDetail = tool=>Object.hasOwn(DETAIL,tool)||[Google.SHEET_NAMES,Google.SHEET_VALUES,Google.DRIVE_META].includes(tool);
+const METADATA_ONLY = /\b(?:count|how many|number of|headers? only|subject(?:s)? only|metadata only|titles? only|only (?:the )?(?:headers?|subjects?|metadata|titles?))\b/i;
 const MAX_REFERENCES=32, MAX_SCOPES=8, TTL=120_000;
 const plain = v => v!==null&&typeof v==='object'&&!Array.isArray(v);
 function text(v){return typeof v==='string'?v:'';}
-function validReferences(tool,data) {
+function validReferences(tool,data,args,request) {
+  if(Google.GOOGLE_READS.has(tool))return {refs:Google.receiptRefs(tool,data,args,request),denied:[]};
   const out=[],denied=[];
   const add=(kind,id,pattern)=>{if(typeof id==='string'&&pattern.test(id))out.push({kind,id});};
   if(!plain(data))return {refs:out,denied};
@@ -65,7 +70,8 @@ function validReferences(tool,data) {
   }
   return {refs:out.slice(0,MAX_REFERENCES),denied};
 }
-function detailReference(tool,args){
+function detailReference(tool,args,request){
+  if(Google.GOOGLE_READS.has(tool))return Google.detailSpec(tool,args,request);
   const spec=DETAIL[tool];if(!spec||!plain(args))return null;
   const [key,kind]=spec, id=args[key];
   if(typeof id!=='string'||!(kind.startsWith('gmail')?gmailId:notionId).test(id))return null;
@@ -92,7 +98,7 @@ function createReadProvenance({now=Date.now}={}){
        typeof isUserRequestCurrent!=='function'||!isUserRequestCurrent()||signal?.aborted)return null;
     // A count/subject/header-only question is not permission to retrieve full
     // bodies or page contents. A named verified parent read is also required.
-    if(/\b(?:count|how many|number of|headers? only|subject(?:s)? only|metadata only|titles? only|only (?:the )?(?:headers?|subjects?|metadata|titles?))\b/i.test(userRequest))return null;
+    if(METADATA_ONLY.test(userRequest)&&!Google.sheetRequest(userRequest))return null;
     let s=scopes.get(chatId);
     if(!s||s.account!==account||s.id!==readScopeId||s.text!==userRequest||s.previous!==previousUserRequest||now()-s.at>TTL){
       s={chatId,account,id:readScopeId,text:userRequest,previous:previousUserRequest,at:now(),refs:new Map(),denied:new Set(),signals:new WeakSet()};
@@ -107,13 +113,15 @@ function createReadProvenance({now=Date.now}={}){
   function current(s,ctx){return !!s&&scopes.get(s.chatId)===s&&now()-s.at<=TTL&&!ctx.signal?.aborted&&ctx.isUserRequestCurrent?.()===true;}
   function lookup(s,tool,args,ctx){
     if(!current(s,ctx))return null;
-    const ref=detailReference(tool,args);if(!ref)return null;
+    if(!Google.GOOGLE_READS.has(tool)&&METADATA_ONLY.test(s.text))return null;
+    const ref=detailReference(tool,args,s.text);if(!ref)return null;
     const marker=s.refs.get(ref.kind+':'+ref.id);
     return wire.test(marker||'')?marker:null;
   }
-  function record(s,tool,data,marker,ctx){
+  function record(s,tool,data,marker,ctx,args){
     if(!current(s,ctx)||!wire.test(marker||'')||(!SEARCH.has(tool)&&!BLOCKS.has(tool)))return [];
-    const {refs,denied}=validReferences(tool,data);
+    if(!Google.GOOGLE_READS.has(tool)&&METADATA_ONLY.test(s.text))return [];
+    const {refs,denied}=validReferences(tool,data,args,s.text);
     for(const key of denied){s.refs.delete(key);if(s.denied.size<MAX_REFERENCES)s.denied.add(key);else {s.refs.clear();scopes.delete(s.chatId);return [];}}
     for(const ref of refs){
       const key=ref.kind+':'+ref.id;
@@ -127,4 +135,4 @@ function createReadProvenance({now=Date.now}={}){
   }
   return {scope,current,lookup,record,clear};
 }
-module.exports={createReadProvenance,SEARCH,DETAIL,BLOCKS};
+module.exports={createReadProvenance,SEARCH,DETAIL,BLOCKS,PROOF_REQUIRED,hasDetail};

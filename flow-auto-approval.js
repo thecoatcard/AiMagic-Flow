@@ -1,4 +1,5 @@
 'use strict';
+const { GOOGLE_READS, directScope:googleDirectScope } = require('./flow-google-read-scope');
 
 // The optional consent is account-local, in-memory and write-only. Verified
 // reads don't need this consent, but still pass the exact same safety policy.
@@ -10,8 +11,8 @@ const READ_OPERATIONS = new Set([
   'GMAIL_FETCH_EMAILS','GMAIL_LIST_EMAILS','GMAIL_LIST_THREADS','GMAIL_GET_THREAD','GMAIL_GET_EMAIL','GMAIL_GET_MESSAGE',
   'GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID','GMAIL_FETCH_MESSAGE_BY_THREAD_ID','GMAIL_FETCH_THREAD_BY_THREAD_ID','GMAIL_LIST_LABELS',
   'GOOGLECALENDAR_LIST_EVENTS','GOOGLECALENDAR_GET_EVENT','GOOGLECALENDAR_LIST_CALENDARS',
-  'GOOGLEDRIVE_LIST_FILES','GOOGLEDRIVE_GET_FILE','GOOGLEDRIVE_GET_FILE_METADATA','GOOGLEDRIVE_FIND_FILE','GOOGLEDRIVE_SEARCH_FILES',
-  'GOOGLEDOCS_GET_DOCUMENT','GOOGLESHEETS_GET_SPREADSHEET','GOOGLESHEETS_GET_VALUES','GOOGLESHEETS_BATCH_GET_VALUES',
+  ...GOOGLE_READS,
+  'GOOGLEDOCS_GET_DOCUMENT',
   'NOTION_SEARCH','NOTION_SEARCH_NOTION_PAGE','NOTION_RETRIEVE_PAGE','NOTION_GET_PAGE_MARKDOWN','NOTION_FETCH_BLOCK_CONTENTS','NOTION_FETCH_BLOCK_METADATA','NOTION_GET_PAGE','NOTION_GET_BLOCK','NOTION_LIST_BLOCK_CHILDREN','NOTION_QUERY_DATABASE','NOTION_GET_DATABASE',
   'GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER','GITHUB_GET_REPOSITORY','GITHUB_LIST_ISSUES','GITHUB_GET_ISSUE',
   'GITHUB_LIST_PULL_REQUESTS','GITHUB_GET_PULL_REQUEST','SLACK_LIST_CHANNELS','SLACK_FETCH_CONVERSATION_HISTORY','SLACK_GET_THREAD_REPLIES',
@@ -151,7 +152,8 @@ function gmailContextMatches(args, text, previous) {
 }
 function withinUserRequest(operation, args, text, risk, previousUserRequest='') {
   if (risk === 'read') {
-    if (!safeReadName(operation) || !safeRequestText(text)) return false;
+    if (!safeReadName(operation) || !safeRequestText(text) || hasSensitiveValue(args,operation)) return false;
+    if (GOOGLE_READS.has(operation)) return googleDirectScope(operation,args,text);
     const direct=requestMatchesApp(operation,text)&&READ_INTENT.test(text);
     const context=operation==='GMAIL_FETCH_EMAILS'&&gmailContextMatches(args,text,previousUserRequest);
     if (!direct&&!context) return false;
@@ -181,7 +183,8 @@ function preApprovalKind(request) {
       !/^[A-Za-z0-9._:-]{1,80}$/.test(request.version) ||
       typeof request.operation !== 'string' || !/^[A-Z][A-Z0-9_]{1,119}$/.test(request.operation) ||
       request.operation.startsWith('COMPOSIO_') || hasSensitiveValue(request.exactArgs, request.operation)) return null;
-  if (request.details?.risk === 'read' && request.verifiedRead === true && safeReadName(request.operation)) return 'verified_read';
+  if (request.details?.risk === 'read' && request.verifiedRead === true && safeReadName(request.operation) &&
+      (!GOOGLE_READS.has(request.operation) || request.verifiedReadConnection === true)) return 'verified_read';
   if (request.details?.risk === 'write' && request.verifiedWrite === true &&
       Object.hasOwn(ROUTINE_WRITES, request.operation) && !HIGH_IMPACT.test(request.operation)) {
     const keys = Object.keys(request.exactArgs || {});
