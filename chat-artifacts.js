@@ -17,8 +17,27 @@ const APP_TARGETS=[
 ];
 const SOURCE_ERROR='Specify one private data source per export. Retrieve other sources separately in chat first.';
 const outputBoundary=/\b(?:using|based on|from|about|on|of|with|for|explaining|describing|summari[sz]ing|covering|detailing|comparing|containing|listing|regarding)\b/i;
-const formatWords=/^(?:(?:an?|the|both|all|a new|downloadable|editable)\s+)*(?:pdf|docx|word (?:document|file)|pptx?|powerpoint|slide deck|presentation|xlsx|excel (?:sheet|workbook|spreadsheet|file)|csv|txt|text file|json|odt|ods|epub|rtf|pages file|zip file|xls|pptm|docm)\b/i;
+const formatWords=/^(?:(?:an?|the|both|all|a new|downloadable|editable|(?:\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty)[- ](?:page|slide))\s+)*(?:pdf|docx|word (?:document|file)|pptx?|powerpoint|slide deck|presentation|xlsx|excel (?:sheet|workbook|spreadsheet|file)|csv|txt|text file|json|odt|ods|epub|rtf|pages file|zip file|xls|pptm|docm)\b/i;
 const unsupportedFormats=/\b(?:odt|ods|epub|rtf|pages file|zip file|xls|pptm|docm)\b/i;
+// File format selection is based on the requested deliverable, not a title,
+// quoted text, later example format or implementation language.
+const deliverableBoundary=/\b(?:titled|entitled|named|called|including|showing|demonstrating|featuring|include|show|demonstrate)\b|[:;!?]|\.(?=\s|$)|[\r\n]/i;
+const codePrimary=/\b(?:program|script|function|code|parser|reader|writer|converter|generator|library|utility|app)\b/i;
+const formatsIn=target=>Object.entries(FORMAT_PATTERNS).filter(([,re])=>re.test(target)).map(([fmt])=>fmt);
+const primaryPhrase=value=>value.split(outputBoundary)[0].split(deliverableBoundary)[0];
+function maskQuotedTitle(value){
+ // Keep offsets and the title grammar marker intact for source-query slicing.
+ return value.replace(/(\b(?:titled|entitled|named|called)\s+)(?:"[^"\r\n]*"|'[^'\r\n]*'|\u201c[^\u201d\r\n]*\u201d)/gi,(all,prefix)=>prefix+' '.repeat(all.length-prefix.length));
+}
+function codeDeliverable(phrase,formats){
+ const found=codePrimary.exec(phrase);
+ if(!found)return false;
+ // A clearly identified artifact can contain code examples. The noun
+ // "PDF generator", "JSON parser", etc. still means a programming task.
+ if(formats.length&&/^code\s+(?:examples?|samples?|snippets?|exercises?|questions?)\b/i.test(phrase.slice(found.index))&&formatsIn(phrase.slice(0,found.index)).length)return false;
+ return true;
+}
+
 // Strip only recognized design-skill preambles before creation commands.
 function normalizeFileCommand(prompt){
  const s=String(prompt||'').trim().replace(/[\u2018\u2019]/g,"'");
@@ -26,14 +45,16 @@ function normalizeFileCommand(prompt){
  const names='(?:the\\s+|your\\s+)?'+named+'(?:\\s+skill)?(?:\\s*(?:,|and|\\+)\\s*(?:the\\s+|your\\s+)?'+named+'(?:\\s+skill)?){0,2}\\s*(?:skills?)?';
  const lead=new RegExp('^(?:please\\s+)?(?:use|using|apply|applying)\\s+'+names+'\\s*(?:to\\s+|[,.:;]\\s*|and\\s+|\\n\\s*)(?=(?:please\\s+)?(?:create|make|generate|prepare|produce|build|design|draft|export|give)\\b)','i');
  const ordinary=s.replace(lead,'');
+ if(/^(?:(?:an?|the)\s+)?(?:downloadable|editable)\s+/i.test(ordinary)&&formatWords.test(ordinary))return 'Create '+ordinary;
  // Terse definite output requests must not mistake a prior PDF for the output.
  if(/^(?:(?:an?|the)\s+)?(?:downloadable|editable)\s+(?:(?:[\w-]+(?:\s+[\w-]+)?)\s*[- ]\s*slide\s+)?(?:(?:downloadable|editable)\s+)*(?:pptx?|powerpoint|slide deck)\b/i.test(ordinary))return 'Create '+ordinary;
  return ordinary;
 }
 function routeFiles(prompt){
   const s=normalizeFileCommand(prompt);
+  const routingText=maskQuotedTitle(s);
   // Do not turn an explicit code/specification-only request into a file.
-  if(/\b(?:do not|don't|never)\s+(?:actually\s+)?(?:create|generate|produce|export|save)\s+(?:an?\s+|the\s+|any\s+)?(?:actual\s+)?(?:pptx?|powerpoint|file|presentation|slide deck)\b/i.test(s)||/\b(?:only (?:give|provide|write|show)|give|provide|write|show)\s+(?:me\s+)?(?:the\s+)?(?:source\s+)?(?:code|script|instructions|outline|specification)\s+only\b/i.test(s))return null;
+  if(/\b(?:do not|don't|never)\s+(?:actually\s+)?(?:create|generate|produce|export|save)\s+(?:an?\s+|the\s+|any\s+)?(?:actual\s+)?(?:pdf|docx|word document|pptx?|powerpoint|file|presentation|slide deck|xlsx|excel workbook|csv|txt|json)\b/i.test(routingText)||/\b(?:only (?:give|provide|write|show)|give|provide|write|show)\s+(?:me\s+)?(?:the\s+)?(?:source\s+)?(?:code|script|instructions|outline|specification)\s+only\b/i.test(routingText))return null;
   if(!/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:create|make|generate|prepare|produce|write|build|design|draft|export|give(?: me)?|save|convert|download|i (?:want|need)|turn|put|send me|summari[sz]e|analy[sz]e)\b/i.test(s)){
     // Natural deliverable labels such as “Today’s news PPT, with article details”
     // carry the same explicit file intent as a command. Never route a question
@@ -45,16 +66,23 @@ function routeFiles(prompt){
   }
   const tutorial=/\b(?:about how to|on how to|explain(?:ing)? how to|how to use)\b/i.test(s);
   const prefix=s.split(outputBoundary)[0];
+  const primary=primaryPhrase(routingText),primaryFormats=formatsIn(primary);
   // Explicit final output qualifiers also support "report on Java as a PDF"
-  // and "I want that notes in pdf". A format mentioned in the topic does not.
-  const suffix=[...s.matchAll(/\b(?:as|in|into|to)\s+([^.!?]+)$/gi)].map(m=>m[1]).findLast(x=>formatWords.test(x));
-  if(!suffix&&/\b(?:program|script|function|code|parser|reader|writer|converter|generator|library|utility|app)\b/i.test(prefix))return null;
-  const target=(suffix||prefix).split(outputBoundary)[0];
-  const formats=Object.entries(FORMAT_PATTERNS).filter(([,re])=>re.test(target)).map(([fmt])=>fmt);
+  // and "I want that notes in pdf". Prefer the explicit initial output when
+  // another format is mentioned only inside its title or content instructions.
+  // Only short terminal qualifiers qualify; avoid quadratic scans of long
+  // requests with thousands of repeated "in/as" tokens.
+  const tail=routingText.trimEnd().replace(/[.!?]+$/,'').slice(-600);
+  const candidate=[...tail.matchAll(/\b(?:as|in|into|to)\s+/gi)].reverse().map(m=>tail.slice(m.index+m[0].length).trim()).find(x=>!/[.!?\r\n]/.test(x)&&formatWords.test(x));
+  const conversion=/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:convert|turn)\b/i.test(routingText);
+  const suffix=(conversion||!primaryFormats.length&&!unsupportedFormats.test(primary))?candidate:undefined;
+  if(codeDeliverable(primary,primaryFormats))return null;
+  const target=suffix?primaryPhrase(suffix):primary;
+  const formats=formatsIn(target);
   if(unsupportedFormats.test(target))
     return {formats:[],error:'That export format is unavailable. Choose PDF, DOCX, PPTX, XLSX, CSV, JSON or TXT.'};
   if(!formats.length)return null;
-  if(/\b(?:and|then)\s+(?:send|email|upload|share|publish|post)\b/i.test(s)||(!tutorial&&/\b(?:in|to|into)\s+(?:my\s+)?(?:notion|google sheets|gmail|drive|slack)\b/i.test(s)))
+  if(/\b(?:and|then)\s+(?:send|email|upload|share|publish|post)\b/i.test(routingText)||(!tutorial&&/\b(?:in|to|into)\s+(?:my\s+)?(?:notion|google sheets|gmail|drive|slack)\b/i.test(routingText)))
     return {formats:[],error:'Create and download the local file first, then request the separate connected-app action with its review.'};
 
   // Ownership and explicit input-source grammar establish a private source.
@@ -64,17 +92,17 @@ function routeFiles(prompt){
     const owned=new RegExp('\\b(?:my|our|connected|personal|private|company|workspace)\\s+(?:(?:recent|latest|unread|sent|work|actual|existing|saved)\\s+){0,3}'+re.source,'i');
     const explicit=new RegExp('\\b(?:from|using|based on|fetch(?:ing)?|retrieve|read|check|export|summari[sz](?:e|ing)|review)\\s+(?:(?:my|our|the|connected|personal|recent|latest|unread|sent|actual|existing|saved)\\s+){0,4}'+re.source,'i');
     const actualData=/\b(?:using|based on)\s+(?:my|our)\s+(?:actual|existing|saved)\s+(?:gmail|emails?|inbox|mailbox|notion|google sheets?|slack|github|outlook|calendar|messages?|files?|google drive|google docs)\b/i.test(s);
-    if((!tutorial&&owned.test(s))||(explicit.test(s)&&(!tutorial||actualData)))hits.add(app);
+    if((!tutorial&&owned.test(routingText))||(explicit.test(routingText)&&(!tutorial||actualData)))hits.add(app);
   }
   // Coordinated private requests can omit a second ownership/source prefix.
   // A connector following "and"/"plus" is treated as a second source only
   // once the user has established a first private source.
   if(hits.size)for(const [app,re] of APP_TARGETS){
     const coordinated=new RegExp('\\b(?:and|plus|along with)\\s+(?:(?:my|our|the|connected|recent|latest)\\s+){0,3}'+re.source,'i');
-    if(coordinated.test(s))hits.add(app);
+    if(coordinated.test(routingText))hits.add(app);
   }
-  const web=/\b(?:today|yesterday|news|latest|current|recent|this week|web search|online research|search the web|live prices?)\b/i.test(s);
-  const publicSource=/\b(?:web search|search the web|online research|public (?:web|sources?|research)|(?:today(?:'s)?|latest|current)\s+(?:[a-z]+\s+){0,3}(?:news|headlines))\b/i.test(s);
+  const web=/\b(?:today|yesterday|news|latest|current|recent|this week|web search|online research|search the web|live prices?)\b/i.test(routingText);
+  const publicSource=/\b(?:web search|search the web|online research|public (?:web|sources?|research)|(?:today(?:'s)?|latest|current)\s+(?:[a-z]+\s+){0,3}(?:news|headlines))\b/i.test(routingText);
   if(hits.size>1||hits.size&&publicSource)return {formats:[],error:SOURCE_ERROR};
   const app=hits.size===1?[...hits][0]:null;
   if(app==='UNSUPPORTED')return {formats:[],error:'That private source is not available for direct export. Retrieve it in chat first, then request a file of those results.'};
@@ -82,7 +110,7 @@ function routeFiles(prompt){
   // search; this check complements publicQueryAllowed in the actual web path.
   if(web&&!app&&/\b(?:my|our)\s+(?:inbox|mail|emails?|messages?|files?|documents?|contacts?|drafts?|accounts?|calendar|records?)\b|\b(?:private|confidential)\s+(?:records?|details?|data|information)\b/i.test(s))
     return {formats:[],error:'Specify a public topic separately from private app data.'};
-  const prior=/\b(?:of|from|about|on|using|based on|convert|turn|save|export|want|need|put|make|write|summari[sz]e)\s+(?:the\s+)?(?:that|those|these|above|previous|this|it)\s*(?:notes?|answer|responses?|explanations?|repl(?:y|ies)|messages?|summary|report|content|information|results?|discussion|conversation|text|material|details?|tutorial|article|(?:pdf|docx|pptx?|document|attachment|file)(?=\s*(?:[.,;!?]|$|and\b|with\b|including\b|as\b|into\b|in\b))|into|in|as|a\b|$)/i.test(s);
+  const prior=/\b(?:of|from|about|on|using|based on|convert|turn|save|export|want|need|put|make|write|summari[sz]e)\s+(?:the\s+)?(?:that|those|these|above|previous|this|it)\s*(?:notes?|answer|responses?|explanations?|repl(?:y|ies)|messages?|summary|report|content|information|results?|discussion|conversation|text|material|details?|tutorial|article|(?:pdf|docx|pptx?|document|attachment|file)(?=\s*(?:[.,;!?]|$|and\b|with\b|including\b|as\b|into\b|in\b))|into|in|as|a\b|$)/i.test(routingText);
   // A bare follow-up such as "give downloadable ppt" means export the
   // preceding useful answer, not ask generic chat for a nonexistent tool.
   const bare=/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:create|make|generate|prepare|produce|write|build|draft|export|give(?: me)?|save|convert|download|i (?:want|need)|turn|put|send me)\s+(?:(?:an?|the|this|that|downloadable|editable|new|as|in)\s+)*(?:pdf|docx|word (?:document|file)|pptx?|powerpoint(?: (?:deck|presentation))?|slide deck|presentation|xlsx|excel (?:sheet|workbook|spreadsheet|file)|csv|txt|text file|json)(?:\s+(?:file|please))?[.!?]*$/i.test(s)&&(/\bdownloadable\b/i.test(s)||/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:give(?: me)?|export|download|convert|save|send me)\b/i.test(s));
