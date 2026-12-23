@@ -35,6 +35,7 @@ test('Apps model-generated refinements reuse the original explicit user request 
  const opts={originalPrompt:'Please tell me the exact Python 3.13 release date',withStatus:true};
  const first=await search('python release',opts);const second=await search('python official release details',opts);
  assert.equal(queries.length,1);assert.match(queries[0],/3\.13 release date/);assert.equal(first.results[0].dateEvidence.date,'Oct. 7, 2024');assert.deepEqual(first,second);
+ await assert.rejects(search('python release',{originalPrompt:'Search my Gmail for user@example.com',withStatus:true}),/public search/);assert.equal(queries.length,1);
 });
 test('news queries normalize AI acronym and ignore artifact instructions; historical count request recognized',()=>{
  for(const q of ['Create a 5-slide PowerPoint presentation on 3 recent AI stories with dates and URLs','Create a 5-slide PowerPoint presentation on 3 AI stories in 2024-2025 with dates and URLs']){

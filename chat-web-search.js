@@ -206,7 +206,7 @@ function webEvidenceContext(results) {
 function createPublicSearchSession({search=searchPublicWeb,maxQueries=3}={}) {
   const cache=new Map();let genericCalls=0;
   return async (query,options={})=>{
-    if(!publicQueryAllowed(query))throw Error('Only public search queries are allowed.');
+    if(!publicQueryAllowed(query)||options.originalPrompt!==undefined&&!publicQueryAllowed(options.originalPrompt))throw Error('Only public search queries are allowed.');
     const plan=planNewsSearch(query,options.history||[]);
     const original=options.originalPrompt&&planPublicSearch(options.originalPrompt,options.history||[]);
     const generic=plan?null:original?.exactDate?original:planPublicSearch(query,options.history||[],{force:true});
