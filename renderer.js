@@ -1435,7 +1435,7 @@ function chatChunkReceived(chunk) {
 // Preview one validated local slide at a time; the download is still the
 // actual opaque PPTX artifact. SVG stays in an <img>, never injected into DOM.
 function appendSlidePreview(card,file){
-  if(file.format!=='pptx'||!Number.isInteger(file.slideCount)||file.slideCount<1||file.slideCount>40||typeof window.api.previewSlide!=='function')return;
+  if(file.format!=='pptx'||!Number.isInteger(file.slideCount)||file.slideCount<1||file.slideCount>150||typeof window.api.previewSlide!=='function')return;
   card.classList.add('generated-presentation');
   const region=document.createElement('section');region.className='slide-preview';region.setAttribute('role','region');region.setAttribute('aria-label','Presentation preview');region.tabIndex=0;
   const frame=document.createElement('div');frame.className='slide-preview-frame';

@@ -1,0 +1,61 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const a=require('../chat-artifacts'),JSZip=require('jszip');
+const prompt='Create a comprehensive PowerPoint presentation titled "Technical Course".\nTarget approximately 100–140 slides.\nUse forest theme.\n'+Array.from({length:12},(_,i)=>'### Module '+(i+1)+': Subject '+(i+1)+'\n- Specific methods and concepts '+(i+1)+'\n- Explanation and practice '+(i+1)).join('\n\n');
+function fixture(params,{wrong=false,omit=false,omitTopics=false,duplicate=false}={}){
+ const context=JSON.parse(params.text.split('\nGenerate only this assigned slide group.')[0]);
+ const [first,last]=context.slideRange,count=last-first+1;
+ assert.equal(params.responseFormat,'json');assert.deepEqual(params.tools,[]);assert.deepEqual(params.history,[]);assert.ok(count<=10);assert.match(params.systemInstruction,new RegExp('Exactly '+count+' slides'));
+ assert.ok(context.groupBrief.includes('Specific methods'));
+ return {text:JSON.stringify({filename:'ignored.pptx',title:'Technical Course',theme:'navy',slides:Array.from({length:wrong?count-1:count},(_,i)=>({title:duplicate?'Repeated slide':'Topic '+(first+i),body:duplicate?'Repeated explanation':omit?'Unrelated topic '+(first+i):context.group+' explanation '+(first+i),notes:duplicate?'': 'Worked fixture '+(first+i)+(i===0&&!omitTopics?' '+context.assignedTopics.join(' '):'')}))}),usage:{inputTokens:1,outputTokens:2}};
+}
+test('large deck supports bounded ranges and preserves existing small model caps',()=>{
+ const spec=a.longPptxSpec('pptx',prompt);assert.equal(spec.target,120);assert.equal(spec.min,100);assert.equal(spec.max,140);assert.equal(spec.modules.length,12);
+ assert.equal(a.longPptxSpec('pptx','Create exactly 120 slides on Java.').target,120);
+ assert.equal(a.longPptxSpec('pptx','Create 10-slide PPTX about Java.'),null);
+ assert.throws(()=>a.longPptxSpec('pptx','Create exactly 151 slides.'),{code:'FLOW_ARTIFACT_SOURCE_LIMIT'});
+ const raw=JSON.stringify({filename:'test.pptx',title:'fixture',theme:'forest',slides:Array.from({length:41},(_,i)=>({title:'Slide '+i,body:'Content '+i}))});
+ assert.throws(()=>a.parsePlan(raw,'pptx'),{code:'FLOW_ARTIFACT_PLAN_INVALID'});assert.equal(a.parsePlan(raw,'pptx',{assembledDeck:true}).slides.length,41);
+});
+test('real native 120-slide editable file, one coherent theme, atomic persistence, accurate final preview',async()=>{
+ const calls=[],stages=[];let saves=0,account='fixture';const store=a.makeStore({owner:()=>account});
+ const result=await a.generateArtifact({format:'pptx',prompt,guidance:'',stream:async params=>{calls.push(params);return fixture(params);},store:{create:async(raw,fmt,opts)=>{saves++;assert.equal(opts.assembledDeck,true);return store.create(raw,fmt,opts);}},runStage:(label,fn)=>{stages.push(label);return fn();}});
+ assert.equal(saves,1);assert.equal(calls.length,12);assert.equal(result.card.slideCount,120);assert.equal(result.longPptx.parts,12);assert.equal(stages.at(-1),'Render complete 120-slide presentation');
+ const got=await store.read(result.card.id);assert.equal(got.bytes.subarray(0,2).toString(),'PK');assert.ok(got.bytes.length<a.MAX_FILE_BYTES);
+ const zip=await JSZip.loadAsync(got.bytes);assert.equal(Object.keys(zip.files).filter(p=>/^ppt\/slides\/slide\d+\.xml$/.test(p)).length,120);
+ const {THEMES}=require('../chat-artifact-palettes');for(let i=1;i<=120;i++){const xml=await zip.file('ppt/slides/slide'+i+'.xml').async('string');assert.ok(xml.includes('Topic '+i),i);assert.ok(xml.includes(THEMES.forest.dark),i);assert.ok(xml.includes('<p:sp>'),i);}
+ const preview=store.preview(result.card.id,119);assert.equal(preview.slideCount,120);assert.equal(preview.title,'Topic 120');assert.equal(store.preview(result.card.id,120),null);
+ account='other';assert.equal(store.preview(result.card.id,119),null);assert.equal(await store.read(result.card.id),null);
+});
+test('failed part retains only validated groups and can resume exact same account request without replay',async()=>{
+ a.clearLongCheckpoints();let calls=0,saves=0;const scope='fixture-scope';const opts={format:'pptx',prompt,guidance:'',resumeScope:scope,currentScope:()=>scope,store:{create:async(raw)=>{saves++;return a.parsePlan(raw,'pptx',{assembledDeck:true});}}};
+ await assert.rejects(a.generateArtifact({...opts,stream:async p=>{calls++;return fixture(p,{wrong:calls>=3});}}),e=>e.code==='FLOW_ARTIFACT_PLAN_INVALID'&&e.resumeParts===2);
+ assert.equal(saves,0);assert.equal(calls,4);
+ const firsts=[];const result=await a.generateArtifact({...opts,stream:async p=>{firsts.push(JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0]);return fixture(p);}});
+ assert.equal(firsts[0],21);assert.equal(firsts.length,10);assert.equal(result.card.slides.length,120);assert.equal(result.longPptx.resumedParts,2);assert.equal(saves,1);a.clearLongCheckpoints();
+});
+test('rejects duplicated or unrelated group and never persists an incomplete deck',async()=>{
+ for(const opt of [{omit:true},{omitTopics:true},{duplicate:true}]){let saves=0,calls=0;await assert.rejects(a.generateArtifact({format:'pptx',prompt,stream:async p=>{calls++;return fixture(p,opt);},store:{create:()=>{saves++;}}}),{code:'FLOW_ARTIFACT_PLAN_INVALID'});assert.equal(calls,2);assert.equal(saves,0);}
+});
+
+test('scope mismatch or cancel does not publish a partial file',async()=>{
+ a.clearLongCheckpoints();let calls=0,saves=0;const store={create:()=>{saves++;}};
+ await assert.rejects(a.generateArtifact({format:'pptx',prompt,resumeScope:'a',currentScope:()=> 'a',stream:async p=>{calls++;return fixture(p,{wrong:calls>1});},store}),e=>e.resumeParts===1);
+ const abort=new AbortController();let first;
+ const result=await a.generateArtifact({format:'pptx',prompt,resumeScope:'b',currentScope:()=> 'b',signal:abort.signal,store,stream:async p=>{first=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0];abort.abort();return {aborted:true};}});
+ assert.equal(first,1);assert.equal(result,null);assert.equal(saves,0);a.clearLongCheckpoints();
+});
+test('large unstructured requests use a bounded outline and fail closed if a group is invalid',async()=>{
+ const request='Create a PowerPoint presentation with exactly 80 slides about Java. Use a forest theme.';let outline=0,groups=0;
+ const store={create:async(raw,fmt,opts)=>{assert.equal(opts.assembledDeck,true);return a.parsePlan(raw,fmt,opts);}};
+ const result=await a.generateArtifact({format:'pptx',prompt:request,store,stream:async p=>{
+  const context=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]);
+  if(context.groups){outline++;return {text:JSON.stringify({title:'Java extended course',parts:Array.from({length:context.groups},(_,i)=>({heading:'Java topic '+i,detail:'Detailed examples for topic '+i}))})};}
+  groups++;const [first,last]=context.slideRange;return {text:JSON.stringify({filename:'fixture.pptx',title:'Java extended course',theme:'forest',slides:Array.from({length:last-first+1},(_,i)=>({title:'Lesson '+(i+first),body:context.group+' explanation '+(i+first)}))})};
+ }});
+ assert.equal(outline,1);assert.equal(groups,8);assert.equal(result.card.slides.length,80);assert.equal(result.card.title,'Java extended course');
+});
+
+test('scope change during part planning stops without storing or publishing stale content',async()=>{
+ let scope='account-a',saves=0,calls=0;const result=await a.generateArtifact({format:'pptx',prompt,resumeScope:scope,currentScope:()=>scope,stream:async p=>{calls++;scope='account-b';return fixture(p);},store:{create:()=>{saves++;}}});assert.equal(result,null);assert.equal(saves,0);assert.equal(calls,1);
+});

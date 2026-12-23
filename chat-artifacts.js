@@ -7,6 +7,7 @@ const crypto=require('node:crypto');
 const {planResearchArtifact,planExplicitSourceLinks}=require('./chat-research-artifact');
 const {THEMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme}=require('./chat-artifact-palettes');
 const FORMATS=Object.freeze({pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',csv:'text/csv',txt:'text/plain',json:'application/json'});
+const MAX_ASSEMBLED_PPTX_BYTES=1024*1024,MAX_ASSEMBLED_SLIDES=150;
 const MAX_PLAN_BYTES=256*1024,MAX_FILE_BYTES=12*1024*1024,MAX_ARTIFACTS=20,TTL_MS=24*60*60_000;
 const FORMAT_PATTERNS={pdf:/\bpdf\b/i,docx:/\b(?:docx|word document|word file)\b/i,pptx:/\b(?:pptx?|powerpoint|slide deck|presentation)\b/i,xlsx:/\b(?:xlsx|excel sheet|excel workbook|excel spreadsheet|excel file)\b/i,csv:/\bcsv\b/i,txt:/\b(?:txt|text file)\b/i,json:/\bjson(?: file)?\b/i};
 // Distinguish the requested output, subject and data source. Product names or
@@ -649,8 +650,8 @@ function repairPptxPlan(raw){
   const repaired={filename:name,title,theme,slides};
   try{return parsePlan(JSON.stringify(repaired),'pptx');}catch{reject('complete deck layout or size');}
 }
-function parsePlan(raw,format){
-  if(!FORMATS[format]||typeof raw!=='string')bad('schema');if(Buffer.byteLength(raw)>MAX_PLAN_BYTES)bad('size');
+function parsePlan(raw,format,{assembledDeck=false}={}){
+  if(!FORMATS[format]||typeof raw!=='string')bad('schema');const assembled=format==='pptx'&&assembledDeck===true;if(Buffer.byteLength(raw)>(assembled?MAX_ASSEMBLED_PPTX_BYTES:MAX_PLAN_BYTES))bad('size');
   const text=raw.trim().replace(/^\x60\x60\x60(?:json)?\s*\n([\s\S]*?)\n\x60\x60\x60$/i,'$1');let o;try{o=JSON.parse(text);}catch{bad('json');}
   if(!plain(o))bad('schema');const name=schemaAt('filename',()=>filename(o.filename,format));
   if(format==='txt'){fields(o,['filename','text']);return {filename:name,text:str(o.text,180000)};}
@@ -663,7 +664,7 @@ function parsePlan(raw,format){
   }
   if(format==='pptx'){
     fields(o,['filename','title','theme','slides']);if(!isTheme(o.theme))bad();
-    const slides=list(o.slides,40).map(s=>{
+    const slides=list(o.slides,assembled?MAX_ASSEMBLED_SLIDES:40).map(s=>{
       fields(s,['title','body','bullets','notes','visual']);const visual=slideVisual(s.visual);
       const bullets=list(s.bullets??[],visual?2:4).map(v=>str(v,visual?72:150));
       const body=str(s.body??'',visual?125:230,{empty:true}),title=str(s.title,75),notes=str(s.notes??'',2500,{empty:true});
@@ -752,10 +753,10 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     if(!record || owner()!==record.account || now()-record.createdAt>=TTL_MS)return null;
     return record;
   }
-  async function create(raw,format,{signal,targetPages}={}){
+  async function create(raw,format,{signal,targetPages,assembledDeck=false}={}){
     const account=owner();
     if(!account||signal?.aborted)throw Error('Sign in to create a document.');
-    const plan=parsePlan(raw,format);
+    const plan=parsePlan(raw,format,{assembledDeck});
     let bytes;
     try{bytes=await render(plan,format,{targetPages});verifyMagic(bytes,format);}catch(e){if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE')throw e;throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document rendering failed.');}
     if(signal?.aborted||owner()!==account)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
@@ -785,11 +786,11 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     return record ? {card:record.card,bytes:record.bytes} : null;
   }
   function preview(id,index){
-    if(typeof id!=='string'||!Number.isInteger(index)||index<0||index>=40)return null;
+    if(typeof id!=='string'||!Number.isInteger(index)||index<0||index>=MAX_ASSEMBLED_SLIDES)return null;
     try{
       const record=find(id);
       if(!record||record.card.format!=='pptx'||!record.previewPlan)return null;
-      const plan=parsePlan(JSON.stringify(record.previewPlan),'pptx');
+      const plan=parsePlan(JSON.stringify(record.previewPlan),'pptx',{assembledDeck:record.card.slideCount>40});
       if(index>=plan.slides.length||record.card.slideCount!==plan.slides.length)return null;
       const svg=require('./chat-pptx-renderer').renderSlideSvg(plan,index);
       if(Buffer.byteLength(svg,'utf8')>128*1024)return null;
@@ -852,8 +853,8 @@ function exactPptxSlideCount(prompt){
   }
   const unique=[...new Set(counts)];return unique.length===1?unique[0]:null;
 }
-async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null}){
-  const requestedCount=format==='pptx'?exactPptxSlideCount(prompt):null;
+async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null,forcedSlideCount=null}){
+  const requestedCount=format==='pptx'?(forcedSlideCount??exactPptxSlideCount(prompt)):null;
   if(requestedCount!==null&&(requestedCount<1||requestedCount>40))throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a presentation with 1 to 40 slides.');
   const chosen=themedFormat(format)?(isTheme(forcedTheme)?forcedTheme:explicitArtifactTheme(prompt)):null;
   const instruction=artifactInstruction(format,guidance)+(chosen?'\n\nREQUIRED THEME: '+chosen+'. Apply this one theme to the entire artifact.':'')+(requestedCount!==null?'\n\nMANDATORY DECK LENGTH: Exactly '+requestedCount+' slides total, including title or closing slides if used. Preserve the requested topics by concise layouts and notes; never pad with empty, repeated or invented slides.':'');
@@ -925,7 +926,7 @@ function takeLongCheckpoint(key){
   return Date.now()<entry.expires?entry.value:null;
 }
 function saveLongCheckpoint(key,value,expires){
-  if(!key||Date.now()>=expires||Buffer.byteLength(JSON.stringify(value),'utf8')>MAX_PLAN_BYTES)return false;
+  if(!key||Date.now()>=expires||Buffer.byteLength(JSON.stringify(value),'utf8')>(value.kind==='long-pptx'?MAX_ASSEMBLED_PPTX_BYTES:MAX_PLAN_BYTES))return false;
   dropLongCheckpoint(key);
   while(longCheckpoints.size>=MAX_LONG_CHECKPOINTS)dropLongCheckpoint(longCheckpoints.keys().next().value);
   const timer=setTimeout(()=>dropLongCheckpoint(key),expires-Date.now());timer.unref?.();
@@ -1176,8 +1177,140 @@ async function generateLongArtifact(options,spec){
   if(signal?.aborted)return null;
   return {card,usage:usageKnown?usage:null,longDocument:{parts:outline.parts.length,words,targetPages:[spec.min,spec.max],...(resumed&&{resumedParts:resumed})}};
 }
+// Large deck requests have an explicit bound and independent small plans.
+// A complete assembled deck uses a separate, internal validation limit. No
+// provider call may return >40 slides or >256 KiB; quotas remain unchanged.
+function longPptxSpec(format,prompt){
+  if(format!=='pptx')return null;
+  const raw=String(prompt||''),text=numericSlideWords(raw);
+  const ranges=[...text.matchAll(/\b(\d{1,3})\s*(?:-|\u2013|\u2014|to)\s*(\d{1,3})\s*(?:-\s*)?slides?\b/gi)].map(m=>[Number(m[1]),Number(m[2])]);
+  // Exact requests remain exact; an approximate range chooses its midpoint.
+  const count=exactPptxSlideCount(raw),loose=[...text.matchAll(/\b(?:target(?:\s+approximately)?|approximately|roughly|around|about|with|of|exactly|total(?: of)?)\s+(\d{1,3})\s*(?:-\s*)?slides?\b/gi)].map(m=>Number(m[1]));
+  let min,max;
+  if(ranges.length){if(new Set(ranges.map(r=>r.join(':'))).size!==1)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Conflicting slide ranges. Choose one slide count.');[min,max]=ranges[0];}
+  else if(count!==null){min=max=count;}
+  else if(new Set(loose).size===1){min=max=loose[0];}
+  else return null;
+  if(max<=40)return null;
+  if(min<1||max<min||max>MAX_ASSEMBLED_SLIDES)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a deck with at most 150 requested slides.');
+  const target=Math.floor((min+max)/2);if(target<=40)return null;
+  // Educational briefs often explicitly number modules, each followed by its
+  // learning topics. Keep complete module blocks, not just a shortened topic.
+  const marks=[...raw.matchAll(/^\s*#{1,6}\s+((?:module|chapter|unit|lesson)\s+\d{1,3}\s*[:.\-–]\s*[^\r\n]{1,120})\s*$/gmi)];
+  if(marks.length>24)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose at most 24 explicit modules in one deck.');
+  const modules=marks.map((m,i)=>{
+    const after=raw.slice(m.index+m[0].length);
+    const next=after.search(/^\s*#{1,6}\s+[^\r\n]+/m);
+    const detail=after.slice(0,next>=0?next:undefined).trim();
+    const topics=[...detail.matchAll(/^\s*[-*]\s+([^\r\n]+)$/gm)].map(m=>m[1].trim());
+    if(topics.length>80||topics.some(t=>t.length>200)||new Set(topics.map(normTopic)).size!==topics.length)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Explicit module topics must be distinct and bounded.');
+    return {heading:m[1].trim(),detail,topics};
+  });
+  const unique=new Set(modules.map(m=>normTopic(m.heading)));if(unique.size!==modules.length||modules.some(m=>m.detail.length>7000))throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Large deck modules must be distinct and bounded.');
+  return {min,max,target,modules,parts:Math.max(modules.length,Math.ceil(target/10))};
+}
+function largeDeckTitle(prompt){
+  const raw=String(prompt||'');const bold=raw.match(/\btitled\s*:\s*\r?\n\s*\*\*([^\r\n*]{1,170})\*\*/i);
+  return bold?bold[1].trim():documentTitle(prompt,'',[]);
+}
+async function planLongPptxOutline({prompt,spec,signal,stream,auth}){
+  const {CHAT_LIMITS}=require('./gateway-client');
+  const text=JSON.stringify({request:prompt,groups:spec.parts,slides:spec.target});
+  if(Buffer.byteLength(text,'utf8')>CHAT_LIMITS.text)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','The deck request exceeds input limits.');
+  const instruction='Return only JSON {"title":"Whole deck title","parts":[{"heading":"Unique topic group","detail":"Specific concepts to cover"}]}. Exactly '+spec.parts+' distinct sequential groups. Preserve every requested module and topic, avoid repeated claims or filler. Do not invent facts, sources, links or tools.';
+  for(let attempt=0;attempt<2;attempt++){
+    if(signal?.aborted)return null;
+    let out;try{out=await stream({...auth,model:'text_fast',text,history:[],tools:[],signal,temperature:0.2,continuationRetry:true,responseFormat:'json',systemInstruction:instruction+(attempt?' Regenerate complete valid outline JSON.':'')});}catch(error){if(signal?.aborted)return null;throw plannerError(error);}
+    if(out.aborted||signal?.aborted)return null;
+    try{
+      if(out.truncated||typeof out.text!=='string'||Buffer.byteLength(out.text)>MAX_PLAN_BYTES)bad();
+      let parsed;try{parsed=JSON.parse(out.text.trim().replace(/^\x60\x60\x60(?:json)?\s*\n([\s\S]*?)\n\x60\x60\x60$/i,'$1'));}catch{bad();}
+      fields(parsed,['title','parts']);const title=str(parsed.title,170);
+      if(!Array.isArray(parsed.parts)||parsed.parts.length!==spec.parts)bad();
+      const parts=parsed.parts.map(p=>{fields(p,['heading','detail']);return {heading:str(p.heading,120),detail:str(p.detail,1000)};});
+      if(new Set(parts.map(p=>normTopic(p.heading))).size!==parts.length)bad();
+      return {title,parts,usage:out.usage};
+    }catch(error){if(attempt||error?.code!=='FLOW_ARTIFACT_PLAN_INVALID')throw error;}
+  }
+}
+const slideIdentity=slide=>normTopic([slide.title,slide.body,...slide.bullets,JSON.stringify(slide.visual||'')].join(' '));
+const slideCoverage=slide=>normTopic([slideIdentity(slide),slide.notes].join(' '));
+function validateDeckPart(plan,part,seen){
+  if(plan.slides.length!==part.count)bad();
+  const texts=plan.slides.map(slideIdentity),all=plan.slides.map(slideCoverage).join(' ');
+  if(new Set(texts).size!==texts.length||texts.some(x=>!x||seen.has(x)))bad();
+  // Require the assigned module/group heading as visible slide text or notes.
+  // This is only a structural check, never claim technical correctness.
+  const topic=normTopic(part.heading.replace(/^(?:module|chapter|unit|lesson)\s+\d+\s*[:.\-–]\s*/i,''));
+  if(topic&&!(' '+all+' ').includes(' '+topic+' '))bad();
+  if(part.topics?.some(t=>!(' '+all+' ').includes(' '+normTopic(t)+' ')))bad();
+}
+async function generateLongPptx(options,spec){
+  const {prompt,signal,stream,store,auth,guidance,runStage}=options;
+  const {CHAT_LIMITS}=require('./gateway-client');
+  const stage=(label,fn)=>runStage?runStage(label,fn,signal):fn();
+  const scopeCurrent=()=>!options.currentScope||!options.resumeScope||options.currentScope()===options.resumeScope;
+  if(!scopeCurrent())return null;
+  const key=options.currentScope?.()===options.resumeScope?checkpointKey(options):null;
+  const saved=takeLongCheckpoint(key);const resumes=saved?saved.resumes+1:0,expires=saved?.expires||Date.now()+LONG_CHECKPOINT_TTL;
+  let title=saved?.title||largeDeckTitle(prompt),theme=saved?.theme||explicitArtifactTheme(prompt),slides=saved?.slides||[],queue=saved?.queue;
+  let usage=null,usageKnown=!saved;
+  const addUsage=u=>{if(!u)usageKnown=false;else usage=usage?combinedArtifactUsage(usage,u):u;};
+  if(saved)await stage('Resume '+saved.completed+' validated slide group(s)',async()=>{});
+  if(!queue){
+    let groups;
+    if(spec.modules.length){groups=spec.modules;}
+    else{const outline=await stage('Plan large presentation outline',()=>planLongPptxOutline({prompt,spec,signal,stream,auth}));if(!outline||signal?.aborted||!scopeCurrent())return null;groups=outline.parts;title=outline.title;addUsage(outline.usage);}
+    // Allocate exactly the requested target, then divide any oversized module
+    // into subgroups of at most ten slides. Each module stays together.
+    queue=[];
+    for(let i=0;i<groups.length;i++){
+      const count=Math.floor(spec.target*(i+1)/groups.length)-Math.floor(spec.target*i/groups.length);
+      if(count<1)bad();
+      const chunks=Math.ceil(count/10);
+      for(let j=0;j<chunks;j++){
+        const topics=groups[i].topics||[];
+        queue.push({...groups[i],topics:topics.slice(Math.floor(topics.length*j/chunks),Math.floor(topics.length*(j+1)/chunks)),count:Math.floor(count*(j+1)/chunks)-Math.floor(count*j/chunks),segment:j+1,segments:chunks});
+      }
+    }
+    if(queue.length>40)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Large deck requires too many independent planning groups.');
+  }
+  let completed=saved?.completed||0,totalParts=completed+queue.length;
+  const seen=new Set(slides.map(slideIdentity));
+  const expiry=()=>expires>Date.now()&&options.currentScope?.()===options.resumeScope;
+  while(queue.length){
+    if(signal?.aborted||!scopeCurrent())return null;
+    const part=queue[0];
+    const stagePrompt=JSON.stringify({originalRequest:prompt,wholeDeckTitle:title,slideRange:[slides.length+1,slides.length+part.count],totalSlides:spec.target,group:part.heading,groupBrief:part.detail,assignedTopics:part.topics||[],segment:part.segment,segments:part.segments,previousTitles:slides.map(s=>s.title)})+'\nGenerate only this assigned slide group. Use the exact named group heading visibly or in speaker notes, distribute its assignedTopics across the group; include each exact assigned phrase in visible text or meaningful speaker notes, not a bare checklist. Avoid repeating previous titles/content. Use exactly the assigned slide count; no separate cover for every group. Include practical explanations and examples as requested. Do not claim external research, code execution or verification you did not perform. Leave full code in readable speaker notes when a code panel cannot fit. Do not use unsupported animation, arbitrary markup, or scripts.';
+    if(Buffer.byteLength(stagePrompt,'utf8')>CHAT_LIMITS.text)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Large deck group exceeds gateway input limits.');
+    if(Buffer.byteLength(artifactInstruction('pptx',guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Presentation guidance exceeds gateway limits.');
+    const capture={create:async(raw,fmt)=>parsePlan(raw,fmt)};
+    let result;
+    try{result=await stage('Write slide group '+(completed+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],store:capture,forcedTheme:theme,forcedSlideCount:part.count,validatePlan:plan=>validateDeckPart(plan,part,seen)}));}
+    catch(error){
+      if(signal?.aborted||!scopeCurrent())return null;
+      const safe=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED'].includes(error?.code);
+      if(safe&&completed&&resumes<MAX_LONG_RESUMES&&expiry()&&saveLongCheckpoint(key,{kind:'long-pptx',title,theme,slides,queue,completed,resumes,expires},expires))error.resumeParts=completed;
+      throw error;
+    }
+    if(!result||signal?.aborted||!scopeCurrent())return null;
+    if(!theme)theme=result.card.theme;
+    addUsage(result.usage);for(const slide of result.card.slides){seen.add(slideIdentity(slide));slides.push(slide);}completed++;queue.shift();
+  }
+  if(signal?.aborted||!scopeCurrent())return null;
+  if(slides.length!==spec.target||slides.length<spec.min||slides.length>spec.max)bad();
+  const stem=(title||'Presentation').normalize('NFKD').replace(/[^A-Za-z0-9 _.-]+/g,' ').replace(/\.{2,}/g,'.').trim().replace(/^[^A-Za-z0-9]+|[ .]+$/g,'').slice(0,85).replace(/[ .]+$/g,'')||'Presentation';
+  const raw=JSON.stringify({filename:stem+'.pptx',title:title||'Presentation',theme:theme||DEFAULT_THEME,slides});
+  try{parsePlan(raw,'pptx',{assembledDeck:true});}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Assembled presentation exceeded safe validation limits.');}
+  if(signal?.aborted||!scopeCurrent())return null;
+  const card=await stage('Render complete '+spec.target+'-slide presentation',()=>store.create(raw,'pptx',{signal,assembledDeck:true}));
+  if(signal?.aborted||!scopeCurrent())return null;
+  return {card,usage:usageKnown?usage:null,longPptx:{slideCount:spec.target,parts:totalParts,requestedRange:[spec.min,spec.max],...(saved&&{resumedParts:saved.completed})}};
+}
 async function generateArtifact(options){
   if(options.signal?.aborted)return null;
+  const deck=longPptxSpec(options.format,options.prompt);
+  if(deck)return generateLongPptx(options,deck);
   const spec=longDocumentSpec(options.format,options.prompt);
   return spec?generateLongArtifact(options,spec):generateSingleArtifact(options);
 }
@@ -1330,4 +1463,4 @@ async function generateHistoryArtifact({format,evidence,synthesize,signal,store,
   const card=await store.create(raw,format,{signal});
   return {card,localCopy:true,...(fallbackReason&&{fallbackReason})};
 }
-module.exports={xlsxLimitations,annotateArtifactLimitations,validateExactHistoryWorkbook,publicEvidence,appEvidence,historyArtifactEvidence,historyExportPlan,routeFiles,evidencePlan,generateEvidenceArtifact,generateHistoryArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,longDocumentSpec,exactPptxSlideCount,artifactExportError,clearLongCheckpoints,MAX_PLAN_BYTES,MAX_FILE_BYTES};
+module.exports={xlsxLimitations,annotateArtifactLimitations,validateExactHistoryWorkbook,publicEvidence,appEvidence,historyArtifactEvidence,historyExportPlan,routeFiles,evidencePlan,generateEvidenceArtifact,generateHistoryArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,longDocumentSpec,longPptxSpec,exactPptxSlideCount,artifactExportError,clearLongCheckpoints,MAX_PLAN_BYTES,MAX_FILE_BYTES};
