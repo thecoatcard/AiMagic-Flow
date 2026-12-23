@@ -65,3 +65,41 @@ test('actual target range 100–150 selects 125 slides and distributes every exp
  const seen=[];const result=await a.generateArtifact({format:'pptx',prompt:larger,stream:async p=>{const context=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]);seen.push(...context.assignedTopics);return fixture(p);},store:{create:async(raw,fmt,opts)=>a.parsePlan(raw,fmt,opts)}});
  assert.equal(result.card.slides.length,125);assert.equal(seen.length,24);assert.deepEqual(new Set(seen),new Set(spec.modules.flatMap(m=>m.topics)));
 });
+test('durable checkpoint captures validated batches and resumes after process-memory loss',async()=>{
+ a.clearLongCheckpoints();const disk=new Map(),snapshots=[];
+ const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>{disk.set(k,structuredClone(v));snapshots.push([k,structuredClone(v)]);},remove:async k=>disk.delete(k)};
+ const scope='owner-a/conversation-7';let calls=0;
+ const opts={format:'pptx',prompt,guidance:'test',resumeScope:scope,currentScope:()=>scope,checkpointStore,store:{create:async(raw)=>a.parsePlan(raw,'pptx',{assembledDeck:true})}};
+ await assert.rejects(a.generateArtifact({...opts,stream:async p=>{calls++;return fixture(p,{wrong:calls>=3});}}),e=>e.resumeParts===2);
+ assert.equal(snapshots[0][1].value.completed,1);assert.equal(snapshots[1][1].value.completed,2);assert.equal(disk.size,1);
+ assert.equal(snapshots[0][1].expires,snapshots[1][1].expires);assert.ok(snapshots[0][1].expires<=Date.now()+15*60_000);
+ a.clearLongCheckpoints();const firsts=[];
+ const result=await a.generateArtifact({...opts,stream:async p=>{firsts.push(JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0]);return fixture(p);}});
+ assert.equal(firsts[0],21);assert.equal(result.card.slides.length,120);assert.equal(disk.size,0);
+ // A snapshot of a completed group taken while the original process was
+ // still running must also be usable after an abrupt restart.
+ const [key,firstRecord]=snapshots[0];disk.set(key,firstRecord);a.clearLongCheckpoints();
+ const afterCrash=[];await a.generateArtifact({...opts,stream:async p=>{afterCrash.push(JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0]);return fixture(p);}});
+ assert.equal(afterCrash[0],11);assert.equal(disk.size,0);
+});
+test('persistent checkpoint exact scope and deadline validation, cancel cleanup and unknown failure fail closed',async()=>{
+ a.clearLongCheckpoints();const disk=new Map();
+ const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ let scope='owner-a/chat-a',calls=0;
+ const opts={format:'pptx',prompt,guidance:'same',currentScope:()=>scope,checkpointStore,store:{create:async()=>assert.fail('must not render')}};
+ await assert.rejects(a.generateArtifact({...opts,resumeScope:scope,stream:async p=>fixture(p,{wrong:++calls>1})}),e=>e.resumeParts===1);
+ const [key,record]=[...disk.entries()][0];a.clearLongCheckpoints();
+ for(const different of ['owner-b/chat-a','owner-a/chat-b']){
+   scope=different;const abort=new AbortController();let first;
+   await a.generateArtifact({...opts,resumeScope:scope,signal:abort.signal,stream:async p=>{first=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0];abort.abort();return {aborted:true};}});
+   assert.equal(first,1);assert.deepEqual(disk.get(key),record);
+ }
+ scope='owner-a/chat-a';disk.set(key,{...record,expires:Date.now()-1});
+ let first;const abort=new AbortController();await a.generateArtifact({...opts,resumeScope:scope,signal:abort.signal,stream:async p=>{first=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0];abort.abort();return {aborted:true};}});
+ assert.equal(first,1);assert.equal(disk.size,0);
+ disk.set(key,record);let resumed;const cancel=new AbortController();
+ await a.generateArtifact({...opts,resumeScope:scope,signal:cancel.signal,stream:async p=>{resumed=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0];cancel.abort();return {aborted:true};}});
+ assert.equal(resumed,11);assert.equal(disk.size,0);
+ disk.set(key,record);await assert.rejects(a.generateArtifact({...opts,resumeScope:scope,stream:async()=>{throw new Error('unknown');}}));
+ assert.equal(disk.size,0);a.clearLongCheckpoints();
+});
