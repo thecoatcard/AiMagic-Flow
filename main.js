@@ -86,6 +86,7 @@ const { publicQueryAllowed, searchStatusMessage } = require('./chat-query-plan')
 const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsVisibleSourceSlides,newsCoverageError,shouldComposeNewsLocally}=require('./chat-artifact-news');
 const {collectResearchArtifact,validateResearchArtifact}=require('./chat-research-artifact');
 const {artifactIntentCandidate,classifySemanticArtifact}=require('./chat-artifact-semantic-intent');
+const {createArtifactBundle}=require('./chat-artifact-bundle');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -1399,6 +1400,18 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       const signal=controller.signal;
       const current=()=>!signal.aborted&&sessionGuard.isCurrent(generation)&&!signingOut;
       const evidence=[],sources=[],cards=[];
+      // Stable owner + conversation identity lets the same explicitly retried
+      // request resume after restart; generation/current guards ensure an
+      // in-flight old session can never read or write another account's vault.
+      const resumeScope=()=>current()&&approvalAccount()&&continuationKey?JSON.stringify([gatewayAuth.baseUrl,approvalAccount(),conversationId]):null;
+      const initialScope=resumeScope();
+      const checkpointStore=initialScope?{
+        get:async key=>resumeScope()===initialScope?privateVault.get('artifact-checkpoint',key):null,
+        put:async(key,record)=>{if(resumeScope()!==initialScope)throw Error('Artifact scope changed.');privateVault.put('artifact-checkpoint',key,record);},
+        remove:async key=>{if(resumeScope()===initialScope)privateVault.remove('artifact-checkpoint',key);},
+      }:null;
+      const bundle=createArtifactBundle({deliverables:format.deliverables,formats:format.formats,scope:initialScope,currentScope:resumeScope,prompt,store:generatedFiles,signal,onStage:(label,task,s)=>telemetry.trackTool(label,task,s)});
+      cards.push(...bundle.reusedCards);
       const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>{if(ext==='xlsx'&&format.source==='history')files.validateExactHistoryWorkbook(raw,prompt,evidence);return generatedFiles.create(files.annotateArtifactLimitations(raw,ext,prompt),ext,opts);},opts?.signal)};
       let detailedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[],researchResult=null;
       const localNewsPlan=()=>{
@@ -1409,12 +1422,17 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       };
       const finish=text=>{
         if(!current())return {aborted:true,sources:[]};
+        const summary=bundle.summary();if(summary)text+=' '+summary;
         send('chat:chunk',text);
         for(const card of cards)send('chat:file',card);
         return {text,sources};
       };
       if(format.error)return finish(format.error);
       try{
+        if(bundle.primaryFormats.length===0&&bundle.reusedCards.length){
+          cards.push(...await bundle.complete());
+          return finish('Available files: '+cards.map(c=>c.name).join(', ')+'.');
+        }
         if(format.source==='apps'){
           if(!useApps)return finish('Enable connected apps before exporting private data.');
           reportActivity('Collecting verified app records');
@@ -1453,7 +1471,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           if(!evidence.length)return finish('What topic or previous answer should the downloadable file contain?');
         }
         if(format.source!=='model'&&!evidence.length)return finish(detailedNews?'Verified dated news headlines may be available, but no matching article details could be retrieved. No file was created. Try again or request a narrower news topic.':'No source content was available. No file was created.');
-        for(const ext of format.formats){
+        for(const ext of bundle.primaryFormats){
           if(!current())return {aborted:true,sources:[]};
           reportActivity('Creating '+ext.toUpperCase()+' file');
           if(shouldComposeNewsLocally(ext,detailedNews,format.synthesize,prompt)){
@@ -1479,7 +1497,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
               if(!detailedNews||ext!=='pptx'||!safeFallback||!current())throw error;
               // No provider retry or new data access here. Use the already retrieved, verified excerpts.
               cards.push(await documentStore.create(JSON.stringify(localNewsPlan()),ext,{signal}));
-              newsLocalFallback=true;continue;
+              bundle.remember(cards.at(-1));newsLocalFallback=true;continue;
             }
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
@@ -1489,16 +1507,17 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             const raw=JSON.stringify(files.evidencePlan(ext,evidence,{prompt}));
             cards.push(await documentStore.create(raw,ext,{signal}));
           }else{
-            const resumeScope=()=>current()&&approvalAccount()&&continuationKey?JSON.stringify([gatewayAuth.baseUrl,approvalAccount(),generation,conversationId]):null;
-            const result=await files.generateArtifact({resumeScope:resumeScope(),currentScope:resumeScope,format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
+            const result=await files.generateArtifact({resumeScope:initialScope,currentScope:resumeScope,checkpointStore,format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
             if(usage)flowEngine.recordUsage(usage);
             cards.push(result.card);
           }
+          bundle.remember(cards.at(-1));
         }
-        return finish('Created '+cards.map(c=>c.name).join(', ')+'.'+(format.formats.includes('xlsx')&&files.xlsxLimitations(prompt).length?' Partial workbook: '+files.xlsxLimitations(prompt).map(x=>x.detail).join(' ')+' See the Export limitations sheet.':'')+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
+        cards.push(...await bundle.complete());
+        return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'.':'No file was created.')+(format.formats.includes('xlsx')&&files.xlsxLimitations(prompt).length?' Partial workbook: '+files.xlsxLimitations(prompt).map(x=>x.detail).join(' ')+' See the Export limitations sheet.':'')+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
       }catch(error){
         return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'. ':'')+
           (error?.code==='FLOW_NEWS_EXACT_COUNT'?'Verified content and visible sources do not fit exactly '+error.requestedSlides+' slides without padding or omission. No PPTX was created. Try '+error.availableSlides+' slides or adjust the requested number of stories.':files.artifactExportError(error)));
