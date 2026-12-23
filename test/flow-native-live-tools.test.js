@@ -762,6 +762,17 @@ test('native Gmail current metadata-only scope projects omitted payload flag on 
   await h.action('gmail-excess',READ,{query:'WANotifier',max_results:3});assert.equal(h.cards.length,1);assert.equal(h.executes.length,1);h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();
  }finally{await h.svc.end();}
 });
+test('native exact Gmail subject-date request keeps sender/subject query and inbox scope without body or receipt leakage',async()=>{
+ const query='from:status@example.invalid subject:"Worker job failed"',prompt='Search Gmail inbox with exact query '+query+' and return the latest three subjects and dates only. No message bodies.';
+ const schema={type:'object',properties:{query:{type:'string'},max_results:{type:'integer'},include_payload:{type:'boolean'}},required:['query']};
+ const h=fixture({searchOverride:()=>({status:'available',items:[{tool:READ,inputSchema:schema},{tool:THREAD,inputSchema:schemas[THREAD]}],resultCount:2,matchCount:2,truncated:false}),metaOverride:t=>({tool:t,version:'v1',readOnly:true,schemaStatus:'available',inputSchema:t===READ?schema:schemas[THREAD]}),execute:()=>({resultType:'completed',successful:true,readConnectionMarker:MARKER,data:{messages:[{subject:'Worker job failed',date:'2026-12-20',sender:'Fixture',body:'NO BODY',snippet:'NO SNIPPET',messageId:'receipt-id'},{subject:'Your verification code 123456',date:'2026-12-21'}]}})});
+ await h.svc.start();try{
+  h.speak(prompt);await h.discover('gmail-exact-discovery','Gmail metadata search');const result=await h.action('gmail-exact-read',READ,{query,max_results:3});
+  assert.equal(result?.status,'done');assert.equal(h.cards.length,0);assert.equal(h.executes.length,1);assert.deepEqual(h.executes[0].arguments,{query:query+' in:inbox',max_results:3,include_payload:false});assert.equal(h.executes[0].readConnectionMarker,MARKER);
+  assert.deepEqual(result.result.messages,[{subject:'Worker job failed',date:'2026-12-20',sender:'Fixture'}]);assert.doesNotMatch(JSON.stringify(result),/NO BODY|NO SNIPPET|receipt-id|123456/);
+  const detail=await h.action('gmail-unsafe-detail',THREAD,{thread_id:THREAD_ID});assert.equal(detail?.status,'error');assert.equal(h.cards.length,0);assert.equal(h.executes.length,1);
+ }finally{await h.svc.end();}
+});
 test('native GitHub named repo read and explicit next-turn file read need no cards; secrets and different path remain manual',async()=>{
  const args={owner:'thecoatcard',repo:'AiMagicBackend',path:'docs.md'},prior='Read docs.md from GitHub thecoatcard/AiMagicBackend repository';
  const h=fixture({compact:true});await h.svc.start();h.speak(prior);const found=await h.discover('github-discover','GitHub repository content');assert.equal(found.tools[0].tool,GITHUB);

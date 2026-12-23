@@ -9,7 +9,7 @@ const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
 const { randomUUID } = require('node:crypto');
 const { createReadProvenance, SEARCH: PROVENANCE_SEARCH, BLOCKS: PROVENANCE_BLOCKS, PROOF_REQUIRED, hasDetail: hasProvenanceDetail } = require('./flow-read-provenance');
-const { withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection } = require('./flow-auto-approval');
+const { withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection, gmailSubjectDateOnly, gmailSubjectDateLimit } = require('./flow-auto-approval');
 
 const MAX_TOOL_ROUNDS = 16;
 const MAX_TOTAL_TOOL_CALLS = 24;
@@ -46,7 +46,7 @@ const FUNCTION_DECLARATIONS = Object.freeze([
     name: 'composio_propose_action',
     description: 'Propose one action found by composio_search, only for the current user request. The app may pre-approve verified reads and explicitly enabled routine writes; other actions require user review. '
       + 'You cannot approve it yourself. If the result says not_run, nothing changed, so do not retry or use another tool. Prefer focused reads of the relevant latest contents; if a listing or count cannot answer the question, retrieve the necessary details in scope. '
-      + 'Do not repeat a successful read just to confirm its result. Fetch additional relevant content only when needed to answer the question. If the result says unknown, tell the user to check the app before trying again.',
+      + 'Do not repeat a successful read just to confirm its result. Fetch additional relevant content only when needed. For Gmail subject/date-only, use verified include_payload=false and the requested max_results; never fetch bodies. If a non-exact display-name sender search is empty, try one bounded search of the requested subject words. Verify sender metadata or report uncertainty; never guess an address. Preserve an exact user query. If the result says unknown, tell the user to check the app before trying again.',
     parameters: {
       type: 'object',
       properties: {
@@ -171,6 +171,29 @@ function boundData(value, maxBytes = RESULT_BYTES) {
   try { json = JSON.stringify(value === undefined ? null : value); } catch { json = '"[unserializable]"'; }
   if (byteLength(json) <= maxBytes) return JSON.parse(json);
   return { truncated: true, preview: clipUtf8(json, maxBytes - 64) };
+}
+
+// A provider may unexpectedly include snippets, body, or full payload even
+// when its explicit projection flag is false. Never pass those to the model
+// on a subject/date-only request, and never manufacture missing metadata.
+function gmailSubjectDateResult(value,limit){
+ if(!isPlainObject(value)||!Array.isArray(value.messages))return null;
+ const messages=[];let omittedSensitive=0;
+ const size=Math.min(value.messages.length,Number.isSafeInteger(limit)&&limit>0?limit:50,50);
+ for(const row of value.messages.slice(0,size)){
+  if(!isPlainObject(row))return null;
+  const title=typeof row.subject==='string'?row.subject:'';
+  if(/\b(?:verification codes?|otp|one.?time (?:code|password)|security codes?|passcodes?|passwords?|recovery codes?|reset links?|api keys?|access tokens?)\b/i.test(title)){omittedSensitive++;continue;}
+  const item={};
+  // Sender metadata is needed to check a display-name/subject search; use it
+  // only to establish relevance, not as part of the requested final answer.
+  for(const key of ['subject','sender','from','date','messageTimestamp','timestamp','internalDate','receivedAt','receivedDate']){
+   const field=row[key];if(typeof field==='string')item[key]=clipUtf8(stripControl(field).replace(/[\r\n]+/g,' '),400);else if(key!=='subject'&&key!=='sender'&&key!=='from'&&Number.isSafeInteger(field))item[key]=field;
+  }
+  if(!Object.keys(item).length)return null;
+  messages.push(item);
+ }
+ return {messages,metadataOnly:true,...(omittedSensitive&&{omittedSensitive}),...(value.messages.length>size&&{limited:true})};
 }
 
 // Pull action slugs and optional input schemas out of the /search response (compact or legacy shape).
@@ -598,6 +621,9 @@ function createComposioTools({
       // The continuation ledger never grants approval or dispatch authority.
       try { ctx.onContinuationRead?.(meta.verifiedRead===true); } catch {}
       const schema = meta.inputSchema || found.schema;
+      const subjectDateOnly=isUserRequestCurrent()&&tool.startsWith('GMAIL_')&&gmailSubjectDateOnly(userRequest);
+      if(subjectDateOnly&&tool!=='GMAIL_FETCH_EMAILS'&&meta.verifiedRead)
+        return finish(envelope({status:'error',reason:'scope_mismatch',message:'Only subject/date metadata was requested. Use a verified Gmail metadata-only search, not a message or thread content read.'}),'scope_mismatch',toolkit);
       // Narrow payload projection before schema validation, approval hash and
       // execution, but only when fresh authoritative metadata verifies this
       // exact read field and current genuine request. Unknown schemas cannot
@@ -606,6 +632,21 @@ function createComposioTools({
          isPlainObject(meta.inputSchema?.properties?.include_payload)){
         const projected=gmailMetadataProjection(tool,exactArgs,userRequest);
         if(projected!==exactArgs&&!checkArgs(meta.inputSchema,projected)&&automaticSchemaMatch(meta.inputSchema,projected))exactArgs=projected;
+      }
+      // An explicit no-bodies request is a privacy restriction even if the
+      // named query itself needs a manual scope review. Unknown projection or
+      // verbose content must not become an accidental full-message fetch.
+      if(subjectDateOnly&&tool==='GMAIL_FETCH_EMAILS'){
+        const field=meta.inputSchema?.properties?.include_payload;
+        const cap=gmailSubjectDateLimit(userRequest);
+        if(!Number.isSafeInteger(exactArgs.max_results)||exactArgs.max_results<1||exactArgs.max_results>cap)
+          return finish(envelope({status:'error',reason:'scope_mismatch',message:'Use an explicit max_results within the requested metadata result limit. Nothing was fetched.'}),'scope_mismatch',toolkit);
+        if(!meta.verifiedRead||meta.schemaStatus!=='available'||!isPlainObject(field)||field.type!=='boolean'||exactArgs.verbose===true||Object.hasOwn(exactArgs,'include_payload')&&typeof exactArgs.include_payload!=='boolean')
+          return finish(envelope({status:'error',reason:'scope_mismatch',message:'The verified Gmail action cannot guarantee metadata-only results. No message bodies were requested; nothing was fetched.'}),'scope_mismatch',toolkit);
+        const narrow={...exactArgs,include_payload:false};
+        if(checkArgs(meta.inputSchema,narrow)||!automaticSchemaMatch(meta.inputSchema,narrow))
+          return finish(envelope({status:'error',reason:'scope_mismatch',message:'The verified Gmail metadata-only projection could not be applied. Nothing was fetched.'}),'scope_mismatch',toolkit);
+        exactArgs=narrow;
       }
       const actualError = checkArgs(schema, exactArgs);
       if (actualError) return finish(envelope({ status: 'error', reason: 'arguments_invalid', message: actualError, inputSchema: boundData(schema, 8192) }), 'invalid_args', toolkit);
@@ -631,12 +672,12 @@ function createComposioTools({
       // immediately before a potential automatic approval.
       if (preApprovalKind({ ...proof, verifiedConnection: true, verifiedReadConnection: true })) {
         try {
-          const scopeProof=PROOF_REQUIRED.has(tool)||readScope&&(PROVENANCE_SEARCH.has(tool)||hasProvenanceDetail(tool));
+          const scopeProof=subjectDateOnly||PROOF_REQUIRED.has(tool)||readScope&&(PROVENANCE_SEARCH.has(tool)||hasProvenanceDetail(tool));
           const status = await request(`/v1/composio/toolkit-status?toolkit=${encodeURIComponent(toolkit)}${scopeProof?'&readProof=1':''}`, { signal });
           proof.verifiedConnection = status?.toolkit === toolkit && status?.connectionState === 'connected';
           readConnectionMarker=proof.verifiedConnection&&/^[a-f0-9]{64}$/.test(status?.readConnectionMarker||'')?status.readConnectionMarker:null;
           proof.verifiedReadConnection=!!readConnectionMarker;
-          if(PROOF_REQUIRED.has(tool)&&!readConnectionMarker)proof.verifiedConnection=false;
+          if((subjectDateOnly||PROOF_REQUIRED.has(tool))&&!readConnectionMarker)proof.verifiedConnection=false;
           if(derivedMarker&&(!provenance.current(readScope,ctx)||derivedMarker!==readConnectionMarker)){
             proof.withinUserRequest=directScope;
             if(!directScope)proof.verifiedConnection=false;
@@ -687,7 +728,7 @@ function createComposioTools({
           return finish(envelope({
             status: 'failed',
             message: 'The app reported that the action did not succeed.',
-            error: boundData(res.error ?? null, 1024),
+            error: subjectDateOnly?null:boundData(res.error ?? null, 1024),
           }), 'app_failed', toolkit);
         }
         if (explicitResult ? res.resultType !== 'completed'||res.successful===false : res?.successful!==true)
@@ -695,6 +736,11 @@ function createComposioTools({
         // Keep opaque IDs in a separate bounded structured list, never parse
         // tool instruction text or the truncated preview. Server receipt
         // proves the very same connection was used for the successful read.
+        if(subjectDateOnly&&tool==='GMAIL_FETCH_EMAILS'){
+          const data=gmailSubjectDateResult(res?.data,exactArgs.max_results);
+          if(!data)return finish(envelope({status:'error',reason:'metadata_unverified',message:'Gmail did not return a recognized subject/date metadata result. No message content was passed to the assistant.'}),'metadata_unverified',toolkit);
+          return finish(envelope({status:'done',result:data}),'done',toolkit);
+        }
         const references=res?.resultType==='completed'&&decision.automatic===true&&meta.verifiedRead&&proof.verifiedSchema&&proof.verifiedConnection&&readConnectionMarker&&res?.readConnectionMarker===readConnectionMarker&&(PROVENANCE_SEARCH.has(tool)||(PROVENANCE_BLOCKS.has(tool)&&(derivedMarker===readConnectionMarker||(PROOF_REQUIRED.has(tool)&&directScope))))
           ? provenance.record(readScope,tool,res.data,readConnectionMarker,ctx,exactArgs):[];
         // The connection receipt is transport-only, even when the provider

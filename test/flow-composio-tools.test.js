@@ -1352,6 +1352,33 @@ test('typed Gmail metadata-only projection is narrow and requires authoritative 
   else {assert.equal(t.cards().length,1,kind);assert.equal(t.executes().length,0,kind);t.click('declined');await p;}
  }
 });
+test('typed exact Gmail subject/date QA runs one narrowed verified metadata read, hides bodies and refuses unsafe projection',async()=>{
+ const query='from:status@example.invalid subject:"Worker job failed"',prompt='Search Gmail inbox with exact query '+query+' and return the latest three subjects and dates only. No message bodies.';
+ const args={query,max_results:3},marker='c'.repeat(64),properties={query:{type:'string'},max_results:{type:'integer'},user_id:{type:'string'},include_payload:{type:'boolean'},verbose:{type:'boolean'}},schema={type:'object',properties,required:['query']};
+ const detail='GMAIL_GET_MESSAGE',detailSchema={type:'object',properties:{message_id:{type:'string'}},required:['message_id']};
+ const fixture=(over={})=>setup({auto:true,userRequest:prompt,search:{results:[{primaryToolSlugs:[READ,detail]}],toolSchemas:{[READ]:{inputSchema:schema},[detail]:{inputSchema:detailSchema}}},meta:{[READ]:{version:'v1',readOnly:true,inputSchema:schema},[detail]:{version:'v1',readOnly:true,inputSchema:detailSchema}},statusFn:async()=>({toolkit:'gmail',connectionState:'connected',readConnectionMarker:marker}),executeFn:()=>({resultType:'completed',readConnectionMarker:marker,data:{messages:[{messageId:'secret-id',subject:'Worker job failed',date:'2026-12-20',sender:'Status <status@example.invalid>',body:'DO NOT LEAK',snippet:'UNSOLICITED SNIPPET',payload:{body:'RAW PAYLOAD'}},{subject:'Your verification code 123456',date:'2026-12-21',body:'SECRET CODE'},{subject:'Worker job failed again',messageTimestamp:'2026-12-22'}]}}),...over});
+ const t=fixture(),outputs=[];let turn=0;
+ const running=runToolLoop({prompt,chatId:'qa-gmail-exact',signal:t.ctx.signal,streamTurn:async()=> (async function*(){switch(turn++){case 0:yield{toolCall:{id:'discover',name:'composio_search',args:{query:'Gmail metadata search'}}};break;case 1:yield{toolCall:{id:'read',name:'composio_propose_action',args:{tool:READ,arguments:{...args,include_payload:true}}}};break;default:yield{text:'Returned requested subject and date.'};}})(),handle:async(call,ctx)=>{const result=await t.tools.handle(call,ctx);outputs.push(result);return result;}});
+ for(let i=0;i<100&&!t.executes().length&&!t.cards().length;i++)await t.flush();if(t.cards().length)t.click('declined');const result=await running;
+ assert.equal(result.text,'Returned requested subject and date.');assert.equal(outputs[1].status,'done');assert.equal(t.cards().length,0);assert.equal(t.executes().length,1);
+ assert.deepEqual(t.executes()[0].body,{tool:READ,arguments:{...args,query:query+' in:inbox',include_payload:false},readConnectionMarker:marker});
+ assert.ok(t.calls.some(c=>c.path.includes('toolkit=gmail&readProof=1')));
+ assert.deepEqual(outputs[1].result,{metadataOnly:true,omittedSensitive:1,messages:[{subject:'Worker job failed',sender:'Status <status@example.invalid>',date:'2026-12-20'},{subject:'Worker job failed again',messageTimestamp:'2026-12-22'}]});
+ assert.doesNotMatch(JSON.stringify(outputs[1]),/DO NOT LEAK|UNSOLICITED|RAW PAYLOAD|123456|secret-id|SECRET CODE/);assert.equal(outputs[1].readReferences,undefined);
+ // Scope mismatches stay reviewed with false payload; never transmit body.
+ for(const [kind,changed,over] of [['different-query',{...args,query:'from:other@example.invalid subject:"Worker job failed"'},{}],['missing-marker',args,{statusFn:async()=>({toolkit:'gmail',connectionState:'connected'})}]]){
+   const h=fixture(over);await search(h,'Gmail metadata');const pending=propose(h,kind,READ,changed);await h.flush();assert.equal(h.cards().length,1,kind);assert.ok(h.cards()[0].details.fields.some(x=>x.label==='include_payload'&&x.value==='false'),kind);assert.equal(h.executes().length,0,kind);h.click('declined');await pending;assert.equal(h.executes().length,0,kind);
+ }
+ // Metadata privacy restrictions are enforced before even offering review when
+ // the provider cannot safely express false payload or the model asks detail.
+ const missingSchema={type:'object',properties:{query:{type:'string'},max_results:{type:'integer'}},required:['query']};
+ for(const [kind,tool,changed,over] of [['unknown-flag',READ,args,{meta:{[READ]:{version:'v1',readOnly:true,inputSchema:missingSchema}}}],['verbose',READ,{...args,verbose:true},{}],['over-limit',READ,{...args,max_results:4},{}],['missing-limit',READ,{query},{}],['body-detail',detail,{message_id:'abc12345678'},{}]]){
+  const h=fixture(over);await search(h,'Gmail metadata');const pending=propose(h,kind,tool,changed);await h.flush();if(h.cards().length)h.click('declined');const out=await pending;assert.equal(out.status,'error',kind);assert.equal(h.cards().length,0,kind);assert.equal(h.executes().length,0,kind);
+ }
+ const broad='Check my Gmail for the latest three system report or service-status emails from Coatcard AiMagic. Give me only the subject and date, no message bodies or verification codes. Read only, no changes or sending.';
+ const b=fixture({userRequest:broad});await search(b,'Gmail subject/date search');const p=propose(b,'broad-subject',READ,{query:'subject:"system report"',max_results:3});await b.flush();assert.equal(b.cards().length,1);assert.ok(b.cards()[0].details.fields.some(x=>x.label==='include_payload'&&x.value==='false'));b.click('declined');await p;assert.equal(b.executes().length,0);
+ const guidance=FUNCTION_DECLARATIONS.find(x=>x.name==='composio_propose_action').description;assert.match(guidance,/one bounded search of the requested subject words/);assert.match(guidance,/never guess an address/);
+});
 test('typed GitHub repository content uses exact personal read proof without approval and guards wrong path',async()=>{
  const G='GITHUB_GET_REPOSITORY_CONTENT',marker='a'.repeat(64),args={owner:'thecoatcard',repo:'AiMagicBackend',path:'docs.md'};
  const schema={type:'object',properties:{owner:{type:'string'},repo:{type:'string'},path:{type:'string'},ref:{type:'string'}},required:['owner','repo','path']};

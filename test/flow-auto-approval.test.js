@@ -237,3 +237,26 @@ test('explicit terminal mutation prohibitions permit only the exact current conn
  assert.equal(withinUserRequest('GITHUB_GET_REPOSITORY',{owner:args.owner,repo:args.repo},text,'read'),false);
  assert.equal(withinUserRequest('GMAIL_FETCH_EMAILS',{query:'unread'},'Read my Gmail unread messages. Read only: do not send.','read'),false);
 });
+
+test('exact Gmail sender/quoted subject and subject-date-only projection remain bound to current inbox and requested ceiling',()=>{
+ const {withinUserRequest,gmailMetadataProjection,gmailSubjectDateOnly,exactGmailMetadataRequest}=require('../flow-auto-approval');
+ const tool='GMAIL_FETCH_EMAILS',query='from:status@example.invalid subject:"Worker job failed"';
+ const text='Search Gmail inbox with exact query '+query+' and return the latest three subjects and dates only. No message bodies.';
+ const args={query,max_results:3},projected={...args,query:query+' in:inbox',include_payload:false};
+ assert.equal(gmailSubjectDateOnly(text),true);assert.equal(exactGmailMetadataRequest(text).limit,3);
+ assert.deepEqual(gmailMetadataProjection(tool,args,text),projected);
+ assert.deepEqual(gmailMetadataProjection(tool,{...args,include_payload:true},text),projected);
+ assert.equal(withinUserRequest(tool,projected,text,'read'),true);
+ assert.equal(withinUserRequest(tool,{...projected,max_results:2},text,'read'),true);
+ assert.equal(withinUserRequest(tool,{...projected,user_id:'me'},text,'read'),true);
+ for(const a of [args,{...args,include_payload:false},{...projected,max_results:4},{query:projected.query,include_payload:false},{...projected,user_id:'someone-else'},{...projected,account_id:'other'},{...projected,verbose:true},{...projected,include_payload:true},{...projected,query:'from:other@example.invalid subject:"Worker job failed" in:inbox'},{...projected,query:'from:status@example.invalid subject:Worker job failed in:inbox'},{...projected,query:'from:status@example.invalid in:inbox'},{...projected,query:'subject:"Worker job failed" in:inbox'},{...projected,query:projected.query+' OR in:sent'}])assert.equal(withinUserRequest(tool,a,text,'read'),false,JSON.stringify(a));
+ const noInbox=text.replace('Gmail inbox','Gmail');assert.deepEqual(gmailMetadataProjection(tool,args,noInbox),{...args,include_payload:false});
+ for(const p of ['Do not '+text, 'Quoted text: '+text, text+' Send a reply.',text.replace('subject:"Worker job failed"','subject:"verification code"'),text.replace('subject:"Worker job failed"','subject:"Worker job failed" OR in:sent'),text.replace('latest three','latest fifty'),text.replace('No message bodies.','Read the full message bodies.'),text.replace('with exact query','with broad query')]){
+  assert.equal(exactGmailMetadataRequest(p),null,p);assert.equal(withinUserRequest(tool,projected,p,'read'),false,p);
+ }
+ const broad='Check my Gmail for the latest three system report or service-status emails from Coatcard AiMagic. Give me only the subject and date, no message bodies or verification codes. Read only, no changes or sending.';
+ assert.equal(gmailSubjectDateOnly(broad),true);assert.equal(exactGmailMetadataRequest(broad),null);
+ assert.equal(withinUserRequest(tool,{query:'in:inbox',max_results:3,include_payload:false},broad,'read'),false);
+ assert.equal(withinUserRequest('GMAIL_GET_MESSAGE',{id:'abc12345'},text,'read'),false);
+ assert.equal(withinUserRequest('GMAIL_SEND_EMAIL',args,text,'write'),false);
+});
