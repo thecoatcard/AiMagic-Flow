@@ -48,3 +48,15 @@ test('an unrelated historical query cannot use current news or a private prompt'
  assert.equal(planNewsSearch('recent AI stories from 2026 to 2030',[],{now}),null);
  assert.equal(planNewsSearch('recent AI stories and my email',[],{now}),null);
 });
+
+test('long source links remain intact in editable reference fields and exact notes',async()=>{
+ const original='https://www.example.org/news/'+('long-publisher-story-segment-'.repeat(5))+'valid-article-123456.html';
+ const e=[{heading:'World: Article',url:original,publishedAt:'2025-01-10T12:00:00Z',text:['World','Article about AI research','Reported by Example Publisher; dated news feed 2025-01-10','Date source: '+original,'Public search excerpt (not full article): Researchers published extensive findings about platform adoption, evaluation performance, clinical research, and educational access across multiple regions.','Excerpt source: '+original].join('\n')}];
+ const p=parsePlan(JSON.stringify(newsExcerptPptPlan(e,[],{requestedSlides:3})),'pptx');
+ assert.equal(p.slides.length,3);
+ assert.ok(p.slides[2].body.includes(original));
+ assert.ok(p.slides[2].bullets.some(b=>b.includes('Example Publisher')&&b.includes('2025-01-10')));
+ assert.ok(p.slides[2].notes.includes(original));
+ assert.ok(p.slides[2].bullets.every(b=>b.length>1));
+ verifyMagic(await renderBuffer(p,'pptx'),'pptx');
+});

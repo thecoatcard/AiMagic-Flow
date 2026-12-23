@@ -164,20 +164,21 @@ function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false,requ
   // References must be visible, not hidden only in speaker notes. Preserve the complete
   // exact URLs in notes even if a particularly long URL needs multiple visible lines.
   // Pack without silently dropping any publisher, date or URL text.
-  const groups=[];
+  const sourceSlides=[];
   for(const x of references){
     const short=x.attribution.replace(/^Reported by /,'').replace('; dated news feed ',' | ').replace(/(\d{4}-\d{2}-\d{2})T[^\s]+/,'$1');
-    const pieces=splitExcerpt(x.label+' '+short+'\n'+x.url,150);
+    const attribution=x.label+' '+short,combined=attribution+'\n'+x.url;
     const note=[x.label+' '+x.title,x.attribution,...(x.publishedAt?['Feed timestamp: '+x.publishedAt]:[]),'Date source: '+x.dated,'Excerpt: '+x.url,''].join('\n');
     if(note.length>2500)throw Error('News excerpt provenance exceeds slide limits');
-    for(let j=0;j<pieces.length;j+=4)groups.push({bullets:pieces.slice(j,j+4),notes:note});
-  }
-  const sourceSlides=[];
-  for(const group of groups){
+    // An intact URL is a single editable line of text (the renderer can wrap
+    // it visually). Do not turn a trailing URL character into its own bullet.
+    // Use the larger body field for long links; keep the full URL in notes.
+    const group=combined.length<=150?{bullets:[combined],body:''}:x.url.length<=150?{bullets:[attribution,x.url],body:''}:x.label.length+1+x.url.length<=230?{bullets:[attribution],body:x.label+' '+x.url}:{bullets:[attribution,'Full exact article URL in the speaker notes.'],body:''};
     const prev=sourceSlides.at(-1);
-    if(prev&&prev.bullets.length+group.bullets.length<=4&&prev.notes.length+group.notes.length+1<=2500){prev.bullets.push(...group.bullets);prev.notes+='\n'+group.notes;}
-    else sourceSlides.push({title:'Sources '+(sourceSlides.length+1),body:'Publisher, verified date and article URL',bullets:[...group.bullets],notes:group.notes});
+    if(prev&&!(group.body&&prev.body)&&prev.bullets.length+group.bullets.length<=4&&prev.notes.length+note.length+1<=2500){prev.bullets.push(...group.bullets);if(group.body)prev.body=group.body;prev.notes+='\n'+note;}
+    else sourceSlides.push({title:'Sources '+(sourceSlides.length+1),body:group.body,bullets:[...group.bullets],notes:note});
   }
+  for(const slide of sourceSlides)if(!slide.body)slide.body='Publisher, verified date and article URL';
   // An explicit total includes the cover and source slides. Do not insert an
   // optional overview merely because a presentation skill was selected.
   if(requestedSlides===null){if(presentationGuidance)slides.splice(1,0,overview);}
