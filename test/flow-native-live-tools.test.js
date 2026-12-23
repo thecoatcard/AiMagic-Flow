@@ -71,7 +71,7 @@ function fixture(opts={}){
  svc=createLiveVoiceService({gates,approvals,composioTools,getAccount:()=>account,getGeneration:()=>generation,hasAuth:()=>signedIn,getAuth:()=>({gatewayUrl:'https://gw.invalid',accessToken:'fixture',installationId:'inst'}),refreshToken:async()=>null,
    createLiveSession:makeSession,send:(_c,p)=>events.push(p),ipcMain:{handle:(n,fn)=>calls.push([n,fn])},fromMainWindow:()=>true,
    getEngine:()=>({startLiveVoice:async()=>({ok:true}),stopLiveVoice:async()=>{},playLiveVoice(){},interruptLiveVoice(){},muteLiveVoice(){}}),
-   controlStart:async req=>{controlCalls.push(req);return {ok:true}},retryDelaysMs:[0],progressSpeech:async()=>null,searchPublic:opts.searchPublic,newsResearch:opts.newsResearch,
+   controlStart:async req=>{controlCalls.push(req);return {ok:true}},retryDelaysMs:[0],progressSpeech:async()=>null,progressTiming:opts.progressTiming,searchPublic:opts.searchPublic,newsResearch:opts.newsResearch,
    streamTurn:()=>{throw Error('never route native voice to text chat')},runToolLoop:()=>{throw Error('never run a text-model tool loop')}
  });
  const session=()=>sessions.at(-1);
@@ -374,7 +374,7 @@ test('provider cancellation before call delivery never opens a card or executes 
 test('private personal speech is not sent to public search, and unrelated speech cannot revive stale news geography',async()=>{
  const news=[],queries=[];
  const h=fixture({newsResearch:async plan=>{news.push(plan.region);return [];},searchPublic:async q=>{queries.push(q);return [];}});
- await h.svc.start();h.speak('Latest India news');assert.equal((await h.call('news','web_search',{query:'India news'})).status,'ok');assert.deepEqual(news,['India']);
+ await h.svc.start();h.speak('Latest India news');assert.equal((await h.call('news','web_search',{query:'India news'})).status,'failed');assert.deepEqual(news,['India']);
  h.session().h.onTurnComplete();h.speak('My salary is private');assert.equal((await h.call('private','web_search',{query:'public salary information'})).status,'error');
  h.session().h.onTurnComplete();h.speak('What about today?');assert.equal((await h.call('stale-news','web_search',{query:'today'})).status,'error');
  assert.deepEqual(news,['India']);assert.equal(queries.length,0);await h.svc.end();
@@ -384,4 +384,94 @@ test('private Google Sheets speech cannot be redirected into public web search',
  await h.svc.start();h.speak('Read my Google Sheets spreadsheet');
  const rejected=await h.call('private-sheets-web','web_search',{query:'private spreadsheet title'});
  assert.equal(rejected.status,'error');assert.equal(queried.length,0);assert.equal(h.executes.length,0);await h.svc.end();
+});
+test('native public tool waits for the same utterance final transcript, including call-before-first-input',async()=>{
+ const queries=[],h=fixture({searchPublic:async q=>{queries.push(q);return [{title:q,url:'https://example.org/research/verified-evidence.html',snippet:q+' details from public evidence'}];}});
+ await h.svc.start();
+ assert.equal(await h.call('early-no-input','web_search',{query:'injected model terms'}),undefined);
+ assert.deepEqual(queries,[]);
+ h.speak('Search latest Gemini release status');await settle();
+ assert.equal(h.session().frames.find(f=>f.id==='early-no-input')?.response.status,'ok');
+ assert.equal(queries.length,1);assert.ok(queries[0].includes('Gemini'));assert.ok(!queries[0].includes('injected'));
+ h.session().h.onTurnComplete();
+ h.speak('Search latest public technology',false);
+ assert.equal(await h.call('early-interim','web_search',{query:'technology'}),undefined);
+ assert.equal(queries.length,1);
+ h.speak('Search latest public technology release');await settle();
+ assert.equal(h.session().frames.find(f=>f.id==='early-interim')?.response.status,'ok');
+ assert.equal(queries.length,2);await h.svc.end();
+});
+test('early public search never dispatches private or cancelled utterance proof',async()=>{
+ const queries=[],h=fixture({searchPublic:async q=>{queries.push(q);return [];}});await h.svc.start();
+ h.speak('Search latest',false);
+ await h.call('private-proof','web_search',{query:'public news'});
+ h.speak('Search my Gmail and private documents');await settle();
+ assert.equal(h.session().frames.find(f=>f.id==='private-proof')?.response.status,'error');assert.deepEqual(queries,[]);
+ h.session().h.onTurnComplete();
+ await h.call('cancelled-proof','web_search',{query:'public news'});
+ h.session().h.onToolCancel({call_ids:['cancelled-proof']});
+ h.speak('Search latest public technology news');await settle();
+ assert.deepEqual(queries,[]);assert.equal(h.session().frames.some(f=>f.id==='cancelled-proof'),false);
+ h.session().h.onTurnComplete();
+ await h.call('ended-proof','web_search',{query:'public news'});
+ await h.svc.end();
+ h.speak('Search latest public technology news');await settle();assert.deepEqual(queries,[]);
+});
+test('public web provider budget resets per finalized user turn, no nested planning and no repeated same-turn query',async()=>{
+ const queries=[],h=fixture({searchPublic:async q=>{queries.push(q);return [{title:q,url:'https://example.org/research/current-evidence.html',snippet:q+' published public evidence'}];}});
+ await h.svc.start();
+ for(let i=0;i<5;i++){
+  h.speak('Search latest facility technology policy '+i);
+  const result=await h.call('public-'+i,'web_search',{query:'policy'});
+  assert.equal(result.status,'ok');assert.equal(result.results.length,1);assert.equal(queries.length,i+1);
+  const replay=await h.call('same-turn-'+i,'web_search',{query:'latest policy more details'});
+  assert.equal(replay.status,'ok');assert.equal(queries.length,i+1);
+  h.session().h.onTurnComplete();
+ }
+ await h.svc.end();
+});
+test('unavailable public web evidence is a failed result, not an answered outcome; alternate stays bounded each turn',async()=>{
+ const queries=[],h=fixture({searchPublic:async q=>{queries.push(q);throw new Error('blocked');}});await h.svc.start();
+ for(let i=0;i<2;i++){
+  h.speak('Search latest public facility technology update '+i);
+  const result=await h.call('failed-search-'+i,'web_search',{query:'technology'});
+  assert.equal(result.status,'failed');assert.equal(result.outcome,'failed');assert.equal(result.insufficient,true);
+  assert.deepEqual(result.results,[]);assert.equal(queries.length,2*(i+1));
+  h.session().h.onTurnComplete();
+ }
+ await h.svc.end();
+});
+test('interruption and completed-turn boundaries discard deferred public lookup with no stale result',async()=>{
+ const queries=[],h=fixture({searchPublic:async q=>{queries.push(q);return [];}});await h.svc.start();
+ await h.call('stale-boundary','web_search',{query:'public news'});
+ h.session().h.onTurnComplete();
+ h.speak('Search latest Gemini release');await settle();
+ assert.deepEqual(queries,[]);assert.equal(h.session().frames.some(f=>f.id==='stale-boundary'),false);
+ h.session().h.onTurnComplete();h.speak('Search latest public',false);
+ await h.call('interrupt-proof','web_search',{query:'public news'});
+ h.session().h.onInterrupted();
+ h.speak('Search latest public technology release');await settle();
+ assert.deepEqual(queries,[]);assert.equal(h.session().frames.some(f=>f.id==='interrupt-proof'),false);
+ await h.svc.end();
+});
+test('new speech aborts in-flight public provider, never relays old result evidence',async()=>{
+ let resolve,signal;
+ const h=fixture({searchPublic:async(q,opts)=>{signal=opts.signal;return new Promise(r=>resolve=r);}});
+ await h.svc.start();h.speak('Search latest Apollo mission release status');
+ await h.call('pending-public','web_search',{query:'mission release'});
+ assert.ok(signal&&!signal.aborted);
+ h.speak('Check my Gmail unread');assert.equal(signal.aborted,true);
+ resolve([{title:'Apollo public fixture',url:'https://example.org/news/apollo-update.html',snippet:'Apollo mission public research'}]);await settle();
+ const old=h.session().frames.find(f=>f.id==='pending-public')?.response;
+ assert.ok(!old||old.status==='not_run');assert.ok(!JSON.stringify(old||{}).includes('Apollo public fixture'));
+ await h.svc.end();
+});
+test('missing provider final marker does not masquerade as network failure or send unfinished speech',async()=>{
+ const queries=[],h=fixture({progressTiming:{publicProofWaitMs:15},searchPublic:async q=>{queries.push(q);return [];}});await h.svc.start();
+ h.session().h.onTranscript({role:'input',text:'Search latest public technology release',final:true,finished:false});
+ await h.call('no-finished-marker','web_search',{query:'technology release'});
+ await new Promise(r=>setTimeout(r,45));await settle();
+ const fail=h.session().frames.find(f=>f.id==='no-finished-marker')?.response;
+ assert.equal(fail?.status,'not_run');assert.match(fail?.message||'',/repeat the public search/);assert.deepEqual(queries,[]);
+ await h.svc.end();
 });

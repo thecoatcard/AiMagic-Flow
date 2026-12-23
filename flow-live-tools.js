@@ -3,7 +3,7 @@
 const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
 const { toolActivityLabel, voiceSheetIntent } = require('./flow-composio-tools');
-const { createPublicSearchSession, searchDuckDuckGo } = require('./chat-web-search');
+const { searchDuckDuckGo, isStockPriceIntent, extractStockTicker, fetchYahooStockQuote } = require('./chat-web-search');
 const { publicQueryAllowed, planPublicSearch, researchPublicSearch } = require('./chat-query-plan');
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
 const MAX_CALLS=180;
@@ -44,15 +44,15 @@ const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|c
 
 // New desktop calls never use a text model/delegate. Tools run inside the same
 // existing verified Composio + control modules, and return data by Live call ID.
-function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,getGeneration=()=>0,onActivity=()=>{},searchPublic,newsResearch=collectNewsEvidence,deadlines=CALL_DEADLINES}){
- let chatId='',account='',generation=0,authGeneration=0,ledger=new Map(),actions=new Map(),searchScope=null,publicSearch=null,declinedTurns=new Set();
+function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,getGeneration=()=>0,onActivity=()=>{},searchPublic,newsResearch=collectNewsEvidence,stockQuote=fetchYahooStockQuote,deadlines=CALL_DEADLINES}){
+ let chatId='',account='',generation=0,authGeneration=0,ledger=new Map(),actions=new Map(),searchScope=null,searchByTurn=new Map(),declinedTurns=new Set();
  const enabledNames=()=>[
    ...(gates.isOn('apps')?NAMES.slice(0,2):[]),
    'web_search',
    ...(control.declarations().length?['control_start']:[]),
  ];
  function begin(id){
-  chatId=String(id||'');account=String(getAccount()||'');authGeneration=getGeneration();generation++;ledger=new Map();actions=new Map();declinedTurns=new Set();searchScope=null;publicSearch=searchPublic||createPublicSearchSession();
+  chatId=String(id||'');account=String(getAccount()||'');authGeneration=getGeneration();generation++;ledger=new Map();actions=new Map();declinedTurns=new Set();searchScope=null;searchByTurn=new Map();
  }
  function validOwner(owner){return !!chatId&&owner.generation===generation&&owner.chatId===chatId&&!!account&&account===String(getAccount()||'')&&authGeneration===getGeneration()&&hasAuth();}
  function progress(owner,call,result){if(validOwner(owner)&&!owner.signal.aborted)onActivity(owner.chatId,toolActivityLabel(call,result));}
@@ -62,19 +62,38 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
      return errors('Public web search needs a matching public information request. No private app data was searched.');
    // Never place a model-generated query based on retrieved private content in a
    // public search request. Derive the query from finalized user speech only.
+   const turn=ctx.readScopeId;
+   if(searchByTurn.has(turn))return await searchByTurn.get(turn);
+   const pending=researchTurn(ctx,user);searchByTurn.set(turn,pending);
+   return await pending;
+ }
+ async function researchTurn(ctx,user){
+   const direct=searchPublic||searchDuckDuckGo;
    const prior=searchScope?.chatId===ctx.chatId&&searchScope.lastUser===ctx.previousUserRequest?[{role:'user',text:'latest news of '+searchScope.region}]:[];
    const news=planNewsSearch(user,prior);
    if(news){
      searchScope={chatId:ctx.chatId,region:news.region,lastUser:user};
-     const stories=await newsResearch(news,{signal:ctx.signal,searchFallback:searchDuckDuckGo,onActivity:l=>{if(ctx.isUserRequestCurrent()&&!ctx.signal.aborted)onActivity(ctx.chatId,l)}});
+     const stories=await newsResearch(news,{signal:ctx.signal,searchFallback:direct,onActivity:l=>{if(ctx.isUserRequestCurrent()&&!ctx.signal.aborted)onActivity(ctx.chatId,l)}});
+     if(!Array.isArray(stories)||!stories.length)return {...errors('No relevant dated articles could be verified. Do not invent current headlines.','failed'),source:'web',results:[],insufficient:true,region:news.region,date:news.dateLabel};
      return {...BASE,source:'web',status:'ok',results:stories.slice(0,8),region:news.region,date:news.dateLabel,coverage:'Dated article evidence; full article bodies were not fetched.'};
    }
    searchScope=null;
+   if(isStockPriceIntent(user)){
+     const ticker=extractStockTicker(user);
+     if(ticker){
+       try{
+         const quote=await stockQuote(ticker,{signal:ctx.signal});
+         if(quote&&Number.isFinite(quote.price)&&quote.quoteTime)return {...BASE,source:'web',status:'ok',quote,results:[],coverage:'Timestamped public market quote; report its session and timestamp, not an assumed live price.'};
+       }catch{}
+       if(ctx.signal.aborted)return errors('The public quote lookup was canceled.','not_run');
+     }
+   }
    const previous=ctx.previousUserRequest&&publicQueryAllowed(ctx.previousUserRequest)&&!PRIVATE_APP_INTENT.test(ctx.previousUserRequest)?[{role:'user',text:ctx.previousUserRequest}]:[];
    const plan=planPublicSearch(user,previous,{force:true});
    if(!plan||!plan.followup&&/^(?:(?:and|also|what about|how about|what is|tell me)\s+)*(?:today(?:'s)?|now|more|more details|latest|current|that|it|this)[?!.]*$/i.test(user.trim()))return errors('No current public search subject could be verified. Ask which topic the user means.');
-   const evidence=await researchPublicSearch(plan,{search:publicSearch,signal:ctx.signal});
-   return {...BASE,source:'web',status:'ok',results:evidence.results,sources:evidence.sources,insufficient:evidence.insufficient===true};
+   const evidence=await researchPublicSearch(plan,{search:direct,signal:ctx.signal,maxQueries:2});
+   if(!evidence.results.length)return {...errors('No sufficiently relevant public page evidence was returned. Do not guess current facts or claim the search succeeded.','failed'),source:'web',results:[],sources:[],insufficient:true};
+   return {...BASE,source:'web',status:'ok',results:evidence.results,sources:evidence.sources,coverage:'Search snippets, not full page contents. Support claims with the actual evidence and identify uncertainty.',insufficient:false};
  }
  async function execute(owner,call,authorization){
    const ctx={chatId:owner.chatId,readScopeId:owner.turn,signal:owner.signal,source:'voice',userRequest:authorization?.text||'',previousUserRequest:authorization?.previousText||'',

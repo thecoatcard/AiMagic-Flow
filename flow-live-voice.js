@@ -61,6 +61,7 @@ function createLiveVoice({
   progressDelayMs = 2800,
   progressIntervalMs = 8000,
   progressRepeatMs = 24_000,
+  publicProofWaitMs = 4000,
 } = {}) {
   let cur = null;
   let closing = null, closingDuringStartup = false;
@@ -94,6 +95,38 @@ function createLiveVoice({
 
   function safe(fn) { try { return fn(); } catch { return undefined; } }
 
+  // A native tool frame can precede the provider's finished input transcript.
+  // Public reads must wait for this exact utterance, never use interim speech
+  // or the model's possibly private/generated query as the outgoing query.
+  function finishProofWaits(run,predicate=()=>true,proof=null){
+    for(const [key,waiter] of run.publicProofWaits){
+      if(!predicate(waiter,key))continue;
+      clearProgressTimer(waiter.timer);run.publicProofWaits.delete(key);waiter.resolve(proof);
+    }
+  }
+  function cancelProofWaits(run,predicate=()=>true){
+    for(const [key,waiter] of run.publicProofWaits)if(predicate(waiter,key))run.cancelled.add(key);
+    finishProofWaits(run,predicate);
+  }
+  function nextSpeechEpoch(run){
+    for(const [key,waiter] of run.publicProofWaits){
+      if(waiter.allowFirstInput&&waiter.epoch+1===run.userRequestEpoch){
+        waiter.epoch=run.userRequestEpoch;waiter.allowFirstInput=false;
+      }else if(waiter.epoch!==run.userRequestEpoch){
+        cancelProofWaits(run,(_,id)=>id===key);
+      }
+    }
+  }
+  function waitForPublicProof(run,key){
+    if(run.finalUserRequest)return Promise.resolve({epoch:run.userRequestEpoch,text:run.finalUserRequest});
+    if(run.publicProofWaits.size>=4)return Promise.resolve(null);
+    return new Promise(resolve=>{
+      const waiter={epoch:run.userRequestEpoch,allowFirstInput:!run.caption.input,timer:null,resolve};
+      waiter.timer=setProgressTimer(()=>finishProofWaits(run,(_,id)=>id===key),Math.max(1,Math.min(5000,publicProofWaitMs)));
+      waiter.timer?.unref?.();
+      run.publicProofWaits.set(key,waiter);
+    });
+  }
   function commitCaption(run, role, entry) {
     const text=entry?.final?.trim();
     if (!text || !entry.id) return;
@@ -131,6 +164,7 @@ function createLiveVoice({
         delegate.cancelActive?.();
         run.userRequestEpoch++;
         run.finalUserRequest = '';
+        nextSpeechEpoch(run);
       }
       run.lastInputAt = now();
       stopProgress(run);
@@ -150,7 +184,10 @@ function createLiveVoice({
       // Only the gateway's finalized INPUT transcription is user intent.
       // A model-generated flow_delegate request, interim speech or output
       // transcription cannot authorize a silent app action.
-      if (role === 'input') { run.finalUserRequest = entry.final.trim(); commitCaption(run,'input',entry); }
+      if (role === 'input') {
+        run.finalUserRequest = entry.final.trim(); commitCaption(run,'input',entry);
+        if(run.finalUserRequest)finishProofWaits(run,w=>w.epoch===run.userRequestEpoch,{epoch:run.userRequestEpoch,text:run.finalUserRequest});
+      }
       else if(!run.dropOutput&&!run.dropHistoryOutput)run.completedOutput.push(entry);
       run.caption[role] = null;
     }
@@ -231,10 +268,12 @@ function createLiveVoice({
         stopProgress(run);
         run.lastInputAt = now();
         discardUnfinishedHistory(run);
+        cancelProofWaits(run);
         run.previousFinalUserRequest = '';
         delegate.cancelActive?.();
         run.userRequestEpoch++;
         run.finalUserRequest = '';
+        nextSpeechEpoch(run);
         safe(() => audio.flush());
         run.speaking = false;
         publish(run);
@@ -242,12 +281,14 @@ function createLiveVoice({
       onTurnComplete: () => {
         if (!live(run, seq)) return;
         completeHistoryTurn(run);
+        cancelProofWaits(run);
         run.dropOutput = false;
         run.caption = { input: null, output: null };
         run.previousFinalUserRequest = run.finalUserRequest;
         delegate.cancelActive?.();
         run.userRequestEpoch++;
         run.finalUserRequest = '';
+        nextSpeechEpoch(run);
       },
       onTranscript: (frame) => { if (live(run, seq)) transcript(run, frame); },
       onToolCall: (frame) => { if (live(run, seq)) handleToolCall(run, seq, frame); },
@@ -258,7 +299,9 @@ function createLiveVoice({
         const ids=Array.isArray(frame?.call_ids)?frame.call_ids:[];
         stopProgress(run,true);
         for (const id of ids) {
-          run.cancelled.add(`${seq}:${id}`);
+          const key=`${seq}:${id}`;
+          run.cancelled.add(key);
+          finishProofWaits(run,(_,id)=>id===key);
           delegate.cancelCall(id,seq);
         }
         if(delegate.pendingCount()>ids.length)reportProgress(run.chatId,'Checking a tool request');
@@ -320,17 +363,19 @@ function createLiveVoice({
     const key = `${seq}:${frame.call_id}`;
     if (run.received.has(key) || run.cancelled.has(key)) return;
     run.received.add(key);
-    const epoch = run.userRequestEpoch;
-    const authorization = {
-      connectionSeq: seq, turnEpoch: epoch,
-      text: run.finalUserRequest,
-      hasUserInput: !!(run.finalUserRequest || run.caption.input?.final || run.caption.input?.interim),
-      previousText: run.previousFinalUserRequest,
-      isCurrent: () => live(run, seq) && run.userRequestEpoch === epoch && !!run.finalUserRequest,
+    const dispatch=(proof)=>{
+      const epoch=proof?.epoch??run.userRequestEpoch;
+      const authorization={connectionSeq:seq,turnEpoch:epoch,text:proof?.text??run.finalUserRequest,
+        hasUserInput:!!(run.finalUserRequest||run.caption.input?.final||run.caption.input?.interim),previousText:run.previousFinalUserRequest,
+        isCurrent:()=>live(run,seq)&&run.userRequestEpoch===epoch&&!!run.finalUserRequest};
+      try{return Promise.resolve(delegate.call({id:frame.call_id,name:frame.name,args:frame.args},authorization));}
+      catch{return Promise.resolve({status:'error',outcome:'error',confirmed:false,message:'The Live tool could not be handled.'});}
     };
-    let responsePromise;
-    try {responsePromise=Promise.resolve(delegate.call({ id: frame.call_id, name: frame.name, args: frame.args }, authorization));}
-    catch {responsePromise=Promise.resolve({status:'error',outcome:'error',confirmed:false,message:'The Live tool could not be handled.'});}
+    const responsePromise=frame.name==='web_search'&&!run.finalUserRequest?waitForPublicProof(run,key).then(proof=>{
+      if(!proof||!live(run,seq)||run.cancelled.has(key)||run.userRequestEpoch!==proof.epoch)
+        return {status:'not_run',outcome:'not_done',confirmed:false,message:'No completed public spoken request was available. Ask the user to repeat the public search; no private or model-generated query was sent.'};
+      return dispatch(proof);
+    }):dispatch(null);
     void responsePromise.catch(()=>({status:'error',outcome:'error',confirmed:false,message:'The Live tool could not be handled.'})).then((response) => {
       if (cur !== run || run.ended || (delegate.isCurrentOwner && !delegate.isCurrentOwner())) return;
       if (run.cancelled.has(key)) { if(['unknown','done','started'].includes(response?.outcome)) stashLate(run,response); if(!delegate.pendingCount())stopProgress(run,true); publish(run); return; }
@@ -365,6 +410,7 @@ function createLiveVoice({
     if (run.reconnecting || !live(run, seq)) return;
     const code = String(info?.closing?.code || TERMINAL_SOCKET_CODES[info?.code] || '');
     run.seq++; // invalidate old socket callbacks immediately, before backoff
+    cancelProofWaits(run);
     run.session = null;
     stopProgress(run, true);
     run.caption = { input: null, output: null };
@@ -413,7 +459,7 @@ function createLiveVoice({
     const run = cur = {
       chatId: newChatId(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
       reconnecting: false, sent: new Set(), cancelled: new Set(), received: new Set(), tick: null, stopping: null,
-      caption: { input: null, output: null }, captionId: 0, completedOutput:[], committedThisTurn:new Set(), dropHistoryOutput:false, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '',
+      caption: { input: null, output: null }, captionId: 0, publicProofWaits:new Map(), completedOutput:[], committedThisTurn:new Set(), dropHistoryOutput:false, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '',
       progressLabel: '', progressTimer: null, progressAbort: null, progressPlaying: false, lastProgressAt: -Infinity, lastProgressLabel: '', progressRepeats: 0, lastInputAt: -Infinity,
     };
     lastEmitted = '';
@@ -462,6 +508,7 @@ function createLiveVoice({
   function finish(run, message) {
     if (run.stopping) return run.stopping;
     run.ended = true;
+    cancelProofWaits(run);
     if (cur === run) cur = null;
     if (run.tick) clearTick(run.tick);
     run.connectController?.abort();
@@ -497,6 +544,7 @@ function createLiveVoice({
     if (!run || run.ended) return false;
     stopProgress(run);
     run.lastInputAt = now();
+    cancelProofWaits(run);
     delegate.cancelActive?.();
     run.userRequestEpoch++;
     run.finalUserRequest = '';
