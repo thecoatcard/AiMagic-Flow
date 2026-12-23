@@ -69,9 +69,9 @@ function fixture(opts={}){
   sessions.push(session);return session;
  };
  svc=createLiveVoiceService({gates,approvals,composioTools,getAccount:()=>account,getGeneration:()=>generation,hasAuth:()=>signedIn,getAuth:()=>({gatewayUrl:'https://gw.invalid',accessToken:'fixture',installationId:'inst'}),refreshToken:async()=>null,
-   createLiveSession:makeSession,send:(_c,p)=>events.push(p),ipcMain:{handle:(n,fn)=>calls.push([n,fn])},fromMainWindow:()=>true,
+   createLiveSession:makeSession,send:(_c,p)=>events.push(p),ipcMain:{handle:(n,fn)=>calls.push([n,fn])},fromMainWindow:opts.fromMainWindow||(()=>true),
    getEngine:()=>({startLiveVoice:async()=>({ok:true}),stopLiveVoice:async()=>{},playLiveVoice(){},interruptLiveVoice(){},muteLiveVoice(){}}),
-   controlStart:async req=>{controlCalls.push(req);return {ok:true}},retryDelaysMs:[0],progressSpeech:async()=>null,progressTiming:opts.progressTiming,searchPublic:opts.searchPublic,newsResearch:opts.newsResearch,
+   controlStart:async req=>{controlCalls.push(req);return {ok:true}},retryDelaysMs:[0],progressSpeech:async()=>null,progressTiming:{manualPublicReview:false,...opts.progressTiming},searchPublic:opts.searchPublic,newsResearch:opts.newsResearch,
    streamTurn:()=>{throw Error('never route native voice to text chat')},runToolLoop:()=>{throw Error('never run a text-model tool loop')}
  });
  const session=()=>sessions.at(-1);
@@ -79,7 +79,7 @@ function fixture(opts={}){
  const speak=(text,final=true)=>session().h.onTranscript({role:'input',text,final,finished:final});
  const discover=(id='discover',query='Gmail message')=>call(id,'composio_search',{query});
  const action=(id,tool,args,summary)=>call(id,'composio_propose_action',{tool,arguments:args,...(summary&&{summary})});
- return {svc,gates,cards,executes,events,controlCalls,requests,sessions,session,call,speak,discover,action,approvals,
+ return {svc,gates,cards,executes,events,controlCalls,requests,sessions,session,call,speak,discover,action,approvals,ipc:(name,payload,sender={})=>calls.find(c=>c[0]===name)[1](sender,payload),
    change:()=>{account='u2';generation++},logout:()=>{signedIn=false;generation++}};
 }
 test('native session advertises only negotiated functions, Gmail discovery -> read -> content returns exact raw current result',async()=>{
@@ -473,5 +473,51 @@ test('missing provider final marker does not masquerade as network failure or se
  await new Promise(r=>setTimeout(r,45));await settle();
  const fail=h.session().frames.find(f=>f.id==='no-finished-marker')?.response;
  assert.equal(fail?.status,'not_run');assert.match(fail?.message||'',/repeat the public search/);assert.deepEqual(queries,[]);
+ await h.svc.end();
+});
+test('markerless normal transcript is accepted only with matching explicit provider activity boundaries',async()=>{
+ const queries=[],h=fixture({searchPublic:async q=>{queries.push(q);return [{title:q,url:'https://example.org/release/current-evidence.html',snippet:q+' public release evidence'}]}});
+ await h.svc.start();
+ h.session().h.onVoiceActivity({phase:'start',offset_ms:1000});
+ await h.call('timed-search','web_search',{query:'untrusted generated topic'});
+ h.session().h.onTranscript({role:'input',text:'Search latest Gemini release',final:true,start_ms:1000,end_ms:2000});
+ h.session().h.onVoiceActivity({phase:'end',offset_ms:2000});
+ await new Promise(r=>setTimeout(r,320));await settle();
+ assert.equal(h.session().frames.find(f=>f.id==='timed-search')?.response.status,'ok');
+ assert.equal(queries.length,1);assert.ok(queries[0].includes('Gemini'));
+ h.session().h.onTurnComplete();
+ h.session().h.onVoiceActivity({phase:'start',offset_ms:3000});
+ h.session().h.onTranscript({role:'input',text:'Search latest report',final:true,start_ms:3000,end_ms:3500});
+ await h.call('mismatched-proof','web_search',{query:'public report'});
+ h.session().h.onVoiceActivity({phase:'end',offset_ms:3800});
+ await new Promise(r=>setTimeout(r,320));assert.equal(queries.length,1);
+ await h.svc.end();
+});
+test('markerless public query review sends only explicit typed user topic through original native tool call',async()=>{
+ const queries=[],h=fixture({progressTiming:{manualPublicReview:true,publicProofWaitMs:15,publicReviewMs:1000},fromMainWindow:e=>e?.trusted===true,
+  searchPublic:async q=>{queries.push(q);return [{title:q,url:'https://example.org/public/release-details.html',snippet:q+' public evidence'}]}});
+ await h.svc.start();
+ await h.call('manual-search','web_search',{query:'untrusted model query'});await new Promise(r=>setTimeout(r,60));
+ const review=h.events.find(e=>e.type==='public-query-review');assert.ok(review);assert.deepEqual(queries,[]);
+ const submit=(payload,sender={trusted:true})=>h.ipc('voice:public-query-review',{chatId:review.chatId,reviewId:review.reviewId,...payload},sender);
+ assert.equal(submit({text:'Latest Gemini release'},{trusted:false}).ok,false);
+ assert.equal(submit({reviewId:'foreign',text:'Latest Gemini release'}).ok,false);
+ assert.equal(submit({text:'my gmail unread messages'}).ok,false);
+ assert.deepEqual(queries,[]);
+ assert.equal(submit({text:'Search latest Gemini release'}).ok,true);await settle();
+ assert.equal(h.session().frames.find(f=>f.id==='manual-search')?.response.status,'ok');
+ assert.equal(queries.length,1);assert.ok(queries[0].includes('Gemini'));assert.ok(!queries[0].includes('untrusted'));
+ assert.ok(h.events.some(e=>e.type==='public-query-review-ended'&&e.reviewId===review.reviewId));
+ assert.equal(submit({text:'again'}).ok,false);await h.svc.end();
+});
+test('manual public query review cannot outlive cancellation/account switch',async()=>{
+ const queries=[],h=fixture({progressTiming:{manualPublicReview:true,publicProofWaitMs:15,publicReviewMs:1000},searchPublic:async q=>{queries.push(q);return []}});
+ await h.svc.start();await h.call('cancel-review','web_search',{query:'public news'});
+ await new Promise(r=>setTimeout(r,60));const review=h.events.find(e=>e.type==='public-query-review');assert.ok(review);
+ assert.equal(h.ipc('voice:public-query-review',{chatId:review.chatId,reviewId:review.reviewId,cancel:true}).ok,true);await settle();
+ assert.equal(h.session().frames.find(f=>f.id==='cancel-review')?.response.status,'not_run');
+ h.session().h.onTurnComplete();await h.call('account-review','web_search',{query:'public news'});
+ await new Promise(r=>setTimeout(r,60));const second=h.events.filter(e=>e.type==='public-query-review').at(-1);assert.notEqual(second.reviewId,review.reviewId);
+ h.change();assert.equal(h.ipc('voice:public-query-review',{chatId:second.chatId,reviewId:second.reviewId,text:'Latest public news'}).ok,false);assert.deepEqual(queries,[]);
  await h.svc.end();
 });

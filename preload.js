@@ -93,6 +93,7 @@ contextBridge.exposeInMainWorld('voiceApi', {
   end: () => ipcRenderer.invoke('voice:end'),
   mute: (muted) => ipcRenderer.invoke('voice:mute', muted === true),
   interrupt: () => ipcRenderer.invoke('voice:interrupt'),
+  confirmPublicQuery: (payload)=>ipcRenderer.invoke('voice:public-query-review',payload),
   state: () => ipcRenderer.invoke('voice:state'),
   onEvent: (cb) => on('voice:event', cb),
   onApproval: (cb) => on('voice:approval', cb),

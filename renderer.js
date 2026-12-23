@@ -2014,12 +2014,13 @@ let liveVoiceHideTimer = 0;
 let liveVoiceChatId = '';
 let voiceConversation = null;
 let voiceBinding = null;
+let publicQueryReview=null;
 let voiceStartOwner = '';
 let voiceTranscriptRows = new Map();
 let voiceActivity = null;
 let voiceActivityOutcome = 'done';
 
-function invalidateVoiceBinding(){voiceBinding=null;voiceStartOwner='';}
+function invalidateVoiceBinding(){clearPublicQueryReview();voiceBinding=null;voiceStartOwner='';}
 function bindVoiceHistory(chatId) {
   const owner=voiceHistoryOwner(acctSession);
   if(!chatId||!owner||owner!==historyOwner||owner!==voiceStartOwner)return null;
@@ -2064,6 +2065,38 @@ function commitVoiceHistory(e) {
     $('chat-history-status').textContent='';
   }catch{reportHistoryError('Could not save Live Voice conversation. Device storage may be full.');}
   renderChatHistory();
+}
+function clearPublicQueryReview(reviewId){
+  if(!publicQueryReview||(reviewId&&publicQueryReview.id!==reviewId))return;
+  publicQueryReview.form.remove();publicQueryReview=null;
+}
+function showPublicQueryReview(e){
+  if(!voiceBinding||liveVoiceState==='idle'||e.chatId!==liveVoiceChatId||e.chatId!==voiceBinding.chatId||
+    activeConversationId!==voiceBinding.conversationId||voiceBinding.owner!==historyOwner||typeof e.reviewId!=='string'||e.reviewId.length>128)return;
+  clearPublicQueryReview();
+  const form=document.createElement('form');form.className='flow-voice-public-query';form.setAttribute('aria-label','Confirm public web search');
+  Object.assign(form.style,{border:'1px solid var(--line)',borderRadius:'12px',padding:'12px',margin:'8px 0',background:'var(--panel)',color:'var(--ink)',display:'grid',gap:'8px'});
+  const label=document.createElement('label');label.textContent='Enter the public topic to search';label.style.fontWeight='600';
+  const input=document.createElement('input');input.id='voice-public-query-input';input.type='text';input.maxLength=300;input.placeholder='e.g. Latest national news in India';input.required=true;input.autocomplete='off';input.setAttribute('aria-label','Public search topic');
+  Object.assign(input.style,{color:'var(--ink)',background:'var(--panel)',border:'1px solid var(--line)',borderRadius:'8px',padding:'8px',width:'100%',boxSizing:'border-box'});label.htmlFor=input.id;
+  const note=document.createElement('small');note.textContent='The spoken topic could not be confirmed. Do not include private details.';
+  const row=document.createElement('div');Object.assign(row.style,{display:'flex',gap:'8px',justifyContent:'flex-end'});
+  const cancel=document.createElement('button');cancel.type='button';cancel.className='btn';cancel.textContent='Cancel';
+  const submit=document.createElement('button');submit.type='submit';submit.className='btn primary';submit.textContent='Search';
+  row.append(cancel,submit);form.append(label,input,note,row);ensureVoiceConversation().append(form);
+  const bound=publicQueryReview={id:e.reviewId,chatId:e.chatId,form};
+  async function confirm(cancelled){
+    if(publicQueryReview!==bound)return;
+    submit.disabled=cancel.disabled=input.disabled=true;
+    const payload={chatId:bound.chatId,reviewId:bound.id,...(cancelled?{cancel:true}:{text:input.value.trim()})};
+    const result=await window.voiceApi.confirmPublicQuery(payload).catch(()=>null);
+    if(publicQueryReview!==bound)return;
+    if(result?.ok)clearPublicQueryReview(bound.id);
+    else{note.textContent=result?.error||'This search request is no longer active.';submit.disabled=cancel.disabled=input.disabled=false;}
+  }
+  form.addEventListener('submit',ev=>{ev.preventDefault();if(input.value.trim())void confirm(false);});
+  cancel.onclick=()=>void confirm(true);
+  scrollChatToBottom();
 }
 function ensureVoiceConversation() {
   const messages = $('aiMagic-chat-messages');
@@ -2138,6 +2171,7 @@ function drawLiveVoice(e) {
   liveVoiceChatId = on ? String(e.chatId || liveVoiceChatId) : '';
   if (on && liveVoiceChatId && liveVoiceChatId !== previousChatId) {
     finishVoiceActivity('cancelled');
+    clearPublicQueryReview();
     voiceConversation = null;
     voiceTranscriptRows.clear();
     bindVoiceHistory(liveVoiceChatId);
@@ -2189,6 +2223,8 @@ if (window.voiceApi) {
     else if (e?.type === 'notice' && liveVoiceState !== 'idle' && (!e.chatId || e.chatId === liveVoiceChatId)) voiceNotice(e.message);
     else if (e?.type === 'transcript') voiceCaption(e);
     else if (e?.type === 'transcript-committed') commitVoiceHistory(e);
+    else if(e?.type==='public-query-review')showPublicQueryReview(e);
+    else if(e?.type==='public-query-review-ended'&&e.chatId===liveVoiceChatId)clearPublicQueryReview(e.reviewId);
   });
   window.voiceApi.onApproval((evt) => {
     if (!evt || !liveVoiceChatId || evt.chatId !== liveVoiceChatId) return;

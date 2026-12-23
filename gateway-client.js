@@ -904,6 +904,7 @@ async function createFlowLiveSession({
   idempotencyKey,
   signal,
   onTranscript,
+  onVoiceActivity,
   onText,
   onTurnComplete,
   onAudio,
@@ -1121,6 +1122,7 @@ async function createFlowLiveSession({
       }
 
       if (frame.type === 'transcript') onTranscript?.(frame);
+      else if(frame.type==='voice_activity'&&['start','end'].includes(frame.phase)&&Number.isSafeInteger(frame.offset_ms)&&frame.offset_ms>=0&&frame.offset_ms<=900000)onVoiceActivity?.(frame);
       else if (frame.type === 'text') onText?.(frame);
       else if (frame.type === 'turn_complete') onTurnComplete?.(frame);
       else if (frame.type === 'interrupted') onInterrupted?.(frame);

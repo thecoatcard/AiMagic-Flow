@@ -50,6 +50,7 @@ function createLiveVoiceService({
     refreshToken,
     retryDelaysMs,
     synthesizeProgress: progressSynthesizer,
+    manualPublicReview:true,
     ...progressTiming,
     emit: (event) => send('voice:event', event),
     connect: async (handlers) => {
@@ -88,6 +89,7 @@ function createLiveVoiceService({
   ipcMain.handle('voice:mute', guard((muted) => ({ ok: service.setMuted(muted === true) })));
   ipcMain.handle('voice:interrupt', guard(() => ({ ok: service.interrupt() })));
   ipcMain.handle('voice:state', guard(() => ({ ok: true, ...service.snapshot() })));
+  ipcMain.handle('voice:public-query-review',guard(payload=>service.confirmPublicProof(payload)));
 
   // The window went away or reloaded: nothing may keep listening.
   function bindWindow(win) {

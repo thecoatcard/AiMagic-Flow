@@ -62,6 +62,8 @@ function createLiveVoice({
   progressIntervalMs = 8000,
   progressRepeatMs = 24_000,
   publicProofWaitMs = 4000,
+  manualPublicReview = false,
+  publicReviewMs = 20_000,
 } = {}) {
   let cur = null;
   let closing = null, closingDuringStartup = false;
@@ -101,7 +103,9 @@ function createLiveVoice({
   function finishProofWaits(run,predicate=()=>true,proof=null){
     for(const [key,waiter] of run.publicProofWaits){
       if(!predicate(waiter,key))continue;
-      clearProgressTimer(waiter.timer);run.publicProofWaits.delete(key);waiter.resolve(proof);
+      clearProgressTimer(waiter.timer);run.publicProofWaits.delete(key);
+      if(waiter.reviewId)say({type:'public-query-review-ended',chatId:run.chatId,reviewId:waiter.reviewId});
+      waiter.resolve(proof);
     }
   }
   function cancelProofWaits(run,predicate=()=>true){
@@ -109,6 +113,8 @@ function createLiveVoice({
     finishProofWaits(run,predicate);
   }
   function nextSpeechEpoch(run){
+    if(run.publicActivity?.epoch===null)run.publicActivity.epoch=run.userRequestEpoch;
+    else if(run.publicActivity&&run.publicActivity.epoch!==run.userRequestEpoch)clearActivityProof(run);
     for(const [key,waiter] of run.publicProofWaits){
       if(waiter.allowFirstInput&&waiter.epoch+1===run.userRequestEpoch){
         waiter.epoch=run.userRequestEpoch;waiter.allowFirstInput=false;
@@ -117,15 +123,77 @@ function createLiveVoice({
       }
     }
   }
-  function waitForPublicProof(run,key){
-    if(run.finalUserRequest)return Promise.resolve({epoch:run.userRequestEpoch,text:run.finalUserRequest});
+  function explicitPublicSpeech(run){return !!run.finalUserRequest&&(!run.publicActivity||run.publicActivity.epoch===run.userRequestEpoch);}
+  function waitForPublicProof(run,key,{allowPublicActivityProof=true,allowManualPublicReview=true}={}){
+    if(explicitPublicSpeech(run))return Promise.resolve({epoch:run.userRequestEpoch,text:run.finalUserRequest});
+    if(allowPublicActivityProof&&run.activityProof?.epoch===run.userRequestEpoch)return Promise.resolve(run.activityProof);
     if(run.publicProofWaits.size>=4)return Promise.resolve(null);
     return new Promise(resolve=>{
-      const waiter={epoch:run.userRequestEpoch,allowFirstInput:!run.caption.input,timer:null,resolve};
-      waiter.timer=setProgressTimer(()=>finishProofWaits(run,(_,id)=>id===key),Math.max(1,Math.min(5000,publicProofWaitMs)));
+      const waiter={epoch:run.userRequestEpoch,allowFirstInput:!run.caption.input,allowPublicActivityProof,allowManualPublicReview,timer:null,resolve};
+      waiter.timer=setProgressTimer(()=>{
+        if(!allowManualPublicReview||!manualPublicReview||cur!==run||run.ended||!isSignedIn()||(delegate.isCurrentOwner&&!delegate.isCurrentOwner())||[...run.publicProofWaits.values()].some(w=>w.reviewId))return finishProofWaits(run,(_,id)=>id===key);
+        waiter.reviewId=require('node:crypto').randomUUID();
+        say({type:'public-query-review',chatId:run.chatId,reviewId:waiter.reviewId,message:'The spoken topic was not confirmed. Enter the public topic to search; do not include private details.'});
+        waiter.timer=setProgressTimer(()=>finishProofWaits(run,(_,id)=>id===key),Math.max(1,Math.min(30000,publicReviewMs)));waiter.timer?.unref?.();
+      },Math.max(1,Math.min(5000,publicProofWaitMs)));
       waiter.timer?.unref?.();
       run.publicProofWaits.set(key,waiter);
     });
+  }
+  function confirmPublicProof({chatId,reviewId,text,cancel}={}) {
+    const run=cur;
+    if(!run||run.ended||run.chatId!==chatId||!isSignedIn()||(delegate.isCurrentOwner&&!delegate.isCurrentOwner()))return {ok:false};
+    const found=[...run.publicProofWaits].find(([,w])=>w.reviewId===reviewId);
+    if(!found)return {ok:false};
+    const [key,waiter]=found;
+    if(cancel===true){finishProofWaits(run,(_,id)=>id===key);return {ok:true};}
+    if(typeof text!=='string'||text.trim().length<2||text.length>300||!require('./chat-query-plan').publicQueryAllowed(text))
+      return {ok:false,error:'Enter a short public topic without private details.'};
+    run.manualPublicRequest=text.trim();
+    finishProofWaits(run,(_,id)=>id===key,{epoch:run.userRequestEpoch,text:text.trim(),manual:true});
+    return {ok:true};
+  }
+  function clearActivityProof(run){
+    if(run.activityTimer!=null)clearProgressTimer(run.activityTimer);
+    run.activityTimer=null;run.publicActivity=null;run.activityProof=null;
+  }
+  function tryActivityProof(run){
+    const a=run.publicActivity;
+    if(run.activityTimer!=null)clearProgressTimer(run.activityTimer);
+    run.activityTimer=null;
+    if(!a||a.invalid||a.epoch!==run.userRequestEpoch||a.end==null||a.span?.start!==a.start||a.span?.end!==a.end||run.caption.input?.interim||run.caption.input?.final?.trim()!==a.span.text.trim())return;
+    run.activityTimer=setProgressTimer(()=>{
+      run.activityTimer=null;
+      if(cur!==run||run.ended||run.publicActivity!==a||a.invalid||a.epoch!==run.userRequestEpoch||run.caption.input?.interim||run.caption.input?.final?.trim()!==a.span.text.trim()||a.span.end!==a.end)return;
+      const proof=run.activityProof={epoch:a.epoch,text:a.span.text.trim(),activity:true};
+      if(proof.text)finishProofWaits(run,w=>w.allowPublicActivityProof&&w.epoch===proof.epoch,proof);
+    },250);run.activityTimer?.unref?.();
+  }
+  function noteActivity(run,frame){
+    const offset=frame?.offset_ms;
+    if(!Number.isSafeInteger(offset)||offset<0||offset>900000)return;
+    const prior=run.publicActivity;
+    if(frame.phase==='start'){
+      if(prior&&offset<=prior.start)return;
+      if(prior)cancelProofWaits(run);
+      clearActivityProof(run);
+      run.publicActivity={start:offset,end:null,epoch:run.caption.input?run.userRequestEpoch:null,span:null,invalid:false};
+    }else if(frame.phase==='end'&&prior&&offset>prior.start&&prior.end==null){
+      prior.end=offset;tryActivityProof(run);
+    }
+  }
+  function noteNormalInput(run,frame){
+    const a=run.publicActivity;
+    if(!a||a.epoch!==run.userRequestEpoch||a.invalid||!frame.text)return;
+    // Only a provider-timed normal transcription spanning the *exact*
+    // observed activity can qualify. No silence guesses or model tool text.
+    const start=frame.start_ms,end=frame.end_ms;
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<a.start||end<=start||end>900000||(a.end!=null&&end>a.end)){a.invalid=true;run.activityProof=null;return;}
+    if(run.activityProof&&frame.text!==a.span?.text)run.activityProof=null;
+    if(start===a.start&&(!a.span||end>=a.span.end))a.span={start,end,text:frame.text};
+    else if(a.span&&start===a.span.end)a.span={start:a.start,end,text:a.span.text+frame.text};
+    else if(!a.span||start!==a.span.start||end!==a.span.end||frame.text!==a.span.text){a.invalid=true;run.activityProof=null;return;}
+    tryActivityProof(run);
   }
   function commitCaption(run, role, entry) {
     const text=entry?.final?.trim();
@@ -179,6 +247,7 @@ function createLiveVoice({
       entry.final = (entry.final && next.startsWith(entry.final) ? next : entry.final + next).slice(-12000);
       entry.interim = '';
     } else entry.interim = frame.text.slice(-12000);
+    if(role==='input'&&frame.final===true)noteNormalInput(run,frame);
     say({ type: 'transcript', chatId: run.chatId, id: entry.id, role, text: (entry.final + entry.interim).slice(-12000), final: frame.finished === true || role === 'output' && frame.final === true });
     if (frame.finished) {
       // Only the gateway's finalized INPUT transcription is user intent.
@@ -268,8 +337,8 @@ function createLiveVoice({
         stopProgress(run);
         run.lastInputAt = now();
         discardUnfinishedHistory(run);
-        cancelProofWaits(run);
-        run.previousFinalUserRequest = '';
+        cancelProofWaits(run);clearActivityProof(run);
+        run.previousFinalUserRequest = '';run.previousPublicRequest='';run.manualPublicRequest='';
         delegate.cancelActive?.();
         run.userRequestEpoch++;
         run.finalUserRequest = '';
@@ -281,7 +350,8 @@ function createLiveVoice({
       onTurnComplete: () => {
         if (!live(run, seq)) return;
         completeHistoryTurn(run);
-        cancelProofWaits(run);
+        run.previousPublicRequest=run.finalUserRequest||run.activityProof?.text||run.manualPublicRequest||'';run.manualPublicRequest='';
+        cancelProofWaits(run);clearActivityProof(run);
         run.dropOutput = false;
         run.caption = { input: null, output: null };
         run.previousFinalUserRequest = run.finalUserRequest;
@@ -291,6 +361,7 @@ function createLiveVoice({
         nextSpeechEpoch(run);
       },
       onTranscript: (frame) => { if (live(run, seq)) transcript(run, frame); },
+      onVoiceActivity: (frame)=>{if(live(run,seq))noteActivity(run,frame);},
       onToolCall: (frame) => { if (live(run, seq)) handleToolCall(run, seq, frame); },
       onToolCancel: (frame) => {
         if (!live(run, seq)) return;
@@ -366,12 +437,12 @@ function createLiveVoice({
     const dispatch=(proof)=>{
       const epoch=proof?.epoch??run.userRequestEpoch;
       const authorization={connectionSeq:seq,turnEpoch:epoch,text:proof?.text??run.finalUserRequest,
-        hasUserInput:!!(run.finalUserRequest||run.caption.input?.final||run.caption.input?.interim),previousText:run.previousFinalUserRequest,
-        isCurrent:()=>live(run,seq)&&run.userRequestEpoch===epoch&&!!run.finalUserRequest};
+        hasUserInput:!!(proof?.text||run.finalUserRequest||run.caption.input?.final||run.caption.input?.interim),previousText:frame.name==='web_search'?(run.previousPublicRequest||run.previousFinalUserRequest):run.previousFinalUserRequest,
+        isCurrent:()=>live(run,seq)&&run.userRequestEpoch===epoch&&(proof?.manual===true||(proof?.activity===true?(run.activityProof===proof||run.finalUserRequest===proof.text):!!run.finalUserRequest))};
       try{return Promise.resolve(delegate.call({id:frame.call_id,name:frame.name,args:frame.args},authorization));}
       catch{return Promise.resolve({status:'error',outcome:'error',confirmed:false,message:'The Live tool could not be handled.'});}
     };
-    const responsePromise=frame.name==='web_search'&&!run.finalUserRequest?waitForPublicProof(run,key).then(proof=>{
+    const responsePromise=frame.name==='web_search'&&!explicitPublicSpeech(run)?waitForPublicProof(run,key).then(proof=>{
       if(!proof||!live(run,seq)||run.cancelled.has(key)||run.userRequestEpoch!==proof.epoch)
         return {status:'not_run',outcome:'not_done',confirmed:false,message:'No completed public spoken request was available. Ask the user to repeat the public search; no private or model-generated query was sent.'};
       return dispatch(proof);
@@ -410,14 +481,14 @@ function createLiveVoice({
     if (run.reconnecting || !live(run, seq)) return;
     const code = String(info?.closing?.code || TERMINAL_SOCKET_CODES[info?.code] || '');
     run.seq++; // invalidate old socket callbacks immediately, before backoff
-    cancelProofWaits(run);
+    cancelProofWaits(run);clearActivityProof(run);
     run.session = null;
     stopProgress(run, true);
     run.caption = { input: null, output: null };
     run.completedOutput=[];run.committedThisTurn.clear();run.dropHistoryOutput=false;
     run.userRequestEpoch++;
     run.finalUserRequest = '';
-    run.previousFinalUserRequest = '';
+    run.previousFinalUserRequest = '';run.previousPublicRequest='';run.manualPublicRequest='';
     safe(() => audio.flush());
     run.speaking = false;
     run.dropOutput = false;
@@ -459,7 +530,7 @@ function createLiveVoice({
     const run = cur = {
       chatId: newChatId(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
       reconnecting: false, sent: new Set(), cancelled: new Set(), received: new Set(), tick: null, stopping: null,
-      caption: { input: null, output: null }, captionId: 0, publicProofWaits:new Map(), completedOutput:[], committedThisTurn:new Set(), dropHistoryOutput:false, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '',
+      caption: { input: null, output: null }, captionId: 0, publicProofWaits:new Map(), publicActivity:null, activityProof:null, activityTimer:null, completedOutput:[], committedThisTurn:new Set(), dropHistoryOutput:false, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '', previousPublicRequest:'', manualPublicRequest:'',
       progressLabel: '', progressTimer: null, progressAbort: null, progressPlaying: false, lastProgressAt: -Infinity, lastProgressLabel: '', progressRepeats: 0, lastInputAt: -Infinity,
     };
     lastEmitted = '';
@@ -508,7 +579,7 @@ function createLiveVoice({
   function finish(run, message) {
     if (run.stopping) return run.stopping;
     run.ended = true;
-    cancelProofWaits(run);
+    cancelProofWaits(run);clearActivityProof(run);
     if (cur === run) cur = null;
     if (run.tick) clearTick(run.tick);
     run.connectController?.abort();
@@ -544,11 +615,11 @@ function createLiveVoice({
     if (!run || run.ended) return false;
     stopProgress(run);
     run.lastInputAt = now();
-    cancelProofWaits(run);
+    cancelProofWaits(run);clearActivityProof(run);
     delegate.cancelActive?.();
     run.userRequestEpoch++;
     run.finalUserRequest = '';
-    run.previousFinalUserRequest = '';
+    run.previousFinalUserRequest = '';run.previousPublicRequest='';run.manualPublicRequest='';
     safe(() => audio.flush());
     // The model may still be sending this reply. Ignore it until the turn ends or the user speaks.
     discardUnfinishedHistory(run);
@@ -594,7 +665,7 @@ function createLiveVoice({
   const audioBusy = () => active() || !!closing;
   const snapshot = () => (cur ? { state: computeState(cur), muted: cur.muted, busy: delegate.pendingCount() > 0, chatId: cur.chatId } : { state: 'idle', muted: false, busy: false, chatId: '' });
 
-  return { start, end, interrupt, setMuted, onPlaybackIdle, refresh, reportProgress, owns, active, audioBusy, snapshot };
+  return { start, end, interrupt, setMuted, confirmPublicProof, onPlaybackIdle, refresh, reportProgress, owns, active, audioBusy, snapshot };
 }
 
 module.exports = { STATES, MSG, friendlyError, createLiveVoice };
