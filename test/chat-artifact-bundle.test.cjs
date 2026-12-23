@@ -101,3 +101,21 @@ test('same-scene mirror renders a 120-slide assembled fixture with bounded PDF b
   assert.equal((bytes.toString('latin1').match(/\/Type \/Page\b/g)||[]).length,120);
   assert.ok(bytes.length<12*1024*1024&&bytes.subarray(0,5).equals(Buffer.from('%PDF-')));
 });
+
+test('encrypted artifact-bundle namespace has a 20-checkpoint cap and exact expiration',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'flow-bundle-cap-'));
+  t.after(async()=>{if(path.basename(root).startsWith('flow-bundle-cap-')&&path.dirname(root)===os.tmpdir())await fs.rm(root,{recursive:true,force:true});});
+  const crypto={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+  let account='alice',now=Date.now();
+  const v=vault({root,owner:()=>account,crypto,now:()=>now});
+  for(let i=0;i<20;i++)v.put('artifact-bundle',String(i).padStart(64,'0'),{fixture:i});
+  assert.throws(()=>v.put('artifact-bundle','f'.repeat(64),{fixture:'overflow'}),/checkpoint limit/);
+  const first='0'.repeat(64);
+  v.put('artifact-bundle',first,{fixture:'replace'});
+  assert.equal(v.get('artifact-bundle',first).fixture,'replace');
+  account='bob';assert.equal(v.get('artifact-bundle',first),null);
+  account='alice';now+=86400000;
+  assert.equal(v.get('artifact-bundle',first),null);
+  v.put('artifact-bundle','f'.repeat(64),{fixture:'after-expiry'});
+  assert.equal(v.get('artifact-bundle','f'.repeat(64)).fixture,'after-expiry');
+});
