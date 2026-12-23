@@ -1,0 +1,55 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {parseBingRss,searchBingRss}=require('../chat-public-rss');
+const {searchPublicWeb,createPublicSearchSession}=require('../chat-web-search');
+const {planPublicSearch,researchPublicSearch,exactDateExcerpt}=require('../chat-query-plan');
+const {planNewsSearch,collectNewsEvidence,filterSearchArticles}=require('../chat-news-search');
+const exact='Python 3.13 release date';
+const primary={title:'Python Release Python 3.13.0 | Python.org',url:'https://www.python.org/downloads/release/python-3130/',snippet:'Release date: Oct. 7, 2024 This is the stable release of Python 3.13.0.'};
+const rss=(items)=>'<rss><channel>'+items.join('')+'</channel></rss>';
+const item=(title,url,desc,date='Wed, 23 Dec 2026 02:12:00 GMT',publisher='')=>'<item><title>'+title+'</title><link>'+url+'</link><description>'+desc+'</description><pubDate>'+date+'</pubDate>'+(publisher?'<News:Source>'+publisher+'</News:Source>':'')+'</item>';
+test('generic RSS preserves the exact source excerpt and ignores the search index timestamp',()=>{
+ const raw=rss([item(primary.title,primary.url,primary.snippet),item('Private network','https://127.0.0.1/x','private')]);
+ const result=parseBingRss(raw);assert.deepEqual(result,{status:'ok',results:[primary]});assert.equal(exactDateExcerpt(result.results[0].snippet).date,'Oct. 7, 2024');
+ assert.equal(exactDateExcerpt('Feb. 31, 2024'),null);assert.equal(exactDateExcerpt('October 2024'),null);
+});
+test('Bing RSS fetch remains a bounded fixed HTTPS endpoint without any publisher GET or redirect',async()=>{
+ const calls=[];const result=await searchBingRss(exact,{fetchImpl:async(url,opts)=>{calls.push({url,opts});return new Response(rss([item(primary.title,primary.url,primary.snippet)]));}});
+ assert.equal(result.results[0].url,primary.url);assert.equal(calls.length,1);assert.equal(new URL(calls[0].url).origin,'https://www.bing.com');assert.equal(calls[0].opts.redirect,'error');
+ await assert.rejects(searchBingRss(exact,{fetchImpl:async()=>new Response('junk',{headers:{'content-length':'900000'}})}),/size limit/);
+});
+test('explicit release date uses RSS first, avoids challenged HTML, and retries only on missing evidence',async()=>{
+ let calls=[];
+ const search=(query,opts)=>searchPublicWeb(query,{...opts,rssSearch:async()=>{calls.push('rss');return {status:'ok',results:[primary]};},htmlSearch:async()=>{calls.push('html');throw Error('HTTP 202 challenge');}});
+ const evidence=await researchPublicSearch(planPublicSearch(exact),{search});assert.deepEqual(calls,['rss']);assert.equal(evidence.exactDateEvidence,true);assert.equal(evidence.results[0].dateEvidence.date,'Oct. 7, 2024');assert.equal(evidence.provider,'Bing RSS');
+ const queries=[];const second=await researchPublicSearch(planPublicSearch(exact),{search:async(q)=>{queries.push(q);return [queries.length===1?{...primary,snippet:'October 2024'}:primary]}});assert.equal(queries.length,2);assert.equal(second.results[0].dateEvidence.date,'Oct. 7, 2024');
+});
+test('both providers failing or returning explicit empty remains truthful; private queries do not leave the app',async()=>{
+ const fail=async()=>{throw Error('blocked')},empty=async()=>({status:'no_results',results:[]});
+ assert.deepEqual(await searchPublicWeb(exact,{withStatus:true,htmlSearch:fail,rssSearch:fail}),{status:'unavailable',results:[]});
+ assert.deepEqual(await searchPublicWeb(exact,{withStatus:true,htmlSearch:empty,rssSearch:empty}),{status:'no_results',results:[]});
+ let touched=0;await assert.rejects(searchPublicWeb('latest my Gmail private user@example.com',{rssSearch:async()=>touched++,htmlSearch:async()=>touched++}),/public search/);assert.equal(touched,0);
+});
+test('Apps model-generated refinements reuse the original explicit user request and exact date cache',async()=>{
+ const queries=[];const search=createPublicSearchSession({search:async(q,opts)=>{queries.push(q);assert.equal(opts.exactDate,true);return [primary];}});
+ const opts={originalPrompt:'Please tell me the exact Python 3.13 release date',withStatus:true};
+ const first=await search('python release',opts);const second=await search('python official release details',opts);
+ assert.equal(queries.length,1);assert.match(queries[0],/3\.13 release date/);assert.equal(first.results[0].dateEvidence.date,'Oct. 7, 2024');assert.deepEqual(first,second);
+});
+test('news queries normalize AI acronym and ignore artifact instructions; historical count request recognized',()=>{
+ for(const q of ['Create a 5-slide PowerPoint presentation on 3 recent AI stories with dates and URLs','Create a 5-slide PowerPoint presentation on 3 AI stories in 2024-2025 with dates and URLs']){
+  const p=planNewsSearch(q,[],{now:Date.parse('2026-12-23T12:00:00Z')});assert.deepEqual(p.topics.map(x=>x.query),['artificial intelligence news']);
+ }
+});
+test('direct news RSS excerpt carries publisher and date, unwraps only exact trusted news redirect, rejects stale/unrelated links',async()=>{
+ const now=Date.parse('2026-12-23T12:00:00Z'),p=planNewsSearch('3 recent AI stories with dates and URLs',[],{now});
+ const direct='https://news.example/articles/artificial-intelligence-clinical-validation-123456';
+ const redirect='http://www.bing.com/news/apiclick.aspx?url='+encodeURIComponent(direct)+'&amp;id=1';
+ const fixture=rss([item('Artificial intelligence health research announced',redirect,'A large health research trial reports six months of new validation work for clinical imaging systems.','Tue, 22 Dec 2026 00:19:00 GMT','Research News'),item('Film awards ceremony announced','https://news.example/articles/film-awards-ceremony-123457','Unrelated film date.','Tue, 22 Dec 2026 00:19:00 GMT','Film News'),item('AI startup launches old product','https://news.example/articles/old-ai-product-launch-123458','Old launch.','Tue, 22 Dec 2020 00:19:00 GMT','Archive')]);
+ const calls=[];const result=await collectNewsEvidence(p,{preferExcerpts:true,fetchImpl:async()=>new Response('<rss></rss>'),newsRss:async(q,opts)=>{calls.push(q);assert.equal(opts.news,true);return parseBingRss(fixture,{news:true})},withStatus:true});
+ assert.equal(calls.length,1);assert.equal(result.status,'ok');assert.equal(result.results.length,1);assert.equal(result.results[0].url,direct);assert.equal(result.results[0].publishedDate,'2026-12-22');assert.match(result.results[0].snippet,/six months/);assert.equal(result.results[0].publisher,'Research News');
+});
+test('explicit snippet calendar dates do not shift by Windows local time zone',()=>{
+ const p=planNewsSearch('AI news in 2024-2025',[],{now:Date.parse('2026-12-23T12:00:00Z')});const row=filterSearchArticles([{title:'AI startup opens new research center',url:'https://news.example/articles/ai-startup-research-center-123456',snippet:'Jan. 20, 2024 - New research center opens.'}],p,p.topics[0])[0];
+ assert.equal(row.publishedDate,'2024-01-20');assert.equal(row.publishedAt,'2024-01-20T00:00:00.000Z');
+});

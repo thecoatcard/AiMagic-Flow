@@ -1,4 +1,5 @@
 'use strict';
+const {searchBingRss}=require('./chat-public-rss');
 // Public, date-bounded headline research. Only a fixed search/feed host is
 // fetched. Publisher article links are returned, never crawled automatically.
 const NEWS_ENDPOINT = 'https://news.google.com/rss/search';
@@ -14,6 +15,7 @@ const COUNTRIES = [
 ];
 const DEFAULT_COUNTRY = { name:'World', zone:'UTC', hl:'en-US', gl:'US', ceid:'US:en' };
 const NEWS_INTENT = /\b(?:news|headlines|current affairs|news roundup|national politics|news briefing|news coverage|top stories|daily briefing|(?:recent|latest|top|major|dated)\s+(?:[a-z0-9-]+\s+){0,4}stories)\b/i;
+const DATED_STORIES=/\b(?:[1-9]|one|two|three|four|five|six|seven|eight|nine)\s+(?:[a-z0-9-]+\s+){0,4}(?:stories|articles)\b/i;
 const YEAR_RANGE=/\b(20\d{2})\s*(?:[-–—]|to|through|and)\s*(20\d{2})\b/i;
 const SINGLE_YEAR=/\b(?:in|during|from|of|for)\s+(20\d{2})\b/i;
 function newsDateRange(text,now,zone){
@@ -44,7 +46,7 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   const text=clean(prompt,600);
   // Only public information requests. Never hijack a connected-app/write request,
   // uploaded document, screenshot, or a request about an older named date.
-  if (!NEWS_INTENT.test(text) || PRIVATE_OR_ACTION.test(text) || (HISTORICAL.test(text)&&!YEAR_RANGE.test(text)&&!SINGLE_YEAR.test(text))) return null;
+  if (!(NEWS_INTENT.test(text)||DATED_STORIES.test(text)&&(/\b(?:news|dates?|sources?|urls?)\b/i.test(text)||YEAR_RANGE.test(text)||SINGLE_YEAR.test(text))) || PRIVATE_OR_ACTION.test(text) || (HISTORICAL.test(text)&&!YEAR_RANGE.test(text)&&!SINGLE_YEAR.test(text))) return null;
   const prior = [...(Array.isArray(history)?history:[])].reverse().find(x=>x?.role==='user'&&NEWS_INTENT.test(String(x.text||''))&&!PRIVATE_OR_ACTION.test(String(x.text||'')));
   const explicitRegion=/\b(?:news|headlines|current affairs)\s+(?:in|of|from|about|for)\s+\w+/i.test(text);
   const globalExplicit=/\b(?:world|global|international)\s+(?:news|headlines|current affairs|briefing|top stories)\b/i.test(text);
@@ -61,13 +63,14 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   // Preserve named subjects instead of forcing every country query into
   // generic politics/policy buckets. Exclude only the words used to request
   // a broad briefing, not the actual news topic.
-  const subject = (techScope?text.replace(/\bIT\b/g,' technology '):text).replace(YEAR_RANGE,' ').replace(SINGLE_YEAR,' ').replace(/\b(?:20\d{2}|slide[s]?|pptx?|story|sources?|urls?|dates?|articles?|dated|major|recent|latest|presentation|requested|create|provide|related|include|including|containing|five|three|two|one|[0-9]+)\b/gi,' ').replace(country.re || /$^/g,' ').toLowerCase()
+  const subject = (techScope?text.replace(/\bIT\b/g,' technology '):text).replace(YEAR_RANGE,' ').replace(SINGLE_YEAR,' ').replace(/\b(?:[0-9]+|one|two|three|four|five|six|seven|eight|nine)[ -]+slide[s]?\b/gi,' ').replace(/\b(?:20\d{2}|slide[s]?|pptx?|powerpoint|deck|editable|story|stories|sources?|urls?|dates?|articles?|dated|major|recent|latest|presentation|requested|create|provide|related|include|including|containing|one|two|three|four|five|six|seven|eight|nine|[0-9]+)\b/gi,' ').replace(country.re || /$^/g,' ').toLowerCase()
     .match(/[a-z0-9][a-z0-9-]{1,}/g)?.filter(w=>!NEWS_FILLER.has(w))||[];
   const topicTerms=[...new Set(subject)].filter(w=>!techScope||!['it','technology','information','tech','industry','sector','world','global','international'].includes(w));
   const explicitTopic=topicTerms.length>0;
+  const topicQuery=topicTerms.map(t=>t==='ai'?'artificial intelligence':t).join(' ');
   const queryScope=country.name==='World'?'world':country.name;
   const globalBriefing=country===DEFAULT_COUNTRY&&topicTerms.every(w=>['world','global','international'].includes(w));
-  const topics=techScope?[{name:'Technology and IT',query:clean((country===DEFAULT_COUNTRY?'':queryScope+' ')+(topicTerms.length?topicTerms.join(' ')+' ':'')+'technology IT industry news',160),terms:null,topicTerms,technology:true}]:globalBriefing?[
+  const topics=techScope?[{name:'Technology and IT',query:clean((country===DEFAULT_COUNTRY?'':queryScope+' ')+(topicTerms.length?topicQuery+' ':'')+'technology IT industry news',160),terms:null,topicTerms,technology:true}]:globalBriefing?[
     {name:'International affairs',query:'international diplomacy government news',terms:/\b(?:government|minist(?:er|ry)|president|prime minister|diplomat|diplomatic|diplomacy|summit|election|parliament|legislation|united nations|senate|cabinet|treaty|agreement|sanction|coalition)\b/i},
     {name:'Global economy',query:'global economy markets trade news',terms:/\b(?:economy|economic|markets?|trade|finance|inflation|central bank|budget|investment|shares|stocks|currency|rates|tariffs|oil|growth)\b/i},
     {name:'World current affairs',query:'world news latest',terms:null},
@@ -75,7 +78,7 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
     { name:'National politics', query:queryScope+' national politics parliament', terms:/\b(?:politic|political|parliament|election|government|minist(?:er|ry)|cabinet|congress|bjp|senate|president|prime minister|modi|party|assembly|opposition|vote|coalition|court)\b/i },
     { name:'Policy and economy', query:queryScope+' government policy economy', terms:/\b(?:policy|policies|economy|economic|budget|tax|regulation|bill|legislation|law|court|scheme|cabinet|minist(?:er|ry)|government|rbi|trade|finance|inflation|jobs|investment)\b/i },
     { name:'National current affairs', query:queryScope+' latest national news', terms:null },
-  ]:[{ name: national?'Politics and current affairs':'Top stories', query:explicitTopic?clean((country===DEFAULT_COUNTRY?'':queryScope+' ')+topicTerms.join(' ')+' news',160):queryScope+' top news', terms:null, topicTerms }];
+  ]:[{ name: national?'Politics and current affairs':'Top stories', query:explicitTopic?clean((country===DEFAULT_COUNTRY?'':queryScope+' ')+topicQuery+' news',160):queryScope+' top news', terms:null, topicTerms }];
   const day=calendarDay(now,country.zone);
   return { topic:clean(text,180), region:country.name, zone:country.zone, hl:country.hl, gl:country.gl, ceid:country.ceid,
     day, dateLabel:dateLabel(now,country.zone), exactToday, range, recentDays, now, topics:topics.slice(0,MAX_SEARCHES) };
@@ -133,6 +136,7 @@ function relevantStory(title, snippet, topic, plan, publisher) {
     const words=new Set(text.toLowerCase().match(/[a-z0-9][a-z0-9-]{1,}/g)?.map(stem)||[]);
     const required=topic.topicTerms.map(stem);
     if(required.includes('ai')&&/\bartificial intelligence\b/i.test(text))words.add('ai');
+    if(required.includes('ai')&&!words.has('ai'))return false;
     if(!required.some(w=>words.has(w)))return false;
   }
   // A national India briefing requires explicit Indian context in the article
@@ -158,25 +162,38 @@ function parseNewsFeed(xml, plan, topic) {
     const ms=Date.parse(xmlText(tag(item,'pubDate')));
     const host=sourceKey(sourceUrl,url);
     if(!dateIsValid(ms,plan)||!storyTitle(title)||!relevantStory(title,'',topic,plan,host))continue;
-    result.push({title,url,publisher,publisherHost:host,publishedAt:new Date(ms).toISOString(),topic:topic.name,source:'Google News RSS'});
+    result.push({title,url,publisher,publisherHost:host,publishedAt:new Date(ms).toISOString(),publishedDate:calendarDay(ms,plan.zone),topic:topic.name,source:'Google News RSS'});
   }
   return result;
 }
-function relativeOrAbsoluteDate(snippet,now) {
-  const text=clean(snippet,700);
-  const rel=text.match(/^(\d{1,2})\s+(minute|hour|day)s?\s+ago\b/i);
-  if(rel)return now-Number(rel[1])*({minute:60000,hour:3600000,day:86400000}[rel[2].toLowerCase()]);
-  const date=text.match(/^(?:[A-Za-z]{3,9}\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|20\d{2}-\d{2}-\d{2})(?=\s*[·|\-–:]|\s)/);
-  return date?Date.parse(date[0]):NaN;
+function relativeOrAbsoluteDate(snippet,now){
+  const text=clean(snippet,700),rel=text.match(/^(\d{1,2})\s+(minute|hour|day)s?\s+ago\b/i);
+  if(rel)return {ms:now-Number(rel[1])*({minute:60000,hour:3600000,day:86400000}[rel[2].toLowerCase()])};
+  const date=text.match(/^(?:[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\.?\s+20\d{2}|20\d{2}-\d{2}-\d{2})(?=\s*[�|\--:]|\s|$)/);
+  if(!date)return {ms:NaN};
+  // A calendar date reported by a search source is not a local-midnight
+  // instant. Parse in UTC to preserve its day and retain it separately.
+  const raw=date[0].replace(/\./g,''),ms=Date.parse(raw.match(/^20\d{2}-/)?raw:raw+' GMT');
+  if(!Number.isFinite(ms))return {ms:NaN};
+  return {ms,publishedDate:new Date(ms).toISOString().slice(0,10)};
 }
-function filterSearchArticles(results,plan,topic) {
+function filterSearchArticles(results,plan,topic){
   return (Array.isArray(results)?results:[]).flatMap(r=>{
     const url=publicUrl(r?.url),title=clean(r?.title,240),snippet=clean(r?.snippet,500);
-    const ms=relativeOrAbsoluteDate(snippet,plan.now);
-    if(!url||!isArticleUrl(url)||!storyTitle(title)||!dateIsValid(ms,plan))return [];
+    const {ms,publishedDate}=relativeOrAbsoluteDate(snippet,plan.now);
+    const inWindow=publishedDate?(publishedDate<=plan.day&&(plan.range?publishedDate>=plan.range.start&&publishedDate<plan.range.end:plan.exactToday?publishedDate===plan.day:publishedDate>=calendarDay(plan.now-(plan.recentDays||2)*86400000,plan.zone))):dateIsValid(ms,plan);
+    if(!url||!isArticleUrl(url)||!storyTitle(title)||!inWindow)return [];
     const publisher=sourceKey('',url);
     if(!relevantStory(title,snippet,topic,plan,publisher))return [];
-    return [{title,url,publisher,publisherHost:publisher,publishedAt:new Date(ms).toISOString(),topic:topic.name,source:'DuckDuckGo',snippet}];
+    return [{title,url,publisher,publisherHost:publisher,publishedAt:new Date(ms).toISOString(),publishedDate:publishedDate||calendarDay(ms,plan.zone),topic:topic.name,source:'DuckDuckGo',snippet}];
+  });
+}
+function filterBingNews(results,plan,topic){
+  return (Array.isArray(results)?results:[]).flatMap(row=>{
+    const title=clean(row?.title,240),url=publicUrl(row?.url),snippet=clean(row?.snippet,700),publisher=clean(row?.publisher,100),ms=Date.parse(row?.publishedAt);
+    if(!url||!isArticleUrl(url)||!publisher||!storyTitle(title)||!dateIsValid(ms,plan)||!relevantStory(title,snippet,topic,plan,publisher))return [];
+    if(!/\b(?:stocks?|markets?|invest(?:ment|ing)?|finance)\b/i.test(topic.query)&&/\b(?:stock[s]? to buy|stock[s]? under|buy hand over fist|stock that.s a better buy|prediction:|want to make a fortune|investment advice)\b/i.test(title))return [];
+    return [{title,url,snippet,publisher,publisherHost:sourceKey('',url),publishedAt:new Date(ms).toISOString(),publishedDate:calendarDay(ms,plan.zone),topic:topic.name,source:'Bing News RSS'}];
   });
 }
 function wordSet(title){
@@ -205,7 +222,7 @@ function headlinePriority(title){
   return grade;
 }
 function diversify(buckets,limit=RESULT_LIMIT){
-  const sorted=buckets.map(a=>[...a].sort((x,y)=>headlinePriority(y.title)-headlinePriority(x.title)));
+  const sorted=buckets.map(a=>[...a].sort((x,y)=>Number(!!y.snippet)-Number(!!x.snippet)||headlinePriority(y.title)-headlinePriority(x.title)));
   const chosen=[],counts=new Map(),topicCounts=new Map();
   const maxPerTopic=sorted.length>1?Math.ceil(limit/sorted.length):limit;
   let more=true;
@@ -244,14 +261,30 @@ async function getFeed(topic,plan,{fetchImpl,signal}){
   if(!/<rss\b|<feed\b/i.test(xml))throw Error('News feed format was unrecognized');
   return {stories:parseNewsFeed(xml,plan,topic),rawCount:(xml.match(/<item\b/gi)||[]).length};
 }
-async function collectNewsEvidence(plan,{fetchImpl=globalThis.fetch,searchFallback,signal,onActivity=()=>{},timeoutMs=6500,withStatus=false}={}){
+async function collectNewsEvidence(plan,{fetchImpl=globalThis.fetch,searchFallback,newsRss=fetchImpl===globalThis.fetch?searchBingRss:null,preferExcerpts=false,signal,onActivity=()=>{},timeoutMs=6500,withStatus=false}={}){
   const wrap=(results,status)=>withStatus?{results,status}:results;
   if(!plan||signal?.aborted)return wrap([],signal?.aborted?'cancelled':'unavailable');
   const controller=new AbortController(),abort=()=>controller.abort(signal?.reason),timer=setTimeout(()=>controller.abort(),timeoutMs);
   signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   try{
     onActivity('Searching the web');
-    const feeds=await Promise.all(plan.topics.map(topic=>getFeed(topic,plan,{fetchImpl,signal:controller.signal}).catch(()=>null)));
+    const feeds=await Promise.all(plan.topics.map(async topic=>{
+      const rss=getFeed(topic,plan,{fetchImpl,signal:controller.signal}).catch(()=>null);
+      const alt=async()=>{
+        if(!newsRss||controller.signal.aborted)return null;
+        try{const topicText=preferExcerpts&&!plan.range&&topic.topicTerms?.length?topic.topicTerms.map(t=>t==='ai'?'AI technology':t).join(' ')+' announcements companies research':topic.query;
+          const text=topicText+(plan.range?' after:'+plan.range.start+' before:'+plan.range.end:'');
+          const raw=await newsRss(text,{news:true,signal:controller.signal,region:plan.gl.toLowerCase()+'-en',limit:15,withStatus:true});
+          return {stories:filterBingNews(raw?.results,plan,topic),rawCount:raw?.results?.length||0,status:raw?.status};
+        }catch{return null;}
+      };
+      // Detailed artifacts prefer dated publisher excerpts; acquire them in
+      // parallel with Google RSS instead of spending several headline searches.
+      let primary,secondary;if(preferExcerpts&&newsRss){[primary,secondary]=await Promise.all([rss,alt()]);}
+      else{primary=await rss;if((!primary||primary.stories.length<3)&&newsRss)secondary=await alt();}
+      if(!primary&&(!secondary||secondary.status==='unavailable'))return null;
+      return {stories:[...(secondary?.stories||[]),...(primary?.stories||[])],rawCount:(primary?.rawCount||0)+(secondary?.rawCount||0)};
+    }));
     let successful=feeds.filter(Boolean).length,rawCount=feeds.reduce((n,x)=>n+(x?.rawCount||0),0),insufficient=false;
     const buckets=feeds.map(x=>x?.stories||[]);
     let stories=diversify(buckets);
@@ -290,7 +323,7 @@ function renderNewsDigest(plan,stories,{voice=false}={}){
     const rows=stories.filter(s=>s.topic===topic.name);if(!rows.length)continue;
     lines.push('### '+topic.name);
     for(const s of rows){
-      lines.push('- **'+md(s.title)+'** — '+md(s.publisher)+', '+dateLabel(Date.parse(s.publishedAt),plan.zone)+'. ['+(s.source==='Google News RSS'?'Open article via Google News':'Read article')+']('+mdUrl(s.url)+')'+(s.snippet?' — '+md(s.snippet):''));
+      lines.push('- **'+md(s.title)+'** — '+md(s.publisher)+', '+(s.publishedDate?dateLabel(Date.parse(s.publishedDate),'UTC'):dateLabel(Date.parse(s.publishedAt),plan.zone))+'. ['+(s.source==='Google News RSS'?'Open article via Google News':'Read article')+']('+mdUrl(s.url)+')'+(s.snippet?' — '+md(s.snippet):''));
     }
   }
   const missed=plan.topics.filter(t=>!stories.some(s=>s.topic===t.name)).map(t=>t.name);
@@ -304,4 +337,4 @@ async function runPublicNewsRequest({plan,signal,onActivity=()=>{},sendText=()=>
   onActivity('Writing the response');sendText(text);
   return {text,usage:null,sources:stories.map(x=>({title:x.title,url:x.url})),aborted:false,searchProvider:stories.length?'Public news search':null};
 }
-module.exports={NEWS_INTENT,IT_NEWS_CONTEXT,planNewsSearch,publicUrl,isArticleUrl,parseNewsFeed,filterSearchArticles,diversify,collectNewsEvidence,renderNewsDigest,runPublicNewsRequest,boundedResponseText};
+module.exports={NEWS_INTENT,IT_NEWS_CONTEXT,planNewsSearch,publicUrl,isArticleUrl,parseNewsFeed,filterSearchArticles,filterBingNews,diversify,collectNewsEvidence,renderNewsDigest,runPublicNewsRequest,boundedResponseText};

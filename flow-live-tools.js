@@ -4,7 +4,7 @@ const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
 const { skillActivityName } = require('./flow-skills');
 const { toolActivityLabel, voiceSheetIntent } = require('./flow-composio-tools');
-const { searchDuckDuckGo, isStockPriceIntent, extractStockTicker, fetchYahooStockQuote } = require('./chat-web-search');
+const { searchPublicWeb, isStockPriceIntent, extractStockTicker, fetchYahooStockQuote } = require('./chat-web-search');
 const { publicQueryAllowed, planPublicSearch, researchPublicSearch } = require('./chat-query-plan');
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
 const MAX_CALLS=180;
@@ -71,7 +71,7 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    return await pending;
  }
  async function researchTurn(ctx,user){
-   const direct=searchPublic||searchDuckDuckGo;
+   const direct=searchPublic||searchPublicWeb;
    const prior=searchScope?.chatId===ctx.chatId&&searchScope.lastUser===ctx.previousUserRequest?[{role:'user',text:'latest news of '+searchScope.region}]:[];
    const news=planNewsSearch(user,prior);
    if(news){
