@@ -97,6 +97,16 @@ if(!process.versions.electron){
   await run(lastAI+".querySelector('.aiMagic-vector-fallback summary').click()");await wait("!!"+lastAI+"?.querySelector('.aiMagic-vector-fallback .aiMagic-download-btn')");
   await run(lastAI+".querySelector('.aiMagic-vector-fallback .aiMagic-download-btn').click()");await delay(50);
   assert.equal(downloads.at(-1).name,'code.txt');assert.equal(downloads.at(-1).content,broken);assert.ok(parseAsset(downloads.at(-1)));
+  // Explicit one-shot repair is only available for the latest completed model reply.
+  const before=requests.length;
+  await run("document.querySelectorAll('.aiMagic-chat-message.ai')[0].querySelector('.flow-visual-regenerate').click()");assert.equal(requests.length,before,'stale source refused');
+  await run("document.getElementById('aiMagic-chat-input').value='My unsent draft';"+lastAI+".querySelector('.flow-visual-regenerate').click()");assert.equal(requests.length,before,'draft preserved');assert.equal(await run("document.getElementById('aiMagic-chat-input').value"),'My unsent draft');
+  await run("document.getElementById('aiMagic-chat-input').value='';"+lastAI+".querySelector('.flow-visual-regenerate').click()");
+  const end=Date.now()+5000;while(requests.length<=before){assert.ok(Date.now()<end);await delay(20);}
+  const repair=requests.at(-1);assert.deepEqual(repair.visualRepair,{kind:'flow-svg',source:broken,request:'Draw another diagram and let me download it.'});assert.equal(repair.history,undefined);assert.equal(repair.systemInstruction,undefined);assert.equal(repair.attachments,undefined);assert.equal(repair.imageData,null);
+  send(repair.requestId,'chat:done',fence('svg',unsafe));await wait("!chatStreaming&&!!"+lastAI+"?.querySelector('.aiMagic-vector-fallback')");
+  await run(lastAI+".querySelector('.flow-visual-regenerate').click()");await delay(80);assert.equal(requests.length,before+1,'second repair refused');
+  assert.equal(await run('chatHistory.at(-2).visualRepair'),true);
   assert.equal(external,0);
   console.log('Real typed IPC, image-first streaming, explicit source, opt-in unsafe text, exact .svg/.txt downloads, and three-turn reload all passed.');
   win.destroy();app.exit(0);

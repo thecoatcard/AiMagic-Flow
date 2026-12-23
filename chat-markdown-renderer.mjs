@@ -328,7 +328,12 @@ function showVectorFallback(host,code,kind='flow-svg',message='Vector diagram co
   const panel=document.createElement('div');panel.className='aiMagic-vector-fallback';
   const status=document.createElement('div');status.setAttribute('role','status');status.textContent=message;
   const details=document.createElement('details');const summary=document.createElement('summary');summary.textContent='Reveal source (text only)';
-  details.append(summary);panel.append(status,details);
+  details.append(summary);panel.append(status);
+  if(typeof window.requestChartVisualRepair==='function'){
+    const retry=document.createElement('button');retry.type='button';retry.className='btn quiet flow-visual-regenerate';retry.textContent='Regenerate visual';retry.title='Rebuild only this visual, without app or web access';
+    retry.addEventListener('click',()=>{const error=window.requestChartVisualRepair(host,kind,code);if(error){status.textContent=error;return;}retry.disabled=true;status.textContent='Regenerating visual.';});panel.append(retry);
+  }
+  panel.append(details);
   // Only generate escaped/highlighted code after an explicit user disclosure.
   details.addEventListener('toggle',()=>{
     if(!details.open||details.querySelector('.aiMagic-code-container'))return;

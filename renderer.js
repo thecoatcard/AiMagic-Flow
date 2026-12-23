@@ -673,12 +673,12 @@ function abortPendingChat(state) {
   setStreamingState(false);
 }
 
-async function chatSend() {
+async function chatSend(visualRepair=null) {
   if(chatStreaming){updatePendingComposer();return;}
   if (fileComposer.preparing || liveVoiceState!=='idle') return;
   if(!historyOwner||historyOwner!==voiceHistoryOwner(acctSession))return;
   const inputEl = $('aiMagic-chat-input');
-  const rawPrompt = inputEl.value.trim();
+  const rawPrompt = visualRepair?'Regenerate this visual':inputEl.value.trim();
   if (!rawPrompt && !chatAttachedImage && !fileComposer.count) return;
   // Explicit command only: ordinary chat prompts are not interpreted as scheduling consent.
   if (!chatAttachedImage && !fileComposer.count && acctSession?.authenticated &&
@@ -706,14 +706,14 @@ async function chatSend() {
   if (chatVoiceState === 'idle') setVoiceUi('idle');
 
   const displayText = rawPrompt || '(Solve this)';
-  chatLastPrompt = rawPrompt;
+  chatLastPrompt = visualRepair?'':rawPrompt;
   chatLastHadFiles = !!attachments;
   // Continuing legacy unowned history creates a new account-scoped copy; never
   // write newly authenticated turns or their attachment metadata to the shared key.
   const current=conversations.find(c=>c.id===activeConversationId);
   if(current&&!historyScope(current))activeConversationId=null;
   const runId=globalThis.crypto?.randomUUID?.()||String(Date.now());
-  const entry={role:'user',text:displayText,...(attachments?{attachmentCount:Math.min(attachments.length,4)}:{}),
+  const entry={role:'user',text:displayText,...(visualRepair?{visualRepair:true}:{}),...(attachments?{attachmentCount:Math.min(attachments.length,4)}:{}),
     run:{id:runId,state:'running',startedAt:new Date().toISOString(),reportedActions:0}};
   const userBubble = chatAppendBubble('user', displayText);
   appendRunMetadata(userBubble,entry,false);
@@ -721,7 +721,7 @@ async function chatSend() {
   resizeChatInput();
   inputEl.focus();
 
-  const historyToSend = chatHistory.length > 0 ? chatHistory.slice(-20).map(({role,text})=>({role,text})) : undefined;
+  const historyToSend = !visualRepair&&chatHistory.length > 0 ? chatHistory.slice(-20).map(({role,text})=>({role,text})) : undefined;
   chatHistory.push(entry);
   saveChatHistory({scopeNew:true});
   pendingChat={id:activeConversationId,owner:historyOwner,history:chatHistory,entry,rows:null};
@@ -739,10 +739,11 @@ async function chatSend() {
   window.api.startChat({
     prompt: rawPrompt || CHAT_DEFAULT_PROMPT,
     conversationId: activeConversationId,
-    systemInstruction: CHAT_SYSTEM_INSTRUCTION,
+    systemInstruction: visualRepair?undefined:CHAT_SYSTEM_INSTRUCTION,
     history: historyToSend,
     imageData: attachedImage,
     ...(attachments ? { attachments } : {}),
+    ...(visualRepair ? {visualRepair} : {}),
   });
   fileComposer.clear();
 
@@ -750,6 +751,22 @@ async function chatSend() {
   $('aiMagic-chat-screenshot-preview').style.display = 'none';
   updateSendAvailability();
 }
+
+window.requestChartVisualRepair=function(host,kind,source){
+  const row=host?.closest('.aiMagic-chat-message.ai'),msgs=$('aiMagic-chat-messages');
+  const previous=chatHistory.at(-2),answer=chatHistory.at(-1);
+  const owner=historyOwner,conversation=conversations.find(c=>c.id===activeConversationId);
+  if(!row||row.parentElement!==msgs||row!==msgs.querySelector('.aiMagic-chat-message.ai:last-child')||!owner||owner!==voiceHistoryOwner(acctSession)||historyScope(conversation)!==owner||answer?.role!=='model'||previous?.role!=='user'||previous.run?.state!=='completed'||previous.visualRepair)
+    return 'Regeneration is available once for the latest completed reply.';
+  if(answer.activity?.steps?.some(step=>step.kind==='tool'&&['unknown','failed','cancelled','not_run'].includes(step.status)))return 'Verify the previous unfinished action before regenerating its visual.';
+  if(chatStreaming||liveVoiceState!=='idle'||chatVoiceState!=='idle'||fileComposer.preparing||fileComposer.count||chatAttachedImage||$('aiMagic-chat-input').value.trim())return 'Finish the current request or draft first.';
+  if(!['flow-svg','chart','mermaid'].includes(kind)||typeof source!=='string'||new TextEncoder().encode(source).length>24*1024)return 'This visual is too large to regenerate safely.';
+  // Only the selected failed visual and its original user request are sent;
+  // no prior history, file attachments or connected-app metadata is included.
+  const original=previous.text||'';
+  if(new TextEncoder().encode(original).length>2048)return 'The original request is too long for a focused visual repair.';
+  void chatSend({kind,source,request:original});return '';
+};
 
 function appendChatSources(container, sources) {
   if (!container || !Array.isArray(sources) || !sources.length) return;
@@ -1973,7 +1990,7 @@ window.api.onChatVoiceResult(finishComposerVoice);
 
 // ── Wiring ───────────────────────────────────────────────────────────────────
 
-$('aiMagic-chat-send-btn').onclick = chatSend;
+$('aiMagic-chat-send-btn').onclick = () => chatSend();
 $('aiMagic-chat-stop-btn').onclick = () => {
   chatStopRequested = true;
   window.api.stopChat();

@@ -7,6 +7,7 @@ const { createScheduledTasks } = require('./scheduled-tasks-device');
 const { showTaskReviewDialog } = require('./flow-task-review-dialog');
 const { FOLLOWUP_RESEARCH_NOTE } = require('./flow-progress-policy');
 const { wantsSvgSource } = require('./svg-source-intent');
+const {prepareVisualRegeneration,runVisualRegeneration,UNRECOVERED}=require('./chat-visual-regeneration');
 const { composeAssistantInstruction, assistantModeNote, CHAT_VISUAL_NOTE, FINAL_EVIDENCE_NOTE } = require('./flow-assistant-answer-policy');
 const fs = require('fs');
 const path = require('path');
@@ -1148,7 +1149,7 @@ const chatTitleGenerator = require('./chat-title').createGenerator({
 });
 const toolContinuations = new Map();
 const continuationIntent = text => /^(?:please\s+)?(?:continue|keep going|carry on|finish (?:it|the rest)|resume)(?:\s+please)?[.!?]*$/i.test(String(text||'').trim());
-async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId }, quick = null) {
+async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId, visualRepair }, quick = null) {
   chatTitleGenerator.cancel();
   const generation = sessionGuard.current();
   const emit = (channel, value) => {
@@ -1167,6 +1168,25 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   const skillReceipts = createSkillReceiptTracker((id,name) => telemetry.appliedSkill(id,name));
   const measuredStream = params => { if(!params.signal?.aborted)skillReceipts.observe(params.systemInstruction); return telemetry.measureStream(streamFlowChat,{...params,onAdmissionWaiting:waiting=>send('chat:activity',{message:waiting?'Waiting for available AI capacity':null,admissionWait:true})}); };
   if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
+
+  // Repair is a separate foreground, read-only model route. Do not cancel or
+  // compete with another active chat, Quick Ask or Live Voice request.
+  if(visualRepair!==undefined){
+    if(quick||chatAbort||quickAsk?.getState()||liveVoiceService?.audioBusy()){
+      send('chat:error',{message:'Finish the current request before regenerating a visual.',retrySafe:false});eventBatcher?.close();return;
+    }
+    const plan=prepareVisualRegeneration(visualRepair);
+    if(!plan){send('chat:chunk',UNRECOVERED);send('chat:done',UNRECOVERED);eventBatcher?.close();return;}
+    const controller=new AbortController();chatAbort=controller;
+    try{
+      const result=await runVisualRegeneration({plan,stream:measuredStream,auth:requireSignedInGatewayAuth(),signal:controller.signal});
+      if(controller.signal.aborted||result.aborted){send('chat:done',null);return;}
+      const usage=normalizeUsage(result.usage);if(usage)flowEngine.recordUsage(usage);
+      telemetry.publishMetrics();send('chat:chunk',result.text);send('chat:done',result.text);
+    }catch(error){if(controller.signal.aborted||error?.name==='AbortError')send('chat:done',null);else send('chat:error',{message:formatGatewayError(error),retrySafe:false});}
+    finally{eventBatcher?.close();if(chatAbort===controller)chatAbort=null;}
+    return;
+  }
 
   if (!quick && chatAbort) {
     chatAbort.abort();
