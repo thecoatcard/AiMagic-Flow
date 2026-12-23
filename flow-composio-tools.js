@@ -57,10 +57,67 @@ const FUNCTION_DECLARATIONS = Object.freeze([
 ]);
 
 const toolkitOf = (tool) => String(tool).split('_')[0].toLowerCase();
-// Keep provider order within the explicitly named app, and retain related
-// toolkits (Sheets often needs a Drive file-list action before data retrieval).
+// Tool discovery is about action capabilities, not the user's private file title.
+// Normalize the spoken Sheets intent before semantic search can confuse a file
+// name with Gmail/Drive sharing actions. No action is invented or executed here.
+const SHEETS_INTENT = /\b(?:google\s+sheets?|spreadsheets?|googlesheets)\b/i;
+const OTHER_APP = /\b(?:gmail|google mail|google drive|googledrive|google docs?|googledocs|calendar|notion|slack|github|teams|outlook|dropbox)\b/i;
+const MUTATION_INTENT = /\b(?:write|update|change|edit|append|insert|add|delete|remove|clear|create|rename|share|send|grant|format|sort|replace|move|copy|upload|import|export|protect|unprotect|hide|unhide|merge|unmerge)\b/i;
+const SHEETS_READ = /^GOOGLESHEETS_(?:SEARCH|GET|LIST|FIND|READ|VALUES_GET|VALUES_BATCH_GET|BATCH_GET)(?:_|$)/;
+const DRIVE_READ = /^GOOGLEDRIVE_(?:LIST_FILES|FIND_FILE(?:S)?|SEARCH_FILE(?:S)?|GET_FILE(?:_METADATA)?)(?:_|$)/;
+const SHEETS_QUERY = 'google sheets get spreadsheet rows find values search sheet';
+function voiceSheetIntent(userRequest, previousUserRequest, query) {
+  const user = String(userRequest || '').trim(), previous = String(previousUserRequest || '').trim();
+  if (SHEETS_INTENT.test(user)) {
+    // A request that names two apps can still search either one independently.
+    // Only override the model's app when that alternative was not requested.
+    for (const app of [/\b(?:gmail|google mail)\b/i,/\b(?:google docs?|googledocs)\b/i,/\bcalendar\b/i,/\bnotion\b/i,/\bslack\b/i,/\bgithub\b/i,/\bteams\b/i,/\boutlook\b/i,/\bdropbox\b/i]) {
+      if (app.test(user) && app.test(query) && !SHEETS_INTENT.test(query)) return null;
+    }
+    return { read: !MUTATION_INTENT.test(user), drive: /\b(?:google drive|drive search)\b/i.test(user) };
+  }
+  // Only a direct adjacent clarification may inherit intent. Never infer a
+  // private app from a prior unrelated turn or a model-generated query alone.
+  if (!SHEETS_INTENT.test(previous) || MUTATION_INTENT.test(previous) || !user || user.length > 120 || OTHER_APP.test(user) || MUTATION_INTENT.test(user)) return null;
+  const named = /^(?:it(?:'s| is) (?:called|named)|the (?:name|title) is|(?:called|named))\s+/i.test(user);
+  const title = user.replace(/^[“"']|[”"'.!?]+$/g,'').trim();
+  const titleLike = /^([A-Z][\w-]*)(?:\s+[A-Z][\w-]*){1,7}$/.test(title) || /^["“].+["”]$/.test(user);
+  const lowerTitle = /^[\w-]+(?:\s+[\w-]+){0,7}$/.test(title)
+    && /\b(?:tracker|budget|report|ledger|sheet)\b$/i.test(title)
+    && !/^(?:what|how|why|when|where|who|is|can|could|would|should|tell|explain|check|read|find|search|show)\b/i.test(title)
+    && /\b(?:file|spreadsheet|sheet|named|called)\b/i.test(query);
+  const titleInQuery = title.length >= 4 && /\b(?:file|spreadsheet|sheet|named|called)\b/i.test(query) && String(query || '').toLowerCase().includes(title.toLowerCase());
+  if (named || ((titleLike || lowerTitle) && titleInQuery)) return {read:true,drive:false};
+  return null;
+}
+function voiceSheetDiscovery(userRequest, previousUserRequest, query) {
+  const intent = voiceSheetIntent(userRequest, previousUserRequest, query);
+  if (!intent?.read) return null;
+  // Allow a genuinely narrower exact action request to produce a fresh schema
+  // if the broad search couldn't fit all metadata. Otherwise prefer the known
+  // successful capability query (shared with regular text discovery).
+  let canonical = SHEETS_QUERY, focused = null;
+  if (/\bGOOGLESHEETS_SEARCH_SPREADSHEETS\b|\bsearch spreadsheets? by name\b/i.test(query)) {
+    canonical='google sheets search spreadsheets by name';focused=/^GOOGLESHEETS_SEARCH_SPREADSHEETS$/;
+  } else if (/\bGOOGLESHEETS_GET_SHEET_NAMES\b|\b(?:get|list) sheet names?\b/i.test(query)) {
+    canonical='google sheets get sheet names spreadsheet tabs';focused=/^GOOGLESHEETS_GET_SHEET_NAMES$/;
+  } else if (/\bGOOGLESHEETS_(?:VALUES_GET|GET_VALUES)\b|\b(?:get|read) (?:cell|range) values\b/i.test(query)) {
+    canonical='google sheets get spreadsheet range values';focused=/^GOOGLESHEETS_(?:VALUES_GET|GET_VALUES)$/;
+  }
+  const accepts = slug => SHEETS_READ.test(slug) || intent.drive && DRIVE_READ.test(slug);
+  const priority = slug => {
+    if (focused?.test(slug)) return -1;
+    if (/\bGOOGLESHEETS_SEARCH_SPREADSHEETS\b/.test(slug)) return 0;
+    if (/\bGOOGLESHEETS_GET_SHEET_NAMES\b/.test(slug)) return 1;
+    if (/\bGOOGLESHEETS_(?:VALUES_GET|GET_VALUES)\b/.test(slug)) return 2;
+    return toolkitOf(slug)==='googlesheets'?3:4;
+  };
+  const order = entries => entries.filter(([slug])=>accepts(slug)).sort((a,b)=>priority(a[0])-priority(b[0]));
+  return {query:canonical,order};
+}
+// Keep provider order within the explicitly named app for other requests.
 function voiceSearchOrder(entries, query) {
-  const targets = [/\b(?:google sheets|spreadsheet|spreadsheets|googlesheets)\b/i.test(query) ? ['googlesheets','googledrive'] : [],
+  const targets = [SHEETS_INTENT.test(query) ? ['googlesheets','googledrive'] : [],
     /\b(?:gmail|google mail)\b/i.test(query) ? ['gmail'] : [],
     /\b(?:google drive|googledrive)\b/i.test(query) ? ['googledrive'] : [],
     /\b(?:google docs|googledocs)\b/i.test(query) ? ['googledocs','googledrive'] : [],
@@ -269,7 +326,7 @@ function createComposioTools({
     }
   }
 
-  async function search(args, { signal, chatId, readScopeId, source, isUserRequestCurrent = () => true } = {}) {
+  async function search(args, { signal, chatId, readScopeId, source, userRequest, previousUserRequest, isUserRequestCurrent = () => true } = {}) {
     const started = now();
     const account = syncAccount();
     const epoch = scopeEpoch;
@@ -277,12 +334,15 @@ function createComposioTools({
     if (!isAppsAvailable() || signal?.aborted) return envelope({ status: 'not_run', reason: 'cancelled', message: 'Connected apps are not enabled.' });
     const query = typeof args?.query === 'string' ? args.query.trim().replace(/\s+/g, ' ') : '';
     if (query.length < 2 || query.length > 200) return envelope({ status: 'error', message: 'Give a search query of 2 to 200 characters.' });
+    const voicePlan = source === 'voice' && isUserRequestCurrent() ? voiceSheetDiscovery(userRequest,previousUserRequest,query) : null;
+    if (voicePlan && apps?.isDisabled?.('googlesheets')) return envelope({status:'not_run',reason:'app_disabled',message:'Google Sheets is turned off in Flow Settings. No action was taken.'});
+    const discoveryQuery = voicePlan?.query || query;
     try {
       // Only reusable action names/schemas, never an action result or an
       // authorization verdict. Scope to the exact current chat turn and owner;
       // hash the query so raw private search text is not retained in this cache.
       const key = isUserRequestCurrent() && typeof chatId === 'string' && chatId && typeof readScopeId === 'string' && readScopeId
-        ? hashArgs([chatId, readScopeId, query]) : null;
+        ? hashArgs([chatId, readScopeId, discoveryQuery]) : null;
       const cacheGeneration = searchReuse;
       const cached = key && cacheGeneration.get(key);
       const hit = !!cached && now() - cached.at >= 0 && now() - cached.at < SEARCH_REUSE_MS;
@@ -290,8 +350,10 @@ function createComposioTools({
       if (hit) {
         entries = JSON.parse(cached.json);
       } else {
-        const response = await request(`/v1/composio/search?q=${encodeURIComponent(query)}&view=flow`, { signal });
+        const response = await request(`/v1/composio/search?q=${encodeURIComponent(discoveryQuery)}&view=flow`, { signal });
         if (response?.status === 'unavailable') return envelope({ status: 'error', message: 'The app search could not be completed. Try again.' });
+        if (voicePlan && (!isPlainObject(response) || (!Array.isArray(response.items) && !Array.isArray(response.results) && !isPlainObject(response.toolSchemas))))
+          return envelope({status:'error',reason:'discovery_invalid',message:'Google Sheets discovery returned an invalid response. No app connection outcome was verified.'});
         entries = [...parseSearch(response)];
       }
       if (signal?.aborted || !isAppsAvailable() || account !== syncAccount() || epoch !== scopeEpoch) return envelope({ status: 'not_run', reason: 'cancelled', message: 'The account or connected-app setting changed. Search again.' });
@@ -307,7 +369,7 @@ function createComposioTools({
       // Fetch the account's local disabled preference once rather than doing
       // synchronous file reads once per returned action. Execution rechecks it.
       const disabled = apps?.disabledSnapshot?.();
-      const orderedEntries = source === 'voice' ? voiceSearchOrder(entries, query) : entries;
+      const orderedEntries = voicePlan ? voicePlan.order(entries) : source === 'voice' ? voiceSearchOrder(entries, query) : entries;
       for (const [tool, schema] of orderedEntries) {
         const toolkit = toolkitOf(tool);
         if (disabled instanceof Set ? disabled.has(toolkit) : apps?.isDisabled?.(toolkit)) continue;
@@ -366,9 +428,11 @@ function createComposioTools({
           item.inputSchema = JSON.parse(json);
           item.schemaStatus = 'available';
         }
+        if (voicePlan && apps?.isDisabled?.('googlesheets')) return envelope({status:'not_run',reason:'app_disabled',message:'Google Sheets is turned off in Flow Settings. No action was taken.'});
         const ready = tools.filter(item=>item.schemaStatus==='available').length;
         note({kind:'search',outcome:'ok',ms:now()-started,cacheHit:hit});
-        return envelope({status:'ok',tools,discoveryStatus:ready?'ready':tools.length?'needs_narrower_search':'empty'});
+        return envelope({status:'ok',tools,discoveryStatus:ready?'ready':tools.length?'needs_narrower_search':'empty',
+          ...(voicePlan && {targetToolkit:'googlesheets',message:ready?'Use the returned exact Sheets read actions and their schemas. Search by title, list tabs, then get values as needed. Discovery is not proof of account access.':tools.length?'Relevant actions were discovered but their schemas are not ready; search for an exact Sheets action. Do not report a connection error.':'No relevant Google Sheets read actions were found in this discovery response. Try a specific capability query such as google sheets search spreadsheets by name, get sheet names, or get range values. This is not a connection error.'})});
       }
       // Include a compact schema for the first few results so the model need not guess arguments.
       let budget = 6 * 1024;
@@ -706,5 +770,5 @@ async function runToolLoop({
 
 module.exports = {
   MAX_TOOL_ROUNDS, MAX_CALLS_PER_ROUND, RESULT_BYTES, TOOL_RESULTS_MARKER, FUNCTION_DECLARATIONS,
-  toolkitOf, parseSearch, checkArgs, boundData, classifyFailure, createComposioTools, toolActivityLabel, runToolLoop,
+  toolkitOf, voiceSheetIntent, parseSearch, checkArgs, boundData, classifyFailure, createComposioTools, toolActivityLabel, runToolLoop,
 };

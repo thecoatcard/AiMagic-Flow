@@ -2,7 +2,7 @@
 
 const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
-const { toolActivityLabel } = require('./flow-composio-tools');
+const { toolActivityLabel, voiceSheetIntent } = require('./flow-composio-tools');
 const { createPublicSearchSession, searchDuckDuckGo } = require('./chat-web-search');
 const { publicQueryAllowed, planPublicSearch, researchPublicSearch } = require('./chat-query-plan');
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
@@ -40,7 +40,7 @@ function responseFor(raw,name){
  }
  return JSON.parse(serialized);
 }
-const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|contacts|documents?|files?|mail|gmail|inbox|drive|google drive|google sheets|sheets|spreadsheets?|google docs|account|workspace|messages?|salary|aadhaar|pan|passport|pin|identity|phone|mobile|bank|card|health|medical|secrets?)\b|\b(?:check|read|fetch|open)\s+(?:the\s+)?(?:gmail|notion|slack|inbox|calendar|google sheets|spreadsheets?|google drive|google docs)\b/i;
+const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|contacts|documents?|files?|mail|gmail|inbox|drive|google drive|google sheets?|sheets|spreadsheets?|google docs|account|workspace|messages?|salary|aadhaar|pan|passport|pin|identity|phone|mobile|bank|card|health|medical|secrets?)\b|\b(?:check|read|fetch|open)\s+(?:the\s+)?(?:gmail|notion|slack|inbox|calendar|google sheets?|spreadsheets?|google drive|google docs)\b/i;
 
 // New desktop calls never use a text model/delegate. Tools run inside the same
 // existing verified Composio + control modules, and return data by Live call ID.
@@ -58,7 +58,7 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
  function progress(owner,call,result){if(validOwner(owner)&&!owner.signal.aborted)onActivity(owner.chatId,toolActivityLabel(call,result));}
  async function research(call,ctx){
    const user=ctx.userRequest;
-   if(!ctx.isUserRequestCurrent()||!publicQueryAllowed(user)||PRIVATE_APP_INTENT.test(user)||!publicQueryAllowed(call.args.query)||PRIVATE_APP_INTENT.test(call.args.query))
+   if(!ctx.isUserRequestCurrent()||!publicQueryAllowed(user)||PRIVATE_APP_INTENT.test(user)||(!/\b(?:google\s+sheets?|spreadsheets?|googlesheets)\b/i.test(user)&&voiceSheetIntent(user,ctx.previousUserRequest,call.args.query))||!publicQueryAllowed(call.args.query)||PRIVATE_APP_INTENT.test(call.args.query))
      return errors('Public web search needs a matching public information request. No private app data was searched.');
    // Never place a model-generated query based on retrieved private content in a
    // public search request. Derive the query from finalized user speech only.

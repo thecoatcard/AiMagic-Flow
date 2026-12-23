@@ -9,6 +9,9 @@ const {createAutoApprovalPolicy}=require('../flow-auto-approval');
 const settle=async()=>{for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r));};
 const READ='GMAIL_FETCH_EMAILS', THREAD='GMAIL_GET_THREAD', SEARCH='NOTION_SEARCH', BLOCK='NOTION_LIST_BLOCK_CHILDREN', SEND='GMAIL_REPLY_TO_THREAD';
 const SHEET='GOOGLESHEETS_GET_VALUES', DRIVE='GOOGLEDRIVE_LIST_FILES', SHEET_ID='fixture-sheet-id';
+const SHEET_SEARCH='GOOGLESHEETS_SEARCH_SPREADSHEETS', SHEET_NAMES='GOOGLESHEETS_GET_SHEET_NAMES', SHEET_VALUES='GOOGLESHEETS_VALUES_GET';
+const SHARING='GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE', FOLDER='GOOGLEDRIVE_FIND_FOLDER', GMAIL_PEOPLE='GMAIL_SEARCH_PEOPLE';
+const CANONICAL_SHEET_QUERY='google sheets get spreadsheet rows find values search sheet';
 const THREAD_ID='19aa12bb34cc56de', MESSAGE_ID='19aa12bb34cc56dd', PAGE_ID='12345678-1234-1234-1234-123456789abc', MARKER='a'.repeat(64);
 const schemas={
  [READ]:{type:'object',properties:{query:{type:'string'}},required:['query']},
@@ -18,17 +21,21 @@ const schemas={
  [SEND]:{type:'object',properties:{thread_id:{type:'string'},message_body:{type:'string'}},required:['thread_id','message_body']},
  [SHEET]:{type:'object',properties:{spreadsheet_id:{type:'string'},range:{type:'string'}},required:['spreadsheet_id','range']},
  [DRIVE]:{type:'object',properties:{query:{type:'string'}},required:['query']},
+ [SHEET_SEARCH]:{type:'object',properties:{query:{type:'string'}},required:['query']},
+ [SHEET_NAMES]:{type:'object',properties:{spreadsheet_id:{type:'string'}},required:['spreadsheet_id']},
+ [SHEET_VALUES]:{type:'object',properties:{spreadsheet_id:{type:'string'},range:{type:'string'}},required:['spreadsheet_id','range']},
 };
 function fixture(opts={}){
  const gates=createFlowGates({initial:{liveVoice:true,apps:opts.apps!==false,browser:opts.browser===true}}),cards=[],executes=[],calls=[],sessions=[],events=[],controlCalls=[],requests=[];
  let account='u1',generation=1,signedIn=true,svc;
  const policy=createAutoApprovalPolicy({getAccount:()=>account,isAvailable:()=>signedIn&&gates.isOn('apps')});
  const approvals=createApprovals({getAccount:()=>account,canAutoApprove:policy.shouldApprove,send:e=>{if(e.type==='request')cards.push(e);events.push(e);svc?.refresh();}});
- const composioTools=createComposioTools({getAccount:()=>account,getAccountLabel:()=> 'fixture@example.invalid',apps:{isDisabled:()=>false},isAppsAvailable:()=>signedIn&&gates.isOn('apps'),requestApproval:r=>approvals.request(r),
+ const composioTools=createComposioTools({getAccount:()=>account,getAccountLabel:()=> 'fixture@example.invalid',apps:{isDisabled:toolkit=>!!opts.disabled?.includes(toolkit)},isAppsAvailable:()=>signedIn&&gates.isOn('apps'),requestApproval:r=>approvals.request(r),
   request:async(path,request={})=>{
    requests.push({path,request});
    if(opts.beforeRequest) await opts.beforeRequest(path,request);
    if(path.startsWith('/v1/composio/search')){
+    if(opts.searchOverride)return opts.searchOverride(new URL(path,'https://fixture.invalid').searchParams.get('q'));
     const notion=path.toLowerCase().includes('notion'),sheets=path.toLowerCase().includes('sheets');const slugs=sheets?[READ,SHEET,DRIVE]:notion?[SEARCH,BLOCK]:[READ,THREAD,SEND];
     if(opts.compact)return {status:'available',items:slugs.map(tool=>({tool,summary:tool.toLowerCase()})),resultCount:slugs.length,matchCount:slugs.length,truncated:false};
     return {results:[{primaryToolSlugs:slugs}],toolSchemas:Object.fromEntries(slugs.map(tool=>[tool,{inputSchema:schemas[tool]}]))};
@@ -48,6 +55,10 @@ function fixture(opts={}){
      [SEND]:{sent:true},
      [DRIVE]:{files:[{id:SHEET_ID,name:'Budget',mimeType:'application/vnd.google-apps.spreadsheet'}]},
      [SHEET]:{range:'Budget!A1:B3',values:[['Category','Amount'],['Travel','420'],['Total','420']]},
+     [SHEET_SEARCH]:{spreadsheets:[{spreadsheetId:SHEET_ID,title:'Job Application Tracker'}]},
+     [SHEET_NAMES]:{sheetNames:['Applications']},
+     [SHEET_VALUES]:{range:'Applications!A1:B3',values:[['Company','Status'],['Fixture Co','Applied'],['Sample Co','Interview']]},
+
     })[request.body.tool];
     return {successful:true,resultType:'completed',data,...([READ,THREAD,SEARCH,BLOCK].includes(request.body.tool)&&{readConnectionMarker:MARKER})};
    }
@@ -113,6 +124,77 @@ test('Google Sheets compact discovery prioritizes exact app, finds sheet via Dri
  assert.equal(result.status,'done');assert.equal(result.confirmed,true);
  assert.deepEqual(result.result.values,[['Category','Amount'],['Travel','420'],['Total','420']]);
  assert.deepEqual(h.executes.map(x=>x.tool),[DRIVE,SHEET]);assert.equal(h.session().frames.some(f=>f.name==='flow_delegate'),false);
+ await h.svc.end();
+});
+
+// Replay the observed server search mismatch: short spoken and Drive/file
+// queries produced Gmail and Drive sharing/folder actions; the typed query
+// found the three real Sheets capabilities. Synthetic schemas/results, no
+// production user data, through the actual native Live service and transport.
+const compactResult=slugs=>({status:'available',items:slugs.map(tool=>({tool,summary:tool.toLowerCase()})),resultCount:slugs.length,matchCount:slugs.length,truncated:false});
+test('native spoken singular Sheet request routes the actual failing discovery queries to Sheets, then executes the three verified reads',async()=>{
+ const h=fixture({searchOverride:query=>compactResult(query===CANONICAL_SHEET_QUERY
+   ?[GMAIL_PEOPLE,SHARING,SHEET_VALUES,SHEET_NAMES,SHEET_SEARCH,FOLDER,READ]
+   :[GMAIL_PEOPLE,READ,SHARING,FOLDER])});
+ await h.svc.start();h.speak('Find a Google Sheet for my job applications');
+ const found=await h.discover('first','find Google Sheet for job applications');
+ assert.equal(found.targetToolkit,'googlesheets');assert.equal(found.discoveryStatus,'ready');
+ assert.deepEqual(found.tools.map(x=>x.tool),[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]);
+ assert.deepEqual(found.tools.map(x=>x.inputSchema),[schemas[SHEET_SEARCH],schemas[SHEET_NAMES],schemas[SHEET_VALUES]]);
+ assert.deepEqual(h.requests.filter(r=>r.path.includes('/tool-meta')).map(r=>decodeURIComponent(r.path.split('=')[1])),[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]);
+ for(const [i,query] of ['search Google Drive for job application spreadsheet','list files in Google Drive','search Google Drive for file named Job Application Tracker','search file Job Application Tracker'].entries()){
+   const another=await h.discover('repeat-'+i,query);assert.deepEqual(another.tools.map(x=>x.tool),[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]);
+ }
+ assert.equal(h.requests.filter(r=>r.path.includes('/search?')).length,1,'same-turn discovery reused');
+ h.session().h.onTurnComplete();h.speak('job application tracker');
+ const followup=await h.discover('exact-title','search file Job Application Tracker');
+ assert.deepEqual(followup.tools.map(x=>x.tool),[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]);
+ const doRead=async(id,tool,args)=>{
+   let result=await h.action(id,tool,args);
+   if(!result){const card=h.cards.at(-1);assert.ok(card,'existing manual review shown');h.approvals.resolveFromUser(card.id,'approved');await settle();result=h.session().frames.find(f=>f.id===id).response;}
+   assert.equal(result.status,'done');assert.equal(result.confirmed,true);return result.result;
+ };
+ const match=await doRead('search-title',SHEET_SEARCH,{query:'Job Application Tracker'});
+ const id=match.spreadsheets[0].spreadsheetId;assert.equal(id,SHEET_ID);
+ const tabs=await doRead('list-tabs',SHEET_NAMES,{spreadsheet_id:id});
+ const values=await doRead('read-rows',SHEET_VALUES,{spreadsheet_id:id,range:tabs.sheetNames[0]+'!A1:B3'});
+ assert.deepEqual(values.values,[['Company','Status'],['Fixture Co','Applied'],['Sample Co','Interview']]);
+ assert.deepEqual(h.executes.map(x=>x.tool),[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]);
+ assert.equal(h.session().frames.some(f=>f.name==='flow_delegate'),false);
+ h.session().h.onTurnComplete();h.speak('Check my Gmail unread');
+ const gmail=await h.discover('new-subject','Gmail unread messages');assert.ok(gmail.tools.some(x=>x.tool===READ));assert.equal(gmail.targetToolkit,undefined);
+ await h.svc.end();
+});
+test('Sheets discovery no relevant read matches is not an access error, never hydrates unrelated actions',async()=>{
+ const h=fixture({searchOverride:query=>compactResult(query==='google sheets search spreadsheets by name'?[SHEET_SEARCH]:[GMAIL_PEOPLE,READ,SHARING,FOLDER,'GOOGLESHEETS_VALUES_UPDATE'])});
+ await h.svc.start();h.speak('Find my Google Sheet');
+ const result=await h.discover('miss','find Google Sheet for job applications');
+ assert.equal(result.status,'ok');assert.equal(result.discoveryStatus,'empty');assert.equal(result.outcome,'no_actions_found');
+ assert.match(result.message,/not a connection error/i);assert.equal(h.requests.filter(r=>r.path.includes('/tool-meta')).length,0);
+ const refused=await h.action('wrong-app',SHARING,{});assert.equal(refused.status,'error');assert.equal(h.executes.length,0);
+ const narrowed=await h.discover('specific','google sheets search spreadsheets by name');
+ assert.equal(narrowed.discoveryStatus,'ready');assert.deepEqual(narrowed.tools.map(x=>x.tool),[SHEET_SEARCH]);assert.deepEqual(narrowed.tools[0].inputSchema,schemas[SHEET_SEARCH]);
+ assert.equal(h.requests.filter(r=>r.path.includes('/search?')).length,2);await h.svc.end();
+});
+test('disabled Sheets refuses before gateway search and invalid discovery reports no verified connection outcome',async()=>{
+ const disabled=fixture({disabled:['googlesheets'],searchOverride:()=>{throw Error('must not search');}});
+ await disabled.svc.start();disabled.speak('Read my Google Sheet');
+ const rejected=await disabled.discover('disabled','search Google Drive for named sheet');
+ assert.equal(rejected.reason,'app_disabled');assert.equal(disabled.requests.length,0);await disabled.svc.end();
+ const malformed=fixture({searchOverride:()=>({status:'available',items:{tool:SHEET_SEARCH}})});
+ await malformed.svc.start();malformed.speak('Find my Google Sheet');
+ const bad=await malformed.discover('bad','list files in Google Drive');
+ assert.equal(bad.status,'error');assert.equal(bad.reason,'discovery_invalid');assert.match(bad.message,/No app connection outcome was verified/);
+ assert.equal(malformed.executes.length,0);await malformed.svc.end();
+});
+test('explicit Sheets mutations and multi-app speech retain the model query and existing approval rules',async()=>{
+ const h=fixture({searchOverride:query=>compactResult(query.includes('Gmail')?[READ]:[SHEET_VALUES,'GOOGLESHEETS_VALUES_UPDATE'])});
+ await h.svc.start();h.speak('Update the Google Sheet');
+ const update=await h.discover('update','Google Sheets update values');
+ assert.ok(update.tools.some(x=>x.tool==='GOOGLESHEETS_VALUES_UPDATE'));assert.equal(update.targetToolkit,undefined);
+ assert.equal(new URL(h.requests[0].path,'https://fixture.invalid').searchParams.get('q'),'Google Sheets update values');
+ h.session().h.onTurnComplete();h.speak('Check my Gmail and my Google Sheets');
+ const gmail=await h.discover('gmail','Gmail unread messages');assert.ok(gmail.tools.some(x=>x.tool===READ));assert.equal(gmail.targetToolkit,undefined);
  await h.svc.end();
 });
 
