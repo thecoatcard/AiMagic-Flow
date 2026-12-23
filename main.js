@@ -1417,7 +1417,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             const raw=JSON.stringify(files.evidencePlan(ext,evidence));
             cards.push(await documentStore.create(raw,ext,{signal}));
           }else{
-            const resumeScope=()=>current()&&approvalAccount()?JSON.stringify([gatewayAuth.baseUrl,approvalAccount(),generation]):null;
+            const resumeScope=()=>current()&&approvalAccount()&&continuationKey?JSON.stringify([gatewayAuth.baseUrl,approvalAccount(),generation,conversationId]):null;
             const result=await files.generateArtifact({resumeScope:resumeScope(),currentScope:resumeScope,format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};

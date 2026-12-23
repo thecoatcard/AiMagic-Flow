@@ -225,21 +225,28 @@ async function renderPdf(plan,{maxBytes=12*1024*1024}={}){
       const headingRows=wrap(section.heading,width,15,'bold');
       ensure(Math.min(headingRows.length*20+44,bottom-top));
       textBlock(section.heading,15,'bold',{step:20,gap:6,color:P.heading});
-      for(const block of paragraphBlocks(section.paragraphs)){
-        if(block.kind==='code')codeBlock(block.text,block.language);
-        else textBlock(block.text,10.8,'body',{step:15,gap:6});
+      // New plans use data-only ordered content blocks. Legacy plans retain
+      // their documented category order and fenced paragraph compatibility.
+      const blocks=section.blocks||[
+        ...paragraphBlocks(section.paragraphs),
+        ...(section.codeBlocks||[]).flatMap(b=>typeof b==='string'?[{kind:'code',text:b,language:'Code'}]:typeof b?.code==='string'||typeof b?.text==='string'?[{kind:'code',text:b.code??b.text,language:b.language}]:[]),
+        ...(section.bullets||[]).map(text=>({kind:'bullet',text})),
+        ...(section.tables||[]).map(table=>({kind:'table',...table})),
+        ...(section.diagrams||[]).map(diagram=>({kind:'diagram',...diagram}))
+      ];
+      for(const b of blocks){
+        if(b.kind==='code')codeBlock(b.text,b.language);
+        else if(b.kind==='prose')textBlock(b.text,10.8,'body',{step:15,gap:6});
+        else if(b.kind==='table')tableBlock(b);
+        else if(b.kind==='diagram')diagramBlock(b);
+        else if(b.kind==='bullet'){
+          const rows=wrap(b.text,width-15,10.8,'body');
+          for(let j=0;j<rows.length;j++){
+            ensure(15);if(j===0)doc.circle(margin+4,y+7,2).fill(P.heading);
+            draw(rows[j],margin+15,y,width-15,10.8,P.ink);y+=15;
+          }y+=3;
+        }
       }
-      // Future plan schema may use explicit code blocks instead of fences.
-      for(const block of section.codeBlocks||[]){if(typeof block==='string')codeBlock(block,'Code');else if(typeof block?.code==='string'||typeof block?.text==='string')codeBlock(block.code??block.text,block.language);}
-      for(const item of section.bullets||[]){
-        const rows=wrap(item,width-15,10.8,'body');
-        for(let j=0;j<rows.length;j++){
-          ensure(15);if(j===0)doc.circle(margin+4,y+7,2).fill(P.heading);
-          draw(rows[j],margin+15,y,width-15,10.8,P.ink);y+=15;
-        }y+=3;
-      }
-      for(const table of section.tables||[])tableBlock(table);
-      for(const diagram of section.diagrams||[])diagramBlock(diagram);
       y+=8;
     }
     // Headers and numbered footers are laid into reserved whitespace after
