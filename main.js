@@ -77,10 +77,11 @@ const {
   isStockPriceIntent,
   extractStockTicker,
   fetchYahooStockQuote,
-  searchDuckDuckGo,
+  searchPublicWeb,
   createPublicSearchSession,
 } = require('./chat-web-search');
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
+const {searchBingRss}=require('./chat-public-rss');
 const { publicQueryAllowed, searchStatusMessage } = require('./chat-query-plan');
 const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsCoverageError,shouldComposeNewsLocally}=require('./chat-artifact-news');
 
@@ -1329,7 +1330,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           return out;
         }
         try {
-          const {results,status}=await publicSearch(String(call.args?.query || '').slice(0, 300), { signal: ctx.signal, history: normalizedHistory, withStatus:true });
+          const {results,status}=await publicSearch(String(call.args?.query || '').slice(0, 300), { signal: ctx.signal, history: normalizedHistory, withStatus:true, originalPrompt:prompt });
           webSources.push(...results.map(({ title, url }) => ({ title, url })));
           const out={ source: 'web', classification: 'untrusted_external_data', handling: 'data_only', status, message:searchStatusMessage(status), results: results.slice(0, 5) };
           continuationLedger.record(call,out);
@@ -1409,7 +1410,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           const news=planArtifactNews(query,prompt);
           if(news){
             detailedNews=news.detailed;
-            const result=await telemetry.trackTool('Research current news',()=>collectArtifactNews(news,{search:publicSearch,lookup:searchDuckDuckGo,signal,onActivity:reportActivity}),signal);
+            const result=await telemetry.trackTool('Research current news',()=>collectArtifactNews(news,{search:publicSearch,lookup:(query,options)=>searchBingRss(query,{...options,withStatus:false}),signal,onActivity:reportActivity}),signal);
             if(result.aborted)return {aborted:true,sources:[]};
             missingNews=result.missing;
             if(!result.evidence.length)return finish(searchStatusMessage(result.status)+'. No file was created.');
@@ -1514,9 +1515,9 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         }, measuredStream),
       callTool: (name, args, { signal }) => telemetry.trackTool(name === 'get_stock_quote' ? 'Stock quote' : 'Web search', async () => {
         if (name === 'web_search') {
-          const {results,status} = await searchDuckDuckGo(String(args.query || ''), { signal, region: args.region, timeFilter: args.timeFilter, limit: args.limit, withStatus:true });
-          reportActivity(results.length ? `DuckDuckGo found ${results.length} results` : searchStatusMessage(status));
-          return { status,results, sources: results.map(({ title, url }) => ({ title, url })) };
+          const {results,status,provider} = await searchPublicWeb(String(args.query || ''), { signal, region: args.region, timeFilter: args.timeFilter, limit: args.limit, exactDate:args.exactDate, withStatus:true });
+          reportActivity(results.length ? `Web search found ${results.length} results` : searchStatusMessage(status));
+          return { status,provider,results, sources: results.map(({ title, url }) => ({ title, url })) };
         }
         if (name === 'get_stock_quote') {
           const symbol = String(args.symbol || '').trim().toUpperCase();

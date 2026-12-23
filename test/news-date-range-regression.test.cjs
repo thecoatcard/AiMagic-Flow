@@ -9,7 +9,7 @@ const prompt='Create a 5-slide PPT for 3 recent AI stories with dates and URLs';
 test('recent AI stories use clean news topic and 7-day bound, not 48h',()=>{
  const r=routeFiles(prompt),a=planArtifactNews(r.query,prompt);assert.equal(a.detailed,true);
  const p=planNewsSearch(a.regions[0].query,[],{now});assert.equal(p.recentDays,7);
- assert.equal(p.topics[0].query,'ai news');assert.deepEqual(p.topics[0].topicTerms,['ai']);
+ assert.equal(p.topics[0].query,'artificial intelligence news');assert.deepEqual(p.topics[0].topicTerms,['ai']);
  const hits=[hit('Artificial intelligence researchers publish benchmark findings','December 20, 2026',1),hit('AI developers announce new language model','December 15, 2026',2)];
  assert.equal(filterSearchArticles(hits,p,p.topics[0]).length,1);
 });
@@ -28,8 +28,9 @@ test('historical sources strictly match inclusive requested years with bounded p
  const xml=await zip.file('ppt/slides/slide5.xml').async('string');
  const svg=require('../chat-pptx-renderer').renderSlideSvg(out,4);
  for(const [i,hit] of hits.slice(0,3).entries()){
-   const day=collected.find(x=>x.url===hit.url).publishedAt.slice(0,10);
+   const day=collected.find(x=>x.url===hit.url).publishedDate;
    const url=hits[i].url;
+   assert.equal(day,['2024-01-20','2025-11-17','2025-12-19'][i]);
    assert.ok(out.slides.at(-1).bullets.some(b=>b.includes(url)&&b.includes(day)),JSON.stringify(out.slides.at(-1).bullets));
    assert.ok(xml.includes(day)&&svg.includes(day));
    assert.ok(xml.includes('example'+(i+1)+'.org')&&svg.includes('example'+(i+1)+'.org'));
