@@ -14,6 +14,7 @@ function setup(supported=true){
 test('strict local file allowlist, cap, bytes and path rejection',async()=>{
  assert.deepEqual(files.validate(text),text);
  for(const bad of [{...text,path:'C:\\private.txt'},{mime:'application/pdf',data:'JVBERg=='},{mime:'image/png',data:'QUJD'},{mime:'text/plain',data:'AA=='},{mime:'text/plain',data:Buffer.alloc(16385,65).toString('base64')}])assert.throws(()=>files.validate(bad));
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGxkAAAAASUVORK5CYII=','base64');assert.equal(files.validate({mime:'image/png',data:png.toString('base64')}).mime,'image/png');png.writeUInt32BE(100000,16);assert.throws(()=>files.validate({mime:'image/png',data:png.toString('base64')}));
  const f={name:'fixture.txt',size:3,arrayBuffer:async()=>new Uint8Array([65,66,67]).buffer};assert.deepEqual(await files.read(f,()=>true),{mime:'text/plain',data:'QUJD'});assert.rejects(files.read(f,()=>false));
 });
 test('same native session sends attachment; all tools and persistence blocked until explicit clean exit',async()=>{

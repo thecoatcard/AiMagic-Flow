@@ -80,6 +80,11 @@ if(!process.versions.electron){
     await run(()=>document.getElementById('voice-attachment-send').click());
     await until(()=>document.getElementById('voice-file-exit').checkVisibility());
     const fileCall=calls.find(x=>Array.isArray(x)&&x[0]==='file');assert.deepEqual(fileCall[1],{chatId:callId,item:{mime:'text/plain',data:Buffer.from('fixture text').toString('base64')}});
+    const sourceSize=await run(async()=>{const c=document.createElement('canvas');c.width=700;c.height=600;const x=c.getContext('2d'),d=x.createImageData(c.width,c.height);let seed=17;for(let i=0;i<d.data.length;i+=4){seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;d.data[i]=seed&255;d.data[i+1]=seed>>>8&255;d.data[i+2]=seed>>>16&255;d.data[i+3]=255;}x.putImageData(d,0,0);const blob=await new Promise(r=>c.toBlob(r,'image/png'));const dt=new DataTransfer();dt.items.add(new File([blob],'fixture-image.png',{type:'image/png'}));const input=document.getElementById('voice-attachment-input');input.files=dt.files;input.dispatchEvent(new Event('change'));return blob.size;});
+    assert.ok(sourceSize>128*1024&&sourceSize<4*1024*1024);await until(()=>document.getElementById('voice-attachment-name').textContent==='fixture-image.png');
+    await run(()=>document.getElementById('voice-attachment-send').click());
+    await until(()=>document.getElementById('voice-attachment-note').textContent==='File sent. Ask Flow about it aloud.');
+    const imageCall=calls.filter(x=>Array.isArray(x)&&x[0]==='file').at(-1);assert.equal(imageCall[1].item.mime,'image/jpeg');assert.ok(Buffer.from(imageCall[1].item.data,'base64').length<=128*1024);
     send({type:'transcript',chatId:callId,role:'output',id:'file-1',text:'Private excerpt',final:true});
     await until(()=>document.querySelector('.flow-voice-file-caption')?.textContent.includes('Private excerpt'));
     await run(()=>document.getElementById('voice-file-exit').click());
@@ -88,7 +93,7 @@ if(!process.versions.electron){
     await until(()=>!document.getElementById('page-chat').classList.contains('flow-voice-active')&&document.querySelector('.aimagic-composer').checkVisibility());
     send({type:'transcript',chatId:callId,role:'input',id:'3',text:'stale'});await delay(50);
     assert.equal(await run(()=>document.querySelectorAll('.flow-voice-caption').length),2);
-    assert.deepEqual(calls,['start',['mute',true],['mute',false],fileCall,['exit-file',callId],'end']);
+    assert.deepEqual(calls,['start',['mute',true],['mute',false],fileCall,imageCall,['exit-file',callId],'end']);
     w.destroy();app.exit(0);
   }).catch(e=>{console.error(e);app.exit(1)});
 }

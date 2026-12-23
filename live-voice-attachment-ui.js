@@ -10,7 +10,7 @@
   function draw(){
    const active=!!current(),supported=active&&state.fileAttachment===true,privateMode=active&&state.fileDiscussion===true;
    ui.attach.hidden=!supported;ui.attach.disabled=!supported||busy||state.attachmentPending;
-   ui.attach.title=supported?'Attach a file for private Live discussion':'File attachments require an updated Live gateway';
+   ui.attach.title=supported?fileApi.MESSAGE:'File attachments require an updated Live gateway';
    ui.exit.hidden=!privateMode;ui.exit.disabled=busy||state.attachmentPending;
    ui.panel.hidden=!active||(!file&&!privateMode&&!message);
    ui.name.textContent=file?file.name:'';
