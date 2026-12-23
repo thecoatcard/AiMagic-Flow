@@ -2083,6 +2083,8 @@ let voiceStartOwner = '';
 let voiceTranscriptRows = new Map();
 let voiceActivity = null;
 let voiceActivityOutcome = 'done';
+let voiceActivityTurn = '';
+const voiceFinishedTurns=new Set();
 
 function invalidateVoiceBinding(){clearPublicQueryReview();voiceBinding=null;voiceStartOwner='';}
 function bindVoiceHistory(chatId) {
@@ -2198,26 +2200,26 @@ function voiceCaption(e) {
   scrollChatToBottom();
 }
 function finishVoiceActivity(outcome = voiceActivityOutcome) {
-  voiceActivity?.finish(outcome);
-  voiceActivity = null;
-  voiceActivityOutcome = 'done';
+  if(voiceActivityTurn){voiceFinishedTurns.add(voiceActivityTurn);if(voiceFinishedTurns.size>180)voiceFinishedTurns.delete(voiceFinishedTurns.values().next().value);}
+  voiceActivity?.finish(outcome);voiceActivity=null;voiceActivityTurn='';voiceActivityOutcome='done';
 }
 function voiceNotice(message) {
-  const label = String(message || '').slice(0,200).trim();
-  if (!label || liveVoiceState === 'idle' || !voiceBinding || voiceBinding.owner!==historyOwner || activeConversationId!==voiceBinding.conversationId) return;
-  if (!voiceActivity) {
-    voiceActivity = new AimagicActivity.ActivityView();
-    const host = ensureVoiceConversation();
-    const wrap = document.createElement('div');
-    wrap.className = 'flow-voice-activity';
-    wrap.append(voiceActivity.el);
-    host.append(wrap);
-    const rows = host.querySelectorAll('.flow-voice-activity');
-    if (rows.length > 30) rows[0].remove();
+  const label=String(message||'').slice(0,200).trim();
+  if(label&&liveVoiceState!=='idle'&&voiceBinding&&voiceBinding.owner===historyOwner&&activeConversationId===voiceBinding.conversationId)$('voice-line').title=label;
+}
+function voiceToolActivity(e) {
+  if(!e||e.chatId!==liveVoiceChatId||!voiceBinding||voiceBinding.owner!==historyOwner||activeConversationId!==voiceBinding.conversationId||liveVoiceState==='idle'||typeof e.turnId!=='string'||voiceFinishedTurns.has(e.turnId))return;
+  if(voiceActivityTurn&&voiceActivityTurn!==e.turnId){if(e.phase==='finish')return;finishVoiceActivity('cancelled');}
+  if(!voiceActivity){
+    if(e.phase!=='start'&&e.kind!=='skill')return;
+    voiceActivityTurn=e.turnId;voiceActivity=new AimagicActivity.ActivityView({mode:'tools'});
+    const host=ensureVoiceConversation();const wrap=document.createElement('div');wrap.className='flow-voice-activity';wrap.append(voiceActivity.el);host.append(wrap);
+    const rows=host.querySelectorAll('.flow-voice-activity');if(rows.length>30)rows[0].remove();
   }
-  if (/^(?:Tool reported an error|Action outcome unconfirmed|Connected-app action failed)$/.test(label)) voiceActivityOutcome = 'failed';
-  if (label === 'Action was not run') voiceActivityOutcome = 'cancelled';
-  voiceActivity.step(label);
+  if(voiceActivity.tool(e)&&e.phase==='finish'&&e.kind!=='skill'){
+    if(e.status==='failed'||e.status==='unknown')voiceActivityOutcome='failed';
+    else if(e.status==='cancelled'&&voiceActivityOutcome==='done')voiceActivityOutcome='cancelled';
+  }
   scrollChatToBottom();
 }
 function endVoiceCards() {
@@ -2240,7 +2242,7 @@ function drawLiveVoice(e) {
     finishVoiceActivity('cancelled');
     clearPublicQueryReview();
     voiceConversation = null;
-    voiceTranscriptRows.clear();
+    voiceTranscriptRows.clear();voiceFinishedTurns.clear();
     bindVoiceHistory(liveVoiceChatId);
   }
   if(!on){
@@ -2249,7 +2251,7 @@ function drawLiveVoice(e) {
   }
   $('page-chat').classList.toggle('flow-voice-active', on);
   if (!on) finishVoiceActivity('cancelled');
-  else if (!e.busy && voiceActivity) finishVoiceActivity();
+  else if(liveVoiceState==='reconnecting')finishVoiceActivity('cancelled');
   const muted = e.muted === true;
   btn.classList.toggle('live-on', on);
   btn.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -2289,6 +2291,8 @@ if (window.voiceApi) {
   liveAttachmentUI=window.FlowLiveAttachmentUI?.bind({api:window.voiceApi,getOwner:()=>voiceHistoryOwner(acctSession),onClearPrivate:clearPrivateVoiceCaptions});
   window.voiceApi.onEvent((e) => {
     if (e?.type === 'state') drawLiveVoice(e);
+    else if(e?.type==='tool-activity')voiceToolActivity(e);
+    else if(e?.type==='tool-turn-complete'&&e.chatId===liveVoiceChatId&&e.turnId===voiceActivityTurn)finishVoiceActivity();
     else if (e?.type === 'notice' && liveVoiceState !== 'idle' && (!e.chatId || e.chatId === liveVoiceChatId)) voiceNotice(e.message);
     else if (e?.type === 'transcript') voiceCaption(e);
     else if (e?.type === 'transcript-committed') commitVoiceHistory(e);

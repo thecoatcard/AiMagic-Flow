@@ -46,7 +46,7 @@ const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|c
 
 // New desktop calls never use a text model/delegate. Tools run inside the same
 // existing verified Composio + control modules, and return data by Live call ID.
-function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,getGeneration=()=>0,onActivity=()=>{},onSkill=()=>{},searchPublic,skillHint=()=>undefined,newsResearch=collectNewsEvidence,stockQuote=fetchYahooStockQuote,deadlines=CALL_DEADLINES}){
+function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,getGeneration=()=>0,onActivity=()=>{},onSkill=()=>{},onToolEvent=()=>{},searchPublic,skillHint=()=>undefined,newsResearch=collectNewsEvidence,stockQuote=fetchYahooStockQuote,deadlines=CALL_DEADLINES}){
  let chatId='',account='',generation=0,authGeneration=0,ledger=new Map(),actions=new Map(),searchScope=null,searchByTurn=new Map(),declinedTurns=new Set(),skillReceipts=new Set();
  const enabledNames=()=>[
    ...(gates.isOn('apps')?NAMES.slice(0,2):[]),
@@ -57,6 +57,7 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
   chatId=String(id||'');account=String(getAccount()||'');authGeneration=getGeneration();generation++;ledger=new Map();actions=new Map();declinedTurns=new Set();skillReceipts=new Set();searchScope=null;searchByTurn=new Map();
  }
  function validOwner(owner){return !!chatId&&owner.generation===generation&&owner.chatId===chatId&&!!account&&account===String(getAccount()||'')&&authGeneration===getGeneration()&&hasAuth();}
+ function toolEvent(chatId,event){try{onToolEvent(chatId,event);}catch{/* Observability must never change a tool result. */}}
  function progress(owner,call,result){if(validOwner(owner)&&!owner.signal.aborted)onActivity(owner.chatId,toolActivityLabel(call,result));}
  async function research(call,ctx){
    const user=ctx.userRequest;
@@ -104,6 +105,8 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    if(!enabledNames().includes(call.name))return errors('This tool is not enabled.');
    if(!authorization?.hasUserInput&&!authorization?.text)return errors('No current spoken user request is available. Ask the user to repeat the request.','not_run');
    if(declinedTurns.has(owner.turn)&&call.name!=='composio_search'&&call.name!=='web_search')return errors('The previous action was declined or uncertain. Do not retry or use another route for this request.','not_run');
+   const label=toolActivityLabel(call);owner.activity={id:call.id,label,startedAt:performance.now()};
+   toolEvent(owner.chatId,{type:'tool-activity',turnId:owner.turn,id:call.id,phase:'start',label});
    progress(owner,call);
    let raw;
    try {
@@ -135,7 +138,7 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
      const hint=skillHint(authorization.text,{discoveredToolkit:exact.length?'gmail':undefined});
      if(hint&&ctx.isUserRequestCurrent()&&Buffer.byteLength(JSON.stringify({...response,localWorkflow:hint}),'utf8')<=MAX_RESULT_BYTES){
        response.localWorkflow=hint;
-       for(const row of hint){const name=skillActivityName(row.id),key=owner.turn+':'+row.id;if(name&&!skillReceipts.has(key)){skillReceipts.add(key);onSkill(owner.chatId,'Skill selected: '+name);}}
+       for(const row of hint){const name=skillActivityName(row.id),key=owner.turn+':'+row.id;if(name&&!skillReceipts.has(key)){skillReceipts.add(key);onSkill(owner.chatId,'Skill selected: '+name);toolEvent(owner.chatId,{type:'tool-activity',turnId:owner.turn,id:'skill:'+key,kind:'skill',phase:'finish',status:'done',label:'Skill selected: '+name});}}
      }
    }
    progress(owner,call,response);
@@ -196,7 +199,9 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    // The shared tool receives AbortSignal, but the outer Live request must also
    // settle if an adapter ignores it. Unknown writes are not retried or reported done.
    record.promise=Promise.race([run,abandoned]).catch(()=>errors('The tool failed.')).then(value=>{
-     clearTimeout(timer);clearTimeout(abortGrace);controller.signal.removeEventListener('abort',onAbort);record.settled=true;return value;
+     clearTimeout(timer);clearTimeout(abortGrace);controller.signal.removeEventListener('abort',onAbort);record.settled=true;
+     if(owner.activity&&validOwner(owner)){const status=({ok:'done',done:'done',started:'done',not_run:'cancelled',error:'failed',failed:'failed',unknown:'unknown'})[value?.status]||'unknown';toolEvent(owner.chatId,{type:'tool-activity',turnId:owner.turn,id:owner.activity.id,phase:'finish',label:owner.activity.label,status,durationMs:Math.max(0,performance.now()-owner.activity.startedAt)});}
+     return value;
    });
    ledger.set(key,record);
    if(fingerprint&&!existing)actions.set(fingerprint,record);

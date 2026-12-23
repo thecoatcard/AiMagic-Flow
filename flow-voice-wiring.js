@@ -44,6 +44,7 @@ function createLiveVoiceService({
     gates, approvals, composioTools, control, hasAuth, getAccount, getGeneration, searchPublic, newsResearch, skillHint,
     onActivity: (chatId,message) => service.reportProgress(chatId,message),
     onSkill: (chatId,label) => service.reportSkill(chatId,label),
+    onToolEvent: (chatId,event) => send('voice:event',{...event,chatId}),
   });
   const service = createLiveVoice({
     delegate,

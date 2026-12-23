@@ -60,9 +60,16 @@ if(!process.versions.electron){
     send({type:'transcript',chatId:callId,role:'input',id:'1',text:'check my Gmail please',final:true});
     send({type:'notice',chatId:callId,message:'Requesting an answer'});
     send({type:'notice',chatId:callId,message:'Finding connected-app actions'});
+    await delay(30);assert.equal(await run(()=>document.querySelectorAll('.flow-voice-activity').length),0);
+    send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'t1',phase:'start',label:'Finding connected-app actions'});
+    send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'t1',phase:'finish',label:'Finding connected-app actions',status:'done',durationMs:1200});
+    send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'t2',phase:'start',label:'Preparing a connected-app action'});
+    send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'t2',phase:'finish',label:'Preparing a connected-app action',status:'done',durationMs:1800});
+    send({type:'tool-turn-complete',chatId:callId,turnId:'1:1'});
     send({type:'transcript',chatId:callId,role:'output',id:'2',text:'<b>Not markup</b>',final:true});
     await until(()=>document.querySelectorAll('.flow-voice-caption').length===2&&document.querySelectorAll('.flow-voice-activity .wl-step').length===2);
     assert.equal(await run(()=>document.querySelector('.flow-voice-activity .wl-head').getAttribute('aria-expanded')),'false');
+    const header=await run(()=>document.querySelector('.flow-voice-activity .wl-head').textContent);assert.match(header,/2 tool calls/);assert.doesNotMatch(header,/Worked for|steps/);
     assert.equal(await run(()=>document.querySelector('.flow-voice-caption').textContent),'check my Gmail please');
     assert.equal(await run(()=>document.querySelectorAll('.flow-voice-caption')[1].textContent),'<b>Not markup</b>');
     assert.equal(await run(()=>document.querySelectorAll('.flow-voice-caption b').length),0);

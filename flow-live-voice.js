@@ -396,6 +396,7 @@ function createLiveVoice({
     const incoming=freshUnboundActivity(run);
     if(!incoming&&run.publicActivity&&!proofText(run,run.publicActivity)&&!explicitPublicSpeech(run))run.orderedCarryUnsafe=true;
     completeHistoryTurn(run);
+    say({type:'tool-turn-complete',chatId:run.chatId,turnId:run.seq+':'+run.userRequestEpoch});
     // Never carry manual public topic or unverified/incoming speech into
     // connected-app clarification context.
     const priorSpeech=incoming?'':explicitPublicSpeech(run)?run.finalUserRequest:currentActivityProof(run)?run.activityProof.text:'';
