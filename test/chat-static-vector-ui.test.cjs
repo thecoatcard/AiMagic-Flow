@@ -153,7 +153,31 @@ if(!process.versions.electron){
   assert.match(await run("document.querySelector('#out .aiMagic-code-lang').textContent"),/text only/i);
   await render(fence('xml','<config><svg/></config>'));
   assert.equal(await run("document.querySelector('#out .aiMagic-download-btn').dataset.fileName"),'code.xml');
+  // Recover only complete, unambiguous benign formatting without changing
+  // labels or geometry; unsafe and genuinely truncated XML remains blocked.
+  const repaired='<svg width="360px" height="160px"><title>Repair fixture</title><rect x="10px" y="10px" width="340px" height="130px" rx="8" style="fill: rgb(25, 50, 75);stroke:#3388aa;stroke-width: 2px"/><text x="180" y="80" style="font-size:16px;font-weight:bold;fill:#fff;text-anchor:middle">Exact label &amp; data 37</text></svg>';
+  const wrapped='Downloadable SVG:\n~~~svg\n'+example+'\n~~~';
+  await render(fence('xml',repaired)+'\n\n'+fence('xml',wrapped));
+  assert.equal(await run("document.querySelectorAll('#out [data-recovered=true] .flow-diagram-card').length"),2);
+  assert.ok(await run("document.querySelector('#out [data-recovered=true] svg').getAttribute('viewBox')==='0 0 360 160'"));
+  assert.ok(await run("document.querySelector('#out [data-recovered=true] rect').getAttribute('fill')==='#19324b'"));
+  assert.match(await run("document.querySelector('#out [data-recovered=true] svg').textContent"),/Exact label & data 37/);
+  assert.equal(await run("document.querySelectorAll('#out [data-recovered=true] svg [style]').length"),0);
+  await run("document.querySelector('#out [data-recovered=true] .flow-diagram-expand').click()");await wait("!!document.querySelector('.flow-diagram-viewport svg')");
+  assert.match(await run("document.querySelector('.flow-diagram-viewport svg').textContent"),/Exact label & data 37/);
+  await run("document.querySelector('.flow-diagram-dialog .flow-diagram-download').click()");await wait("savedVectors.length===6");assert.ok(parseAsset(await run('savedVectors[5]')));
+  await run("document.querySelector('.flow-diagram-close').click()");
   const attacks=[
+    repaired.replace('fill: rgb(25, 50, 75)','fill:url(https://example.invalid/evil)'),
+    repaired.replace('stroke:#3388aa','position:fixed'),
+    repaired.replace('stroke:#3388aa','stroke:#3388aa;stroke:#112233'),
+    repaired.replace('stroke:#3388aa','stroke:#3388aa!important'),
+    repaired.replace('</svg>','<script>window.__pwned=1</script></svg>'),
+    repaired.replace('</svg>',''),
+    repaired.replace('height="160px"','height="100%"'),
+    '<script>window.__pwned=1</script>\n'+repaired,
+    repaired+'\n'+repaired,
+
     svg('<!-- inert comment with <script>bad</script> --><script>window.__pwned=1</script>'),
     svg('<!-- broken -- comment --><rect/>'),
     hierarchy.replace('width="100%"','width="999999%"'),

@@ -29,7 +29,7 @@ import dockerfile from 'highlight.js/lib/languages/dockerfile';
 import markdown from 'highlight.js/lib/languages/markdown';
 import { parseChartSpec, renderChartHtml, attachChartTooltip, mountWidget, loadMermaid } from './chat-rich.mjs';
 import { mountStaticDiagram, refreshDiagramViewer, attachChartVisualActions } from './chat-diagram-viewer.mjs';
-import { renderStaticVector } from './chat-static-vector.mjs';
+import { renderRecoverableVector } from './chat-vector-repair.mjs';
 import { renderChartSvg } from './chat-chart-export.mjs';
 import svgSourceIntent from './svg-source-intent.js';
 const { isStandaloneSvgSource } = svgSourceIntent;
@@ -338,10 +338,11 @@ function showVectorFallback(host,code,kind='flow-svg',message='Vector diagram co
   host.replaceChildren(panel);
 }
 function renderVector(host, code) {
-  const render=()=>renderStaticVector(code);
-  const svg=render();
+  const result=renderRecoverableVector(code);
+  const render=()=>renderRecoverableVector(code).svg;
   watchDiagramTheme();
-  mountStaticDiagram(host,svg,render);
+  mountStaticDiagram(host,result.svg,render);
+  if(result.recovered){host.dataset.recovered='true';host.querySelector('.flow-diagram-bar-title').textContent='Diagram · repaired';}
 }
 
 // Replaces the placeholders in a finished answer with charts, widgets and diagrams. A block that cannot be drawn stays as code.
