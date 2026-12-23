@@ -967,7 +967,7 @@ function historyScope(c){return c?.chatOwner||c?.voiceOwner||'';}
 function ownerHistoryKey(owner){return CONVERSATIONS_KEY+':'+encodeURIComponent(owner);}
 function normalizeSavedConversations(items) {
   return Array.isArray(items)?items.filter(c=>c&&typeof c.id==='string'&&Array.isArray(c.messages)).map(c=>({
-    id:c.id,title:String(c.title||'Previous conversation'),createdAt:String(c.createdAt||''),
+    id:c.id,title:AimagicChatTitles.recoverSavedTitle(String(c.title||'Previous conversation'),c.titleState,()=>c.messages.find(m=>m?.role==='user'&&AimagicChatTitles.substantive(m.text))?.text),createdAt:String(c.createdAt||''),
     updatedAt:String(c.updatedAt||c.createdAt||''),
     ...(typeof c.voiceOwner==='string'&&c.voiceOwner?{voiceOwner:c.voiceOwner}:{}),
     ...(typeof c.chatOwner==='string'&&c.chatOwner?{chatOwner:c.chatOwner}:{}),
@@ -996,12 +996,14 @@ function partitionHistory(all,owner) {
     if(!Array.isArray(stored))throw new Error('Invalid stored history');
     const interrupted=stored.some(c=>historyScope(c)===owner&&c.messages?.some(m=>m.run?.state==='running'));
     scoped=normalizeSavedConversations(stored).filter(c=>historyScope(c)===owner);
+    const priorTitles=new Map(stored.filter(c=>c&&historyScope(c)===owner).map(c=>[c.id,String(c.title||'Previous conversation')]));
+    const repairedTitles=scoped.some(c=>priorTitles.get(c.id)!==c.title);
     if(interrupted){
       // A new renderer cannot resume an old local IPC request. Stop any
       // surviving main-process stream, persist interrupted state, never replay.
       window.api.stopChat();
-      localStorage.setItem(ownerHistoryKey(owner),JSON.stringify(scoped));
     }
+    if(interrupted||repairedTitles)localStorage.setItem(ownerHistoryKey(owner),JSON.stringify(scoped));
   }catch{privateHistoryReadable=false;reportHistoryError('Could not load your private voice conversations.');}
   conversations=scoped;
   conversations.sort((a,b)=>Date.parse(b.updatedAt||b.createdAt)-Date.parse(a.updatedAt||a.createdAt));
@@ -1129,6 +1131,14 @@ function queueConversationTitle(conversation){
   const firstIndex=conversation.messages.findIndex(m=>m.role==='user'&&AimagicChatTitles.substantive(m.text));
   if(firstIndex<0||!conversation.messages.slice(firstIndex+1).some(m=>m.role==='model'&&m.text))return;
   const first=conversation.messages[firstIndex];
+  // A user-specified document title is already semantic and authoritative.
+  // Avoid sending quoted content to a model or spending a caller slot on naming.
+  const named=AimagicChatTitles.explicitArtifactTitle(first.text);
+  if(named){
+    conversation.titleState='fallback';
+    try{writeHistoryFor(conversation);}catch{}
+    return;
+  }
   const text=AimagicChatTitles.context(first.text),owner=historyOwner,originalTitle=conversation.title;
   conversation.titleState=text&&window.api.generateChatTitle?'requested':'fallback';
   try{writeHistoryFor(conversation);}catch{conversation.titleState='fallback';return;}

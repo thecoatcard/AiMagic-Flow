@@ -10,7 +10,7 @@
   const first=prompt.split(/\r?\n\s*\r?\n/)[0];
   const source=first.length>=8&&prompt.length>first.length+80?first:prompt;
   return source.slice(0,8192).replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)/g,' ').replace(/^\s*>.*$/gm,' ').replace(/"[^"\r\n]*"|\u201c[^\u201d\r\n]*\u201d/g,' [quoted text] ')
-    .replace(/https?:\/\/[^\s<]+/gi,' [link] ').replace(/\b[^\s@]+@[^\s@]+\.[a-z]{2,}\b/gi,' [email] ')
+    .replace(/\b(titled|named|called)\s*(?::\s*)?(?:'[^'\r\n]*'|\u2018[^\u2019\r\n]*\u2019|\x60[^\x60\r\n]*\x60)/gi,'$1 [quoted text] ').replace(/https?:\/\/[^\s<]+/gi,' [link] ').replace(/\b[^\s@]+@[^\s@]+\.[a-z]{2,}\b/gi,' [email] ')
     .replace(/\b[A-Z]:\\[^\r\n]+/gi,' [path] ').replace(/\b[A-Za-z0-9_-]{32,}\b/g,' [identifier] ')
     .replace(/\b\d{6,}\b/g,' [number] ').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,MAX_INPUT);
  }
@@ -20,25 +20,75 @@
   const t=context(prompt).replace(/[.!?,]+$/,'').trim().toLowerCase();
   return !!t&&!/^(?:(?:hi|hey|hello)(?: there)?|good (?:morning|evening|afternoon|night)|how are you(?: doing)?|thanks(?: a lot)?|thank you|good|great|nice|looks good|okay|ok|sure|continue|help(?: me)?|yes|no|new chat|test(?:ing)?|what can you do)$/i.test(t);
  }
+ // A title the user explicitly chose for an artifact is authoritative and stays
+ // local. Do not unredact arbitrary quoted content for the model to guess at.
+ const requestPrefix=/^(?:(?:as an? [^,.]{1,90}(?:,|\.|\s+please)\s*|please\s+|can (?:you|u)\s+|could you\s+|i want you to\s+|i would like you to\s+)+)/i;
+ const creation=/^(?:create|make|build|design|write|prepare|generate|produce|provide|export|give me)\s+(?:an?\s+|the\s+|my\s+)?/i;
+ const artifact=/^(?:(?:a |an |the )?(?:professional |polished |detailed |comprehensive |downloadable |editable |well-formatted |native )|(?:around |approximately )?\d{1,3}(?:\s*[-\u2013\u2014]\s*\d{1,3})?\s*[- ]?\s*(?:pages?|slides?)\s+)*(pdf(?: document| file)?|pptx?(?: slides?| deck| presentation)?|powerpoint(?: deck| presentation)?|docx?(?: document| file)?|word(?: document| file)?|xlsx?|excel(?: workbook| spreadsheet)?|slide deck|presentation)\b\s*/i;
+ const placeholder=/\[(?:quoted(?: text)?|link|email|path|identifier|number)\s*\]?/gi;
+ function artifactRequest(prompt){
+  if(typeof prompt!=='string'||sensitive.test(prompt))return null;
+  const first=prompt.slice(0,8192).split(/\r?\n\s*\r?\n/)[0].trim().replace(requestPrefix,'');
+  if(!creation.test(first))return null;
+  const rest=first.replace(creation,'');const match=artifact.exec(rest);
+  return match?{kind:match[1],rest:rest.slice(match[0].length)}:null;
+ }
+ function boundedTitle(value){
+  let text=value.replace(placeholder,' ').replace(/^[\s"'`#*_-]+|[\s"'`?!.:;]+$/g,'').replace(/\s+/g,' ').trim().split(/\s+/).slice(0,8).join(' ');
+  if(text.length>MAX_TITLE){const cut=text.slice(0,MAX_TITLE+1),last=cut.lastIndexOf(' ');text=(last>0?cut.slice(0,last):cut.slice(0,MAX_TITLE)).trim();}
+  text=text.replace(/\s+(?:and|or|for|with|to|of|in|the|a|an|titled|named|called)$/i,'').trim();
+  return text?text[0].toUpperCase()+text.slice(1):'';
+ }
+ function explicitArtifactTitle(prompt){
+  const parsed=artifactRequest(prompt);if(!parsed)return '';
+  const match=/^(?:(?:study guide|report|notes|document|deck|presentation)\s+)?(?:titled|named|called)\s*(?::\s*)?(?:"([^"\r\n]{1,120})"|\u201c([^\u201d\r\n]{1,120})\u201d|'([^'\r\n]{1,120})'|\u2018([^\u2019\r\n]{1,120})\u2019|\x60([^\x60\r\n]{1,120})\x60)/i.exec(parsed.rest);
+  if(!match)return '';
+  const title=match.slice(1).find(v=>v!==undefined).trim();
+  if(!title||sensitive.test(title)||/[<>\x60#*\[\]{}@\\\u0000-\u001f]/.test(title)||/https?:|\b\d{6,}\b|\b[A-Za-z0-9_-]{32,}\b/i.test(title)||!/[\p{L}\p{N}]/u.test(title))return '';
+  return boundedTitle(title);
+ }
+ function artifactFallback(prompt){
+  const parsed=artifactRequest(context(prompt));if(!parsed)return '';
+  // Prefer the subject over page/slide counts, format and request scaffolding.
+  let subject=parsed.rest.replace(/^(?:with\s+)?\d{1,3}(?:\s*[-\u2013\u2014]\s*\d{1,3})?\s*[- ]?\s*(?:pages?|slides?)\s+/i,'').replace(/^(?:on|about|for|covering|explaining|of)\s+/i,'').split(/(?:[,;:]?\s+)(?:with|using|covering|including|that|which|and include|so that|followed by|titled|named|called)\s+|[.;!?](?=\s|$)/i)[0];
+  if(/^(?:titled|named|called|with|using|including|that|which)\b/i.test(subject))subject='';
+  const clean=boundedTitle(subject);if(clean&&/[\p{L}\p{N}]/u.test(clean))return clean;
+  if(/^pdf\b/i.test(parsed.kind))return 'PDF document';
+  if(/^(?:ppt|powerpoint|slide deck|presentation)/i.test(parsed.kind))return 'Presentation';
+  if(/^(?:xlsx?|excel)/i.test(parsed.kind))return 'Spreadsheet';
+  return 'Document';
+ }
  function fallback(prompt){
   if(typeof prompt==='string'&&sensitive.test(prompt))return 'Private request';
   if(!substantive(prompt))return 'New conversation';
-  let text=context(prompt).replace(/^(?:(?:as an? [^,.]{1,90}(?:,|\.|\s+please)\s*|please\s+|can (?:you|u)\s+|could you\s+|i want you to\s+|i would like you to\s+)+)/i,'').trim();
+  const named=explicitArtifactTitle(prompt);if(named)return named;
+  const deliverable=artifactFallback(prompt);if(deliverable)return deliverable;
+  let text=context(prompt).replace(requestPrefix,'').trim();
   if(!text||!/[\p{L}\p{N}]/u.test(text))return 'New conversation';
-  // Extract a subject phrase before cutting length: drop request verbs,
-  // optional qualifiers and trailing prepositions rather than echo the prompt.
+  // Extract a subject phrase before cutting length; omit privacy placeholders
+  // entirely rather than exposing the label or cutting it in half.
   const subject=text.replace(/^(?:what (?:can you tell me about|is|are)|tell me about|explain|describe|create|make|build|design|write|prepare|generate|show me|check|review|find|summari[sz]e|draft)\s+(?:an?\s+|the\s+|my\s+)?/i,'').replace(/\s+(?:with|using|that|which|including|and include|so that)\s+.+$/i,'').trim();
   if(subject)text=subject;
-  text=text.replace(/^[\s"'`#*_-]+|[\s"'`?!.:;]+$/g,'').split(/\s+/).slice(0,6).join(' ');
-  if(text.length>MAX_TITLE){const cut=text.slice(0,MAX_TITLE+1),last=cut.lastIndexOf(' ');text=(last>16?cut.slice(0,last):cut.slice(0,MAX_TITLE)).trim();}
-  text=text.replace(/\s+(?:and|or|for|with|to|of|in|the|a|an)$/i,'').trim();
-  return text?text[0].toUpperCase()+text.slice(1):'New conversation';
+  return boundedTitle(text.replace(placeholder,' ').replace(/\s+/g,' ').trim().split(/\s+/).slice(0,6).join(' '))||'New conversation';
+ }
+ function recoverSavedTitle(title,state,prompt){
+  // Only repair the known malformed auto-title shape. Preserve generated,
+  // manually renamed and unrelated legacy titles; no model request on reopen.
+  if(!['pending','requested','fallback'].includes(state)||!/\[(?:quoted(?: text)?|link|email|path|identifier|number)(?:\]|\s|$)/i.test(String(title)))return title;
+  const original=typeof prompt==='function'?prompt():prompt;
+  if(!artifactRequest(original))return title;
+  // The previous fallback was a literal first six-word prefix. A manually
+  // named title containing similar bracketed words is not a migration target.
+  const oldPrefix=context(original).replace(requestPrefix,'').replace(creation,'').replace(/\s+(?:with|using|that|which|including|and include|so that)\s+.+$/i,'').trim().replace(/^[\s"'`#*_-]+|[\s"'`?!.:;]+$/g,'').split(/\s+/).slice(0,6).join(' ');
+  if(!oldPrefix.toLowerCase().startsWith(String(title).toLowerCase()))return title;
+  return fallback(original);
  }
  function validate(value,source){
   if(typeof value!=='string')return '';
   const label=value.trim().replace(/^["“]+|["”]+$/g,'').trim();
   if(!label||label.length>MAX_TITLE||label.split(/\s+/).length>8||/[\r\n<>\x60#*\[\]{}@\u0000-\u001f]/.test(label)||/https?:|title:|^[-:]/i.test(label)||sensitive.test(label)||!/[\p{L}\p{N}]/u.test(label))return '';
   const digits=label.match(/\b\d+\b/g)||[];if(digits.some(n=>!String(source||'').includes(n)))return '';
+  if(artifactRequest(source)&&/^(?:downloadable|editable|create|make|generate|prepare|\d{1,3}\s*(?:[-\u2013]\s*\d{1,3}\s*)?(?:[- ]?pages?|[- ]?slides?))\b/i.test(label))return '';
   const lower=String(source||'').toLocaleLowerCase();
   const topic=label.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu)||[];
   if(!topic.some(word=>!['the','and','for','new','how','about','with','this','request','conversation'].includes(word)&&lower.includes(word)))return '';
@@ -65,5 +115,5 @@
   }
   return {request,cancel};
  }
- return {context,fallback,substantive,validate,createGenerator,MAX_INPUT,MAX_TITLE,SYSTEM};
+ return {context,fallback,substantive,validate,explicitArtifactTitle,recoverSavedTitle,createGenerator,MAX_INPUT,MAX_TITLE,SYSTEM};
 });

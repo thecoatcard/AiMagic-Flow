@@ -24,6 +24,26 @@ if(!process.versions.electron){require('node:test')('real Electron AI conversati
  const greeting=await start('Hello');await finish(greeting,'Hi there');await delay(60);assert.equal(titles.length,5);assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'New conversation');
  const topic=await start('Explain distributed systems with examples',false);assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Distributed systems');await finish(topic);await count(titles,6);assert.equal(titles[5].prompt,'Explain distributed systems with examples');titles[5].resolve('Distributed Systems Concepts');await wait("document.getElementById('flow-chat-title').textContent==='Distributed Systems Concepts'");
  const failed=await start('Prepare a Java roadmap with detailed examples');await finish(failed);await count(titles,7);titles[6].resolve(null);await wait("conversations.find(c=>c.id===activeConversationId)?.titleState==='fallback'");assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Java roadmap');assert.equal(await run("document.querySelector('.aiMagic-error')===null&&document.querySelectorAll('.wl-step').length===0"),true);
+ // Exact reported QA shape: a checkpointed first attempt and an exact
+ // retry must never leave the redaction marker or page count in the title.
+ const guide='Create a downloadable 8-10 page PDF titled \u201cSoftware Testing Study Guide\u201d. Write substantive notes and include code.';
+ const firstAttempt=await start(guide);const guideId=await run('activeConversationId');
+ assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Software Testing Study Guide');
+ await finish(firstAttempt,'Could not finish part 2. Retry the exact request to resume one validated group.');
+ await delay(80);assert.equal(titles.length,7);
+ const exactRetry=await start(guide,false);await finish(exactRetry,'Created completed merged PDF.');await delay(80);
+ assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Software Testing Study Guide');
+ assert.equal(await run("conversations.find(c=>c.id===activeConversationId).titleState"),'fallback');
+ assert.equal(titles.length,7); // No unnecessary background model call for an explicit title.
+ // Simulate a Test7 persisted automatic fallback with the reported quote
+ // marker, then exercise real account-scoped UI reload and local persistence.
+ await run("const records=JSON.parse(localStorage.getItem(ownerHistoryKey(historyOwner))); const record=records.find(c=>c.id==="+JSON.stringify(guideId)+");record.title='Downloadable 8-10 page PDF titled [quoted';localStorage.setItem(ownerHistoryKey(historyOwner),JSON.stringify(records));");
+ await w.loadFile(path.join(root,'index.html'));await wait("historyReady&&acctSession?.email==='first@example.invalid'&&conversations.some(c=>c.id==="+JSON.stringify(guideId)+")");
+ await run('openConversation('+JSON.stringify(guideId)+')');
+ assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Software Testing Study Guide');
+ assert.equal(await run("document.querySelector('.sidebar-chat-open[aria-current=page]').textContent"),'Software Testing Study Guide');
+ assert.equal(await run('JSON.parse(localStorage.getItem(ownerHistoryKey(historyOwner))).find(c=>c.id==='+JSON.stringify(guideId)+').title'),'Software Testing Study Guide');
+ assert.equal(titles.length,7);
  w.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
 }
