@@ -64,8 +64,11 @@ if(!process.versions.electron){
   await delay(30);assert.deepEqual(calls[0],{id:'chat-card',decision:'declined',trust:false});
   w.webContents.send('approval:event',{type:'resolved',id:'chat-card',decision:'declined',requestId:req});
   await wait("!document.querySelector('[data-approval-id=chat-card]')");
-  await run("startNewChat()");
+  // Switching chats must not implicitly stop an active request. Supply the
+  // original request's actual terminal event before testing Live Voice.
+  w.webContents.send('chat:done',{requestId:req,value:'Review declined.'});
   await wait("!chatStreaming");
+  await run("startNewChat()");
   await run("document.getElementById('aiMagic-live-voice-btn').click()");await wait("liveVoiceChatId==='voice-approval-fixture'");
   w.webContents.send('voice:approval',{...payload,id:'voice-card',chatId:callId});
   await check('voice','[data-approval-id="voice-card"]');
