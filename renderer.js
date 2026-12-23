@@ -154,6 +154,7 @@ const RAIL_KEY = 'aimagic_rail_collapsed';
 const shellEl = document.querySelector('.aimagic-shell');
 const railEl = document.querySelector('.aimagic-shell .rail');
 const railToggleBtn = $('aimagic-rail-toggle');
+const chatRailToggle = $('chat-rail-toggle');
 let railResizeTimer;
 
 function setRailCollapsed(collapsed) {
@@ -165,6 +166,7 @@ function setRailCollapsed(collapsed) {
   shellEl.classList.toggle('rail-collapsed', collapsed);
   if (railEl) railEl.inert = collapsed;
   railToggleBtn.setAttribute('aria-expanded', String(!collapsed));
+  chatRailToggle?.setAttribute('aria-expanded', String(!collapsed));
   localStorage.setItem(RAIL_KEY, collapsed ? '1' : '0');
   if (collapsed && focusWasInRail) railToggleBtn.focus();
 }
@@ -177,6 +179,7 @@ railToggleBtn?.addEventListener('click', () => {
   void railToggleBtn.offsetWidth;
   railToggleBtn.classList.add('is-shutter');
 });
+chatRailToggle?.addEventListener('click', () => setRailCollapsed(!shellEl.classList.contains('rail-collapsed')));
 railToggleBtn?.addEventListener('animationend', (event) => {
   if (event.animationName === 'aimagic-shutter' || event.animationName === 'aimagic-shutter-dip') {
     railToggleBtn.classList.remove('is-shutter');
@@ -1051,6 +1054,12 @@ function focusAfterConversationDelete(list, index, selector) {
 }
 
 function renderSidebarHistory() {
+  const heading = $('flow-chat-title');
+  if (heading) {
+    const title = conversations.find(item => item.id === activeConversationId)?.title || 'New chat';
+    heading.textContent = title;
+    heading.title = title;
+  }
   const list = $('sidebar-chat-list');
   if (!list) return;
   if (!conversations.length) {
@@ -1238,7 +1247,14 @@ function appendDownload(host,file) {
       const actions=document.createElement('div');
       actions.className='generated-file-actions';
       actions.append(open,button,remove);
-      card.append(label,status,actions);
+      const icon = document.createElement('span');
+      icon.className = 'generated-file-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 15h6"/></svg>';
+      const details = document.createElement('div');
+      details.className = 'generated-file-details';
+      details.append(label,status);
+      card.append(icon,details,actions);
       host.append(card);
 }
 

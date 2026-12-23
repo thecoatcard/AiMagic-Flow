@@ -111,7 +111,7 @@ if (!process.versions.electron) {
       Blob.prototype.arrayBuffer = function() { window.fileReads++; return original.call(this); };
     });
     await drop('fixture.txt','private fixture document');
-    await waitFor(() => document.querySelector('.flow-attachment-name')?.textContent === 'fixture.txt');
+    await waitFor(() => document.querySelector('.flow-attachment-chip .flow-attachment-name')?.textContent === 'fixture.txt');
     assert.equal(await run(()=>window.fileReads),0);
     assert.equal(requests.length,0);
     assert.ok(await run(()=>document.getElementById('aiMagic-chat-send-btn').disabled));

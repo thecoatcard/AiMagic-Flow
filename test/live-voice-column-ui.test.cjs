@@ -86,7 +86,8 @@ if(!process.versions.electron){
   w.setContentSize(1440,900);await delay(300);
   await run("setRailCollapsed(false)");await delay(300);
   const open=await measure();
-  await run("setRailCollapsed(true)");await delay(350);
+  assert.equal(await run("document.getElementById('flow-chat-title').textContent"),oldUser);
+  await run("document.getElementById('chat-rail-toggle').click()");await delay(350);
   const closed=await measure();
   const page=await run("(()=>{const r=document.querySelector('.aimagic-chat-page').getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,transition:getComputedStyle(document.querySelector('.aimagic-composer-inner')).transitionDuration}})()");
   assert.ok(Math.abs(closed.composer.width/page.width-.7)<.015,JSON.stringify({closed,page}));
@@ -94,7 +95,16 @@ if(!process.versions.electron){
   assert.ok(closed.composer.width>open.composer.width);
   assert.ok(Math.abs(closed.host.width-closed.composer.width)<7,JSON.stringify(closed));
   assert.ok(parseFloat(page.transition)>0);
-  await run("setRailCollapsed(false)");await delay(350);
+  assert.equal(await run("document.getElementById('chat-rail-toggle').getAttribute('aria-expanded')"),'false');
+  assert.equal(await run("document.getElementById('aimagic-rail-toggle').getAttribute('aria-expanded')"),'false');
+  const header=await run("(()=>{const r=document.querySelector('.flow-chat-heading-inner').getBoundingClientRect();return {left:r.left,right:r.right,width:r.width}})()");
+  assert.ok(Math.abs(header.left-closed.composer.left)<3&&Math.abs(header.right-closed.composer.right)<3);
+  const debug=w.webContents.debugger;debug.attach('1.3');
+  await debug.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  assert.ok(parseFloat(await run("getComputedStyle(document.querySelector('.aimagic-composer-inner')).transitionDuration"))<.01);
+  debug.detach();
+  await shot('sidebar-closed-active');
+  await run("document.getElementById('chat-rail-toggle').click()");await delay(350);
   // Replacing interim text with final text must not shift either column.
   caption('input','1','What should I check next, specifically?',true);commit('input','1','What should I check next, specifically?');
   caption('output','2','Check the app at compact and wide window sizes. Then test each theme.',true);commit('output','2','Check the app at compact and wide window sizes. Then test each theme.');
