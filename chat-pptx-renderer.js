@@ -39,6 +39,18 @@ function wrap(text,width,size){
  }
  return lines.length?lines:[''];
 }
+// Lightweight static per-line lexical coloring, not a parser or interpreter.
+// The source remains literal data and is never executed.
+function codeRuns(value,colors){
+ const tokens=value.match(/\/\/.*$|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\b\d+(?:\.\d+)?\b|[A-Za-z_$][\w$]*|./g)||[];
+ const keywords=new Set('abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public record return short static strictfp super switch synchronized this throw throws transient try var void volatile while yield true false null'.split(' '));
+ const runs=[];
+ for(const token of tokens){
+  const color=/^\/[/*]/.test(token)?colors.muted:/^["']/.test(token)?colors.string:keywords.has(token)?colors.keyword:/^\d/.test(token)?colors.string:colors.text;
+  if(runs.at(-1)?.color===color)runs.at(-1).text+=token;else runs.push({text:token,color});
+ }
+ return runs;
+}
 function sceneFor(plan,index){
  const slide=plan.slides[index];if(!slide)throw Error('Unknown slide.');
  const custom=plan.customPalette?validateCustomPalette(plan.customPalette):null;
@@ -128,6 +140,30 @@ function sceneFor(plan,index){
      text(point,x+42,y+6,cw-60,step-10,{size:22,min:15,color:palette.ink});
     });
    });
+  }else if(v.kind==='code'){
+   // Native text lines, not a code screenshot. No wrap; line sizing reserves
+   // a conservative .67 em per character for Consolas and substitutions.
+   const colors=custom?{bg:panel,output:bg,text:custom.text,muted:custom.muted,keyword:custom.accent,string:custom.secondaryAccent}:
+    {bg:'161B22',output:'0D1117',text:'F0F6FC',muted:'A6B1C0',keyword:'FBBF76',string:'7EE7D7'};
+   const outputRows=v.output.length,n=v.lines.length,headers=outputRows?104:52;
+   const size=Math.min(22,Math.floor(Math.floor((area-headers)/(n+outputRows))/1.25),Math.floor(1040/(82*.67)));
+   if(size<15)throw Error('Code panel exceeds readable layout limits. Split across slides.');
+   const step=Math.ceil(size*1.25),codeH=45+n*step+7;
+   box(64,top,1152,codeH,colors.bg,12,custom?rule:null);
+   line(64,top+35,1216,top+35,colors.muted,1);
+   text(v.language+' / CODE',84,top+8,1000,24,{size:16,min:15,color:colors.keyword,bold:true});
+   const mono=(value,x,y,w,runs,color)=>{if(value)items.push({kind:'text',text:value,x,y,w,h:step,size,bold:false,color,align:'left',font:'mono',...(runs&&{runs})});};
+   v.lines.forEach((row,i)=>{
+    const y=top+40+i*step;
+    mono(String(i+1).padStart(2,' '),84,y,40,null,colors.muted);
+    mono(row,142,y,1050,codeRuns(row,colors),colors.text);
+   });
+   if(outputRows){
+    const outputTop=top+codeH+8;
+    box(64,outputTop,1152,36+outputRows*step+6,colors.output,10,custom?rule:null);
+    text('ILLUSTRATIVE OUTPUT (not executed)',84,outputTop+5,1000,24,{size:15,min:14,color:colors.string,bold:true});
+    v.output.forEach((row,i)=>mono(row,84,outputTop+31+i*step,1090,null,colors.text));
+   }
   }else if(v.kind==='canvas'){
    const colors={...palette,white:custom?custom.text:'FFFFFF',secondaryAccent:secondary,muted:custom?custom.muted:palette.dark,error:custom?custom.error:palette.accent};
    const sx=x=>64+x*1152/1000,sy=y=>top+y*area/1000;
@@ -194,7 +230,7 @@ function renderSlideSvg(plan,index){
   if(e.kind==='rect')svg+='<rect x="'+e.x+'" y="'+e.y+'" width="'+e.w+'" height="'+e.h+'" rx="'+e.r+'" fill="'+hex(e.fill)+'"'+(e.stroke?' stroke="'+hex(e.stroke)+'"':'')+'/>';
   else if(e.kind==='ellipse')svg+='<ellipse cx="'+(e.x+e.w/2)+'" cy="'+(e.y+e.h/2)+'" rx="'+(e.w/2)+'" ry="'+(e.h/2)+'" fill="'+hex(e.fill)+'"/>';
   else if(e.kind==='line')svg+='<line x1="'+e.x1+'" y1="'+e.y1+'" x2="'+e.x2+'" y2="'+e.y2+'" stroke="'+hex(e.color)+'" stroke-width="'+e.width+'"/>';
-  else if(e.kind==='text')svg+='<text x="'+(e.align==='center'?e.x+e.w/2:e.align==='right'?e.x+e.w:e.x)+'" y="'+(e.y+e.size)+'" text-anchor="'+(e.align==='center'?'middle':e.align==='right'?'end':'start')+'" font-family="Arial, sans-serif" font-size="'+e.size+'" font-weight="'+(e.bold?'700':'400')+'" fill="'+hex(e.color)+'">'+esc(e.text)+'</text>';
+  else if(e.kind==='text')svg+='<text x="'+(e.align==='center'?e.x+e.w/2:e.align==='right'?e.x+e.w:e.x)+'" y="'+(e.y+e.size)+'" text-anchor="'+(e.align==='center'?'middle':e.align==='right'?'end':'start')+'" font-family="'+(e.font==='mono'?'Consolas, monospace':'Arial, sans-serif')+'"'+(e.font==='mono'?' xml:space="preserve"':'')+' font-size="'+e.size+'" font-weight="'+(e.bold?'700':'400')+'" fill="'+hex(e.color)+'">'+(e.runs?e.runs.map(run=>'<tspan fill="'+hex(run.color)+'">'+esc(run.text)+'</tspan>').join(''):esc(e.text))+'</text>';
  }
  return svg+'</svg>';
 }
@@ -208,7 +244,7 @@ async function renderPresentation(plan){
    if(e.kind==='rect'||e.kind==='ellipse')slide.addShape(e.kind==='ellipse'?deck.ShapeType.ellipse:e.r?deck.ShapeType.roundRect:deck.ShapeType.rect,
     {x:inch(e.x),y:inch(e.y),w:inch(e.w),h:inch(e.h),radius:inch(e.r||0),rectRadius:inch(e.r||0),fill:{color:e.fill},line:e.stroke?{color:e.stroke,width:.8}:{color:e.fill,transparency:100}});
    else if(e.kind==='line')slide.addShape(deck.ShapeType.line,{x:inch(Math.min(e.x1,e.x2)),y:inch(Math.min(e.y1,e.y2)),w:inch(Math.abs(e.x2-e.x1)),h:inch(Math.abs(e.y2-e.y1)),line:{color:e.color,width:e.width*.75}});
-   else if(e.kind==='text')slide.addText(e.text,{x:inch(e.x),y:inch(e.y),w:inch(e.w),h:inch(e.h),fontFace:'Arial',fontSize:e.size*.75,bold:e.bold,color:e.color,align:e.align,margin:0,valign:'mid',fit:'shrink',breakLine:false});
+   else if(e.kind==='text')slide.addText(e.runs?e.runs.map(run=>({text:run.text,options:{color:run.color}})):e.text,{x:inch(e.x),y:inch(e.y),w:inch(e.w),h:inch(e.h),fontFace:e.font==='mono'?'Consolas':'Arial',fontSize:e.size*.75,bold:e.bold,color:e.color,align:e.align,margin:0,valign:'mid',fit:'shrink',breakLine:false});
   }
   if(scene.notes)slide.addNotes(scene.notes);
  }

@@ -40,6 +40,19 @@ async function renderPresentationPdf(plan,{signal,maxBytes=12*1024*1024,onPage=(
     throw fontError();
   }
   function paintText(e){
+    if(e.font==='mono'){
+      // Printable ASCII is the validated contract. Do not substitute
+      // proportional metrics or silently distort code alignment.
+      try{doc.font(path.join(root,'consola.ttf'));}catch{throw fontError();}
+      doc.fontSize(point(e.size));
+      if(doc.widthOfString(e.text)>point(e.w))throw Error('Code font width exceeds the validated frame.');
+      let x=point(e.x);
+      for(const run of e.runs||[{text:e.text,color:e.color}]){
+        doc.fillColor(color(run.color)).text(run.text,x,point(e.y+e.size),{lineBreak:false,baseline:'alphabetic'});
+        x+=doc.widthOfString(run.text);
+      }
+      return;
+    }
     const runs=[];
     for(const {segment} of seg.segment(e.text)){
       const font=selectFont(segment,e.bold),last=runs.at(-1);
