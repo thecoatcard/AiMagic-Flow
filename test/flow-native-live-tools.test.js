@@ -180,6 +180,30 @@ test('native exact scoped Sheets catalogue and verified connection receipts read
  assert.ok(h.executes.every(x=>x.readConnectionMarker===MARKER));assert.equal(h.requests.filter(r=>r.path.includes('toolkit-status')&&r.path.includes('readProof=1')).length,3);
  assert.equal(JSON.stringify(h.session().frames).includes(MARKER),false);await h.svc.end();
 });
+test('adjacent literal spoken clarification completes prior explicit Sheets count scope without cards; unrelated target remains manual',async()=>{
+ const h=fixture({googleProof:true,searchOverride:()=>({...compactResult([SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]),discoveryStatus:'ready',connectionState:'connected',
+  items:[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES].map(tool=>({tool,inputSchema:schemas[tool]}))})});
+ await h.svc.start();h.speak('How many jobs have I applied to in my Google Sheet?');
+ await h.discover('initial-count','find Google Sheet for job applications');
+ h.session().h.onTurnComplete();h.speak("It's Job Application Tracker");
+ const found=await h.discover('clarified','search file Job Application Tracker');assert.equal(found.discoveryStatus,'ready');
+ const match=await h.action('title',SHEET_SEARCH,{query:'Job Application Tracker',search_type:'name',max_results:5});
+ assert.equal(match.status,'done');
+ const names=await h.action('names',SHEET_NAMES,{spreadsheet_id:SHEET_ID});assert.deepEqual(names.result.sheet_names,['Applications','Interviews']);
+ const values=await h.action('values',SHEET_VALUES,{spreadsheet_id:SHEET_ID,range:'Applications!A1:B3'});assert.equal(values.status,'done');
+ assert.equal(h.cards.length,0);assert.equal(h.executes.length,3);assert.ok(h.executes.every(x=>x.readConnectionMarker===MARKER));
+ await h.action('wrong-title',SHEET_SEARCH,{query:'jobs',search_type:'name',max_results:5});assert.equal(h.cards.length,1);assert.equal(h.executes.length,3);
+ h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();await h.svc.end();
+});
+test('clarified Sheets context never autoapproves after unrelated intervening speech or ambiguous multi-app prior request',async()=>{
+ for(const prior of ['Check my Google Sheet and Gmail','Update my Google Sheet','Check my Gmail']){
+  const h=fixture({googleProof:true,searchOverride:()=>compactResult([SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES])});
+  await h.svc.start();h.speak(prior);h.session().h.onTurnComplete();h.speak("It's Job Application Tracker");
+  await h.discover('find','Google Sheets search spreadsheets by name');await h.action('manual',SHEET_SEARCH,{query:'Job Application Tracker',search_type:'name',max_results:5});
+  assert.equal(h.cards.length,1);assert.equal(h.executes.length,0);h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();await h.svc.end();
+ }
+});
+
 test('scoped server schema/connection status distinguishes actual disconnected/pending/unverified and rejects contradictory schemas',async()=>{
  for(const [ds,cs,outcome,message] of [
    ['exact_schema_unavailable','connected','discovery_incomplete',/connection was verified.*no exact action schema/],

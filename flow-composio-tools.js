@@ -66,6 +66,29 @@ const MUTATION_INTENT = /\b(?:write|update|change|edit|append|insert|add|delete|
 const SHEETS_READ = /^GOOGLESHEETS_(?:SEARCH|GET|LIST|FIND|READ|VALUES_GET|VALUES_BATCH_GET|BATCH_GET)(?:_|$)/;
 const DRIVE_READ = /^GOOGLEDRIVE_(?:LIST_FILES|FIND_FILE(?:S)?|SEARCH_FILE(?:S)?|GET_FILE(?:_METADATA)?)(?:_|$)/;
 const SHEETS_QUERY = 'google sheets get spreadsheet rows find values search sheet';
+// A directly adjacent, final spoken title can complete an explicit prior
+// Sheets read. The literal current utterance, not the model's query, supplies
+// the name. Preserve the prior read constraints; direct authorization later
+// applies only to the exact title search, with subsequent reads requiring
+// the resulting fresh same-turn ID/tab proofs.
+function voiceClarifiedSheetRead(current, previous) {
+  const prior=String(previous||'').trim(), utterance=String(current||'').trim();
+  if (!prior || !utterance || prior.length+utterance.length>900 || utterance.length>130
+      || !/\bgoogle\s+sheets?\b/i.test(prior)
+      || !/\b(?:read|fetch|retrieve|find|search|show|list|get|check|look(?:\s+up)?|review|view|summari[sz]e|count|what|which|how many|tell me|give me|analy[sz]e)\b/i.test(prior)
+      || MUTATION_INTENT.test(prior) || OTHER_APP.test(prior)
+      || /\b(?:not|don't|never|avoid|cancel|stop|ignore|without|except|exclude|instead|excel|onedrive)\b/i.test(prior)) return null;
+  const prefix=/^(?:(?:it(?:['’]s| is)|the (?:name|title) is)(?:\s+(?:called|named))?|called|named)\s+/i;
+  const explicit=prefix.test(utterance);
+  const title=utterance.replace(prefix,'').replace(/^[“"']|[”"']?[.!?]*$/g,'').trim();
+  if (!title || title.length>120 || !/^[\p{L}\p{N}][\p{L}\p{N} _.-]*$/u.test(title)
+      || !explicit && !/\b(?:tracker|budget|report|ledger|sheet|register|log)\b$/i.test(title)
+      || /^(?:what|how|why|where|when|who|is|can|could|would|should|tell|explain|check|read|find|search|show)\b/i.test(title)
+      || MUTATION_INTENT.test(title) || OTHER_APP.test(title)
+      || /\b(?:not|never|avoid|cancel|stop|ignore|instead|password|secret|medical|passport|bank)\b/i.test(title)
+      || /[\r\n<>]/.test(prior)) return null;
+  return {title,request:prior+' '+title};
+}
 function voiceSheetIntent(userRequest, previousUserRequest, query) {
   const user = String(userRequest || '').trim(), previous = String(previousUserRequest || '').trim();
   if (SHEETS_INTENT.test(user)) {
@@ -79,6 +102,7 @@ function voiceSheetIntent(userRequest, previousUserRequest, query) {
     }
     return { read: !MUTATION_INTENT.test(user), drive: /\b(?:google drive|drive search)\b/i.test(user) };
   }
+  if (voiceClarifiedSheetRead(user,previous)) return {read:true,drive:false};
   // Only a direct adjacent clarification may inherit intent. Never infer a
   // private app from a prior unrelated turn or a model-generated query alone.
   if (!SHEETS_INTENT.test(previous) || MUTATION_INTENT.test(previous) || !user || user.length > 120 || OTHER_APP.test(user) || MUTATION_INTENT.test(user)) return null;
@@ -484,6 +508,8 @@ function createComposioTools({
   const notRun = (reason, message) => envelope({ status: 'not_run', reason, message: message || 'No action was taken.' });
 
   async function runOnce(args, ctx, callId) {
+    const clarification=ctx.source==='voice'&&ctx.isUserRequestCurrent?.()===true?voiceClarifiedSheetRead(ctx.userRequest,ctx.previousUserRequest):null;
+    if(clarification)ctx={...ctx,userRequest:clarification.request};
     const started = now();
     const { chatId, signal, userRequest, previousUserRequest, isUserRequestCurrent = () => true } = ctx;
     const account = syncAccount();
@@ -537,7 +563,9 @@ function createComposioTools({
       if (actualError) return finish(envelope({ status: 'error', reason: 'arguments_invalid', message: actualError, inputSchema: boundData(schema, 8192) }), 'invalid_args', toolkit);
       const derivedMarker=meta.verifiedRead?provenance.lookup(readScope,tool,exactArgs,ctx):null;
       let readConnectionMarker=null;
-      const directScope=isUserRequestCurrent() && withinUserRequest(tool, exactArgs, userRequest, meta.verifiedRead ? 'read' : 'write', previousUserRequest);
+      const directScope=isUserRequestCurrent() && withinUserRequest(tool, exactArgs, userRequest, meta.verifiedRead ? 'read' : 'write', previousUserRequest)
+        && (!clarification || meta.verifiedRead && tool==='GOOGLESHEETS_SEARCH_SPREADSHEETS'
+          && typeof exactArgs.query==='string' && exactArgs.query.normalize('NFKC').trim().toLowerCase()===clarification.title.normalize('NFKC').trim().toLowerCase());
       const proof = {
         chatId, callId, kind: 'composio',
         title: summary || `Run ${tool.toLowerCase().replaceAll('_', ' ')}`,
