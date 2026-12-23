@@ -56,19 +56,42 @@ if (!process.versions.electron) {
     await run(`window.rowPaints=[]; { const previous=AimagicActivity.ActivityView.prototype._paintRows;
       AimagicActivity.ActivityView.prototype._paintRows=function(snapshot, finished, start=0,end=snapshot.steps.length){ rowPaints.push({n:end-start,finished}); return previous.call(this,snapshot,finished,start,end); }}
       document.getElementById('aiMagic-chat-input').value='Fixture history title'; chatSend()`);
-    const first=await waitRequest(1);
+    const first=await waitRequest(1);const firstConversation=await run("activeConversationId");
     const fence='\x60\x60\x60';
     const early='FIRST_VISIBLE\n\n'+fence+'javascript\nconst sample = 1;\n'+fence+'\n\n![Fixture image](https://fixture.invalid/image.png)';
-    send(first,'chat:tool-activity',{id:'skill-anthropic-pptx',kind:'skill',label:'Skill selected: PowerPoint',phase:'finish',status:'done'});
-    send(first,'chat:tool-activity',{id:'skill-anthropic-pptx',kind:'skill',label:'Skill selected: PowerPoint',phase:'finish',status:'done'});
-    send(first,'chat:chunk',early);
+    // Exact screenshot state: a model-bound request is pending and no real
+    // tool or skill receipt exists. Disclosure is accessible, no phantom count.
+    await run("applyTheme('light')");
+    await wait("document.querySelector('.wl-head').checkVisibility()");
+    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-expanded')"),'false');
+    assert.equal(await run("document.querySelector('.wl-step')===null"),true);
+    await run("document.querySelector('.wl-head').click()");
+    await wait("document.querySelector('.wl-empty').checkVisibility() && document.querySelector('.wl-panel').getBoundingClientRect().height>0");
+    assert.match(await run("document.querySelector('.wl-empty').textContent"),/No tool calls or skills reported yet/);
+    // Deliver through the same real request batcher + telemetry + skill registry
+    // used by main; no hand-crafted skill event or inferred provider use.
+    const {createChatEventBatcher}=require('../chat-event-batcher');const {createChatPerformance}=require('../chat-performance');const {createSkills,createSkillReceiptTracker}=require('../flow-skills');
+    const batch=createChatEventBatcher({emit:(channel,value)=>send(first,channel,value)});
+    const telemetry=createChatPerformance({emit:batch.send,now:()=>clock});let clock=0;
+    const r=createSkills({getAccount:()=> 'fixture',isSignedIn:()=>true,store:{read:()=>({})}});
+    const tracker=createSkillReceiptTracker((id,name)=>telemetry.appliedSkill(id,name));const guidance=tracker.remember(r.guidanceDetails('Create a PPT about Java','pptx'));
+    tracker.observe(guidance);tracker.observe(guidance);
+    await wait("document.querySelector('.wl-step[data-kind=skill]')!==null&&document.querySelector('.wl-panel').getBoundingClientRect().height>0");
+    assert.equal(await run("document.querySelector('.wl-empty').hidden"),true);
+    assert.match(await run("document.querySelector('.wl-step[data-kind=skill]').textContent"),/Skill selected: PowerPoint/);
+    let endTool;const waiting=telemetry.trackTool('Fixture action 0',()=>new Promise(resolve=>endTool=resolve));
+    await wait("document.querySelector('.wl-step[data-status=active]')!==null");
+    assert.match(await run("document.querySelector('.wl-step[data-status=active]').textContent"),/Fixture action 0/);
+    clock=1200;endTool({status:'failed'});await waiting;
+    batch.send('chat:chunk',early);
+
     for (const message of ['Preparing your request','Requesting an answer','Writing the response']) send(first,'chat:activity',{message});
-    for(let i=0;i<20;i++) {
+    for(let i=1;i<20;i++) {
       send(first,'chat:tool-activity',{id:'tool'+i,label:'Fixture action '+i,phase:'start'});
       send(first,'chat:tool-activity',{id:'tool'+i,label:'Fixture action '+i,phase:'finish',status:i===0?'failed':i===1?'unknown':'done',durationMs:1200+i});
     }
-    send(first,'chat:tool-activity',{id:'tool0',label:'Duplicate',phase:'start'});
-    send(first,'chat:tool-activity',{id:'tool0',label:'Duplicate',phase:'finish',status:'done',durationMs:9000});
+    send(first,'chat:tool-activity',{id:'tool-1',label:'Duplicate',phase:'start'});
+    send(first,'chat:tool-activity',{id:'tool-1',label:'Duplicate',phase:'finish',status:'done',durationMs:9000});
     await wait("chatStreamEl?.textContent.includes('FIRST_VISIBLE')");
     assert.equal(await run("chatStreamEl.querySelector('.aiMagic-image-fallback')!==null"),true);
     assert.equal(await run("chatStreamEl.querySelector('.aiMagic-download-btn')===null"),true);
@@ -94,7 +117,7 @@ if (!process.versions.electron) {
     assert.equal(await run("!document.querySelector('.wl').textContent.includes('Preparing your request')"),true);
     assert.equal(await run("!document.querySelector('.wl').textContent.includes('Duplicate')"),true);
     assert.equal(await run("chatHistory.at(-1).activity.v"),2);
-    assert.equal(await run(`(() => { const view=document.querySelector('.wl-tools'); const button=view.querySelector('.wl-head'); button.focus();button.click(); return button.getAttribute('aria-expanded')==='true' && !view.querySelector('.wl-panel').inert; })()`),true);
+    assert.equal(await run(`(() => { const view=document.querySelector('.wl-tools'); const button=view.querySelector('.wl-head'); button.focus();const wasOpen=button.getAttribute('aria-expanded')==='true';button.click();const collapsed=view.querySelector('.wl-panel').inert;button.click();return wasOpen&&collapsed&&button.getAttribute('aria-expanded')==='true'&&!view.querySelector('.wl-panel').inert; })()`),true);
     for (const theme of ['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast']) {
       // Theme switching invalidates styles and can cross an Electron paint boundary.
       // Do not sample the token and metric in the same task as the theme change.
@@ -142,6 +165,7 @@ if (!process.versions.electron) {
     send(second,'chat:tool-activity',{id:'pending',label:'Pending tool',phase:'start'});
     send(second,'chat:metrics',{outputTokens:40,elapsedMs:1000,tokensPerSecond:40});
     await wait("chatStreamEl?.textContent.includes('SECOND_PARTIAL')");
+    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-expanded')"),'true');
     send(second,'chat:chunk','-STOP_BUFFER');
     await run("document.getElementById('aiMagic-chat-stop-btn').click()");
     send(second,'chat:done',null);
@@ -154,6 +178,7 @@ if (!process.versions.electron) {
     await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Third fixture';chatSend()");
     const third=await waitRequest(3);
     await wait("document.querySelector('.wl-elapsed').checkVisibility()");
+    assert.equal(await run("document.querySelector('.wl-head').checkVisibility()&&!document.querySelector('.wl-head').disabled"),true);
     assert.equal(await run("document.querySelector('.wl-elapsed').textContent"),'<1s');
     await wait("document.querySelector('.wl-elapsed').textContent !== '<1s'");
     const zeroTimer=await run("document.querySelector('.wl-elapsed').textContent");
@@ -180,6 +205,7 @@ if (!process.versions.electron) {
     const fourth=await waitRequest(4);
     send(fourth,'chat:tool-activity',{id:'skill-pdf',kind:'skill',label:'Skill selected: PDF',phase:'finish',status:'done'});
     await wait("document.querySelector('.wl-step[data-kind=skill]')!==null");
+    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-expanded')"),'true');
     await wait("document.querySelector('.wl-elapsed').textContent !== '<1s'");
     assert.ok(await run("document.querySelector('.wl-elapsed').getBoundingClientRect().right>document.querySelector('.wl-head').getBoundingClientRect().right"));
     assert.equal(await run("document.querySelector('.wl-step[data-kind=skill] .wl-step-time').textContent"),'');
@@ -208,6 +234,9 @@ if (!process.versions.electron) {
     assert.equal(await run("chatHistory.at(-1).text"),'Check earlier app actions before retrying.');
     await run("startNewChat();chatAppendBubble('model','Legacy fixture',false,[],null,{v:1,outcome:'done',ms:2000,steps:[{label:'Preparing your request',ms:2000,status:'done'}]})");
     assert.equal(await run("document.querySelector('.wl')===null"),true);
+    await win.loadFile(path.join(root,'index.html'));await wait("historyReady&&document.getElementById('aiMagic-chat-input').checkVisibility()");
+    await run('openConversation('+JSON.stringify(firstConversation)+')');await wait("document.querySelectorAll('.wl-step').length===21");
+    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-expanded')"),'true');assert.equal(await run("document.querySelector('.wl-metric').textContent"),'80 tokens/s');assert.ok(await run("document.querySelector('.wl-elapsed').checkVisibility()"));
     win.destroy(); app.exit(0);
   }).catch(error=>{console.error(error);app.exit(1);});
 }

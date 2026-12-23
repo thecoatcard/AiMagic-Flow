@@ -567,6 +567,8 @@ nav .sidebar-chat-delete {
 .wl-tools .wl-status-row .wl-stack { min-width:0; }
 .wl-tools .wl-elapsed { margin-inline-start:auto; flex:none; color:var(--ink-2); font-variant-numeric:tabular-nums; white-space:nowrap; padding:0 6px; }
 
+.wl-tools .wl-empty { color:var(--ink-2); margin:0; padding:5px 6px 6px; overflow-wrap:anywhere; }
+
 .wl-tools .wl-metric { display: inline-block; padding: 6px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .wl-tools .wl-metric[hidden], .wl-tools .wl-loading[hidden] { display: none; }
 .wl-tools .wl-step[data-status='unknown'] .wl-icon {

@@ -101,6 +101,8 @@ test('native session advertises only negotiated functions, Gmail discovery -> re
  assert.equal(detail.status,'done');assert.equal(detail.result.thread.messages[0].body,'Please attend on Friday at 10 AM.');
  assert.deepEqual(h.session().frames.map(x=>x.id),['discover','read-1','detail-1']);
  const activity=h.events.filter(e=>e?.type==='tool-activity');assert.equal(activity.filter(e=>e.phase==='start').length,3);assert.equal(activity.filter(e=>e.phase==='finish').length,3);assert.ok(activity.filter(e=>e.phase==='finish').every(e=>e.status==='done'&&Number.isFinite(e.durationMs)&&e.durationMs>=0));assert.equal(new Set(activity.map(e=>e.turnId)).size,1);
+ h.session().h.onTranscript({role:'output',text:'Fixture spoken result',final:true,finished:true});h.session().h.onTurnComplete();await settle();
+ const committed=h.events.find(e=>e?.type==='transcript-committed'&&e.role==='output'&&e.text==='Fixture spoken result');assert.ok(committed);assert.equal(committed.turnId,activity[0].turnId);assert.ok(h.events.some(e=>e?.type==='tool-turn-complete'&&e.turnId===committed.turnId));
  assert.equal(h.session().frames.some(f=>f.name==='flow_delegate'),false);await h.svc.end();
 });
 test('production-shaped compact Gmail discovery hydrates exact schema and immediately enables native read',async()=>{

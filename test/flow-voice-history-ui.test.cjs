@@ -49,11 +49,17 @@ if(!process.versions.electron){
   await delay(60);assert.deepEqual(await getScoped(),[]);
   commit('input','1','First private request');commit('input','1','First private request');
   caption('output','2','incomplete response');
-  commit('output','2','First private response');
+  send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'skill-gmail',kind:'skill',phase:'finish',status:'done',label:'Skill selected: Gmail Workflow'});
+  send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'read',phase:'start',label:'Verified Gmail action'});
+  send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'read',phase:'finish',label:'Verified Gmail action',status:'done',durationMs:2400});
+  send({type:'transcript-committed',chatId:callId,turnId:'1:1',role:'output',id:'2',text:'First private response'});
+  send({type:'tool-turn-complete',chatId:callId,turnId:'1:1'});
+  send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'stale',phase:'finish',label:'Stale tool',status:'done'});
+
   commit('input','3','Second private request');commit('output','4','Second private response');
   send({type:'transcript-committed',chatId:'stale-other-run',role:'output',id:'9',text:'stale other data'});
   await wait("conversations.find(c=>c.voiceOwner)?.messages.length===4");
-  const scoped=await getScoped();assert.equal(scoped.length,1);
+  const scoped=await getScoped();assert.equal(scoped.length,1);assert.equal(scoped[0].messages[1].activity.steps.length,2);assert.equal(scoped[0].messages[1].activity.steps[1].ms,2400);assert.equal(scoped[0].messages[1].activity.steps[0].ms,null);assert.equal(scoped[0].messages[3].activity,undefined);
   assert.deepEqual(scoped[0].messages.map(m=>[m.role,m.text]),[['user','First private request'],['model','First private response'],['user','Second private request'],['model','Second private response']]);
   const ownerKey=await run('ownerHistoryKey(historyOwner)');const voiceId=scoped[0].id;
   assert.ok(!(await run("localStorage.getItem(CONVERSATIONS_KEY)||''")).includes('private'));
@@ -65,6 +71,7 @@ if(!process.versions.electron){
   await w.loadFile(path.join(root,'index.html'));
   await wait("acctSession?.authenticated===true&&conversations.some(c=>c.id==="+JSON.stringify(voiceId)+")");
   assert.ok((await getScoped())[0].messages.some(m=>m.text==='First private response'));
+  await run('openConversation('+JSON.stringify(voiceId)+')');await wait("document.querySelector('.wl-step[data-kind=skill]')!==null");assert.equal(await run("document.querySelectorAll('.wl-step').length"),2);assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-expanded')"),'true');assert.match(await run("document.querySelector('.wl-step[data-kind=skill]').textContent"),/Gmail Workflow/);assert.equal(await run("document.querySelectorAll('.wl-step[data-status=done] .wl-step-time')[1].textContent"),'2s');
   await changeAccount({authenticated:false,phase:'signed_out',email:''});
   assert.equal(await run('conversations.some(c=>!!c.voiceOwner)'),false);
   assert.ok(!(await run("document.body.textContent")).includes('First private request'));

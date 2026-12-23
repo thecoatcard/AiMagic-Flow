@@ -2129,7 +2129,8 @@ function commitVoiceHistory(e) {
     conversations.unshift(conversation);
   }
   if(conversation.messages.some(m=>m.voiceCommit===marker))return;
-  conversation.messages=[...conversation.messages,{role:e.role==='input'?'user':'model',text,voiceCommit:marker}];
+  const voiceTurn=e.role==='output'&&typeof e.turnId==='string'&&/^\d{1,12}:\d{1,12}$/.test(e.turnId)?e.chatId+':'+e.turnId:'';
+  conversation.messages=[...conversation.messages,{role:e.role==='input'?'user':'model',text,voiceCommit:marker,...(voiceTurn&&{voiceTurn})}];
   const first=conversation.messages.find(m=>m.role==='user'&&m.text);
   conversation.title=String(first?.text||'Live Voice').replace(/\s+/g,' ').slice(0,90);
   conversation.updatedAt=now;
@@ -2209,24 +2210,48 @@ function voiceCaption(e) {
   row.textContent = e.text.slice(-12000);
   scrollChatToBottom();
 }
-function finishVoiceActivity(outcome = voiceActivityOutcome) {
-  if(voiceActivityTurn){voiceFinishedTurns.add(voiceActivityTurn);if(voiceFinishedTurns.size>180)voiceFinishedTurns.delete(voiceFinishedTurns.values().next().value);}
-  voiceActivity?.finish(outcome);voiceActivity=null;voiceActivityTurn='';voiceActivityOutcome='done';
+function rememberVoiceFinishedTurn(turnId){
+  if(typeof turnId!=='string'||!/^\d{1,12}:\d{1,12}$/.test(turnId))return;
+  voiceFinishedTurns.add(turnId);if(voiceFinishedTurns.size>180)voiceFinishedTurns.delete(voiceFinishedTurns.values().next().value);
+}
+function persistVoiceActivity(turnId,activity){
+  const binding=voiceBinding;
+  if(!binding||binding.chatId!==liveVoiceChatId||binding.owner!==historyOwner||binding.owner!==voiceHistoryOwner(acctSession)||activeConversationId!==binding.conversationId||!activity?.steps?.length||!AimagicActivity.parseToolSnapshot(activity))return;
+  const conversation=conversations.find(c=>c.id===binding.conversationId&&c.voiceOwner===binding.owner);
+  // The actual committed assistant transcript identifies its native turn.
+  // Never attach receipts to an unrelated output or interrupted caption.
+  const message=conversation?.messages.find(m=>m.role==='model'&&m.voiceTurn===binding.chatId+':'+turnId);
+  if(!message||message.activity)return;
+  message.activity=activity;
+  if(activeConversationId===conversation.id)chatHistory=conversation.messages.slice();
+  try{writePrivateVoiceHistory();}catch{reportHistoryError('Could not save Live Voice activity. Device storage may be full.');}
+}
+function finishVoiceActivity(outcome = voiceActivityOutcome, completed=false) {
+  const turnId=voiceActivityTurn;
+  rememberVoiceFinishedTurn(turnId);
+  const activity=voiceActivity?.finish(outcome);
+  if(completed&&turnId)persistVoiceActivity(turnId,activity);
+  voiceActivity=null;voiceActivityTurn='';voiceActivityOutcome='done';
 }
 function voiceNotice(message) {
   const label=String(message||'').slice(0,200).trim();
   if(label&&liveVoiceState!=='idle'&&voiceBinding&&voiceBinding.owner===historyOwner&&activeConversationId===voiceBinding.conversationId)$('voice-line').title=label;
 }
 function voiceToolActivity(e) {
-  if(!e||e.chatId!==liveVoiceChatId||!voiceBinding||voiceBinding.owner!==historyOwner||activeConversationId!==voiceBinding.conversationId||liveVoiceState==='idle'||typeof e.turnId!=='string'||voiceFinishedTurns.has(e.turnId))return;
+  if(!e||e.chatId!==liveVoiceChatId||!voiceBinding||voiceBinding.owner!==historyOwner||activeConversationId!==voiceBinding.conversationId||liveVoiceState==='idle'||typeof e.turnId!=='string'||!/^\d{1,12}:\d{1,12}$/.test(e.turnId)||voiceFinishedTurns.has(e.turnId))return;
   if(voiceActivityTurn&&voiceActivityTurn!==e.turnId){if(e.phase==='finish')return;finishVoiceActivity('cancelled');}
   if(!voiceActivity){
-    if(e.phase!=='start'&&e.kind!=='skill')return;
-    voiceActivityTurn=e.turnId;voiceActivity=new AimagicActivity.ActivityView({mode:'tools'});
+    if(e.phase!=='start'&&e.phase!=='finish')return;
+    // A complete provider receipt may arrive without a separate start event.
+    // ActivityView validates its real label/outcome before drawing a row.
+    if(e.phase==='finish'&&(!e.label||!['done','failed','cancelled','unknown'].includes(e.status)))return;
+    const view=new AimagicActivity.ActivityView({mode:'tools'});
+    if(!view.tool(e)){view.finish('cancelled');return;}
+    voiceActivityTurn=e.turnId;voiceActivity=view;view.elapsed.title='Elapsed time since first reported voice activity';
     const host=ensureVoiceConversation();const wrap=document.createElement('div');wrap.className='flow-voice-activity';wrap.append(voiceActivity.el);host.append(wrap);
     const rows=host.querySelectorAll('.flow-voice-activity');if(rows.length>30)rows[0].remove();
-  }
-  if(voiceActivity.tool(e)&&e.phase==='finish'&&e.kind!=='skill'){
+  }else if(!voiceActivity.tool(e))return;
+  if(e.phase==='finish'&&e.kind!=='skill'){
     if(e.status==='failed'||e.status==='unknown')voiceActivityOutcome='failed';
     else if(e.status==='cancelled'&&voiceActivityOutcome==='done')voiceActivityOutcome='cancelled';
   }
@@ -2302,7 +2327,7 @@ if (window.voiceApi) {
   window.voiceApi.onEvent((e) => {
     if (e?.type === 'state') drawLiveVoice(e);
     else if(e?.type==='tool-activity')voiceToolActivity(e);
-    else if(e?.type==='tool-turn-complete'&&e.chatId===liveVoiceChatId&&e.turnId===voiceActivityTurn)finishVoiceActivity();
+    else if(e?.type==='tool-turn-complete'&&e.chatId===liveVoiceChatId){if(e.turnId===voiceActivityTurn)finishVoiceActivity(voiceActivityOutcome,true);else rememberVoiceFinishedTurn(e.turnId);}
     else if (e?.type === 'notice' && liveVoiceState !== 'idle' && (!e.chatId || e.chatId === liveVoiceChatId)) voiceNotice(e.message);
     else if (e?.type === 'transcript') voiceCaption(e);
     else if (e?.type === 'transcript-committed') commitVoiceHistory(e);

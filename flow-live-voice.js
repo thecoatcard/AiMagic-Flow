@@ -270,7 +270,7 @@ function createLiveVoice({
     const key=role+':'+text;
     if(run.committedThisTurn.has(key))return;
     run.committedThisTurn.add(key);
-    say({type:'transcript-committed',chatId:run.chatId,id:entry.id,role,text});
+    say({type:'transcript-committed',chatId:run.chatId,id:entry.id,role,text,turnId:run.seq+':'+run.userRequestEpoch});
   }
   function discardUnfinishedHistory(run) {
     run.completedOutput=[];

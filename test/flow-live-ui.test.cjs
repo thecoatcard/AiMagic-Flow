@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const {setTimeout:delay}=require('node:timers/promises');
 if(!process.versions.electron){
-  require('node:test')('voice renderer: compact two-button mode, transcript and collapsed progress', {skip:process.platform!=='win32'},()=>{
+  require('node:test')('voice renderer: compact two-button mode, transcript and actual visible tool/skill receipts', {skip:process.platform!=='win32'},()=>{
     const tmp=fs.realpathSync(os.tmpdir()),profile=fs.mkdtempSync(path.join(tmp,'flow-live-ui-fixture-'));
     const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
     try{
@@ -61,20 +61,28 @@ if(!process.versions.electron){
     send({type:'notice',chatId:callId,message:'Requesting an answer'});
     send({type:'notice',chatId:callId,message:'Finding connected-app actions'});
     await delay(30);assert.equal(await run(()=>document.querySelectorAll('.flow-voice-activity').length),0);
+    send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'s1',kind:'skill',phase:'finish',status:'done',label:'Skill selected: Gmail Workflow'});
+    await until(()=>document.querySelector('.flow-voice-activity .wl-panel').getBoundingClientRect().height>0);
+    assert.equal(await run(()=>document.querySelector('.flow-voice-activity .wl-step[data-kind=skill]').checkVisibility()),true);
     send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'t1',phase:'start',label:'Finding connected-app actions'});
     send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'t1',phase:'finish',label:'Finding connected-app actions',status:'done',durationMs:1200});
     send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'t2',phase:'start',label:'Preparing a connected-app action'});
     send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'t2',phase:'finish',label:'Preparing a connected-app action',status:'done',durationMs:1800});
+    send({type:'transcript-committed',chatId:callId,turnId:'1:1',role:'input',id:'1',text:'check my Gmail please'});
+    send({type:'transcript-committed',chatId:callId,turnId:'1:1',role:'output',id:'2',text:'<b>Not markup</b>'});
     send({type:'tool-turn-complete',chatId:callId,turnId:'1:1'});
     send({type:'transcript',chatId:callId,role:'output',id:'2',text:'<b>Not markup</b>',final:true});
-    await until(()=>document.querySelectorAll('.flow-voice-caption').length===2&&document.querySelectorAll('.flow-voice-activity .wl-step').length===2);
-    assert.equal(await run(()=>document.querySelector('.flow-voice-activity .wl-head').getAttribute('aria-expanded')),'false');
+    await until(()=>document.querySelectorAll('.flow-voice-caption').length===2&&document.querySelectorAll('.flow-voice-activity .wl-step').length===3);
+    assert.equal(await run(()=>document.querySelector('.flow-voice-activity .wl-head').getAttribute('aria-expanded')),'true');
     const header=await run(()=>document.querySelector('.flow-voice-activity .wl-head').textContent);assert.match(header,/2 tool calls/);assert.doesNotMatch(header,/Worked for|steps/);
     assert.equal(await run(()=>document.querySelector('.flow-voice-caption').textContent),'check my Gmail please');
     assert.equal(await run(()=>document.querySelectorAll('.flow-voice-caption')[1].textContent),'<b>Not markup</b>');
     assert.equal(await run(()=>document.querySelectorAll('.flow-voice-caption b').length),0);
     await run(()=>document.querySelector('.flow-voice-activity .wl-head').click());
+    assert.equal(await run(()=>document.querySelector('.flow-voice-activity .wl-head').getAttribute('aria-expanded')),'false');
+    await run(()=>document.querySelector('.flow-voice-activity .wl-head').click());
     assert.equal(await run(()=>document.querySelector('.flow-voice-activity .wl-head').getAttribute('aria-expanded')),'true');
+    assert.equal(await run(()=>chatHistory.find(m=>m.role==='model')?.activity?.steps?.length),3);
     await run(()=>document.getElementById('voice-mute').click());
     await until(()=>document.getElementById('voice-mute').textContent==='Unmute');
     await run(()=>document.getElementById('voice-mute').click());

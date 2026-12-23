@@ -286,6 +286,9 @@
       const steps = this.model.steps;
       this._paintRows({ steps }, false, i, i + 1);
       this._paintToolSummary({ steps }, false);
+      // Actual receipts are useful only when visible. Open on the first real
+      // receipt, but respect an explicit collapse throughout this answer.
+      if(!this.userChangedOpen&&!this.open)this.setOpen(true);
       return true;
     }
 
@@ -359,6 +362,7 @@
       this.panel.inert = true;
       const inner = make('div', 'wl-panel-inner');
       this.list = make('ol', 'wl-timeline');
+      if(this.toolMode){this.empty=make('p','wl-empty','No tool calls or skills reported yet.');this.empty.hidden=true;inner.append(this.empty);}
       inner.append(this.list);
       this.panel.append(inner);
 
@@ -464,11 +468,13 @@
       const elapsedMs=finished?snapshot.elapsedMs:this.model?.elapsedMs();
       const measured=Number.isFinite(elapsedMs)&&elapsedMs>=0;
       this.el.hidden = !count && finished && !snapshot.metrics && !measured;
-      this.loading.hidden = count > 0 || (finished&&!measured);
+      this.loading.hidden = !finished || count > 0 || !measured;
       this.loadingText.textContent=finished?(snapshot.outcome==='cancelled'?'Stopped':snapshot.outcome==='failed'?'Failed':'Worked'):'Working';
       this._paintElapsed(elapsedMs);
-      this.head.hidden = !count;
-      this.panel.hidden = !count;
+      this.head.hidden = !count&&finished;
+      this.head.disabled = !count&&finished;
+      this.panel.hidden = !count&&finished;
+      this.empty.hidden = count>0||finished;
       this.metric.hidden = !finished || !snapshot.metrics;
       if (!this.metric.hidden) {
         this.metric.textContent = metricText(snapshot.metrics);
@@ -481,18 +487,18 @@
         return n ? [`${n} ${status === 'unknown' ? 'unconfirmed' : status === 'cancelled' ? 'stopped' : 'failed'}`] : [];
       });
       const label = [!finished && active ? active.label : null, skillSummary, summary, ...outcomes].filter(Boolean).join(' · ');
-      if (count) {
-        this._setText(label);
-        this.head.setAttribute('aria-label', `${label}; toggle activity history`);
+      if (count||!finished) {
+        this._setText(label||'Working');
+        this.head.setAttribute('aria-label', `${label||'Working; no tool calls or skills reported yet'}; toggle activity history`);
       }
-      this.sr.textContent = [label || (this.loading.hidden ? '' : this.loadingText.textContent), finished&&measured?'Elapsed '+formatDuration(elapsedMs):'', !this.metric.hidden ? this.metric.textContent : ''].filter(Boolean).join(' · ');
+      this.sr.textContent = [label || (!finished?'Working':this.loading.hidden?'':this.loadingText.textContent), finished&&measured?'Elapsed '+formatDuration(elapsedMs):'', !this.metric.hidden ? this.metric.textContent : ''].filter(Boolean).join(' · ');
     }
 
     _paintFinished(snapshot) {
       if (this.toolMode) {
         this.el.dataset.state = snapshot.outcome;
         this._paintRows(snapshot, true);
-        if (!this.userChangedOpen) this.setOpen(false);
+        if (!this.userChangedOpen) this.setOpen(snapshot.steps.length>0);
         this._paintToolSummary(snapshot, true);
         return;
       }
