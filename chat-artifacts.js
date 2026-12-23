@@ -4,6 +4,7 @@
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const crypto=require('node:crypto');
+const {planResearchArtifact}=require('./chat-research-artifact');
 const {THEMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme}=require('./chat-artifact-palettes');
 const FORMATS=Object.freeze({pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',csv:'text/csv',txt:'text/plain',json:'application/json'});
 const MAX_PLAN_BYTES=256*1024,MAX_FILE_BYTES=12*1024*1024,MAX_ARTIFACTS=20,TTL_MS=24*60*60_000;
@@ -56,6 +57,13 @@ function routeFiles(prompt){
   const routingText=maskQuotedTitle(s);
   // Do not turn an explicit code/specification-only request into a file.
   if(/\b(?:do not|don't|never)\s+(?:actually\s+)?(?:create|generate|produce|export|save)\s+(?:an?\s+|the\s+|any\s+)?(?:actual\s+)?(?:pdf|docx|word document|pptx?|powerpoint|file|presentation|slide deck|xlsx|excel workbook|csv|txt|json)\b/i.test(routingText)||/\b(?:only (?:give|provide|write|show)|give|provide|write|show)\s+(?:me\s+)?(?:the\s+)?(?:source\s+)?(?:code|script|instructions|outline|specification)\s+only\b/i.test(routingText))return null;
+  const research=planResearchArtifact(s);
+  if(research){
+    const requested=routeFiles(research.output);
+    if(!requested||requested.error)return requested;
+    if(research.blocked||requested.source==='apps')return {formats:[],error:'Research-first file creation requires bounded public sources without private data or external actions.'};
+    return {formats:requested.formats,source:'web',app:null,query:research.query,research,synthesize:true};
+  }
   if(!/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:create|make|generate|prepare|produce|write|build|design|draft|export|give(?: me)?|save|convert|download|i (?:want|need)|turn|put|send me|summari[sz]e|analy[sz]e)\b/i.test(s)){
     // Natural deliverable labels such as “Today’s news PPT, with article details”
     // carry the same explicit file intent as a command. Never route a question

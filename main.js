@@ -84,6 +84,7 @@ const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
 const {searchBingRss}=require('./chat-public-rss');
 const { publicQueryAllowed, searchStatusMessage } = require('./chat-query-plan');
 const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsVisibleSourceSlides,newsCoverageError,shouldComposeNewsLocally}=require('./chat-artifact-news');
+const {collectResearchArtifact,validateResearchArtifact}=require('./chat-research-artifact');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -1389,7 +1390,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       const current=()=>!signal.aborted&&sessionGuard.isCurrent(generation)&&!signingOut;
       const evidence=[],sources=[],cards=[];
       const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>generatedFiles.create(raw,ext,opts),opts?.signal)};
-      let detailedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[];
+      let detailedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[],researchResult=null;
       const localNewsPlan=()=>{
         const selected=skills.guidanceDetails(prompt,'pptx').entries.find(x=>x.id==='anthropic-pptx');
         const plan=newsExcerptPptPlan(evidence,missingNews,{presentationGuidance:!!selected,requestedSlides:files.exactPptxSlideCount(prompt),prompt});
@@ -1414,8 +1415,13 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           if(!publicQueryAllowed(prompt))return finish('Please specify a public topic without private details.');
           const query=format.query;
           if(!query||!publicQueryAllowed(query))return finish('Please specify a public topic to research.');
-          const news=planArtifactNews(query,prompt);
-          if(news){
+          const news=format.research?null:planArtifactNews(query,prompt);
+          if(format.research){
+            researchResult=await telemetry.trackTool('Research requested public sources',()=>collectResearchArtifact(format.research,{search:publicSearch,signal,onActivity:reportActivity}),signal);
+            if(signal?.aborted||researchResult.status==='cancelled')return {aborted:true,sources:[]};
+            for(const item of researchResult.evidence){sources.push({title:item.heading,url:item.url});evidence.push(item);}
+            if(researchResult.status!=='ok'||!evidence.length)return finish('The requested public evidence could not be fully verified. No file was created. '+(researchResult.missing.length?'Missing: '+researchResult.missing.join('; ')+'. ':'')+'Retry, or ask to research the missing sources separately first.');
+          }else if(news){
             detailedNews=news.detailed;
             const result=await telemetry.trackTool('Research current news',()=>collectArtifactNews(news,{search:publicSearch,lookup:(query,options)=>searchBingRss(query,{...options,withStatus:false}),signal,onActivity:reportActivity}),signal);
             if(result.aborted)return {aborted:true,sources:[]};
@@ -1456,7 +1462,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           }else if(evidence.length&&(format.synthesize||detailedNews)){
             let result;
             try{
-              result=await files.generateEvidenceArtifact({format:ext,...(detailedNews&&ext==='pptx'&&{pptxSourceSlides:items=>newsVisibleSourceSlides(items,missingNews)}),guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt:detailedNews?prompt+'\nUse only verified search excerpts; do not claim full articles were read. '+(missingNews.length?'Coverage unavailable for: '+missingNews.join(', ')+'. State that limitation explicitly.':'Organize coverage by region when possible.'):prompt,evidence,signal,auth,store:documentStore,
+              result=await files.generateEvidenceArtifact({format:ext,...(detailedNews&&ext==='pptx'&&{pptxSourceSlides:items=>newsVisibleSourceSlides(items,missingNews)}),guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt:researchResult?prompt+'\nUse only the retrieved source excerpts. Cite each retrieved official source page (including guide index and relevant chapter pages) using its provided source ID(s); include all official URLs in references. State that excerpts were retrieved, not a complete audit.'+(researchResult.verifiedDate?' Include the verified General Availability date exactly as '+researchResult.verifiedDate+' and cite its source.':''):detailedNews?prompt+'\nUse only verified search excerpts; do not claim full articles were read. '+(missingNews.length?'Coverage unavailable for: '+missingNews.join(', ')+'. State that limitation explicitly.':'Organize coverage by region when possible.'):prompt,evidence,signal,auth,store:researchResult?{create:(raw,format,opts)=>{if(!validateResearchArtifact(files.parsePlan(raw,format),researchResult))throw Object.assign(Error('Required date or source citation is missing.'),{code:'FLOW_ARTIFACT_EVIDENCE_INVALID'});return documentStore.create(raw,format,opts);}}:documentStore,
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             }catch(error){
               const safeFallback=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_EVIDENCE_INVALID','FLOW_ARTIFACT_SOURCE_LIMIT','FLOW_ARTIFACT_GATEWAY_FAILED','FLOW_ARTIFACT_GATEWAY_AUTH','FLOW_ARTIFACT_GATEWAY_QUOTA'].includes(error?.code);
