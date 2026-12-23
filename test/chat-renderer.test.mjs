@@ -105,7 +105,8 @@ test('a chart spec is checked before it is drawn', () => {
   assert.equal(parseChartSpec('{"type":"bar","series":[{"data":["x"]}]}'), null);
   assert.equal(parseChartSpec('{"type":"pie","labels":["a"],"series":[{"data":[-1]}]}'), null);
   assert.equal(parseChartSpec('{"type":"scatter","series":[{"data":[[1]]}]}'), null);
-  const spec = parseChartSpec('{"type":"bar","labels":["a"],"series":[{"name":"s","data":[1,2]}]}');
+  assert.equal(parseChartSpec('{"type":"bar","labels":["a"],"series":[{"name":"s","data":[1,2]}]}'), null);
+  const spec = parseChartSpec('{"type":"bar","labels":["a","2"],"series":[{"name":"s","data":[1,2]}]}');
   assert.deepEqual(spec.labels, ['a', '2']);
 });
 

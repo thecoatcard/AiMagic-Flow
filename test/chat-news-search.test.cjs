@@ -130,7 +130,7 @@ test('oversized evidence bodies and user cancellation are handled without follow
 test('typed chat and Quick Ask share current-news routing without app/control calls for plain public news',()=>{
   const src=require('node:fs').readFileSync(require.resolve('../main'),'utf8');
   assert.match(src,/const directNews = !documentAttachments && !images\.length && publicQueryAllowed\(prompt\) && planNewsSearch\(prompt, normalizedHistory\)/);
-  assert.match(src,/const useToolChat = !directNews && !plainGreeting && \(useApps \|\| controlDeclarations\.length > 0\)/);
+  assert.match(src,/const useToolChat = continuation\?\.mode!=='text_only' && !directNews && !plainGreeting && \(useApps \|\| controlDeclarations\.length > 0\) && !format/);
   assert.match(src,/runChat: \(request, context\) => startChat\(request, context\)/);
   assert.match(src,/allowPublicNews: !images\.length/);
 });
