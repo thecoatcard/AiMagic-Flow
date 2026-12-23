@@ -38,6 +38,8 @@ if(!process.versions.electron){
       'voice:start':()=>{calls.push('start');state('listening');return {ok:true,chatId:callId};},
       'voice:mute':(v)=>{calls.push(['mute',v]);state('listening',v,true);return {ok:true};},
       'voice:end':()=>{calls.push('end');state('idle');return{ok:true};},
+      'voice:attach-file':payload=>{calls.push(['file',payload]);send({type:'state',state:'listening',chatId:callId,muted:false,busy:false,fileAttachment:true,fileDiscussion:true});return {ok:true};},
+      'voice:exit-file-discussion':id=>{calls.push(['exit-file',id]);send({type:'state',state:'listening',chatId:callId,muted:false,busy:false,fileAttachment:true,fileDiscussion:false});return {ok:true};},
       'dictation:status':()=>({state:'hidden'}),
     };
     for(const [channel,fn] of Object.entries(handlers))ipcMain.handle(channel,(_e,...args)=>fn(...args));
@@ -70,11 +72,23 @@ if(!process.versions.electron){
     await until(()=>document.getElementById('voice-mute').textContent==='Unmute');
     await run(()=>document.getElementById('voice-mute').click());
     await until(()=>document.getElementById('voice-mute').textContent==='Mute');
+    send({type:'state',state:'listening',chatId:callId,muted:false,busy:false,fileAttachment:true});
+    await until(()=>document.getElementById('voice-attach').checkVisibility());
+    await run(()=>{const dt=new DataTransfer();dt.items.add(new File(['fixture text'],'fixture.txt',{type:'text/plain'}));const input=document.getElementById('voice-attachment-input');input.files=dt.files;input.dispatchEvent(new Event('change'));});
+    await until(()=>document.getElementById('voice-attachment-name').textContent==='fixture.txt');
+    assert.equal(calls.some(x=>Array.isArray(x)&&x[0]==='file'),false);
+    await run(()=>document.getElementById('voice-attachment-send').click());
+    await until(()=>document.getElementById('voice-file-exit').checkVisibility());
+    const fileCall=calls.find(x=>Array.isArray(x)&&x[0]==='file');assert.deepEqual(fileCall[1],{chatId:callId,item:{mime:'text/plain',data:Buffer.from('fixture text').toString('base64')}});
+    send({type:'transcript',chatId:callId,role:'output',id:'file-1',text:'Private excerpt',final:true});
+    await until(()=>document.querySelector('.flow-voice-file-caption')?.textContent.includes('Private excerpt'));
+    await run(()=>document.getElementById('voice-file-exit').click());
+    await until(()=>document.getElementById('voice-file-exit').hidden&&!document.querySelector('.flow-voice-file-caption'));
     await run(()=>document.getElementById('voice-end').click());
     await until(()=>!document.getElementById('page-chat').classList.contains('flow-voice-active')&&document.querySelector('.aimagic-composer').checkVisibility());
     send({type:'transcript',chatId:callId,role:'input',id:'3',text:'stale'});await delay(50);
     assert.equal(await run(()=>document.querySelectorAll('.flow-voice-caption').length),2);
-    assert.deepEqual(calls,['start',['mute',true],['mute',false],'end']);
+    assert.deepEqual(calls,['start',['mute',true],['mute',false],fileCall,['exit-file',callId],'end']);
     w.destroy();app.exit(0);
   }).catch(e=>{console.error(e);app.exit(1)});
 }

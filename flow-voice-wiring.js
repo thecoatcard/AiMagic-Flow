@@ -92,6 +92,8 @@ function createLiveVoiceService({
   ipcMain.handle('voice:interrupt', guard(() => ({ ok: service.interrupt() })));
   ipcMain.handle('voice:state', guard(() => ({ ok: true, ...service.snapshot() })));
   ipcMain.handle('voice:public-query-review',guard(payload=>service.confirmPublicProof(payload)));
+  ipcMain.handle('voice:attach-file',guard(payload=>service.attachFile(payload)));
+  ipcMain.handle('voice:exit-file-discussion',guard(chatId=>service.exitFileDiscussion(chatId)));
 
   // The window went away or reloaded: nothing may keep listening.
   function bindWindow(win) {

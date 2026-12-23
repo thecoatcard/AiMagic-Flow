@@ -2181,6 +2181,7 @@ function voiceCaption(e) {
   if (!row) {
     const wrap = document.createElement('div');
     wrap.className = 'aiMagic-chat-message ' + (e.role === 'input' ? 'user' : 'ai');
+    if(liveAttachmentUI?.private)wrap.classList.add('flow-voice-file-caption');
     if (e.role === 'output') wrap.append(chatTurnHead());
     row = document.createElement('div');
     row.className = 'aiMagic-chat-message-content flow-voice-caption';
@@ -2222,6 +2223,8 @@ function voiceNotice(message) {
 function endVoiceCards() {
   clearApprovalCards(voiceCards);
 }
+let liveAttachmentUI=null;
+function clearPrivateVoiceCaptions(){for(const [key,row] of voiceTranscriptRows)if(row.parentElement?.classList.contains('flow-voice-file-caption')){row.parentElement.remove();voiceTranscriptRows.delete(key);}}
 function drawLiveVoice(e) {
   const bar = $('voice-bar');
   const btn = $('aiMagic-live-voice-btn');
@@ -2271,6 +2274,7 @@ function drawLiveVoice(e) {
   mute.textContent = muted ? 'Unmute' : 'Mute';
   mute.setAttribute('aria-pressed', muted ? 'true' : 'false');
   $('voice-end').hidden = !on;
+  liveAttachmentUI?.update({...e,state:liveVoiceState,chatId:liveVoiceChatId});
   if (!on && e.message) liveVoiceHideTimer = setTimeout(() => { if (liveVoiceState === 'idle') bar.hidden = true; }, 7000);
 }
 async function syncVoiceGate() {
@@ -2282,6 +2286,7 @@ async function syncVoiceGate() {
   if (!on && liveVoiceState !== 'idle') void window.voiceApi?.end();
 }
 if (window.voiceApi) {
+  liveAttachmentUI=window.FlowLiveAttachmentUI?.bind({api:window.voiceApi,getOwner:()=>voiceHistoryOwner(acctSession),onClearPrivate:clearPrivateVoiceCaptions});
   window.voiceApi.onEvent((e) => {
     if (e?.type === 'state') drawLiveVoice(e);
     else if (e?.type === 'notice' && liveVoiceState !== 'idle' && (!e.chatId || e.chatId === liveVoiceChatId)) voiceNotice(e.message);
@@ -2336,7 +2341,7 @@ if (window.voiceApi) {
     if (detail?.page !== 'chat' && liveVoiceState !== 'idle') void window.voiceApi.end();
     void syncVoiceGate();
   });
-  window.api.onSessionChanged((session) => { if (!session?.authenticated) endVoiceCards(); void syncVoiceGate(); });
+  window.api.onSessionChanged((session) => { if (!session?.authenticated||voiceHistoryOwner(session)!==voiceHistoryOwner(acctSession)){liveAttachmentUI?.clear();clearPrivateVoiceCaptions();} if (!session?.authenticated) endVoiceCards(); void syncVoiceGate(); });
   void syncVoiceGate();
 }
 window.api.onRevoked(() => {

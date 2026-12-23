@@ -103,6 +103,8 @@ contextBridge.exposeInMainWorld('voiceApi', {
   mute: (muted) => ipcRenderer.invoke('voice:mute', muted === true),
   interrupt: () => ipcRenderer.invoke('voice:interrupt'),
   confirmPublicQuery: (payload)=>ipcRenderer.invoke('voice:public-query-review',payload),
+  attachFile: payload=>ipcRenderer.invoke('voice:attach-file',payload),
+  exitFileDiscussion: chatId=>ipcRenderer.invoke('voice:exit-file-discussion',chatId),
   state: () => ipcRenderer.invoke('voice:state'),
   onEvent: (cb) => on('voice:event', cb),
   onApproval: (cb) => on('voice:approval', cb),

@@ -916,6 +916,7 @@ async function createFlowLiveSession({
   signal,
   onTranscript,
   onVoiceActivity,
+  onAttachmentResult,
   onText,
   onTurnComplete,
   onAudio,
@@ -1134,6 +1135,7 @@ async function createFlowLiveSession({
 
       if (frame.type === 'transcript') onTranscript?.(frame);
       else if(frame.type==='voice_activity'&&['start','end'].includes(frame.phase)&&Number.isSafeInteger(frame.offset_ms)&&frame.offset_ms>=0&&frame.offset_ms<=900000)onVoiceActivity?.(frame);
+      else if (frame.type === 'attachment_result' && LIVE_ID.test(String(frame.id??'')) && ['sent','busy','limit'].includes(frame.status)) onAttachmentResult?.({id:frame.id,status:frame.status});
       else if (frame.type === 'text') onText?.(frame);
       else if (frame.type === 'turn_complete') onTurnComplete?.(frame);
       else if (frame.type === 'interrupted') onInterrupted?.(frame);
@@ -1180,6 +1182,15 @@ async function createFlowLiveSession({
   return {
     sessionId,
     limits: readyFrame.limits || meta.limits || null,
+    fileAttachment: Array.isArray(readyFrame.features)&&readyFrame.features.includes('file_attachment_v1'),
+    sendAttachment(id,item) {
+      ensureOpen();
+      if(!this.fileAttachment||!LIVE_ID.test(id))throw new GatewayError('Live file attachments are unavailable.',{code:'INVALID_FRAME'});
+      const valid=require('./live-voice-attachment').validate(item);
+      const frame=JSON.stringify({type:'attachment',id,...valid});
+      if(Buffer.byteLength(frame,'utf8')>(readyFrame.limits?.max_message_bytes||262144))throw new GatewayError('Attachment exceeds the Live message limit.',{code:'INVALID_FRAME'});
+      ws.send(frame);
+    },
     expiresAt: readyFrame.expires_at || null,
     authExpiresAt: readyFrame.auth_expires_at || null,
     sendAudio(pcmChunk) {
