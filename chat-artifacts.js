@@ -52,17 +52,55 @@ function normalizeFileCommand(prompt){
  if(/^(?:(?:an?|the)\s+)?(?:downloadable|editable)\s+(?:(?:[\w-]+(?:\s+[\w-]+)?)\s*[- ]\s*slide\s+)?(?:(?:downloadable|editable)\s+)*(?:pptx?|powerpoint|slide deck)\b/i.test(ordinary))return 'Create '+ordinary;
  return ordinary;
 }
+function sourceRestrictions(prompt){
+ const text=String(prompt||'');
+ const noWeb=/\b(?:no\s+(?:web|internet|online)\s+(?:search|research|browsing)|no\s+(?:web|internet)\b|(?:do not|don['\u2019]t|never|without)\s+(?:search(?:ing)?\s+(?:the\s+)?(?:web|internet)|brows(?:e|ing)\s+(?:the\s+)?(?:web|internet)|(?:use|using)\s+(?:the\s+)?(?:internet|web search)|(?:perform|conduct)\s+(?:any\s+)?(?:web|online)\s+research))\b/i.test(text);
+ const noApps=/\b(?:no\s+(?:connected|external)\s+apps?|(?:do not|don['\u2019]t|never|without)\s+(?:use|access|read|connect to|using|accessing)\s+(?:any\s+|the\s+)?(?:connected|external)\s+apps?)\b|\bno\s+(?:web|internet)\s+search\s+(?:or|and)\s+(?:connected|external)\s+apps?\b/i.test(text)||
+   noWeb&&/\b(?:or|and)\s+(?:use|access|read|connect to)\s+(?:any\s+|the\s+)?(?:connected|external)\s+apps?\b/i.test(text);
+ return {noWeb,noApps};
+}
+function stagedArtifact(prompt){
+ // Ignore commands inside literal, quoted or fenced examples. Keep offsets.
+ const masked=String(prompt||'').replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|"[^"\r\n]*"|\u201c[^\u201d\r\n]*\u201d|^\s*>.*$/gm,v=>' '.repeat(v.length));
+ const marker=/(?:[.!?;\n]\s*|,\s*|\s+)(?:and\s+then|then|finally|after that)\s+(?=(?:please\s+)?(?:create|make|generate|prepare|produce|write|build|design|draft|export|give|save|convert)\b)/ig;
+ // Last explicit deliverable clause preserves preceding task context, which
+ // the original prompt still passes to the real artifact planner.
+ const next=[...masked.matchAll(marker)].at(-1);
+ if(!next||next.index===0)return null;
+ const before=prompt.slice(0,next.index).trim(),after=prompt.slice(next.index+next[0].length).trim();
+ if(before.length<4||!after)return null;
+ return {before,after};
+}
 function routeFiles(prompt){
   const s=normalizeFileCommand(prompt);
   const routingText=maskQuotedTitle(s);
+  const restrictions=sourceRestrictions(routingText);
   // Do not turn an explicit code/specification-only request into a file.
   if(/\b(?:do not|don't|never)\s+(?:actually\s+)?(?:create|generate|produce|export|save)\s+(?:an?\s+|the\s+|any\s+)?(?:actual\s+)?(?:pdf|docx|word document|pptx?|powerpoint|file|presentation|slide deck|xlsx|excel workbook|csv|txt|json)\b/i.test(routingText)||/\b(?:only (?:give|provide|write|show)|give|provide|write|show)\s+(?:me\s+)?(?:the\s+)?(?:source\s+)?(?:code|script|instructions|outline|specification)\s+only\b/i.test(routingText))return null;
   const research=planResearchArtifact(s);
   if(research){
     const requested=routeFiles(research.output);
     if(!requested||requested.error)return requested;
-    if(research.blocked||requested.source==='apps')return {formats:[],error:'Research-first file creation requires bounded public sources without private data or external actions.'};
+    if(research.blocked||restrictions.noWeb||requested.source==='apps')return {formats:[],error:'Research-first file creation requires bounded public sources without private data or external actions.'};
     return {formats:requested.formats,source:'web',app:null,query:research.query,research,synthesize:true};
+  }
+  const staged=stagedArtifact(s);
+  if(staged){
+    const requested=routeFiles(staged.after);
+    const earlier=routeFiles(staged.before);
+    if(requested?.error)return requested;
+    if(requested&&!earlier){
+      const outside=staged.before;
+      const external=/\b(?:and|then|finally)\s+(?:send|email|upload|share|publish|post|write to)\b/i.test(s)||/^(?:please\s+)?(?:send|email|upload|share|publish|post|write to)\b/i.test(outside);
+      const privateInput=/\b(?:my|our|connected|private|internal)\s+(?:gmail|notion|google\s+(?:sheets|drive|docs)|emails?|inbox|messages?|files?|documents?|accounts?|calendar|records?|contacts?|slack|github|outlook)\b/i.test(outside);
+      const asksPublic=/\b(?:research|search the web|look up|browse online|fetch current|check latest)\b/i.test(outside);
+      if(external||privateInput||requested.source==='apps'||requested.source==='web'&&!restrictions.noWeb||asksPublic&&!restrictions.noWeb)
+        return {formats:[],error:'Create the artifact from supplied content or research public/private sources in a separate supported request first. No external action was taken.'};
+      // A staged calculation or analysis uses the full original user prompt
+      // as its input. Never infer a public or connected-app source from a
+      // negated request, or replace the scenario with the last file clause.
+      return {formats:requested.formats,source:requested.source==='history'&&/\b(?:previous|above|earlier|last)\s+(?:answer|reply|response|calculations?|results?|notes?)\b/i.test(s)?'history':'model',app:null,staged:true,...(requested.synthesize&&{synthesize:true})};
+    }
   }
   if(!/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:create|make|generate|prepare|produce|write|build|design|draft|export|give(?: me)?|save|convert|download|i (?:want|need)|turn|put|send me|summari[sz]e|analy[sz]e)\b/i.test(s)){
     // Natural deliverable labels such as “Today’s news PPT, with article details”
@@ -110,16 +148,17 @@ function routeFiles(prompt){
     const coordinated=new RegExp('\\b(?:and|plus|along with)\\s+(?:(?:my|our|the|connected|recent|latest)\\s+){0,3}'+re.source,'i');
     if(coordinated.test(routingText))hits.add(app);
   }
-  const web=/\b(?:today|yesterday|news|latest|current|recent|this week|web search|online research|search the web|live prices?)\b/i.test(routingText);
-  const publicSource=/\b(?:web search|search the web|online research|public (?:web|sources?|research)|(?:today(?:'s)?|latest|current)\s+(?:[a-z]+\s+){0,3}(?:news|headlines))\b/i.test(routingText);
+  const web=!restrictions.noWeb&&/\b(?:today|yesterday|news|latest|current|recent|this week|web search|online research|search the web|live prices?)\b/i.test(routingText);
+  const publicSource=!restrictions.noWeb&&/\b(?:web search|search the web|online research|public (?:web|sources?|research)|(?:today(?:'s)?|latest|current)\s+(?:[a-z]+\s+){0,3}(?:news|headlines))\b/i.test(routingText);
   if(hits.size>1||hits.size&&publicSource)return {formats:[],error:SOURCE_ERROR};
   const app=hits.size===1?[...hits][0]:null;
+  if(app&&restrictions.noApps)return {formats:[],error:'This request disallows connected apps. Supply the data in chat or request a local export of an existing answer.'};
   if(app==='UNSUPPORTED')return {formats:[],error:'That private source is not available for direct export. Retrieve it in chat first, then request a file of those results.'};
   // An explicitly owned/credential-bearing prompt is not eligible for public
   // search; this check complements publicQueryAllowed in the actual web path.
   if(web&&!app&&/\b(?:my|our)\s+(?:inbox|mail|emails?|messages?|files?|documents?|contacts?|drafts?|accounts?|calendar|records?)\b|\b(?:private|confidential)\s+(?:records?|details?|data|information)\b/i.test(s))
     return {formats:[],error:'Specify a public topic separately from private app data.'};
-  const prior=/\b(?:of|from|about|on|using|based on|convert|turn|save|export|want|need|put|make|write|summari[sz]e)\s+(?:the\s+)?(?:that|those|these|above|previous|this|it)\s*(?:notes?|answer|responses?|explanations?|repl(?:y|ies)|messages?|summary|report|content|information|results?|discussion|conversation|text|material|details?|tutorial|article|(?:pdf|docx|pptx?|document|attachment|file)(?=\s*(?:[.,;!?]|$|and\b|with\b|including\b|as\b|into\b|in\b))|into|in|as|a\b|$)/i.test(routingText);
+  const prior=/\b(?:of|from|about|on|using|based on|convert|turn|save|export|want|need|put|make|write|summari[sz]e)\s+(?:the\s+)?(?:that|those|these|above|previous|this|it)\s*(?:notes?|answer|responses?|explanations?|repl(?:y|ies)|messages?|summary|report|content|information|results?|discussion|conversation|text|material|details?|tutorial|article|(?:pdf|docx|pptx?|document|attachment|file)(?=\s*(?:[.,;!?]|$|and\b|with\b|including\b|as\b|into\b|in\b))|into|in|as|a\b|$)/i.test(routingText)||/\b(?:from|in|using|based on|of)\s+(?:your|the|my)?\s*(?:previous|above|last|earlier)\s+(?:answer|reply|response|calculations?|explanation|results?|notes?)\b/i.test(routingText);
   // A bare follow-up such as "give downloadable ppt" means export the
   // preceding useful answer, not ask generic chat for a nonexistent tool.
   const bare=/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:create|make|generate|prepare|produce|write|build|draft|export|give(?: me)?|save|convert|download|i (?:want|need)|turn|put|send me)\s+(?:(?:an?|the|this|that|downloadable|editable|new|as|in)\s+)*(?:pdf|docx|word (?:document|file)|pptx?|powerpoint(?: (?:deck|presentation))?|slide deck|presentation|xlsx|excel (?:sheet|workbook|spreadsheet|file)|csv|txt|text file|json)(?:\s+(?:file|please))?[.!?]*$/i.test(s)&&(/\bdownloadable\b/i.test(s)||/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:give(?: me)?|export|download|convert|save|send me)\b/i.test(s));
@@ -130,6 +169,44 @@ function routeFiles(prompt){
   return {formats,source,app,...(query!==undefined&&{query}),...((synthesize&&source!=='model'||source==='history'&&formats.some(f=>f==='pptx')&&!/\b(?:verbatim|as[ -]is|exactly as (?:written|shown)|without (?:changes|summari[sz]ing)|raw export)\b/i.test(s))&&{synthesize:true})};
 }
 function artifactIntent(prompt){return routeFiles(prompt)?.formats[0]||null;}
+function xlsxLimitations(prompt){
+ const text=String(prompt||'');
+ const limits=[];
+ if(/\b(?:formula(?:s|-driven)?|formula[- ]based|cell references?|live calculations?)\b/i.test(text))limits.push({feature:'Live Excel formulas',detail:'Calculated values are static numeric cells; they do not update when inputs change.'});
+ if(/\b(?:chart|charts|graph|graphs)\b/i.test(text))limits.push({feature:'Embedded native chart',detail:'The workbook contains comparison values but no embedded Excel chart.'});
+ return limits;
+}
+// A no-search request for *exactly* the earlier calculations may reformat
+// numeric values, not replace them with model assumptions. This narrowly
+// scoped check protects typed and scalar numeric cells; it is not a claim
+// that every free-text sentence or unrelated new calculation is entailed.
+function validateExactHistoryWorkbook(raw,prompt,evidence){
+ const text=String(prompt||'');
+ if(!sourceRestrictions(text).noWeb||!/\bexactly\b/i.test(text)||!/\b(?:previous|above|earlier|last)\s+(?:answer|reply|response|calculations?|results?)\b/i.test(text))return;
+ const allowed=[];
+ for(const item of evidence||[])for(const m of String(item.text||'').matchAll(/[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(%)?/g)){
+   const value=Number(m[0].replace(/[, %]/g,''));if(!Number.isFinite(value))continue;
+   allowed.push(value);if(m[1])allowed.push(value/100);
+ }
+ if(!allowed.length)return;
+ const matches=value=>allowed.some(source=>Math.abs(value-source)<=Math.max(1e-8,Math.abs(source)*1e-6));
+ const plan=parsePlan(raw,'xlsx');
+ for(const sheet of plan.sheets)for(const row of sheet.rows)for(const cell of row){
+   const value=typeof cell==='number'?cell:typeof cell==='string'&&/^\s*\$?[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:%|USD)?\s*$/i.test(cell)?Number(cell.replace(/[$, %]|USD/gi,'')):null;
+   if(value!==null&&!matches(value))throw artifactError('FLOW_ARTIFACT_EVIDENCE_INVALID','The workbook changed an exact numeric value from the previous answer.');
+ }
+}
+function annotateArtifactLimitations(raw,format,prompt){
+ if(format!=='xlsx')return raw;
+ const limits=xlsxLimitations(prompt);if(!limits.length)return raw;
+ const parsed=parsePlan(raw,format);
+ if(parsed.sheets.length>=12)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','The final workbook needs room for the export limitation disclosure.');
+ let name='Export limitations',n=1;
+ while(parsed.sheets.some(sheet=>sheet.name.toLowerCase()===name.toLowerCase()))name='Export limitations '+(++n);
+ parsed.sheets.push({name,headers:['Requested feature','Actual exported capability'],rows:limits.map(x=>[x.feature,x.detail])});
+ return JSON.stringify(parsed);
+}
+
 // Only an actual substantive prior assistant answer can be reformatted;
 // ignore user text, transient failure/receipt messages and generic no-file
 // disclaimers. Never authorize a connector action from conversation history.
@@ -281,7 +358,7 @@ const skills={
   docx:'Use a self-contained title, meaningful hierarchy, complete paragraphs, genuine bullets and tables only where comparison or structured data helps. Match the layout to the intended reader. Use consistent labels and concise headings; do not simulate layout with whitespace or duplicate paragraphs.',
   pdf:'Structure paginated content with readable hierarchy, full paragraphs, lists and tables when useful. Keep table columns few and meaningful; split exceptionally wide comparisons into related tables rather than shrink text or drop facts. Write complete Unicode text; the local renderer controls fonts and pagination.',
   pptx:'Tell a coherent story around one takeaway per slide. Use a descriptive title (75 characters max), body (230 max), at most four bullets (150 characters each), and speaker notes for supporting detail (2,500 max). Choose exactly one supported named theme for the entire deck. Use up to 40 slides. Do not use filler, fake visuals, or unsupported schema fields. A visual is optional, selected per slide for the actual topic: hierarchy {kind,root,groups:[{title,items}]}, 2-3 groups with 1-3 items each; process {kind,steps:[{title,detail}]} with 3-6 steps; comparison {kind,columns:[{title,points}]} with 2-3 columns and 1-4 points each; table {kind,headers,rows} with 2-4 columns and 1-4 rows; or canvas {kind,elements} for user-directed composition. Canvas uses normalized coordinates 0-1000 relative to its slide content area: rect/ellipse {kind,x,y,w,h,fill}, text {kind,x,y,w,h,text,size,color,bold,align}, line {kind,x1,y1,x2,y2,color} horizontal or vertical only. Colors must be semantic tokens dark, accent, soft, paper, ink, white; text size 14-40; all geometry must fit inside the content area. 1-30 canvas elements, no markup, paths or external resources. With any visual, body <=125 characters and at most two takeaway bullets <=72 characters each. Choose a meaningful visual composition, never require a visual on all slides. For an ordinary overview, 6-9 focused slides is a suitable default unless the user requests a different count. Keep the title under 60 characters, body under 100 and takeaway bullets under 60 when a visual is present. Prefer semantic hierarchy/process/comparison/table to manual canvas when they express the idea. A visual-only slide with title and notes is valid. Put extra explanations in speaker notes or another slide, not oversized boxes. Never add a visual simply because a skill was loaded.',
-  xlsx:'Create meaningful uniquely named sheets, clear unique headers, consistent columns, correctly typed numeric values and units. Separate assumptions from results when relevant, preserve source precision, and check totals. This renderer supports literal values only; no formulas, external references, macros or live calculations.',
+  xlsx:'Create meaningful uniquely named sheets, clear unique headers, consistent columns, correctly typed numeric values and units. Separate assumptions from results when relevant, preserve source precision, and check totals. This renderer supports literal values only; no formulas, embedded native charts, external references, macros or live calculations. If the request asks for unsupported formulas or charts, calculate the useful values as typed literals and include the requested assumptions; never pretend a live formula or chart was created. The renderer adds an explicit limitation sheet.',
   csv:'Use a consistent table, meaningful unique headers, typed literal values, and a complete row for each item. Formulas are unsupported.',
   txt:'Use readable plain text and provide the complete requested content. Prefer useful headings and bullets where the user asks for structure.',
   json:'Return structured, valid JSON data matching the user request. Use meaningful stable keys and accurate value types; no executable behavior.'
@@ -1202,4 +1279,4 @@ async function generateHistoryArtifact({format,evidence,synthesize,signal,store,
   const card=await store.create(raw,format,{signal});
   return {card,localCopy:true,...(fallbackReason&&{fallbackReason})};
 }
-module.exports={publicEvidence,appEvidence,historyArtifactEvidence,historyExportPlan,routeFiles,evidencePlan,generateEvidenceArtifact,generateHistoryArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,longDocumentSpec,exactPptxSlideCount,artifactExportError,clearLongCheckpoints,MAX_PLAN_BYTES,MAX_FILE_BYTES};
+module.exports={xlsxLimitations,annotateArtifactLimitations,validateExactHistoryWorkbook,publicEvidence,appEvidence,historyArtifactEvidence,historyExportPlan,routeFiles,evidencePlan,generateEvidenceArtifact,generateHistoryArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,longDocumentSpec,exactPptxSlideCount,artifactExportError,clearLongCheckpoints,MAX_PLAN_BYTES,MAX_FILE_BYTES};

@@ -1389,7 +1389,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       const signal=controller.signal;
       const current=()=>!signal.aborted&&sessionGuard.isCurrent(generation)&&!signingOut;
       const evidence=[],sources=[],cards=[];
-      const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>generatedFiles.create(raw,ext,opts),opts?.signal)};
+      const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>{if(ext==='xlsx'&&format.source==='history')files.validateExactHistoryWorkbook(raw,prompt,evidence);return generatedFiles.create(files.annotateArtifactLimitations(raw,ext,prompt),ext,opts);},opts?.signal)};
       let detailedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[],researchResult=null;
       const localNewsPlan=()=>{
         const selected=skills.guidanceDetails(prompt,'pptx').entries.find(x=>x.id==='anthropic-pptx');
@@ -1488,7 +1488,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             cards.push(result.card);
           }
         }
-        return finish('Created '+cards.map(c=>c.name).join(', ')+'.'+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
+        return finish('Created '+cards.map(c=>c.name).join(', ')+'.'+(format.formats.includes('xlsx')&&files.xlsxLimitations(prompt).length?' Partial workbook: '+files.xlsxLimitations(prompt).map(x=>x.detail).join(' ')+' See the Export limitations sheet.':'')+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
       }catch(error){
         return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'. ':'')+
           (error?.code==='FLOW_NEWS_EXACT_COUNT'?'Verified content and visible sources do not fit exactly '+error.requestedSlides+' slides without padding or omission. No PPTX was created. Try '+error.availableSlides+' slides or adjust the requested number of stories.':files.artifactExportError(error)));
