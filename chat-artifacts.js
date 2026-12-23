@@ -5,7 +5,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {planResearchArtifact,planExplicitSourceLinks}=require('./chat-research-artifact');
-const {THEMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme}=require('./chat-artifact-palettes');
+const {THEMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme,explicitPptxPalette,validateCustomPalette}=require('./chat-artifact-palettes');
 const FORMATS=Object.freeze({pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',csv:'text/csv',txt:'text/plain',json:'application/json'});
 const MAX_ASSEMBLED_PPTX_BYTES=1024*1024,MAX_ASSEMBLED_SLIDES=150;
 const MAX_PLAN_BYTES=256*1024,MAX_FILE_BYTES=12*1024*1024,MAX_ARTIFACTS=20,TTL_MS=24*60*60_000;
@@ -409,7 +409,7 @@ const schemas={
 const skills={
   docx:'Use a self-contained title, meaningful hierarchy, complete paragraphs, genuine bullets and tables only where comparison or structured data helps. Match the layout to the intended reader. Use consistent labels and concise headings; do not simulate layout with whitespace or duplicate paragraphs.',
   pdf:'Structure paginated content with readable hierarchy, full paragraphs, lists and tables when useful. Keep table columns few and meaningful; split exceptionally wide comparisons into related tables rather than shrink text or drop facts. Write complete Unicode text; the local renderer controls fonts and pagination.',
-  pptx:'Tell a coherent story around one takeaway per slide. Use a descriptive title (75 characters max), body (230 max), at most four bullets (150 characters each), and speaker notes for supporting detail (2,500 max). Choose exactly one supported named theme for the entire deck. Use up to 40 slides. Do not use filler, fake visuals, or unsupported schema fields. A visual is optional, selected per slide for the actual topic: hierarchy {kind,root,groups:[{title,items}]}, 2-3 groups with 1-3 items each; process {kind,steps:[{title,detail}]} with 3-6 steps; comparison {kind,columns:[{title,points}]} with 2-3 columns and 1-4 points each; table {kind,headers,rows} with 2-4 columns and 1-4 rows; or canvas {kind,elements} for user-directed composition. Canvas uses normalized coordinates 0-1000 relative to its slide content area: rect/ellipse {kind,x,y,w,h,fill}, text {kind,x,y,w,h,text,size,color,bold,align}, line {kind,x1,y1,x2,y2,color} horizontal or vertical only. Colors must be semantic tokens dark, accent, soft, paper, ink, white; text size 14-40; all geometry must fit inside the content area. 1-30 canvas elements, no markup, paths or external resources. With any visual, body <=125 characters and at most two takeaway bullets <=72 characters each. Choose a meaningful visual composition, never require a visual on all slides. For an ordinary overview, 6-9 focused slides is a suitable default unless the user requests a different count. Keep the title under 60 characters, body under 100 and takeaway bullets under 60 when a visual is present. Prefer semantic hierarchy/process/comparison/table to manual canvas when they express the idea. A visual-only slide with title and notes is valid. Put extra explanations in speaker notes or another slide, not oversized boxes. Never add a visual simply because a skill was loaded.',
+  pptx:'Tell a coherent story around one takeaway per slide. Use a descriptive title (75 characters max), body (230 max), at most four bullets (150 characters each), and speaker notes for supporting detail (2,500 max). Choose exactly one supported named theme for the entire deck. Use up to 40 slides. Do not use filler, fake visuals, or unsupported schema fields. A visual is optional, selected per slide for the actual topic: hierarchy {kind,root,groups:[{title,items}]}, 2-3 groups with 1-3 items each; process {kind,steps:[{title,detail}]} with 3-6 steps; comparison {kind,columns:[{title,points}]} with 2-3 columns and 1-4 points each; table {kind,headers,rows} with 2-4 columns and 1-4 rows; or canvas {kind,elements} for user-directed composition. Canvas uses normalized coordinates 0-1000 relative to its slide content area: rect/ellipse {kind,x,y,w,h,fill}, text {kind,x,y,w,h,text,size,color,bold,align}, line {kind,x1,y1,x2,y2,color} horizontal or vertical only. Colors must be semantic tokens dark, accent, soft, paper, ink, white, secondaryAccent, muted, error; text size 14-40; all geometry must fit inside the content area. 1-30 canvas elements, no markup, paths or external resources. With any visual, body <=125 characters and at most two takeaway bullets <=72 characters each. Choose a meaningful visual composition, never require a visual on all slides. For an ordinary overview, 6-9 focused slides is a suitable default unless the user requests a different count. Keep the title under 60 characters, body under 100 and takeaway bullets under 60 when a visual is present. Prefer semantic hierarchy/process/comparison/table to manual canvas when they express the idea. A visual-only slide with title and notes is valid. Put extra explanations in speaker notes or another slide, not oversized boxes. Never add a visual simply because a skill was loaded.',
   xlsx:'Create meaningful uniquely named sheets, clear unique headers, consistent columns, correctly typed numeric values and units. Separate assumptions from results when relevant, preserve source precision, and check totals. This renderer supports literal values only; no formulas, embedded native charts, external references, macros or live calculations. If the request asks for unsupported formulas or charts, calculate the useful values as typed literals and include the requested assumptions; never pretend a live formula or chart was created. The renderer adds an explicit limitation sheet.',
   csv:'Use a consistent table, meaningful unique headers, typed literal values, and a complete row for each item. Formulas are unsupported.',
   txt:'Use readable plain text and provide the complete requested content. Prefer useful headings and bullets where the user asks for structure.',
@@ -455,6 +455,7 @@ function artifactExportError(error){
   const reason=documentReason(error),detail=reason?' Last validation issue: '+reason+'.':'';
   if(error?.resumeParts>0)return 'The document planner did not finish. No file was created.'+detail+' Repeat the exact request soon (checkpoint expires after 15 minutes) to resume '+error.resumeParts+' validated section group(s), rather than start over.';
   switch(error?.code){
+    case 'FLOW_ARTIFACT_PALETTE_INVALID':return (error.message||'Custom palette is not readable.')+' No file was created.';
     case 'FLOW_ARTIFACT_SOURCE_EMPTY':return 'No previous answer or source content was available for the export.';
     case 'FLOW_ARTIFACT_EVIDENCE_INVALID':return 'The draft did not cite its retrieved source content correctly. No file was created.';
     case 'FLOW_ARTIFACT_GATEWAY_INTERRUPTED':return 'The document planner was interrupted by the model provider. It could not return a complete plan.';
@@ -548,7 +549,7 @@ function slideVisual(value){
   if(value.kind==='canvas'){
     fields(value,['kind','elements']);
     const coord=x=>{if(!Number.isInteger(x)||x<0||x>1000)bad();return x;};
-    const color=x=>{if(!['dark','accent','soft','paper','ink','white'].includes(x))bad();return x;};
+    const color=x=>{if(!['dark','accent','soft','paper','ink','white','secondaryAccent','muted','error'].includes(x))bad();return x;};
     const elements=list(value.elements,30).map(e=>{
       if(!plain(e))bad();
       if(e.kind==='line'){
@@ -650,7 +651,7 @@ function repairPptxPlan(raw){
   const repaired={filename:name,title,theme,slides};
   try{return parsePlan(JSON.stringify(repaired),'pptx');}catch{reject('complete deck layout or size');}
 }
-function parsePlan(raw,format,{assembledDeck=false}={}){
+function parsePlan(raw,format,{assembledDeck=false,trustedPalette=false}={}){
   if(!FORMATS[format]||typeof raw!=='string')bad('schema');const assembled=format==='pptx'&&assembledDeck===true;if(Buffer.byteLength(raw)>(assembled?MAX_ASSEMBLED_PPTX_BYTES:MAX_PLAN_BYTES))bad('size');
   const text=raw.trim().replace(/^\x60\x60\x60(?:json)?\s*\n([\s\S]*?)\n\x60\x60\x60$/i,'$1');let o;try{o=JSON.parse(text);}catch{bad('json');}
   if(!plain(o))bad('schema');const name=schemaAt('filename',()=>filename(o.filename,format));
@@ -663,7 +664,8 @@ function parsePlan(raw,format,{assembledDeck=false}={}){
     if(!sheets.length)bad();return {filename:name,title:str(o.title,180),...(o.theme&&{theme:o.theme}),sheets};
   }
   if(format==='pptx'){
-    fields(o,['filename','title','theme','slides']);if(!isTheme(o.theme))bad();
+    fields(o,['filename','title','theme','slides',...(trustedPalette?['customPalette']:[])]);if(!isTheme(o.theme))bad();
+    let customPalette;if(Object.hasOwn(o,'customPalette')){try{customPalette=validateCustomPalette(o.customPalette);}catch{bad('custom palette');}}
     const slides=list(o.slides,assembled?MAX_ASSEMBLED_SLIDES:40).map(s=>{
       fields(s,['title','body','bullets','notes','visual']);const visual=slideVisual(s.visual);
       const bullets=list(s.bullets??[],visual?2:4).map(v=>str(v,visual?72:150));
@@ -674,7 +676,7 @@ function parsePlan(raw,format,{assembledDeck=false}={}){
     });
     if(!slides.length)bad();
     const title=str(o.title,180);if(!title.isWellFormed()||/[\uFFFE\uFFFF]/u.test(title))bad();
-    const plan={filename:name,title,theme:o.theme,slides};
+    const plan={filename:name,title,theme:o.theme,slides,...(customPalette&&{customPalette})};
     // Layout is part of validation, allowing the existing one safe planner
     // recovery to repair an unreadable/overflowing composition before render.
     try{for(let i=0;i<slides.length;i++)require('./chat-pptx-renderer').sceneFor(plan,i);}catch{bad();}
@@ -756,7 +758,7 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
   async function create(raw,format,{signal,targetPages,assembledDeck=false}={}){
     const account=owner();
     if(!account||signal?.aborted)throw Error('Sign in to create a document.');
-    const plan=parsePlan(raw,format,{assembledDeck});
+    const plan=parsePlan(raw,format,{assembledDeck,trustedPalette:true});
     let bytes;
     try{bytes=await render(plan,format,{targetPages});verifyMagic(bytes,format);}catch(e){if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE')throw e;throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document rendering failed.');}
     if(signal?.aborted||owner()!==account)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
@@ -791,7 +793,7 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     try{
       const record=find(id);
       if(!record||record.card.format!=='pptx'||!record.previewPlan)return null;
-      const plan=parsePlan(JSON.stringify(record.previewPlan),'pptx',{assembledDeck:record.card.slideCount>40});
+      const plan=parsePlan(JSON.stringify(record.previewPlan),'pptx',{assembledDeck:record.card.slideCount>40,trustedPalette:true});
       if(index>=plan.slides.length||record.card.slideCount!==plan.slides.length)return null;
       const svg=require('./chat-pptx-renderer').renderSlideSvg(plan,index);
       if(Buffer.byteLength(svg,'utf8')>128*1024)return null;
@@ -808,7 +810,7 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     if(signal?.aborted)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
     let bytes,name;
     try{
-      const plan=parsePlan(JSON.stringify(source.previewPlan),'pptx',{assembledDeck:source.card.slideCount>40});
+      const plan=parsePlan(JSON.stringify(source.previewPlan),'pptx',{assembledDeck:source.card.slideCount>40,trustedPalette:true});
       if(plan.slides.length!==source.card.slideCount)throw Error('Source page count does not match.');
       name=filename(source.card.name.replace(/\.pptx$/i,'.pdf'),'pdf');
       bytes=await require('./chat-pptx-pdf-mirror').renderPresentationPdf(plan,{signal,maxBytes:MAX_FILE_BYTES,onPage});
@@ -894,10 +896,11 @@ function exactPptxSlideCount(prompt){
   }
   const unique=[...new Set(counts)];return unique.length===1?unique[0]:null;
 }
-async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null,forcedSlideCount=null}){
+async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null,forcedSlideCount=null,forcedPalette=undefined}){
   const requestedCount=format==='pptx'?(forcedSlideCount??exactPptxSlideCount(prompt)):null;
   if(requestedCount!==null&&(requestedCount<1||requestedCount>40))throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a presentation with 1 to 40 slides.');
   const chosen=themedFormat(format)?(isTheme(forcedTheme)?forcedTheme:explicitArtifactTheme(prompt)):null;
+  const customPalette=format==='pptx'?(forcedPalette===undefined?explicitPptxPalette(prompt):forcedPalette):null;
   const instruction=artifactInstruction(format,guidance)+(chosen?'\n\nREQUIRED THEME: '+chosen+'. Apply this one theme to the entire artifact.':'')+(requestedCount!==null?'\n\nMANDATORY DECK LENGTH: Exactly '+requestedCount+' slides total, including title or closing slides if used. Preserve the requested topics by concise layouts and notes; never pad with empty, repeated or invented slides.':'');
   const extra='\n\nFORMAT CHECK: '+(format==='pdf'?'Use ordered blocks; code samples must use kind:code, language and text. Put the final content block exactly where requested. ':format==='docx'?'Code samples belong inside paragraphs as JSON strings with escaped newlines and quotes. ':'')+'Table rows must match header width. Do not include extra fields. Close every array and object.';
   let previousUsage=null,planReason='',docReason='';
@@ -922,7 +925,7 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
         parsed=repairPptxPlan(raw);raw=JSON.stringify(parsed);layoutRepaired=true;
       }
       if(requestedCount!==null&&parsed.slides.length!==requestedCount)throw Object.assign(artifactError('FLOW_ARTIFACT_PLAN_INVALID','The presentation did not match the requested exact slide count.'),{planReason:'exact slide count ('+requestedCount+' required)'});
-      if(themedFormat(format)){const styled=applyArtifactTheme(parsed,format,prompt,chosen);if(styled.theme!==parsed.theme){parsed=styled;raw=JSON.stringify(parsed);}}
+      if(themedFormat(format)){const styled=applyArtifactTheme(parsed,format,prompt,chosen,customPalette);if(styled.theme!==parsed.theme||styled.customPalette){raw=JSON.stringify(styled);parsed=parsePlan(raw,format,{trustedPalette:true});}}
       validatePlan?.(parsed);
       if(format==='pdf'&&!validatePlan&&requiresEndingCode(prompt)&&!endsWithCode(parsed))bad('endingCode');
     }catch(e){
@@ -934,7 +937,7 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
       docReason=documentReason(e);planReason=e.planReason||planReason;previousUsage=out.usage;continue;
     }
     if(signal?.aborted)return null;
-    const card=await store.create(raw,format,{signal});
+    const card=await store.create(raw,format,{signal,...(format==='pptx'&&customPalette&&{trustedPalette:true})});
     return {card,usage:attempt?combinedArtifactUsage(previousUsage,out.usage):out.usage,...(layoutRepaired&&{layoutRepaired:true})};
   }
   bad();
@@ -1347,6 +1350,7 @@ async function generateLongPptx(options,spec){
   if(signal?.aborted)return cancel();
   if(saved&&adapter)await writePersistentDeckCheckpoint(adapter,key,{...saved,resumes},spec);
   let title=saved?.title||largeDeckTitle(prompt),theme=saved?.theme||explicitArtifactTheme(prompt),slides=saved?.slides||[],queue=saved?.queue;
+  const customPalette=explicitPptxPalette(prompt);
   let usage=null,usageKnown=!saved;
   const addUsage=u=>{if(!u)usageKnown=false;else usage=usage?combinedArtifactUsage(usage,u):u;};
   if(saved)await stage('Resume '+saved.completed+' validated slide group(s)',async()=>{});
@@ -1380,9 +1384,9 @@ async function generateLongPptx(options,spec){
     const stagePrompt=JSON.stringify({originalRequest:prompt,wholeDeckTitle:title,slideRange:[slides.length+1,slides.length+part.count],totalSlides:spec.target,group:part.heading,groupBrief:part.detail,assignedTopics:part.topics||[],segment:part.segment,segments:part.segments,previousTitles:slides.map(s=>s.title)})+'\nGenerate only this assigned slide group. Use the exact named group heading visibly or in speaker notes, distribute its assignedTopics across the group; include each exact assigned phrase in visible text or meaningful speaker notes, not a bare checklist. Avoid repeating previous titles/content. Use exactly the assigned slide count; no separate cover for every group. Include practical explanations and examples as requested. Do not claim external research, code execution or verification you did not perform. Leave full code in readable speaker notes when a code panel cannot fit. Do not use unsupported animation, arbitrary markup, or scripts.';
     if(Buffer.byteLength(stagePrompt,'utf8')>CHAT_LIMITS.text)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Large deck group exceeds gateway input limits.');
     if(Buffer.byteLength(artifactInstruction('pptx',guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Presentation guidance exceeds gateway limits.');
-    const capture={create:async(raw,fmt)=>parsePlan(raw,fmt)};
+    const capture={create:async(raw,fmt)=>parsePlan(raw,fmt,{trustedPalette:true})};
     let result;
-    try{result=await stage('Write slide group '+(completed+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],store:capture,forcedTheme:theme,forcedSlideCount:part.count,validatePlan:plan=>validateDeckPart(plan,part,seen)}));}
+    try{result=await stage('Write slide group '+(completed+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedSlideCount:part.count,validatePlan:plan=>validateDeckPart(plan,part,seen)}));}
     catch(error){
       if(signal?.aborted||!scopeCurrent())return cancel();
       const safe=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED'].includes(error?.code);
@@ -1411,13 +1415,13 @@ async function generateLongPptx(options,spec){
   if(signal?.aborted||!scopeCurrent())return cancel();
   if(slides.length!==spec.target||slides.length<spec.min||slides.length>spec.max)bad();
   const stem=(title||'Presentation').normalize('NFKD').replace(/[^A-Za-z0-9 _.-]+/g,' ').replace(/\.{2,}/g,'.').trim().replace(/^[^A-Za-z0-9]+|[ .]+$/g,'').slice(0,85).replace(/[ .]+$/g,'')||'Presentation';
-  const raw=JSON.stringify({filename:stem+'.pptx',title:title||'Presentation',theme:theme||DEFAULT_THEME,slides});
-  try{parsePlan(raw,'pptx',{assembledDeck:true});}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Assembled presentation exceeded safe validation limits.');}
+  const raw=JSON.stringify({filename:stem+'.pptx',title:title||'Presentation',theme:theme||DEFAULT_THEME,slides,...(customPalette&&{customPalette})});
+  try{parsePlan(raw,'pptx',{assembledDeck:true,trustedPalette:true});}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Assembled presentation exceeded safe validation limits.');}
   if(signal?.aborted||!scopeCurrent())return cancel();
   // Do not replay a final artifact write after an unknown render outcome.
   await forget();
   if(signal?.aborted||!scopeCurrent())return null;
-  const card=await stage('Render complete '+spec.target+'-slide presentation',()=>store.create(raw,'pptx',{signal,assembledDeck:true}));
+  const card=await stage('Render complete '+spec.target+'-slide presentation',()=>store.create(raw,'pptx',{signal,assembledDeck:true,...(customPalette&&{trustedPalette:true})}));
   if(signal?.aborted||!scopeCurrent())return cancel();
   return {card,usage:usageKnown?usage:null,longPptx:{slideCount:spec.target,parts:totalParts,requestedRange:[spec.min,spec.max],...(saved&&{resumedParts:saved.completed})}};
   }catch(error){if(!allowRecovery)await forget();throw error;}
@@ -1432,6 +1436,7 @@ async function generateArtifact(options){
 // Grounded synthesis is separate from raw export. It receives only verified
 // excerpts from the current authorized retrieval, with no tools or chat history.
 async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,stream,store,auth,pptxSourceSlides}){
+  if(format==='pptx')explicitPptxPalette(prompt);
   const items=dedupeEvidence(evidence);
   if(!items.length)throw Error('No verified content was available for this document.');
   const data=items.map((item,i)=>({id:'S'+(i+1),heading:item.heading,text:item.text,...(item.url&&{url:item.url})}));
@@ -1514,9 +1519,9 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
   const finalPlan=JSON.stringify(parsed);
   // Appended provenance can cross section/slide/sheet or string limits.
   // Revalidate the entire final plan rather than allowing partial output.
-  try{parsePlan(finalPlan,format);}catch{throw Object.assign(Error('Document and source appendix exceed supported limits.'),{code:'FLOW_ARTIFACT_SOURCE_LIMIT'});}
+  try{parsePlan(finalPlan,format,{trustedPalette:true});}catch{throw Object.assign(Error('Document and source appendix exceed supported limits.'),{code:'FLOW_ARTIFACT_SOURCE_LIMIT'});}
   if(signal?.aborted)return null;
-  const card=await store.create(finalPlan,format,{signal});
+  const card=await store.create(finalPlan,format,{signal,...(parsed.customPalette&&{trustedPalette:true})});
   return {card,usage:previousUsage?combinedArtifactUsage(previousUsage,out.usage):out.usage};
 }
 // A small prior answer can become an exact-count deck without inventing
@@ -1571,7 +1576,7 @@ async function generateHistoryArtifact({format,evidence,synthesize,signal,store,
   const verbatim=/\b(?:verbatim|as[ -]is|exactly as (?:written|shown)|without (?:changes|summari[sz]ing)|raw export)\b/i.test(planning.prompt||'');
   const raw=JSON.stringify(applyArtifactTheme(localExact||(verbatim?evidencePlan(format,evidence):historyExportPlan(format,evidence)),format,planning.prompt));
   try{
-    const parsed=parsePlan(raw,format);
+    const parsed=parsePlan(raw,format,{trustedPalette:true});
     if(exact!==null&&parsed.slides.length!==exact)throw Error('Requested deck length does not fit the source content.');
   }catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','The complete prior answer does not fit the requested file format.');}
   if(signal?.aborted)return null;
