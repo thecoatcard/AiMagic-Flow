@@ -1319,7 +1319,7 @@ function openConversation(id) {
     chatHistory=pendingChat.history;
     clearDeferredChatVisuals();
     $('aiMagic-chat-messages').replaceChildren(pendingChat.rows);
-    pendingChat.rows=null;updatePendingComposer();flushStreamRender();
+    pendingChat.rows=null;chatActivityView?.resumeElapsed?.();updatePendingComposer();flushStreamRender();
     navigateToPage('chat');scrollChatToBottom();return;
   }
   chatHistory = conversation.messages.slice();
@@ -2060,6 +2060,7 @@ window.api.onShown(() => {
 });
 window.api.onChunk(chatChunkReceived);
 window.api.onToolActivity?.(chatToolActivity);
+window.api.onActivity?.(event=>{if(chatStreaming&&pendingChat?.owner===historyOwner&&event?.message==='Synthesizing retrieved sources')chatActivityView?.setWorkingLabel(event.message);});
 window.api.onChatMetrics?.(metrics => { if (chatStreaming) chatActivityView?.setMetrics(metrics); });
 window.api.onGeneratedFile?.(card => { if(chatStreaming&&pendingChat?.owner===historyOwner)generatedFiles.push(card); });
 window.api.onSources((sources) => { if(chatStreaming&&pendingChat?.owner===historyOwner)chatStreamSources = Array.isArray(sources) ? sources : []; });

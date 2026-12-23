@@ -253,11 +253,7 @@
       if (options.snapshot) this._paintFinished(options.snapshot);
       else if (this.toolMode) {
         this._paintToolSummary(this.model.snapshot(), false);
-        this.elapsedTimer=setInterval(()=>{
-          if(!this.el.isConnected||!this.model||this.model.finished){this._stopElapsedTimer();return;}
-          this._paintElapsed(this.model.elapsedMs());
-        },1000);
-        this.elapsedTimer?.unref?.();
+        this.resumeElapsed();
       }
     }
 
@@ -284,6 +280,7 @@
       if (!this.toolMode || !this.model) return false;
       const i = this.model.tool(event);
       if (i < 0) return false;
+      if(event?.phase==='start')this.workingLabel=null;
       const steps = this.model.steps;
       this._paintRows({ steps }, false, i, i + 1);
       this._paintToolSummary({ steps }, false);
@@ -453,6 +450,16 @@
       this.head.disabled = this.toolMode ? !snapshot.steps.length : !finished && snapshot.steps.length < 2;
     }
 
+    resumeElapsed(){
+      if(!this.toolMode||!this.model||this.model.finished)return;
+      this._paintElapsed(this.model.elapsedMs());
+      if(this.elapsedTimer!==undefined)return;
+      this.elapsedTimer=setInterval(()=>{
+        if(!this.el.isConnected||!this.model||this.model.finished){this._stopElapsedTimer();return;}
+        this._paintElapsed(this.model.elapsedMs());
+      },1000);
+      this.elapsedTimer?.unref?.();
+    }
     _stopElapsedTimer(){
       if(this.elapsedTimer!==undefined){clearInterval(this.elapsedTimer);this.elapsedTimer=undefined;}
     }

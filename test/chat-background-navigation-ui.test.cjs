@@ -38,7 +38,13 @@ if(!process.versions.electron){
   send(first.requestId,'chat:chunk',' WHILE TASKS OPEN');
   await run("openConversation("+JSON.stringify(origin)+")");await wait("pageIsActive('chat')&&chatStreamEl?.textContent.includes('WHILE TASKS OPEN')");
   assert.equal(stops,0);
+  send(first.requestId,'chat:tool-activity',{id:'tool1',phase:'finish',label:'Reading fixture',status:'done',durationMs:1200});
+  await wait("chatActivityView?.model?.steps[0]?.status==='done'");
+  send('stale-id','chat:activity',{message:'Synthesizing retrieved sources'});await delay(40);
+  assert.equal(await run("chatActivityView.head.textContent.includes('Synthesizing retrieved sources')"),false);
   await run("startNewChat()");await wait("chatStreaming&&document.getElementById('background-chat-banner').checkVisibility()");
+  send(first.requestId,'chat:activity',{message:'Synthesizing retrieved sources'});
+  await delay(1250);
   await say('Draft another chat');
   assert.equal(requests.length,1);assert.equal(stops,0);
   assert.equal(await run("document.getElementById('aiMagic-chat-send-btn').disabled"),true);
@@ -49,6 +55,10 @@ if(!process.versions.electron){
   const stored=await run("localStorage.getItem(ownerHistoryKey(historyOwner))");assert.ok(stored.includes('FIRST PARTIAL')&&stored.includes('BACKGROUND')&&stored.includes('"attachmentCount":1'));
   assert.ok(!stored.includes('private-fixture.txt')&&!stored.includes('private fixture bytes')&&!stored.includes(Buffer.from('private fixture bytes').toString('base64')));
   await run("document.getElementById('background-chat-return').click()");await wait("activeConversationId==="+JSON.stringify(origin)+"&&!!document.querySelector('#aiMagic-chat-messages .aiMagic-approval-card')&&chatStreamEl.textContent.includes('BACKGROUND')");
+  assert.equal(await run("chatActivityView.head.textContent.includes('Synthesizing retrieved sources')"),true);
+  assert.equal(await run("chatActivityView.model.steps.length"),1);
+  assert.ok(await run("chatActivityView.elapsedTimer!==undefined"));
+
   await run("startNewChat()");await say('Preserve my draft');
   send(first.requestId,'chat:tool-activity',{id:'tool1',phase:'finish',label:'Reading fixture',status:'done',durationMs:1200});
   win.webContents.send('approval:event',{type:'resolved',requestId:first.requestId,id:'review1',decision:'declined'});
@@ -61,6 +71,7 @@ if(!process.versions.electron){
   assert.equal(await run("document.querySelector('.flow-attachment-sent').textContent"),'1 file attached');
   assert.equal(await run("chatHistory[0].run.state"),'completed');
   assert.equal(await run("document.querySelectorAll('.wl-step').length"),1);
+  assert.equal(await run("document.querySelector('.wl-head').textContent.includes('Synthesizing retrieved sources')"),false);
   await run("startNewChat()");await say('Background cancellation fixture');const cancelled=await request(2);
   send(cancelled.requestId,'chat:chunk','STOP PARTIAL');await wait("chatStreamEl?.textContent.includes('STOP PARTIAL')");
   await run("startNewChat()");await say('Keep this other draft');
