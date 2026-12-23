@@ -67,3 +67,17 @@ test('blocked article lookup does not start further batches; partial coverage st
  assert.equal(calls,3);assert.equal(result.evidence.length,1);
  assert.ok(result.missing.includes('Only 1 verified story available'));assert.ok(result.missing.includes('Additional article lookups unavailable'));
 });
+
+
+test('requested count caps stories, reports partial target, and alternates one exact headline query',async()=>{
+ const prompt='Create a PPT of 2 recent IT news stories with dates and URLs';
+ const p=planArtifactNews(routeFiles(prompt).query,prompt);assert.equal(p.requestedStories,2);
+ const n=planNewsSearch(p.regions[0].query,[],{now});
+ const rows=filterSearchArticles(valid.map(fixture),n,n.topics[0]);
+ const enough=await collectArtifactNews(p,{search:async()=>rows});assert.equal(enough.evidence.length,2);
+ const noSnippets=rows.slice(0,1).map(({snippet,...r})=>r);
+ const queries=[];
+ const partial=await collectArtifactNews(p,{search:async()=>noSnippets,lookup:async(q)=>{queries.push(q);return queries.length===1?[fixture(wrong[0])]:[fixture(valid[0])];}});
+ assert.equal(queries.length,2);assert.match(queries[1],/^"/);assert.equal(partial.evidence.length,1);
+ assert.ok(partial.missing.includes('Only 1 of 2 requested stories verified'));
+});

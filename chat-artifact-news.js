@@ -30,7 +30,9 @@ function planArtifactNews(query,prompt){
   // directory. Only an explicit headline-only request opts out.
   const presentation=/\b(?:pptx?|powerpoint|presentation|slide deck|slides)\b/i.test(prompt);
   const headlinesOnly=/\b(?:headlines only|only (?:the )?headlines|just (?:the )?headlines)\b/i.test(prompt)&&!DETAIL.test(prompt);
-  return {detailed:DETAIL.test(prompt)||(presentation&&!headlinesOnly),regions};
+  const count=prompt.match(/\b([1-9]|one|two|three|four|five|six|seven|eight|nine)\s+(?:(?:recent|latest|top|major|dated|technology|IT|AI|news)\s+){0,4}(?:stories|articles|headlines)\b/i)?.[1];
+  const requested=count?(Number(count)||({one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9}[count.toLowerCase()])):null;
+  return {detailed:DETAIL.test(prompt)||(presentation&&!headlinesOnly),regions,...(requested&&{requestedStories:requested})};
 }
 const words=x=>new Set(clean(x,350).toLowerCase().match(/[a-z0-9]{3,}/g)?.filter(w=>!['the','and','for','from','with','news','today','latest','live','updates','says','said','this','that'].includes(w))||[]);
 function similarity(a,b){
@@ -84,8 +86,8 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
   try{
     const perRegion=Math.floor(12/Math.max(1,groups.length));
     const jobs=groups.flatMap(({region,rows})=>rows.filter(story=>!isEditorialHeadline(story?.title)).slice(0,perRegion).map(story=>({region,story})));
-    const resolved=[];let detailBlocked=false;
-    for(let i=0;i<jobs.length&&!controller.signal.aborted&&!detailBlocked;i+=3){
+    const resolved=[];let detailBlocked=false,lookups=0,alternateUsed=false;
+    for(let i=0;i<jobs.length&&!controller.signal.aborted&&!detailBlocked&&(!plan.requestedStories||resolved.length<plan.requestedStories);i+=3){
       const batch=await Promise.all(jobs.slice(i,i+3).map(async({region,story})=>{
         if(!story?.title||!story.publisher||!story.publishedAt||!isArticleUrl(story.url))return null;
         if(providesDetail(story.snippet,story.title))return {region,story,detail:{title:story.title,url:story.url,snippet:clean(story.snippet,700)}};
@@ -94,9 +96,16 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
         if(!regionPlan)return null;
         const query=clean(story.title+' '+story.publisher,240);
         if(!publicQueryAllowed(query))return null;
-        const hits=await Promise.resolve().then(()=>lookup(query,{signal:controller.signal,timeFilter:regionPlan.range?undefined:regionPlan.exactToday?'d':'w',region:regionPlan.gl==='IN'?'in-en':undefined,limit:6,timeoutMs:4500})).catch(error=>{if(/limiting automated searches|HTTP (?:429|403)|challenge/i.test(String(error?.message||'')))detailBlocked=true;return [];});
+        const retrieve=async q=>{if(lookups>=12||detailBlocked||controller.signal.aborted)return [];lookups++;return Promise.resolve().then(()=>lookup(q,{signal:controller.signal,timeFilter:regionPlan.range?undefined:regionPlan.exactToday?'d':'w',region:regionPlan.gl==='IN'?'in-en':undefined,limit:6,timeoutMs:4500})).catch(error=>{if(/limiting automated searches|HTTP (?:429|403)|challenge/i.test(String(error?.message||'')))detailBlocked=true;return [];});};
+        const hits=await retrieve(query);
         if(controller.signal.aborted)return null;
-        const detail=matchingDetail(story,hits,regionPlan);
+        let detail=matchingDetail(story,hits,regionPlan);
+        // One alternate exact-headline query per request, only before any provider throttle;
+        // share the existing physical budget and do not scrape untrusted article hosts.
+        if(!detail&&!alternateUsed&&!detailBlocked&&lookups<12&&Array.isArray(hits)&&hits.length){
+          const alternate=clean('"'+story.title+'" '+story.publisher,240);
+          if(publicQueryAllowed(alternate)){alternateUsed=true;detail=matchingDetail(story,await retrieve(alternate),regionPlan);}
+        }
         return detail?{region,story,detail}:null;
       }));
       resolved.push(...batch.filter(Boolean));
@@ -104,12 +113,14 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
     if(signal?.aborted)return {evidence:[],missing:[],aborted:true};
     const used=new Set();
     for(const {region,story,detail} of resolved){
+      if(plan.requestedStories&&evidence.length>=plan.requestedStories)break;
       if(used.has(detail.url))continue;used.add(detail.url);
       // Preserve both the timestamp provenance and the exact excerpt link.
       evidence.push({heading:clean(region.name+': '+story.title,150),url:detail.url,text:[region.name,story.title,'Reported by '+story.publisher+'; dated news feed '+story.publishedAt,'Date source: '+story.url,'Public search excerpt (not full article): '+detail.snippet,'Excerpt source: '+detail.url].join('\n')});
     }
     for(const {region} of groups)if(!evidence.some(item=>item.text.startsWith(region.name+'\n')))missing.push(region.name);
-    if(groups.length===1&&evidence.length>0&&evidence.length<3)missing.push('Only '+evidence.length+' verified '+(evidence.length===1?'story':'stories')+' available');
+    if(plan.requestedStories&&evidence.length>0&&evidence.length<plan.requestedStories)missing.push('Only '+evidence.length+' of '+plan.requestedStories+' requested stories verified');
+    else if(!plan.requestedStories&&groups.length===1&&evidence.length>0&&evidence.length<3)missing.push('Only '+evidence.length+' verified '+(evidence.length===1?'story':'stories')+' available');
     if(detailBlocked&&evidence.length)missing.push('Additional article lookups unavailable');
     return {evidence,missing,aborted:false,status:searchStatus()};
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
