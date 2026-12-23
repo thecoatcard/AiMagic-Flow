@@ -1507,7 +1507,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             const raw=JSON.stringify(files.evidencePlan(ext,evidence,{prompt}));
             cards.push(await documentStore.create(raw,ext,{signal}));
           }else{
-            const result=await files.generateArtifact({resumeScope:initialScope,currentScope:resumeScope,checkpointStore,format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
+            const result=await files.generateArtifact({resumeScope:initialScope,currentScope:resumeScope,checkpointStore,lookupRequestStatus:async({requestId,signal:lookupSignal})=>{if(!initialScope||resumeScope()!==initialScope)return null;const bounded=AbortSignal.any([signal,AbortSignal.timeout(3000),...(lookupSignal?[lookupSignal]:[])]);const status=await fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId,signal:bounded});return resumeScope()===initialScope&&!bounded.aborted?status:null;},format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
