@@ -73,6 +73,7 @@ function setup(over = {}) {
     getAccount: () => account,
     getAccountLabel: () => 'me@example.com',
     requestApproval: (r) => approvals.request(r),
+    canAutoApprove: policy.shouldApprove,
     record: (e) => stats.push(e),
     onActionFinished: over.onActionFinished,
   });
@@ -344,6 +345,14 @@ test('routine write requires consent and literal title, never a broad legacy tru
   await t.flush();assert.equal(t.cards().length,2);
   t.click('declined');await other;
   assert.equal(t.executes().length,2);
+});
+test('revoking persistent routine consent immediately before dispatch cancels only the automatic write',async()=>{
+  const tool='GOOGLEDOCS_CREATE_DOCUMENT',schema={type:'object',properties:{title:{type:'string'}},required:['title']};
+  const t=setup({auto:true,userRequest:'Create Google Docs document My Notes',search:{results:[{primaryToolSlugs:[tool]}],toolSchemas:{[tool]:{inputSchema:schema}}},meta:{[tool]:{version:'w1',readOnly:false}}});
+  t.policy.enable('u1');await search(t);t.ctx.beforeWrite=()=>{t.policy.disable();return true;};
+  const cancelled=await propose(t,'auto',tool,{title:'My Notes'});
+  assert.equal(cancelled.reason,'cancelled');assert.equal(t.executes().length,0);
+  const manual=propose(t,'manual',tool,{title:'My Notes'});await t.flush();assert.equal(t.cards().length,1);t.click('approved');assert.equal((await manual).status,'done');assert.equal(t.executes().length,1);
 });
 test('account or gate change during an ownership check cannot execute on a stale request', async () => {
   for(const action of ['account','gate']){

@@ -348,6 +348,7 @@ function createComposioTools({
   getAccountLabel = () => '',
   isAppsAvailable = () => true,
   requestApproval,
+  canAutoApprove,
   now = Date.now,
   record = () => {},
   onActionFinished = () => {},
@@ -648,6 +649,11 @@ function createComposioTools({
           : 'This read requires review.';
       }
       if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
+      if (!meta.verifiedRead) {
+        proof.details.reviewReason = attempt !== 0 ? 'The app requested a new review.'
+          : preApprovalKind(proof)==='routine_write' ? 'Routine write auto-approval is off or the action already needs review.'
+          : 'Only verified, in-scope routine writes qualify for auto-approval. Other changes require review.';
+      }
       const decision = await requestApproval(proof);
       if (decision?.decision !== 'approved') {
         return finish(notRun(decision?.decision || 'cancelled', 'The user did not approve this action. Nothing was changed. Do not retry or use another tool for it.'),
@@ -663,6 +669,10 @@ function createComposioTools({
           if(ctx.beforeWrite && !ctx.beforeWrite())return finish(notRun('cancelled'),'cancelled',toolkit);
           try { ctx.onPotentialWrite?.(); } catch {}
         }
+        // Re-check a new automatic write immediately before dispatch. Disabling
+        // consent never changes an independently reviewed manual approval.
+        if(decision.automatic===true && !meta.verifiedRead && canAutoApprove?.(proof)!==true)
+          return finish(notRun('cancelled','Routine write approval was turned off before dispatch. Nothing was changed.'),'cancelled',toolkit);
         const res = await request('/v1/composio/execute', {
           method: 'POST',
           body: { tool, arguments: exactArgs, ...(decision.automatic===true&&readConnectionMarker&&{readConnectionMarker}) },

@@ -314,10 +314,9 @@ function loadFlowGates() {
   flowGates.subscribe((name, on) => {
     if (name === 'apps' && !on) {
       autoConsentGeneration++;
-      autoApproval.disable();
-      sendWindowMessage('approval:auto-status', autoApproval.status());
       flowApprovals.cancelAll('gate-off'); composioTools.clear(); toolContinuations.clear();
     }
+    if (name === 'apps') sendWindowMessage('approval:auto-status', autoApproval.status());
     try { fs.writeFileSync(flowGatesFile(), JSON.stringify(flowGates.snapshot())); } catch {}
   });
 }
@@ -357,9 +356,24 @@ const skills = createSkills({
   },
 });
 let autoConsentGeneration = 0;
+const consentKey = () => {
+  const id = gatewayAuth.user?.id || gatewayAuth.user?._id;
+  return hasGatewayAuth() && typeof id === 'string' && id && gatewayAuth.baseUrl
+    ? JSON.stringify([gatewayAuth.baseUrl,id]) : '';
+};
+const approvalVault = require('./flow-vault').vault({
+  root:path.join(app.getPath('userData'),'private-approval-consent'), crypto:safeStorage, owner:consentKey,
+});
 const autoApproval = createAutoApprovalPolicy({
   getAccount: approvalAccount,
   isAvailable: () => hasGatewayAuth() && flowGates.isOn('apps'),
+  getConsentKey: consentKey,
+  canPersist: () => safeStorage.isEncryptionAvailable(),
+  store: {
+    read: () => approvalVault.get('consent','routine-writes'),
+    write: (_,value) => approvalVault.put('consent','routine-writes',value),
+    remove: () => approvalVault.remove('consent','routine-writes'),
+  },
 });
 function sendApprovalEvent(event) {
   // Later browser/desktop step cards keep their independent control review.
@@ -386,6 +400,7 @@ const composioTools = createComposioTools({
   getAccount: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
   getAccountLabel: () => gatewayAuth.email || '',
   requestApproval: (req) => flowApprovals.request(req),
+  canAutoApprove: autoApproval.shouldApprove,
   onActionFinished: sendApprovalEvent,
   record: (entry) => { composioStats.push({ ...entry, at: Date.now() }); if (composioStats.length > 100) composioStats.shift(); },
   request: async (apiPath, { method, body, signal } = {}) => {
@@ -505,8 +520,6 @@ function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   void browserMode.signOut();
   void liveVoiceService?.end('sign-out', 'Signed out. Live Voice ended.');
   autoConsentGeneration++;
-  autoApproval.disable();
-  sendWindowMessage('approval:auto-status', autoApproval.status());
   flowApprovals.cancelAll('sign-out');
   composioTools.clear(); toolContinuations.clear();
   controlTool.clear();
@@ -524,6 +537,7 @@ function clearGatewayAuth({ keepBaseUrl = true } = {}) {
     user: null,
   };
   clearGatewaySessionFile();
+  sendWindowMessage('approval:auto-status', autoApproval.status());
 }
 
 // Refreshes ahead of expiry (80% of the access lifetime) so most calls never see a 401.
@@ -1846,21 +1860,22 @@ app.whenReady().then(() => {
       autoConsentGeneration++;
       const status = autoApproval.disable();
       sendWindowMessage('approval:auto-status', status);
-      return { ok: true, ...status };
+      return { ok: !status.storageError, ...status };
     }
     const initial = autoApproval.status();
     if (!initial.available || autoConsentPromptOpen) return { ok: false, ...initial };
     if (initial.enabled) return { ok: true, ...initial };
     const boundAccount = approvalAccount();
+    const boundConsentKey = consentKey();
     const consentGeneration = autoConsentGeneration;
     const authGeneration = sessionGuard.current();
     autoConsentPromptOpen = true;
     try {
       const accepted = await showAutoConsentDialog({ BrowserWindow, ipcMain, parent: win, theme: loadSavedTheme() });
-      if (accepted === true && fromMainWindow(e) && autoConsentGeneration === consentGeneration && sessionGuard.isCurrent(authGeneration) && approvalAccount() === boundAccount && autoApproval.status().available) autoApproval.enable(boundAccount);
-      const status = autoApproval.status();
+      let status = autoApproval.status();
+      if (accepted === true && fromMainWindow(e) && autoConsentGeneration === consentGeneration && sessionGuard.isCurrent(authGeneration) && approvalAccount() === boundAccount && consentKey() === boundConsentKey && status.available) status = autoApproval.enable(boundAccount);
       sendWindowMessage('approval:auto-status', status);
-      return { ok: true, ...status };
+      return { ok: !status.storageError, ...status };
     } finally { autoConsentPromptOpen = false; }
   });
   ipcMain.handle('approval:pending', (e) => fromMainWindow(e)

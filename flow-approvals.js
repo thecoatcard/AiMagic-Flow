@@ -56,6 +56,7 @@ function createApprovals({
 
     // Changed arguments (or operation, version, account) for the same call need a fresh request.
     for (const old of [...pending.values()]) {
+      if (old.actionKey === actionKey) hadPending = true;
       if (old.bindingKey !== bindingKey) continue;
       hadPending = true;
       if (old.argsHash !== argsHash || old.operation !== operation || old.version !== (version ?? null) || old.account !== account) {

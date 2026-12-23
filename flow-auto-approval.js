@@ -1,9 +1,8 @@
 'use strict';
 const { GOOGLE_READS, directScope:googleDirectScope } = require('./flow-google-read-scope');
 
-// The optional consent is account-local, in-memory and write-only. Verified
+// The optional consent is account-local, durable and write-only. Verified
 // reads don't need this consent, but still pass the exact same safety policy.
-const AUTO_APPROVAL_TTL_MS = 30 * 60_000;
 const HIGH_IMPACT = /(?:^|_)(?:SEND|REPLY|FORWARD|MESSAGE|POST|NOTIFY|BROADCAST|PUBLISH|COMMENT|INVITE|DELETE|REMOVE|PURGE|DESTROY|ERASE|WIPE|TRASH|ARCHIVE|REVOKE|GRANT|PERMISSION|PERMISSIONS|SHARE|SHARING|ROLE|ACCESS|PAY|PAYMENT|PURCHASE|CHECKOUT|TRANSFER|BANK|BILLING|REFUND|PASSWORD|TOKEN|CREDENTIAL|CREDENTIALS|AUTH|AUTHORIZE|CONNECT|DISCONNECT|ACCOUNT|SUBSCRIPTION|SUBSCRIBE|UNSUBSCRIBE|BLOCK|BAN|SUSPEND|DISABLE|ENABLE|ADMIN|DEPLOY|EXECUTE|COMMAND|SCRIPT|SSH|RUN_CODE|SIGN|SIGNATURE)(?:_|$)/i;
 const SECRET_FIELD = /password|passcode|secret|credential|private.?key|api.?key|access.?token|refresh.?token|credit.?card|bank.?account|(?:^|_)ssn(?:_|$)|mark.?as.?read|send.?notification|send.?update|publish|share|permission/i;
 const SENSITIVE_TEXT = /\b(?:passwords?|passcodes?|otp|one.?time (?:code|password)|verification codes?|recovery codes?|reset links?|bank statements?|tax returns?|secret keys?|private keys?|api keys?|access tokens?|refresh tokens?|social security|credit cards?|bank accounts?|medical records?|passport|financial records?|wire transfer)\b/i;
@@ -281,27 +280,50 @@ function preApprovalKind(request) {
   }
   return null;
 }
-function createAutoApprovalPolicy({ getAccount, isAvailable = () => true, now = Date.now, ttlMs = AUTO_APPROVAL_TTL_MS } = {}) {
-  let consent = null;
+function createAutoApprovalPolicy({ getAccount, isAvailable = () => true, getConsentKey = getAccount, canPersist = () => true, store } = {}) {
+  const memory = new Map();
+  const persistence = store || { read: key => memory.get(key), write: (key,value) => memory.set(key,value) };
+  const revoked = new Set();
+  const storageErrors = new Set();
   const account = () => String(getAccount?.() || '');
+  const consentKey = () => String(getConsentKey?.() || '');
   function status() {
-    const key = account();
-    const available = Boolean(key && isAvailable());
-    if (consent && (!available || consent.account !== key || now() >= consent.expiresAt)) consent = null;
-    return { available, enabled: !!consent, expiresAt: consent?.expiresAt ?? null };
+    const key = consentKey();
+    const available = Boolean(account() && key && isAvailable() && canPersist());
+    let configured = false;
+    if (key && canPersist() && !revoked.has(key)) {
+      try {
+        const saved = persistence.read(key);
+        // Old ephemeral files, arbitrary booleans or expired records are never migrated.
+        configured = saved?.version === 1 && saved?.enabled === true && Object.keys(saved).length === 2;
+      } catch {}
+    }
+    return { available, configured, enabled: available && configured, expiresAt: null, ...(storageErrors.has(key) && {storageError:true}) };
   }
   function enable(expectedAccount) {
+    const key = consentKey();
     if (!status().available || !expectedAccount || account() !== String(expectedAccount)) return status();
-    consent = { account: account(), expiresAt: now() + ttlMs };
+    try {
+      persistence.write(key,{version:1,enabled:true}); revoked.delete(key); storageErrors.delete(key);
+    } catch { revoked.add(key); storageErrors.add(key); return status(); }
     return status();
   }
-  function disable() { consent = null; return status(); }
+  function disable() {
+    const key = consentKey();
+    if (!key) return status();
+    revoked.add(key); // immediately revoke even if disk fails
+    try { persistence.write(key,{version:1,enabled:false}); storageErrors.delete(key); }
+    catch {
+      try { if (!persistence.remove) throw Error(); persistence.remove(key); storageErrors.delete(key); }
+      catch { storageErrors.add(key); }
+    }
+    return status();
+  }
   function shouldApprove(request) {
-    const current = status();
-    if (!current.available || String(request?.account || '') !== account()) return false;
+    if (!account() || !isAvailable() || String(request?.account || '') !== account()) return false;
     const kind = preApprovalKind(request);
-    return kind === 'verified_read' || (kind === 'routine_write' && current.enabled);
+    return kind === 'verified_read' || (kind === 'routine_write' && status().enabled);
   }
   return { status, enable, disable, shouldApprove };
 }
-module.exports = { AUTO_APPROVAL_TTL_MS, createAutoApprovalPolicy, withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection, githubSafeContentArgs, GITHUB_READS, safeRequestText };
+module.exports = { createAutoApprovalPolicy, withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection, githubSafeContentArgs, GITHUB_READS, safeRequestText };

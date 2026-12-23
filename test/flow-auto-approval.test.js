@@ -5,7 +5,7 @@ const { createAutoApprovalPolicy, withinUserRequest } = require('../flow-auto-ap
 const { createApprovals } = require('../flow-approvals');
 function setup() {
   let account = 'owner-1', available = true, time = 1000;
-  const auto = createAutoApprovalPolicy({ getAccount: () => account, isAvailable: () => available, now: () => time, ttlMs: 10000 });
+  const auto = createAutoApprovalPolicy({ getAccount: () => account, isAvailable: () => available,  });
   const events = [];
   const approvals = createApprovals({ getAccount: () => account, canAutoApprove: auto.shouldApprove, send: event => events.push(event), now: () => time, setTimer: () => ({unref(){}}), clearTimer(){} });
   const read = { chatId: 'c', callId: '1', account, kind:'composio', operation:'GMAIL_FETCH_EMAILS', details:{risk:'read'}, canTrust:false, verifiedRead:true, verifiedConnection:true, withinUserRequest:true, verifiedSchema:true, version:'v1', exactArgs:{query:'hello'} };
@@ -40,12 +40,26 @@ test('rejects unknown, destructive, financial, credential and browser/desktop co
     {...t.read, verifiedRead:false}, {...t.write, verifiedSchema:false}, {...t.write, verifiedConnection:false}, {...t.write, withinUserRequest:false}, {...t.write, forceManual:true}, {...t.write, account:'owner-2'},
   ]) assert.equal(t.auto.shouldApprove(req),false);
 });
-test('expiry, sign-out/account switch and feature disable revoke consent', () => {
-  const t=setup(); t.auto.enable('owner-1');t.advance(10000);
-  assert.equal(t.auto.status().enabled,false);
-  t.auto.enable('owner-1');t.setAccount('owner-2');assert.equal(t.auto.status().enabled,false);
-  t.setAccount('owner-1');assert.equal(t.auto.status().enabled,false);
-  t.auto.enable('owner-1');t.setAvailable(false);assert.equal(t.auto.status().enabled,false);
+test('consent survives time, sign-out, account switch and gate suspension, never transfers', () => {
+  const t=setup(); t.auto.enable('owner-1');t.advance(90*24*3600_000);
+  assert.equal(t.auto.status().enabled,true);
+  t.setAccount('owner-2');assert.equal(t.auto.status().enabled,false);
+  t.setAccount('');assert.equal(t.auto.status().enabled,false);
+  t.setAccount('owner-1');assert.equal(t.auto.status().enabled,true);
+  t.setAvailable(false);assert.equal(t.auto.status().enabled,false);assert.equal(t.auto.status().configured,true);
+  t.setAvailable(true);assert.equal(t.auto.status().enabled,true);
+  t.setAvailable(false);t.auto.disable();t.setAvailable(true);assert.equal(t.auto.status().enabled,false);
+});
+test('durable preference schema rejects legacy ephemeral state, corrupt values and storage failures',()=>{
+  let key='gateway|uid', data={account:'uid',expiresAt:Date.now()+3600000}, fail=false;
+  const store={read:()=>data,write:(_key,v)=>{if(fail)throw Error();data=v}};
+  const make=()=>createAutoApprovalPolicy({getAccount:()=> 'uid',getConsentKey:()=>key,store});
+  const a=make();assert.equal(a.status().enabled,false);
+  data={version:1,enabled:true,expiresAt:9999999999999};assert.equal(a.status().enabled,false);
+  assert.equal(a.enable('uid').enabled,true);assert.equal(make().status().enabled,true);
+  fail=true;assert.equal(a.disable().storageError,true);assert.equal(a.status().enabled,false);
+  fail=false;a.disable();assert.equal(make().status().enabled,false);
+  key='';assert.equal(a.enable('uid').enabled,false);
 });
 test('previously declined action or existing manual card is not silently auto-approved', async () => {
   const t=setup();const first=t.approvals.request(t.write);
@@ -54,6 +68,12 @@ test('previously declined action or existing manual card is not silently auto-ap
   const second=t.approvals.request({...t.write,callId:'new'});
   assert.equal(t.events.at(-1).type,'request');
   t.approvals.resolveFromUser(t.events.at(-1).id,'declined');await second;
+});
+test('old manual card stays manual after enabling, even on an equivalent new call id',async()=>{
+  const t=setup();const old=t.approvals.request(t.write);const first=t.events.at(-1).id;
+  t.auto.enable('owner-1');const next=t.approvals.request({...t.write,callId:'new-id'});
+  assert.equal(t.events.at(-1).type,'request');assert.equal(t.approvals.listPending().length,2);
+  t.approvals.resolveFromUser(first,'declined');t.approvals.cancelAll();await Promise.all([old,next]);
 });
 test('abort or stale account cancels before automatic approval', async () => {
   const t=setup();t.auto.enable('owner-1');
@@ -135,7 +155,7 @@ test('the UI never enables auto-approval on load and shows a visible way to stop
   const ids=['auto-approval-toggle','auto-approval-status','auto-approval-banner','auto-approval-stop','apps-chat-toggle'];
   for(const id of ids) nodes.set(id,node());
   let value={available:true,enabled:false,expiresAt:null}; const calls=[];
-  const api={autoApprovalStatus:async()=>({ok:true,...value}),autoApprovalSet:async(enabled)=>{calls.push(enabled);value={available:true,enabled,expiresAt:enabled?Date.now()+60000:null};return {ok:true,...value}},onAutoApprovalStatus:()=>{},onSessionChanged:()=>{}};
+  const api={autoApprovalStatus:async()=>({ok:true,...value}),autoApprovalSet:async(enabled)=>{calls.push(enabled);value={available:true,enabled,expiresAt:null,configured:enabled};return {ok:true,...value}},onAutoApprovalStatus:()=>{},onSessionChanged:()=>{}};
   const window={api,addEventListener:()=>{}};
   const document={getElementById:id=>nodes.get(id),querySelectorAll:()=>[]};
   const source=fs.readFileSync(require.resolve('../flow-auto-approval-ui'),'utf8');

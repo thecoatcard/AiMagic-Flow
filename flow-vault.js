@@ -4,7 +4,7 @@ const hash=s=>createHash('sha256').update(s).digest('hex');
 function vault({root,owner,crypto,now=Date.now}){
   function locate(kind,id){
     const account=owner();
-    if(!account||!crypto.isEncryptionAvailable()||!['task','file'].includes(kind)||typeof id!=='string'||!id||id.length>100)return null;
+    if(!account||!crypto.isEncryptionAvailable()||!['task','file','consent'].includes(kind)||typeof id!=='string'||!id||id.length>100)return null;
     const folder=path.join(root,hash(account));
     fs.mkdirSync(folder,{recursive:true});
     if([root,folder].some(dir=>fs.lstatSync(dir).isSymbolicLink()))throw Error('Invalid storage directory.');

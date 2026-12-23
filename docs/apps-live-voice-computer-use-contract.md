@@ -53,7 +53,7 @@ Rules: one pending id resolves once. A second resolve is a no-op. The model can 
 
 ### 4.1 Connected-app auto-approval and live action status
 
-Auto-approval is a separate, in-memory user consent, not a persisted feature gate. It defaults off and is enabled only by a main-window setting with native confirmation. Consent is tied to the authenticated account for 30 minutes and is revoked when Apps is turned off, the account/session changes, or the user turns it off. Existing cards and previously declined actions do not become automatically approved.
+Auto-approval is a separate encrypted local preference, not a persisted feature gate. It defaults off and is enabled only by a main-window setting with native confirmation. Consent is tied to the authenticated stable account ID and gateway, is suspended when Apps is disabled or the user signs out, and persists through restart and reauthentication until manually turned off. Existing cards and previously declined actions do not become automatically approved.
 
 The main process may auto-approve new connected-app actions with a verified tool version and known read/write risk. Unknown, credential-related, destructive, financial, access-changing and other high-impact operations remain reviewed. Browser/desktop controls, target selection, and Guide/Review policies are unchanged. The model cannot enable the mode or resolve an approval.
 
