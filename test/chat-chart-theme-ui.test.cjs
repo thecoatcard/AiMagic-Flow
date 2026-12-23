@@ -37,6 +37,24 @@ if(!process.versions.electron){
     assert.deepEqual(m.labels,Array.from({length:8},(_,i)=>'Group '+(i+1)));assert.equal(m.fit,true);seen.add(JSON.stringify(m.colors));
    }
   }
+  // User's population-growth style request: explicitly synthetic supplied
+  // values, no factual India statistics or unsupported extrapolation.
+  const population={type:'line',title:'Illustrative population growth (fixture only)',subtitle:'Source: supplied synthetic test values; not India population statistics.',unit:'million',labels:['2000','2010','2020'],series:[{name:'Synthetic series',data:[100.12345,120.45678,140.78901]}]};
+  const render=spec=>run("(()=>{const out=document.getElementById('out');out.innerHTML=AiMagicMessageRenderer.render("+JSON.stringify('\x60\x60\x60chart\n'+JSON.stringify(spec)+'\n\x60\x60\x60')+");AiMagicMessageRenderer.hydrate(out)})()");
+  const {parseAsset}=require('../chat-asset-download');
+  const {parseChartSpec,renderChartHtml}=await import(require('node:url').pathToFileURL(path.join(__dirname,'../chat-rich.mjs')).href);
+  for(const invalid of [{...population,labels:['2000']},{...population,series:[{data:[1,2,null]}]},{...population,series:[{data:[1,2,1e308]}]},{...population,series:[{data:[1,2,5e-324]}]},{...population,type:'pie',series:[{data:[0,0,0]}]},{...population,labels:[{},'2010','2020']}])assert.equal(parseChartSpec(JSON.stringify(invalid)),null);
+  for(const series of [[{data:[0,0,0]}],[{data:[1e-100,2e-100,3e-100]}],[{data:[1,2,Number.MAX_SAFE_INTEGER/2]}]]){const html=renderChartHtml(parseChartSpec(JSON.stringify({...population,series})));assert.ok(html);assert.doesNotMatch(html,/NaN|Infinity/);}
+  await render({...population,labels:['2000']});assert.equal(await run("document.querySelectorAll('.aiMagic-vector-fallback').length"),1);assert.equal(await run("document.querySelectorAll('.aiMagic-code-container').length"),0);
+  await render(population);assert.equal(await run("document.querySelectorAll('#out .aiMagic-chart svg').length"),1);assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),0);assert.match(await run("document.querySelector('.aiMagic-chart-hit').dataset.tip"),/100.12345/);
+  await run("window.savedCharts=[];window.api={downloadChatAsset:async x=>{savedCharts.push(x);return {ok:true}}};document.querySelector('.flow-diagram-download').click()");
+  const wait=async code=>{const end=Date.now()+5000;while(!await run(code)){assert.ok(Date.now()<end,code);await delay(20);}};
+  await wait('savedCharts.length===1');const inline=await run('savedCharts[0]');assert.ok(parseAsset(inline),inline.content);assert.match(inline.content,/Source: supplied synthetic/);assert.match(inline.content,/140.78901/);assert.doesNotMatch(inline.content,/var\(--chart|<script|foreignObject|data-tip/);
+  await run("document.querySelector('.flow-diagram-expand').click()");await wait("!!document.querySelector('.flow-diagram-viewport svg')");
+  const oldColor=await run("document.querySelector('.flow-diagram-viewport svg polyline').getAttribute('stroke')");assert.match(oldColor,/^rgb/);
+  await run("document.documentElement.classList.remove('theme-dark');document.documentElement.classList.add('theme-light');delete document.documentElement.dataset.palette");await wait("document.querySelector('.flow-diagram-viewport svg polyline')?.getAttribute('stroke')!=="+JSON.stringify(oldColor));
+  await run("document.querySelector('.flow-diagram-dialog .flow-diagram-download').click()");await wait('savedCharts.length===2');const expanded=await run('savedCharts[1]');assert.ok(parseAsset(expanded),expanded.content);assert.match(expanded.content,/140.78901/);assert.notEqual(expanded.content,inline.content);
+  await run("document.querySelector('.flow-diagram-close').click()");
   assert.ok(seen.size>=3,'light, dark and selected accent variants differ');assert.equal(external,0);
   console.log('18 chart theme/viewport combinations; all series contrast >=3:1, matching labeled legends, no external traffic.');
   win.destroy();app.exit(0);

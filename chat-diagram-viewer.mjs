@@ -189,3 +189,13 @@ export function mountStaticDiagram(host,svgMarkup,render) {
   host.replaceChildren(card);
   if(hadFocus)previousAction.focus({preventScroll:true});
 }
+
+// Charts already have a trusted interactive inline renderer. Reuse the same
+// expanded canvas and validated Save As bridge without replacing its tooltips.
+export function attachChartVisualActions(host,figure,render) {
+  const controls=label('','flow-diagram-actions');
+  const status=label('','flow-diagram-inline-status','span');status.setAttribute('role','status');
+  const expand=button('Expand','btn quiet flow-diagram-expand',()=>openViewer(host,render,expand));expand.setAttribute('aria-label','Expand chart');
+  const save=button('Download','btn quiet flow-diagram-download',()=>{try{download(importStatic(render()),save,status);}catch{status.textContent='Could not save the chart.';}});save.setAttribute('aria-label','Download chart as SVG');
+  controls.append(status,expand,save);figure.prepend(controls);
+}

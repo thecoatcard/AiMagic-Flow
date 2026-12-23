@@ -28,8 +28,9 @@ import graphql from 'highlight.js/lib/languages/graphql';
 import dockerfile from 'highlight.js/lib/languages/dockerfile';
 import markdown from 'highlight.js/lib/languages/markdown';
 import { parseChartSpec, renderChartHtml, attachChartTooltip, mountWidget, loadMermaid } from './chat-rich.mjs';
-import { mountStaticDiagram, refreshDiagramViewer } from './chat-diagram-viewer.mjs';
+import { mountStaticDiagram, refreshDiagramViewer, attachChartVisualActions } from './chat-diagram-viewer.mjs';
 import { renderStaticVector } from './chat-static-vector.mjs';
+import { renderChartSvg } from './chat-chart-export.mjs';
 import svgSourceIntent from './svg-source-intent.js';
 const { isStandaloneSvgSource } = svgSourceIntent;
 
@@ -84,7 +85,7 @@ function decodeCode(encoded) {
 const RICH_KINDS = new Set(['chart', 'widget', 'mermaid', 'flow-svg']);
 const RICH_LABEL = { chart: 'Chart', widget: 'Interactive content', mermaid: 'Diagram', 'flow-svg': 'Vector diagram' };
 
-const PLAIN_LANGUAGE = { chart: 'json', widget: 'html', 'flow-svg': 'svg' };
+const PLAIN_LANGUAGE = { chart: 'text', widget: 'html', 'flow-svg': 'svg' };
 const CODE_FILE_TYPES = Object.freeze({ javascript:'js',js:'js',jsx:'jsx',typescript:'ts',ts:'ts',tsx:'tsx',python:'py',py:'py',java:'java',html:'html',xml:'xml',css:'css',scss:'scss',json:'json',jsonc:'jsonc',yaml:'yaml',yml:'yaml',sql:'sql',bash:'sh',sh:'sh',shell:'sh',zsh:'zsh',powershell:'ps1',ps1:'ps1',pwsh:'ps1',c:'c',cpp:'cpp','c++':'cpp',cc:'cpp',cxx:'cpp',csharp:'cs','c#':'cs',cs:'cs',go:'go',golang:'go',rust:'rs',rs:'rs',php:'php',ruby:'rb',rb:'rb',kotlin:'kt',kt:'kt',swift:'swift',graphql:'graphql',gql:'graphql',dockerfile:'dockerfile',docker:'dockerfile',markdown:'md',md:'md' });
 function codeDownloadName(language) {
   const key=normalizedLanguage(language);
@@ -94,7 +95,7 @@ function codeDownloadName(language) {
 }
 
 function renderPlainCode(text, kind) {
-  return renderCode({ text, lang: PLAIN_LANGUAGE[kind] || '', label: kind==='flow-svg'?'SVG source (text only)':kind, forceCode: true });
+  return renderCode({ text, lang: PLAIN_LANGUAGE[kind] || '', label: kind==='flow-svg'?'SVG source (text only)':kind==='chart'?'Chart data (text only)':kind, forceCode: true });
 }
 
 function startsWithSvg(text) { return /^\s*(?:<\?xml[^>]*>\s*|<!--[\s\S]*?-->\s*)*(?:<svg\b|<!DOCTYPE\s+svg\b)/i.test(text); }
@@ -355,10 +356,14 @@ function hydrate(container) {
     try { code = decodeCode(host.dataset.src); } catch { continue; }
     const fallback = () => { host.outerHTML = renderPlainCode(code, kind); };
     if (kind === 'chart') {
-      const html = renderChartHtml(parseChartSpec(code));
-      if (!html) { fallback(); continue; }
+      const spec=parseChartSpec(code);
+      const html = renderChartHtml(spec);
+      if (!html) { showVectorFallback(host,code,'chart','Chart data could not be rendered safely.'); continue; }
       host.innerHTML = html;
-      attachChartTooltip(host.firstElementChild);
+      const figure=host.firstElementChild;
+      attachChartTooltip(figure);
+      watchDiagramTheme();
+      attachChartVisualActions(host,figure,()=>renderChartSvg(figure,spec));
     } else if (kind === 'widget') {
       mountWidget(host, code, window.AiMagicWidgetFrameUrl || FRAME_URL);
     } else if (kind === 'flow-svg') {

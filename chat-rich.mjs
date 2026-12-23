@@ -13,7 +13,7 @@ const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[char]));
 
-const isNum = (value) => typeof value === 'number' && Number.isFinite(value);
+const isNum = (value) => typeof value === 'number' && Number.isFinite(value) && Math.abs(value)<=Number.MAX_SAFE_INTEGER/2 && (value===0||Math.abs(value)>=1e-100);
 const text = (value, max = 120) => (typeof value === 'string' ? value.slice(0, max) : '');
 
 /** Reads a chart block. Returns a clean spec, or null when it is not usable (the block then shows as code). */
@@ -32,18 +32,19 @@ export function parseChartSpec(source) {
   for (const item of list) {
     if (!item || !Array.isArray(item.data) || !item.data.length || item.data.length > MAX_POINTS) return null;
     const data = scatter
-      ? item.data.map((pair) => (Array.isArray(pair) && isNum(pair[0]) && isNum(pair[1]) ? [pair[0], pair[1]] : null))
+      ? item.data.map((pair) => (Array.isArray(pair) && pair.length===2 && isNum(pair[0]) && isNum(pair[1]) ? [pair[0], pair[1]] : null))
       : item.data.map((value) => (isNum(value) ? value : null));
     if (data.some((value) => value === null)) return null;
     series.push({ name: text(item.name, 60), data });
   }
   let labels = [];
   if (!scatter) {
-    labels = (Array.isArray(raw.labels) ? raw.labels : []).slice(0, MAX_POINTS).map((label) => text(String(label ?? ''), 40));
-    const longest = Math.max(...series.map((s) => s.data.length));
-    while (labels.length < longest) labels.push(String(labels.length + 1));
+    const count=series[0].data.length;
+    if(!Array.isArray(raw.labels)||raw.labels.length!==count||series.some(s=>s.data.length!==count))return null;
+    if(raw.labels.some(label=>!(typeof label==='string'||typeof label==='number'&&Number.isFinite(label))||!String(label).trim()||String(label).length>40))return null;
+    labels=raw.labels.map(String);
   }
-  if ((raw.type === 'pie' || raw.type === 'donut') && series[0].data.some((value) => value < 0)) return null;
+  if ((raw.type === 'pie' || raw.type === 'donut') && (series.length!==1||series[0].data.some(value=>value<0)||!series[0].data.some(value=>value>0))) return null;
   return { type: raw.type, title: text(raw.title), subtitle: text(raw.subtitle, 200), unit: text(raw.unit, 12), xLabel: text(raw.xLabel, 40), labels, series };
 }
 
@@ -60,8 +61,10 @@ function niceScale(min, max) {
   const step = niceStep(max - min, 4);
   const low = Math.floor(min / step) * step;
   const high = Math.ceil(max / step) * step;
-  const ticks = [];
-  for (let value = low; value <= high + step / 2; value += step) ticks.push(Number(value.toPrecision(12)));
+  // Bound tick generation; floating point rounding must never stall a loop.
+  const ticks=[];
+  const count=Math.min(12,Math.max(1,Math.round((high-low)/step)));
+  for(let i=0;i<=count;i++)ticks.push(Number((low+i*step).toPrecision(12)));
   return { min: low, max: high, ticks };
 }
 
@@ -70,9 +73,11 @@ function compact(value) {
   if (abs >= 1e9) return `${+(value / 1e9).toFixed(1)}B`;
   if (abs >= 1e6) return `${+(value / 1e6).toFixed(1)}M`;
   if (abs >= 1e4) return `${+(value / 1e3).toFixed(1)}K`;
+  if(abs>0&&abs<0.01)return value.toExponential(1);
   return String(+value.toFixed(2));
 }
 
+const exact = value => String(value);
 const color = (index) => { const i = index % PALETTE.length; return "var(--chart-series-"+(i+1)+", "+PALETTE[i]+")"; };
 const attr = (value) => escapeHtml(value);
 
@@ -90,11 +95,12 @@ function categoryChart(spec) {
   const values = spec.series.flatMap((s) => s.data);
   const scaleY = niceScale(Math.min(0, ...values), Math.max(0, ...values));
   const unit = spec.unit ? ` ${spec.unit}` : '';
-  const { sy, grid } = axisBox(scaleY, (tick) => `${compact(tick)}${unit}`);
+  const { sy, grid } = axisBox(scaleY, compact);
   const count = Math.max(...spec.series.map((s) => s.data.length));
   const band = (W - PAD.left - PAD.right) / count;
   const baseline = sy(Math.max(0, scaleY.min));
-  const labels = spec.labels.slice(0, count).map((label, i) => `<text class="aiMagic-chart-axis" x="${(PAD.left + band * (i + 0.5)).toFixed(1)}" y="${H - 10}" text-anchor="middle">${escapeHtml(label)}</text>`).join('');
+  const stride=Math.max(1,Math.ceil(count/8));
+  const labels = spec.labels.slice(0, count).map((label, i) => (i===count-1||i%stride===0&&i<=count-1-stride||count===1)?`<text class="aiMagic-chart-axis" x="${(PAD.left + band * (i + 0.5)).toFixed(1)}" y="${H - 10}" text-anchor="middle">${escapeHtml(label)}</text>`:'').join('');
   let marks = '';
   if (spec.type === 'bar') {
     const inner = band * 0.72;
@@ -104,7 +110,7 @@ function categoryChart(spec) {
         const x = PAD.left + band * i + (band - inner) / 2 + barWidth * si + 1;
         const y = Math.min(sy(value), baseline);
         const height = Math.max(1, Math.abs(sy(value) - baseline));
-        const tip = `${spec.labels[i]}\n${series.name || 'Value'}: ${compact(value)}${unit}`;
+        const tip = `${spec.labels[i]}\n${series.name || 'Value'}: ${exact(value)}${unit}`;
         marks += `<rect class="aiMagic-chart-mark" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, barWidth - 2).toFixed(1)}" height="${height.toFixed(1)}" rx="4" fill="${color(si)}" data-tip="${attr(tip)}"/>`;
       });
     });
@@ -116,7 +122,7 @@ function categoryChart(spec) {
     });
     // One invisible column per label, so the tooltip lists every series at that point.
     for (let i = 0; i < count; i += 1) {
-      const lines = [spec.labels[i], ...spec.series.filter((s) => i < s.data.length).map((s) => `${s.name || 'Value'}: ${compact(s.data[i])}${unit}`)];
+      const lines = [spec.labels[i], ...spec.series.filter((s) => i < s.data.length).map((s) => `${s.name || 'Value'}: ${exact(s.data[i])}${unit}`)];
       marks += `<rect class="aiMagic-chart-hit" x="${(PAD.left + band * i).toFixed(1)}" y="${PAD.top}" width="${band.toFixed(1)}" height="${H - PAD.top - PAD.bottom}" fill="transparent" data-tip="${attr(lines.join('\n'))}"/>`;
     }
   }
@@ -129,13 +135,13 @@ function scatterChart(spec) {
   const scaleX = niceScale(Math.min(...xs), Math.max(...xs));
   const scaleY = niceScale(Math.min(0, ...ys), Math.max(...ys));
   const unit = spec.unit ? ` ${spec.unit}` : '';
-  const { sy, grid } = axisBox(scaleY, (tick) => `${compact(tick)}${unit}`);
+  const { sy, grid } = axisBox(scaleY, compact);
   const sx = (value) => PAD.left + ((value - scaleX.min) / (scaleX.max - scaleX.min)) * (W - PAD.left - PAD.right);
   const ticks = scaleX.ticks.map((tick) => `<text class="aiMagic-chart-axis" x="${sx(tick).toFixed(1)}" y="${H - 10}" text-anchor="middle">${escapeHtml(compact(tick))}</text>`).join('');
   let marks = '';
   spec.series.forEach((series, si) => {
     series.data.forEach(([x, y]) => {
-      const tip = `${series.name || 'Point'}\n(${compact(x)}, ${compact(y)}${unit})`;
+      const tip = `${series.name || 'Point'}\n(${exact(x)}, ${exact(y)}${unit})`;
       marks += `<circle class="aiMagic-chart-mark" cx="${sx(x).toFixed(1)}" cy="${sy(y).toFixed(1)}" r="5" fill="${color(si)}" data-tip="${attr(tip)}"/>`;
     });
   });
@@ -163,7 +169,7 @@ function pieChart(spec) {
     const d = inner
       ? `M${pt(radius, angle)} A${radius},${radius} 0 ${large} 1 ${pt(radius, end)} L${pt(inner, end)} A${inner},${inner} 0 ${large} 0 ${pt(inner, angle)} Z`
       : `M${cx},${cy} L${pt(radius, angle)} A${radius},${radius} 0 ${large} 1 ${pt(radius, end)} Z`;
-    const tip = `${spec.labels[i]}\n${compact(value)}${unit} (${((value / total) * 100).toFixed(1)}%)`;
+    const tip = `${spec.labels[i]}\n${exact(value)}${unit} (${((value / total) * 100).toFixed(1)}%)`;
     marks += `<path class="aiMagic-chart-mark aiMagic-chart-slice" d="${d}" fill="${color(i)}" data-tip="${attr(tip)}"/>`;
     angle += sweep;
   });
@@ -175,7 +181,8 @@ export function renderChartHtml(spec) {
   if (!spec) return null;
   const body = spec.type === 'scatter' ? scatterChart(spec) : (spec.type === 'pie' || spec.type === 'donut') ? pieChart(spec) : categoryChart(spec);
   if (!body) return null;
-  const head = `${spec.title ? `<div class="aiMagic-chart-title">${escapeHtml(spec.title)}</div>` : ''}${spec.subtitle ? `<div class="aiMagic-chart-sub">${escapeHtml(spec.subtitle)}</div>` : ''}`;
+  const subtitle=[spec.subtitle,spec.unit?`Unit: ${spec.unit}`:''].filter(Boolean).join(' · ');
+  const head = `${spec.title ? `<div class="aiMagic-chart-title">${escapeHtml(spec.title)}</div>` : ''}${subtitle ? `<div class="aiMagic-chart-sub">${escapeHtml(subtitle)}</div>` : ''}`;
   const label = spec.title || `${spec.type} chart`;
   return `<figure class="aiMagic-chart">${head}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${attr(label)}" preserveAspectRatio="xMidYMid meet">${body.svg}</svg>${body.showLegend ? legend(body.names) : ''}<div class="aiMagic-chart-tip" role="tooltip" hidden></div></figure>`;
 }
