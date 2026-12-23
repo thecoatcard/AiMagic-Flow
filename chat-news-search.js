@@ -196,7 +196,7 @@ function parseNewsFeed(xml, plan, topic) {
 function relativeOrAbsoluteDate(snippet,now){
   const text=clean(snippet,700),rel=text.match(/^(\d{1,2})\s+(minute|hour|day)s?\s+ago\b/i);
   if(rel)return {ms:now-Number(rel[1])*({minute:60000,hour:3600000,day:86400000}[rel[2].toLowerCase()])};
-  const date=text.match(/^(?:[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\.?\s+20\d{2}|20\d{2}-\d{2}-\d{2})(?=\s*[�|\--:]|\s|$)/);
+  const date=text.match(/^(?:[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\.?\s+20\d{2}|20\d{2}-\d{2}-\d{2})(?=\s*[\u00b7|\u2013\u2014\-:,;)]|\s|$)/);
   if(!date)return {ms:NaN};
   // A calendar date reported by a search source is not a local-midnight
   // instant. Parse in UTC to preserve its day and retain it separately.

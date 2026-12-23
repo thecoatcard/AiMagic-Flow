@@ -843,8 +843,10 @@ function createWindow() {
     alwaysOnTop: true,
     skipTaskbar: true,
     icon: path.join(__dirname, 'assets', 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false },
   });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.setOpacity(windowOpacity);
   win.loadFile('index.html');
   liveVoiceService?.bindWindow(win);
@@ -1219,16 +1221,23 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   const continuationKey=!quick&&typeof conversationId==='string'&&/^[a-f0-9-]{16,80}$/i.test(conversationId)?generation+':'+conversationId:null;
   for(const[key,value]of toolContinuations)if(Date.now()-value.at>15*60_000||!key.startsWith(generation+':'))toolContinuations.delete(key);
   let continuation=null;
+  let blockedSavedAt=null,blockedLastPrompt=null;
   const previousUser=normalizedHistory.findLast(turn=>turn.role==='user')?.text;
   if(continuationKey){
     const saved=toolContinuations.get(continuationKey)||
       (continuationIntent(prompt)?privateVault.get('task',conversationId):null);
+    blockedSavedAt=saved?.at??null;
+    blockedLastPrompt=saved?.lastPrompt??null;
     toolContinuations.delete(continuationKey);
     continuation=selectContinuation({saved,previousUser,explicit:continuationIntent(prompt),continuationPrompt:prompt});
   }
   if(continuation?.blocked){
     const message='An earlier action was not approved or its outcome may be uncertain. Check the exact destination before requesting a new specific change. No new action was run.';
-    if(continuationKey)toolContinuations.set(continuationKey,{at:Date.now(),lastPrompt:prompt,checkpoint:continuation});
+    // Preserve the original timestamp and prompt so repeated "continue" attempts
+    // do not extend the block indefinitely.
+    if(continuationKey&&blockedSavedAt!==null&&Date.now()-blockedSavedAt<=15*60_000){
+      toolContinuations.set(continuationKey,{at:blockedSavedAt,lastPrompt:blockedLastPrompt||prompt,checkpoint:continuation});
+    }
     send('chat:chunk',message);send('chat:done',message);eventBatcher?.close();
     if(chatAbort===controller)chatAbort=null;
     return;
@@ -1917,8 +1926,8 @@ app.whenReady().then(() => {
   const appsCall = async (fn) => {
     try { return { ok: true, ...(await fn()) }; } catch (err) { return { ok: false, error: formatGatewayError(err) }; }
   };
-  const fromMainWindow = (e) => !!win && e.sender === win.webContents;
-  const fromSkillsWindow = e => fromMainWindow(e) && e.senderFrame === win.webContents.mainFrame;
+  const fromMainWindow = (e) => !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame;
+  const fromSkillsWindow = fromMainWindow;
   ipcMain.handle('chat:file-info',(e,id)=>fromSkillsWindow(e)?generatedFiles.card(id):null);
   ipcMain.handle('chat:preview-slide',(e,id,index)=>fromSkillsWindow(e)?generatedFiles.preview(id,index):null);
   ipcMain.handle('chat:delete-file',(e,id)=>{if(!fromSkillsWindow(e)||!generatedFiles.remove(id))return false;artifactOpener.revoke(id);return true;});
@@ -1940,7 +1949,12 @@ app.whenReady().then(() => {
   ipcMain.handle('apps:list', (e, p) => fromMainWindow(e) ? appsCall(() => flowApps.page({ search: p?.search, cursor: p?.cursor })) : { ok: false, error: 'Not allowed.' });
   ipcMain.handle('apps:connect', (e, slug) => !fromMainWindow(e) ? { ok: false, error: 'Not allowed.' } : appsCall(async () => {
     const { url } = await flowApps.connect(slug);
-    await shell.openExternal(url);
+    let parsed;
+    try { parsed = new URL(url); } catch { throw new Error('Invalid authorization URL.'); }
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+      throw new Error('Blocked unsafe authorization URL.');
+    }
+    await shell.openExternal(parsed.toString());
     return {};
   }));
   ipcMain.handle('apps:disconnect', (e, slug, marker) => fromMainWindow(e) ? appsCall(() => flowApps.disconnect(slug, marker)) : { ok: false, error: 'Not allowed.' });
@@ -1955,7 +1969,15 @@ app.whenReady().then(() => {
     return { ok: flowApprovals.resolveFromUser(id, decision, { trust: p?.trust === true }) };
   });
   let autoConsentPromptOpen = false;
-  ipcMain.handle('approval:auto-status', (e) => fromMainWindow(e) ? { ok: true, ...autoApproval.status() } : { ok: false });
+  ipcMain.handle('approval:auto-status', async (e) => {
+    if (!fromMainWindow(e)) return { ok: false };
+    let status = autoApproval.status();
+    if (status.unavailableReason === 'account_identity_required' && gatewayAuth?.refreshToken && !signingOut) {
+      try { await refreshGatewayAccessToken(); } catch {}
+      status = autoApproval.status();
+    }
+    return { ok: true, ...status };
+  });
   ipcMain.handle('approval:auto-set', async (e, enabled) => {
     if (!fromMainWindow(e)) return { ok: false };
     if (enabled !== true) {
@@ -1991,7 +2013,7 @@ app.whenReady().then(() => {
   });
   registerControlIpc({ ipcMain, fromMainWindow, controller: controlController });
   ipcMain.handle('control:select-window', (e, id) => {
-    if (fromMainWindow(e) && flowGates.isOn('desktop')) selectedWindowId = typeof id === 'string' ? id : '';
+    if (fromMainWindow(e) && flowGates.isOn('desktop')) selectedWindowId = typeof id === 'string' && id.length <= 128 ? id : '';
   });
   ipcMain.handle('control:list-windows', (e) => fromMainWindow(e) ? desktopControl.listWindows() : { ok: false, error: 'Not allowed.', windows: [] });
   registerBrowserIpc({ setup: name => setupExtension(name, browserAssetsDir(), shell), ipcMain, fromMainWindow, browserMode, isGateOn: (g) => flowGates.isOn(g) });
@@ -2018,12 +2040,15 @@ app.whenReady().then(() => {
     updateTrayMenu();
     return app.getLoginItemSettings().openAtLogin;
   });
-  ipcMain.handle('clipboard:write', async (_e, text) => {
-    await clipboard.writeText(String(text ?? ''));
+  ipcMain.handle('clipboard:write', async (e, text) => {
+    if (!fromMainWindow(e)) return false;
+    const value = String(text ?? '');
+    if (Buffer.byteLength(value, 'utf8') > 1024 * 1024) return false;
+    await clipboard.writeText(value);
     return true;
   });
   ipcMain.handle('links:open-external', async (event, value) => {
-    if (!win || event.sender !== win.webContents || typeof value !== 'string' || value.length > 2048) return false;
+    if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || typeof value !== 'string' || value.length > 2048) return false;
     try {
       const url = new URL(value);
       if (!['http:', 'https:', 'mailto:'].includes(url.protocol) || url.username || url.password) return false;
@@ -2053,7 +2078,10 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?readAloud.stop('chat'):false);
   ipcMain.handle('chat:generate-title',(e,prompt)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?chatTitleGenerator.request(prompt):null);
-  ipcMain.on('chat:start', (_e, req) => startChat(req));
+  ipcMain.on('chat:start', (_e, req) => {
+  if (!req || typeof req !== 'object' || Array.isArray(req)) return;
+  startChat(req);
+});
   ipcMain.on('chat:stop', () => {
     files.clearLongCheckpoints();
     if (chatAbort) {
@@ -2188,9 +2216,13 @@ function ensureToastWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'toast-preload.js'),
       contextIsolation: true,
+      sandbox: true,
       nodeIntegration: false,
+      webviewTag: false,
     },
   });
+  toastWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  toastWin.webContents.on('will-navigate', (event) => event.preventDefault());
   toastWin.setIgnoreMouseEvents(true);
   toastWin.setAlwaysOnTop(true, 'screen-saver');
   toastWin.setContentProtection(true);

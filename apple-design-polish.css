@@ -98,6 +98,7 @@
 .auth-gate :is(button, input, a[href]):focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 2px;
+  box-shadow: none;
 }
 .aimagic-frame .aimagic-chat-input:focus-visible { outline: none; }
 .aimagic-frame .aimagic-composer:has(.aimagic-chat-input:focus-visible) {

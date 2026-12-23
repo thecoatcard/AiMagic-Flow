@@ -905,7 +905,9 @@ nav .sidebar-chat-delete {
 @keyframes aiMagic-shimmer { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) {
   .aiMagic-typing-dots i,
-  .aiMagic-skeleton i,
+  .aiMagic-skeleton i {
+    animation: none;
+  }
 }
 
 .aiMagic-stream-answer:empty { min-height: 0; }
@@ -1481,7 +1483,7 @@ nav .sidebar-chat-delete {
 .aiMagic-chat-welcome kbd { letter-spacing: 0.01em; }
 
 .aiMagic-widget-frame { display: block; width: 100%; height: 80px; border: 0; background: transparent; }
-.aiMagic-mermaid { display: block; box-sizing: border-box; min-width: 0; overflow: hidden; padding: clamp(14px, 2.1vw, 24px); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); }
+.aiMagic-mermaid { display: block; box-sizing: border-box; min-width: 0; overflow-x: auto; padding: clamp(14px, 2.1vw, 24px); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); }
 .aiMagic-mermaid svg { display:block; margin-inline:auto; min-width: 0; max-width: 100%; height: auto; }
 .aiMagic-mermaid svg text { line-height: 1.3; }
 .aiMagic-mermaid:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
@@ -1546,7 +1548,7 @@ nav .sidebar-chat-delete {
 .aiMagic-approval-trust { display: block; margin: 6px 0; color: var(--ink-2); }
 .aiMagic-approval-actions { display: flex; gap: 8px; margin-top: 8px; }
 .aiMagic-approval-btn { padding: 6px 14px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: transparent; color: var(--ink); cursor: pointer; }
-.aiMagic-approval-btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.aiMagic-approval-btn.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
 .aiMagic-approval-btn:disabled { opacity: 0.5; cursor: default; }
 .aiMagic-approval-status { margin-top: 6px; color: var(--ink-2); min-height: 1em; }
 

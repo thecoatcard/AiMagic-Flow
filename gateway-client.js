@@ -616,7 +616,8 @@ async function streamFlowChat({
       const error = await readErrorResponse(response);
       if (!onAdmissionWaiting || !error.preAdmissionConcurrent || signal?.aborted) throw error;
       waitDeadline ??= Date.now() + admissionWaitMs;
-      if (waits >= 5 || Date.now() + admissionRetryDelayMs > waitDeadline) throw error;
+      const maxWaits = Math.max(5, Math.ceil(admissionWaitMs / Math.max(250, admissionRetryDelayMs)));
+      if (waits >= maxWaits || Date.now() + admissionRetryDelayMs > waitDeadline) throw error;
       waits++;
       try { onAdmissionWaiting(true); } catch {}
       await sleep(admissionRetryDelayMs, undefined, { signal });
@@ -841,6 +842,9 @@ async function generateFlow({
   const input = {
     text: clipUtf8(text, limits.text),
   };
+  if (!input.text.trim()) {
+    throw new GatewayError('Request text is required.', { code: 'INVALID_REQUEST' });
+  }
   if (systemInstruction) input.systemInstruction = clipUtf8(systemInstruction, limits.systemInstruction);
   const normalizedImages = normalizeImages(images);
   if (normalizedImages.length) input.images = normalizedImages;

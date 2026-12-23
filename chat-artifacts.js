@@ -975,7 +975,7 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
       // A truncated or oversized first part is unlikely to fit at the same
       // group size. Split rather than spending another full-sized request.
       if(attempt!==0||splitEarly&&(format==='pptx'||['truncated','size','maxWords'].includes(e.documentReason)))throw e;
-      docReason=documentReason(e);planReason=e.planReason||docReason||planReason;previousUsage=out.usage;continue;
+      docReason=documentReason(e);planReason=e.planReason||(e.documentReason==='truncated'?'truncated output':docReason)||planReason;previousUsage=out.usage;continue;
     }
     if(signal?.aborted)return null;
     const card=await store.create(raw,format,{signal,...(format==='pptx'&&customPalette&&{trustedPalette:true})});
@@ -1268,7 +1268,7 @@ async function generateLongArtifact(options,spec){
 function longPptxSpec(format,prompt){
   if(format!=='pptx')return null;
   const raw=String(prompt||''),text=numericSlideWords(raw);
-  const ranges=[...text.matchAll(/\b(\d{1,3})\s*(?:-|\u2013|\u2014|to)\s*(\d{1,3})\s*(?:-\s*)?slides?\b/gi)].map(m=>[Number(m[1]),Number(m[2])]);
+  const ranges=[...text.matchAll(/\b(\d{1,3})\s*(?:-|\u2013|\u2014|to)\s*(\d{1,3})\s*(?:-\s*)?slides?(?!\s+per\s+(?:module|chapter|unit|lesson|section|topic|part|group)\b)\b/gi)].map(m=>[Number(m[1]),Number(m[2])]);
   // Exact requests remain exact; an approximate range chooses its midpoint.
   const count=exactPptxSlideCount(raw),loose=[...text.matchAll(/\b(?:target(?:\s+approximately)?|approximately|roughly|around|about|with|of|exactly|total(?: of)?)\s+(\d{1,3})\s*(?:-\s*)?slides?\b/gi)].map(m=>Number(m[1]));
   let min,max;
@@ -1337,7 +1337,7 @@ function deckGlobalBrief(prompt,spec){
   if(!spec.modules.length)return raw.slice(0,2500);
   // Remove all explicit module blocks, even when no surrounding level-2
   // curriculum heading exists (some clients provide only module headings).
-  const outsideModules=raw.replace(/^\s*#{1,6}\s+(?:module|chapter|unit|lesson)\s+\d+\s*[:.\--][^\n]*(?:\n(?!\s*#{1,6}\s+)[^\n]*)*/gmi,'');
+  const outsideModules=raw.replace(/^\s*#{1,6}\s+(?:module|chapter|unit|lesson)\s+\d+\s*[:.\-\u2013][^\n]*(?:\n(?!\s*#{1,6}\s+)[^\n]*)*/gmi,'');
   const sections=outsideModules.split(/(?=^## (?!#))/m);
   const introductory=sections.shift()||'';
   const selected=sections.filter(block=>{
@@ -1507,8 +1507,15 @@ async function generateLongPptx(options,spec){
       // Split once, only after a completed provider result failed local
       // plan validation. Quota/auth/interruption/unknown never take this path.
       if(canSplit&&error?.code==='FLOW_ARTIFACT_PLAN_INVALID'){
-        const firstCount=Math.floor(part.count/2),topics=part.topics||[],cut=Math.floor(topics.length/2);
-        queue.splice(0,1,{...part,count:firstCount,topics:topics.slice(0,cut)},{...part,count:part.count-firstCount,topics:topics.slice(cut)});
+        const firstCount=Math.floor(part.count/2),topics=part.topics||[];
+        const firstTopics=topics.length>1?topics.slice(0,Math.floor(topics.length/2)):topics;
+        const secondTopics=topics.length>1?topics.slice(Math.floor(topics.length/2)):topics;
+        const baseSeg=Number.isInteger(part.segment)?part.segment:1;
+        const totalSeg=Number.isInteger(part.segments)?part.segments:1;
+        queue.splice(0,1,
+          {...part,count:firstCount,topics:firstTopics,segment:baseSeg*2-1,segments:totalSeg*2},
+          {...part,count:part.count-firstCount,topics:secondTopics,segment:baseSeg*2,segments:totalSeg*2}
+        );
         splitUsed=true;totalParts++;usageKnown=false;
         if(adapter&&key&&expiry()){
           expires=expires||Date.now()+LONG_DECK_TTL;
@@ -1545,11 +1552,11 @@ async function generateLongPptx(options,spec){
   const raw=JSON.stringify({filename:stem+'.pptx',title:title||'Presentation',theme:theme||DEFAULT_THEME,slides,...(customPalette&&{customPalette})});
   try{parsePlan(raw,'pptx',{assembledDeck:true,trustedPalette:true});}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Assembled presentation exceeded safe validation limits.');}
   if(signal?.aborted||!scopeCurrent())return cancel();
-  // Do not replay a final artifact write after an unknown render outcome.
-  await forget();
-  if(signal?.aborted||!scopeCurrent())return null;
+  // Retain checkpoint until final render & storage commit succeeds.
+  if(signal?.aborted||!scopeCurrent())return cancel();
   const card=await stage('Render complete '+spec.target+'-slide presentation',()=>store.create(raw,'pptx',{signal,assembledDeck:true,...(customPalette&&{trustedPalette:true})}));
   if(signal?.aborted||!scopeCurrent())return cancel();
+  await forget();
   return {card,usage:usageKnown?usage:null,longPptx:{slideCount:spec.target,parts:totalParts,requestedRange:[spec.min,spec.max],...(saved&&{resumedParts:saved.completed})}};
   }catch(error){if(!allowRecovery)await forget();throw error;}
 }

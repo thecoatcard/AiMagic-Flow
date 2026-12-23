@@ -24,7 +24,7 @@
 .qa-panel :is(button, summary, [tabindex], a[href]):focus-visible,
 .dlg :is(button, a[href], [tabindex]):focus-visible,
 .auth-gate .auth-input:focus-visible {
-  outline: 2px solid var(--hig-focus); outline-offset: 2px;
+  outline: 2px solid var(--hig-focus); outline-offset: 2px; box-shadow: none;
 }
 /* Text-entry has a caret and one restrained container indication, never nested rings. */
 .aimagic-frame .aimagic-chat-input:focus,
