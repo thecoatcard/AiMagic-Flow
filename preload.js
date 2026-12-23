@@ -38,7 +38,7 @@ contextBridge.exposeInMainWorld('api', {
   },
   tasks: {
     preview: (p) => ipcRenderer.invoke('tasks:preview', {instruction:p?.instruction,timezone:p?.timezone}),
-    create: (p) => ipcRenderer.invoke('tasks:create', {instruction:p?.instruction,timezone:p?.timezone,confirmed:p?.confirmed===true,clientRequestId:p?.clientRequestId}),
+    create: (p) => ipcRenderer.invoke('tasks:create', {instruction:p?.instruction,timezone:p?.timezone,confirmed:p?.confirmed===true,clientRequestId:p?.clientRequestId,expectedNextRunAt:p?.expectedNextRunAt}),
     list: () => ipcRenderer.invoke('tasks:list'),
     runs: (p) => ipcRenderer.invoke('tasks:runs', {id:p?.id}),
     pause: (p) => ipcRenderer.invoke('tasks:pause', {id:p?.id}),

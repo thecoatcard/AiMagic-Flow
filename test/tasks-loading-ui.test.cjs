@@ -24,14 +24,23 @@ if(!process.versions.electron) {
       'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),
       'approval:auto-status':()=>({ok:true,available:true,enabled:false,expiresAt:null}),'dictation:status':()=>({state:'hidden'})};
     for(const [ch,fn] of Object.entries(handlers))ipcMain.handle(ch,fn);
-    let mode='delayed',release,previewCalls=0,listCalls=0,writes=0;
+    let mode='delayed',release,previewCalls=0,listCalls=0,writes=0,rejectedConfirms=0;
+    const reordered='Every day at 8 PM, check my job application emails.',displayedRun='2026-12-25T14:30:00.000Z';
     const json=data=>({ok:true,status:200,json:async()=>data});
     const {createScheduledTasks}=require('../scheduled-tasks-device');
     const service=createScheduledTasks({getSession:()=>syntheticSession,isCurrent:g=>g===1,isDeviceEnabled:()=>false,getWindow:()=>win,
       confirmReminder:async()=>false,requestTimeoutMs:900,fetchImpl:async(url,req)=>{
         assert.equal(req.headers.Authorization,'Bearer fixture-token');
-        if(url.endsWith('/preview')) {previewCalls++;const body=JSON.parse(req.body);assert.equal(body.instruction,'Check my job application emails every day at 8 PM');
-          assert.notEqual(body.timezone,'Asia/Calcutta');return json({ok:true,preview:{title:'Email check',instruction:body.instruction,timezone:body.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'search'},nextRunAt:'2026-12-25T14:30:00Z'}});}
+        if(url.endsWith('/preview')) {previewCalls++;const body=JSON.parse(req.body);assert.equal(body.instruction,previewCalls===1?'Check my job application emails every day at 8 PM':reordered);
+          assert.notEqual(body.timezone,'Asia/Calcutta');return json({ok:true,preview:{title:'Email check',instruction:body.instruction,timezone:body.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'search'},nextRunAt:displayedRun}});}
+        if(req.method==='POST'&&url.endsWith('/v1/flow/tasks')){
+          rejectedConfirms++;const body=JSON.parse(req.body);
+          // Synthetic stale response: prove the exact preview crosses real preload,
+          // main service and JSON boundary. Never create an actual task.
+          assert.equal(body.instruction,reordered);assert.equal(body.expectedNextRunAt,displayedRun);
+          assert.equal(body.confirmed,true);assert.equal(body.clientRequestId,req.headers['Idempotency-Key']);
+          return {ok:false,status:409,json:async()=>({ok:false,code:'TASK_PREVIEW_CHANGED'})};
+        }
         if(req.method!=='GET'){writes++;throw Error('Unexpected mutating request');}
         listCalls++;
         if(mode==='delayed')return new Promise(resolve=>{release=()=>resolve(json({ok:true,items:[]}));});
@@ -59,6 +68,13 @@ if(!process.versions.electron) {
     await wait(()=>document.getElementById('tasks-preview').checkVisibility());
     assert.equal(previewCalls,1);assert.equal(writes,0);
     await run(()=>document.getElementById('tasks-cancel').click());
+    assert.equal(rejectedConfirms,0);
+    await run(()=>{const field=document.getElementById('tasks-instruction');field.value='Every day at 8 PM, check my job application emails.';field.dispatchEvent(new Event('input'));document.getElementById('tasks-preview-button').click();});
+    await wait(()=>document.getElementById('tasks-preview').checkVisibility()&&document.getElementById('tasks-preview-detail').textContent.includes('Every day at 8 PM'));
+    assert.equal(previewCalls,2);assert.equal(rejectedConfirms,0);
+    await run(()=>document.getElementById('tasks-confirm').click());
+    await wait(()=>document.getElementById('tasks-status').textContent.includes('next run time changed')&&document.getElementById('tasks-preview').hidden);
+    assert.equal(rejectedConfirms,1);assert.equal(writes,0);
     mode='hung';await run(()=>document.getElementById('tasks-refresh').click());
     await wait(()=>document.getElementById('tasks-status').textContent.includes('timed out')&&!document.getElementById('tasks-refresh').disabled);
     assert.ok(await run(()=>document.getElementById('tasks-list').textContent.includes('timed out')));
@@ -77,7 +93,7 @@ if(!process.versions.electron) {
       }
     }
     assert.equal(writes,0);assert.equal(external,0);assert.ok(listCalls>=4);
-    console.log('Reproduced startup quiet-list race, verified successful empty response, same-account refresh draft retention, timeout/retry, exact preview and 18 theme/sidebar checks through real preload and main service.');
+    console.log('Reproduced startup quiet-list race, verified successful empty response, same-account refresh draft retention, timeout/retry, exact reordered preview, stale confirmation denial and 18 theme/sidebar checks through real preload and main service.');
     win.destroy();app.exit(0);
   }).catch(e=>{console.error(e);app.exit(1)});
 }
