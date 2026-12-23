@@ -103,3 +103,82 @@ test('comparison bullet markers align with their labels',async()=>{
  const dot=items.find(e=>e.kind==='ellipse'&&e.w===10&&Math.abs(e.y-label.y)<20);
  assert.ok(dot);assert.ok(Math.abs((dot.y+5)-(label.y+label.h/2))<=3);
 });
+
+test('model-only PPTX repair preserves complete overloaded slide content and valid visual using adjacent native slides',async()=>{
+ const {generateArtifact,makeStore}=require('../chat-artifacts');
+ const body='The Java Development Kit provides tools to compile code. '+('Distinct Java runtime explanation with source and bytecode. '.repeat(6));
+ const bullets=['The JDK compiles source code.','The JVM runs bytecode.','The standard library provides reusable APIs.','The toolchain supports testing and debugging.','Marker: Java platform details are preserved.'];
+ const raw={filename:'Java.pptx',title:'Java',theme:'TEAL',slides:[
+  {title:'Java overview',body:'Java uses a portable runtime and standard libraries.'},
+  {title:'Java components',body,bullets,notes:'Keep all source notes.',visual:{kind:'hierarchy',root:'Java Development Kit',groups:[{title:'Development tools',items:['Compiler','Debugger']},{title:'Runtime',items:['JVM','Class libraries']}]}},
+  {title:'Object-oriented programming',body:'Classes combine fields and methods.'}
+ ]};
+ assert.throws(()=>a.parsePlan(JSON.stringify(raw),'pptx'),{code:'FLOW_ARTIFACT_PLAN_INVALID'});
+ const store=makeStore({owner:()=> 'fixture'});let calls=0,parsed;
+ const result=await generateArtifact({format:'pptx',prompt:'create a ppt on java',stream:async()=>{calls++;return{text:JSON.stringify(raw)}},store:{
+  create:async(text,ext,opts)=>{parsed=a.parsePlan(text,ext);return store.create(text,ext,opts)}
+ }});
+ assert.equal(calls,1);assert.equal(result.layoutRepaired,true);assert.ok(result.card.slideCount>raw.slides.length);
+ assert.equal(parsed.theme,'teal');assert.equal(parsed.slides[0].title,'Java overview');
+ assert.ok(parsed.slides.find(s=>s.visual)?.visual.root==='Java Development Kit');
+ const reconstructed=parsed.slides.filter(s=>s.title.startsWith('Java components')).map(s=>s.body).join('');
+ assert.equal(reconstructed,body);
+ assert.deepEqual(parsed.slides.flatMap(s=>s.bullets).filter(Boolean),bullets);
+ assert.equal(parsed.slides.filter(s=>s.notes==='Keep all source notes.').length,1);
+ const artifact=await store.read(result.card.id),zip=await JSZip.loadAsync(artifact.bytes);
+ const xml=await Promise.all(parsed.slides.map((_,i)=>zip.file('ppt/slides/slide'+(i+1)+'.xml').async('string')));
+ assert.ok(xml.some(s=>s.includes('Java Development Kit')));assert.ok(xml.some(s=>s.includes('Marker: Java platform details')));
+ for(const x of xml){assert.match(x,/<p:sp>/);assert.doesNotMatch(x,/<p:pic>|<a:blip/);}
+ for(let i=0;i<parsed.slides.length;i++)assert.ok(store.preview(result.card.id,i).svgDataUrl.startsWith('data:image/svg+xml;base64,'));
+ if(process.env.FLOW_PPTX_REPAIR_FIXTURE_DIR){
+  await fs.writeFile(path.join(process.env.FLOW_PPTX_REPAIR_FIXTURE_DIR,'repaired-java.pptx'),artifact.bytes);
+  for(let i=0;i<parsed.slides.length;i++)await fs.writeFile(path.join(process.env.FLOW_PPTX_REPAIR_FIXTURE_DIR,'repaired-slide-'+i+'.svg'),pptx.renderSlideSvg(parsed,i));
+ }
+});
+test('invalid visual and truncated PPTX retry once with private-data-free specific guidance; no partial plan saved',async()=>{
+ const good={filename:'Java.pptx',title:'Java',theme:'navy',slides:[{title:'Java platform',body:'Java uses bytecode and a virtual machine.'}]};
+ for(const reason of ['visual fields or visual limits','truncated output','unsupported deck fields']){
+  let calls=0,saves=0;
+  const result=await a.generateArtifact({format:'pptx',prompt:'create a ppt on java',stream:async args=>{
+   calls++;if(calls===2){assert.match(args.systemInstruction,new RegExp(reason));assert.doesNotMatch(args.systemInstruction,/SYNTHETIC SECRET/);return{text:JSON.stringify(good)};}
+   const bad=structuredClone(good);
+   if(reason==='visual fields or visual limits')bad.slides[0].visual={kind:'canvas',elements:[{kind:'svg',svg:'SYNTHETIC SECRET'}]};
+   if(reason==='unsupported deck fields')bad.external='SYNTHETIC SECRET';
+   return{text:JSON.stringify(bad),truncated:reason==='truncated output'};
+  },store:{create:async(text)=>{saves++;assert.deepEqual(JSON.parse(text),good);return{id:'ok'}}}});
+  assert.equal(result.card.id,'ok');assert.equal(calls,2);assert.equal(saves,1);
+ }
+ let saves=0,calls=0;
+ await assert.rejects(a.generateArtifact({format:'pptx',prompt:'create a ppt on java',stream:async()=>{calls++;return{text:'{"filename":"Java.pptx"',truncated:true}},store:{create:async()=>{saves++}}}),{code:'FLOW_ARTIFACT_PLAN_INVALID'});
+ assert.equal(calls,2);assert.equal(saves,0);
+});
+test('safe omitted theme defaults to navy but an untrusted unsupported theme does not silently normalize',async()=>{
+ const raw={filename:'Java.pptx',title:'Java',slides:[{title:'Java',body:'Java uses classes.'}]};
+ let calls=0;
+ const result=await a.generateArtifact({format:'pptx',prompt:'create a ppt on java',stream:async()=>{calls++;return{text:JSON.stringify(raw)}},store:{create:async text=>{assert.equal(JSON.parse(text).theme,'navy');return{id:'ok'}}}});
+ assert.equal(calls,1);assert.equal(result.layoutRepaired,true);
+});
+
+
+test('only unambiguous explicit deck counts are exact; never inflate a requested 5-slide presentation',async()=>{
+ for(const prompt of ['Create a PPT on Java with 5 slides','Create a 5-slide presentation about Java','Make it exactly 5 slides','Create a PPT about Java in 5 slides'])assert.equal(a.exactPptxSlideCount(prompt),5,prompt);
+ for(const prompt of ['Create a ppt on Java','Make about 5 slides on Java','Create 5-8 slides','Create 5 to 8 slides','Create 5 slides if possible','Create PPT and explain slide 5','Make 5 slides plus a cover slide','Create with 5 slides or 7 slides','Create with 5 slides; create 8 slides instead'])assert.equal(a.exactPptxSlideCount(prompt),null,prompt);
+ const raw={filename:'Java.pptx',title:'Java',theme:'teal',slides:Array.from({length:5},(_,i)=>({title:['Java overview','Objects','Collections','Concurrency','JVM'][i],body:['Java is a programming language.','Objects encapsulate state.','Collections organize elements.','Threads permit concurrent execution.','The JVM executes bytecode.'][i]}))};
+ const overloaded=structuredClone(raw);overloaded.slides[2].body='Collection notes. '.repeat(50);
+ const store=a.makeStore({owner:()=> 'fixture'});
+ let calls=0,saves=0;
+ const result=await a.generateArtifact({format:'pptx',prompt:'Create a PPT on Java with exactly 5 slides',stream:async args=>{
+  calls++;assert.match(args.systemInstruction,/Exactly 5 slides total/);
+  if(calls===2)assert.match(args.systemInstruction,/exact slide count \(5 required\)/);
+  return{text:JSON.stringify(calls===1?overloaded:raw)};
+ },store:{create:async(...args)=>{saves++;return store.create(...args)}}});
+ assert.equal(calls,2);assert.equal(saves,1);assert.equal(result.card.slideCount,5);
+ const file=await store.read(result.card.id),zip=await JSZip.loadAsync(file.bytes);
+ assert.equal(Object.keys(zip.files).filter(n=>/^ppt\/slides\/slide\d+\.xml$/.test(n)).length,5);
+ calls=0;saves=0;
+ await assert.rejects(a.generateArtifact({format:'pptx',prompt:'Create a 5-slide PPT on Java',stream:async args=>{calls++;return{text:JSON.stringify(overloaded)}},store:{create:async()=>{saves++}}}),{code:'FLOW_ARTIFACT_PLAN_INVALID'});
+ assert.equal(calls,2);assert.equal(saves,0);
+ calls=0;
+ await assert.rejects(a.generateArtifact({format:'pptx',prompt:'Create exactly 5 slides',stream:async()=>{calls++;return{text:JSON.stringify({...raw,slides:raw.slides.slice(0,4)})}},store:{create:async()=>{saves++}}}),{code:'FLOW_ARTIFACT_PLAN_INVALID'});
+ assert.equal(calls,2);assert.equal(saves,0);
+});
