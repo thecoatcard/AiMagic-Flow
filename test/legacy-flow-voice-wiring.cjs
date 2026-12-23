@@ -79,6 +79,7 @@ function createLiveVoiceService({
         userRequest,
         previousUserRequest,
         isUserRequestCurrent,
+        isWorkflowCurrent: () => !signal.aborted && service.snapshot().chatId === chatId,
         history: [],
         images: [],
         signal,

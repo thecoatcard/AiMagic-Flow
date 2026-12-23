@@ -800,7 +800,7 @@ async function runToolLoop({
   prompt, history = [], images, signal, chatId, streamTurn, handle,
   sendText = () => {}, onActivity = () => {}, maxRounds = MAX_TOOL_ROUNDS,
   userRequest = prompt, previousUserRequest, readScopeId = randomUUID(), isUserRequestCurrent = () => !signal?.aborted,
-  continuation = null,
+  continuation = null, isWorkflowCurrent = isUserRequestCurrent,
 }) {
   const base = Array.isArray(history) ? history : [];
   const recentUserTurn=[...base].reverse().find(turn=>turn?.role==='user');
@@ -813,7 +813,10 @@ async function runToolLoop({
   let allText = '';
   let usage = null;
   let rounds = 0, totalCalls=0, stalled=0, stopReason=null;
-  const active=()=>!signal?.aborted&&isUserRequestCurrent();
+  // Production uses the current-user predicate for both proof and liveness.
+  // An explicitly supplied liveness predicate may keep a reviewed legacy test
+  // workflow alive without certifying unfinalized speech as read authority.
+  const active=()=>!signal?.aborted&&isWorkflowCurrent();
   const checkpoint=()=>({originalPrompt,toolTurns:toolTurns.slice(-28),attempted:[...attempted].slice(-120).map(([key,result])=>[key,{status:result.status,message:'Previously attempted; consult the verified receipt.'}]),receipts:receipts.slice(-48),blocked:stopReason==='unknown'||stopReason==='declined'});
   const emitStop=()=>{
     const writes=receipts.filter(r=>r.tool.startsWith('NOTION_')&&/^(?:NOTION_)(?:CREATE|APPEND|UPDATE|INSERT|ADD)/.test(r.tool)&&r.status==='done');
