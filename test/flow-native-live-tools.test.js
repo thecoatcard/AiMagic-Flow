@@ -279,9 +279,45 @@ test('Notion native query -> page ID -> block content, no text chat fallback',as
  await h.svc.end();
 });
 test('native interim speech does not silently authorize a read; absent speech refuses stale proposals',async()=>{
- const h=fixture();await h.svc.start();assert.equal((await h.discover()).status,'not_run');assert.equal(h.requests.length,0);
- h.speak('Check my Gmail unread',false);await h.discover('d2');await h.action('r2',READ,{query:'is:unread'});assert.equal(h.executes.length,0);assert.equal(h.cards.length,1);
+ const h=fixture({progressTiming:{publicProofWaitMs:15}});await h.svc.start();
+ assert.equal(await h.discover(),undefined);await new Promise(r=>setTimeout(r,45));await settle();
+ assert.equal(h.session().frames.find(f=>f.id==='discover').response.status,'not_run');assert.equal(h.requests.length,0);
+ h.speak('Check my Gmail unread');await h.discover('d2');h.session().h.onTurnComplete();
+ h.speak('Check my Gmail unread',false);await h.action('r2',READ,{query:'is:unread'});assert.equal(h.executes.length,0);assert.equal(h.cards.length,1);
  h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();assert.equal(h.session().frames.find(f=>f.id==='r2').response.status,'not_run');await h.svc.end();
+});
+test('early native app discovery waits for genuine finalized same-utterance Sheets speech and dispatches exactly once',async()=>{
+ const h=fixture({searchOverride:q=>compactResult(q===CANONICAL_SHEET_QUERY?[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]:[GMAIL_PEOPLE])});
+ await h.svc.start();
+ assert.equal(await h.discover('early','find Google Sheet for job applications'),undefined);
+ assert.equal(h.requests.length,0);
+ h.speak('Find my Google Sheet for job applications',false);await settle();assert.equal(h.requests.length,0);
+ h.speak('Find my Google Sheet for job applications');await settle();
+ const found=h.session().frames.find(f=>f.id==='early')?.response;assert.equal(found.discoveryStatus,'ready');assert.deepEqual(found.tools.map(x=>x.tool),[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]);
+ await h.discover('early','find Google Sheet for job applications');assert.equal(h.requests.filter(r=>r.path.includes('/search?')).length,1);
+ assert.equal(h.executes.length,0);assert.equal(h.cards.length,0);await h.svc.end();
+});
+test('unfinalized native app discovery cannot use public activity evidence, manual public review or late stale speech',async()=>{
+ for(const cancel of ['provider','turn','end','owner','markerless']){
+  const h=fixture({progressTiming:{manualPublicReview:true,publicProofWaitMs:30,activityProofSettleMs:5}});await h.svc.start();
+  assert.equal(await h.discover('pending','Google Sheets find spreadsheet'),undefined);
+  if(cancel==='markerless'){
+    h.session().h.onVoiceActivity({phase:'start',offset_ms:1000});
+    h.session().h.onTranscript({role:'input',text:'Find my Google Sheet',final:true,start_ms:1000,end_ms:2000});
+    h.session().h.onVoiceActivity({phase:'end',offset_ms:2000});
+  } else {
+    if(cancel==='provider')h.session().h.onToolCancel({call_ids:['pending']});
+    if(cancel==='turn')h.session().h.onTurnComplete();
+    if(cancel==='owner')h.change();
+    if(cancel==='end')await h.svc.end();
+    h.speak('Find my Google Sheet');
+  }
+  await new Promise(r=>setTimeout(r,80));await settle();
+  assert.equal(h.requests.length,0,cancel);assert.equal(h.executes.length,0,cancel);assert.equal(h.cards.length,0,cancel);
+  assert.equal(h.events.some(e=>e.type==='public-query-review'),false,cancel);
+  if(cancel==='markerless')assert.equal(h.session().frames.find(f=>f.id==='pending')?.response.status,'not_run');
+  await h.svc.end();
+ }
 });
 test('native write is reviewed exactly once despite repeated call id and equivalent new id',async()=>{
  const h=fixture();await h.svc.start();h.speak('Reply to Alice saying hello');await h.discover();

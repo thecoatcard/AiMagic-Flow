@@ -442,7 +442,16 @@ function createLiveVoice({
       try{return Promise.resolve(delegate.call({id:frame.call_id,name:frame.name,args:frame.args},authorization));}
       catch{return Promise.resolve({status:'error',outcome:'error',confirmed:false,message:'The Live tool could not be handled.'});}
     };
-    const responsePromise=frame.name==='web_search'&&!explicitPublicSpeech(run)?waitForPublicProof(run,key).then(proof=>{
+    // Composio catalogue discovery needs genuine finalized user speech too.
+    // Do not inherit the public-only activity proof or editable public review.
+    // The subsequent proposal still follows its own exact approval checks.
+    const waitForDiscovery=frame.name==='composio_search'&&!explicitPublicSpeech(run);
+    const responsePromise=waitForDiscovery?waitForPublicProof(run,key,{allowPublicActivityProof:false,allowManualPublicReview:false}).then(proof=>{
+      if(!proof||proof.activity||proof.manual||!live(run,seq)||run.cancelled.has(key)||run.userRequestEpoch!==proof.epoch||
+        !explicitPublicSpeech(run)||run.finalUserRequest!==proof.text||(delegate.isCurrentOwner&&!delegate.isCurrentOwner()))
+        return {status:'not_run',outcome:'not_done',confirmed:false,message:'No completed spoken app request was available. Ask the user to repeat the app request; no app discovery or action was run.'};
+      return dispatch(proof);
+    }):frame.name==='web_search'&&!explicitPublicSpeech(run)?waitForPublicProof(run,key).then(proof=>{
       if(!proof||!live(run,seq)||run.cancelled.has(key)||run.userRequestEpoch!==proof.epoch)
         return {status:'not_run',outcome:'not_done',confirmed:false,message:'No completed public spoken request was available. Ask the user to repeat the public search; no private or model-generated query was sent.'};
       return dispatch(proof);
