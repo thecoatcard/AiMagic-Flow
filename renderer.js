@@ -1543,7 +1543,7 @@ function chatStreamDone(fullText) {
   const run=pendingChat,visible=pendingChatVisible(),pinned=visible&&chatViewportPinned();
   cancelPendingStreamPaint();
   const finalText=(fullText??chatStreamBuffer)||'';
-  const stopped=chatStopRequested,interrupted=!stopped&&!fullText;
+  const stopped=chatStopRequested,interrupted=!stopped&&(fullText===null||fullText===undefined||(!finalText&&!chatStreamSources.length&&!generatedFiles.length));
   const activity=finishChatActivity(stopped||interrupted?'cancelled':'done');
   endAllApprovalCards('cancelled');
   settlePendingRun(run,stopped?'stopped':interrupted?'interrupted':'completed',activity);

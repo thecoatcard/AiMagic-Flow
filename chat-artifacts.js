@@ -1248,8 +1248,20 @@ async function generateLongArtifact(options,spec){
     titles.push(result.card.title);
     for(const sec of result.card.sections){
       const key=normTopic(sec.heading||'');
-      if(key&&sections.some(existing=>normTopic(existing.heading||'')===key))continue;
-      sections.push(sec);
+      const existing=key?sections.find(s=>normTopic(s.heading||'')===key):null;
+      if(!existing){sections.push(sec);continue;}
+      // Merge distinct content into the existing section instead of dropping it.
+      for(const field of ['paragraphs','bullets','items','rows']){
+        if(!Array.isArray(sec[field])||!sec[field].length)continue;
+        if(!Array.isArray(existing[field]))existing[field]=[];
+        for(const item of sec[field]){
+          const sig=JSON.stringify(item);
+          if(!existing[field].some(e=>JSON.stringify(e)===sig))existing[field].push(item);
+        }
+      }
+      if(sec.code&&!existing.code)existing.code=sec.code;
+      if(sec.table&&!existing.table)existing.table=sec.table;
+      if(sec.diagram&&!existing.diagram)existing.diagram=sec.diagram;
     }
     addUsage(result.usage);
     completed++;queue.shift();

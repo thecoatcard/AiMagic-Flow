@@ -184,9 +184,17 @@ const rawSvgExtension = {
   start(source) { const match=/(?:^|\n)[ \t]*(?:<svg\b|<\?xml\b|<!--|<!DOCTYPE\s+svg\b)/i.exec(source); return match?.index; },
   tokenizer(source) {
     if(!startsWithSvg(source))return undefined;
-    const close=/<!--(?:(?!--)[\s\S])*-->|<\/svg\s*>/gi;
-    let match,end;
-    while((match=close.exec(source))){if(match[0].startsWith('</')){end=close.lastIndex;break;}}
+    const tags=/<!--(?:(?!--)[\s\S])*-->|<svg\b|<\/svg\s*>/gi;
+    let match,end,depth=0;
+    while((match=tags.exec(source))){
+      const tok=match[0].toLowerCase();
+      if(tok.startsWith('<!--'))continue;
+      if(tok.startsWith('<svg'))depth++;
+      else if(tok.startsWith('</svg')){
+        if(depth>0)depth--;
+        if(depth===0){end=tags.lastIndex;break;}
+      }
+    }
     const raw=source.slice(0,end??source.length);
     return {type:'rawSvg',raw,text:raw};
   },
