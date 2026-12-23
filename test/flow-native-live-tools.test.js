@@ -734,3 +734,21 @@ test('next activity after an already-seen early completion and settled tool need
   const title=await h.action('next-title',SHEET_SEARCH,{query:'Job Application Tracker',search_type:'name',max_results:3});assert.equal(title?.status,'done');assert.equal(h.cards.length,0);
  }finally{await h.svc.end();}
 });
+test('native Notion named Java lookup respects a spoken maximum page_size without review',async()=>{
+ const tool='NOTION_SEARCH_NOTION_PAGE',schema={type:'object',properties:{query:{type:'string'},page_size:{type:'integer'}},required:['query']};
+ const h=fixture({searchOverride:()=>({status:'available',items:[{tool,inputSchema:schema}],resultCount:1,matchCount:1,truncated:false}),metaOverride:t=>({tool:t,version:'v1',readOnly:true,schemaStatus:'available',inputSchema:schema}),execute:()=>({successful:true,resultType:'completed',data:{results:[]},readConnectionMarker:MARKER})});
+ await h.svc.start();try{
+  h.speak('Search my Notion for the page named Java with maximum three title results');await h.discover('notion-ceiling','Notion named page search');
+  const result=await h.action('notion-safe',tool,{query:'Java',page_size:3});assert.equal(result?.status,'done');assert.equal(h.cards.length,0);assert.equal(h.executes.length,1);
+  await h.action('notion-excess',tool,{query:'Java',page_size:4});assert.equal(h.cards.length,1);assert.equal(h.executes.length,1);h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();
+ }finally{await h.svc.end();}
+});
+test('native Gmail current metadata-only scope projects omitted payload flag on verified schema before approval and execution',async()=>{
+ const schema={type:'object',properties:{query:{type:'string'},max_results:{type:'integer'},include_payload:{type:'boolean'}},required:['query']};
+ const h=fixture({searchOverride:()=>({status:'available',items:[{tool:READ,inputSchema:schema}],resultCount:1,matchCount:1,truncated:false}),metaOverride:t=>({tool:t,version:'v1',readOnly:true,schemaStatus:'available',inputSchema:schema})});
+ await h.svc.start();try{
+  h.speak('Search my Gmail for WANotifier with a maximum of two metadata only results');await h.discover('gmail-metadata','Gmail metadata search');
+  const result=await h.action('gmail-safe',READ,{query:'WANotifier',max_results:2});assert.equal(result?.status,'done');assert.equal(h.cards.length,0);assert.equal(h.executes.length,1);assert.deepEqual(h.executes[0].arguments,{query:'WANotifier',max_results:2,include_payload:false});
+  await h.action('gmail-excess',READ,{query:'WANotifier',max_results:3});assert.equal(h.cards.length,1);assert.equal(h.executes.length,1);h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();
+ }finally{await h.svc.end();}
+});

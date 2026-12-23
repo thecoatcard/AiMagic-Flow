@@ -9,7 +9,7 @@ const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
 const { randomUUID } = require('node:crypto');
 const { createReadProvenance, SEARCH: PROVENANCE_SEARCH, BLOCKS: PROVENANCE_BLOCKS, PROOF_REQUIRED, hasDetail: hasProvenanceDetail } = require('./flow-read-provenance');
-const { withinUserRequest, preApprovalKind, safeReadName } = require('./flow-auto-approval');
+const { withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection } = require('./flow-auto-approval');
 
 const MAX_TOOL_ROUNDS = 16;
 const MAX_TOTAL_TOOL_CALLS = 24;
@@ -594,6 +594,15 @@ function createComposioTools({
       if(ctx.readOnlyExport && (!meta.verifiedRead || !tool.startsWith(ctx.readOnlyExport+'_')))
         return finish(notRun('scope_mismatch'),'scope_mismatch',toolkit);
       const schema = meta.inputSchema || found.schema;
+      // Narrow payload projection before schema validation, approval hash and
+      // execution, but only when fresh authoritative metadata verifies this
+      // exact read field and current genuine request. Unknown schemas cannot
+      // expand or silently transform a proposed action.
+      if(tool==='GMAIL_FETCH_EMAILS'&&meta.verifiedRead&&meta.schemaStatus==='available'&&isUserRequestCurrent()&&
+         isPlainObject(meta.inputSchema?.properties?.include_payload)){
+        const projected=gmailMetadataProjection(tool,exactArgs,userRequest);
+        if(projected!==exactArgs&&!checkArgs(meta.inputSchema,projected)&&automaticSchemaMatch(meta.inputSchema,projected))exactArgs=projected;
+      }
       const actualError = checkArgs(schema, exactArgs);
       if (actualError) return finish(envelope({ status: 'error', reason: 'arguments_invalid', message: actualError, inputSchema: boundData(schema, 8192) }), 'invalid_args', toolkit);
       const derivedMarker=meta.verifiedRead?provenance.lookup(readScope,tool,exactArgs,ctx):null;

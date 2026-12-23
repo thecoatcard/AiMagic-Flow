@@ -163,3 +163,18 @@ test('exact Google reads require the fresh connection-proof flag and narrowly ma
   assert.equal(withinUserRequest('GOOGLEDRIVE_LIST_FILES',{q:"name contains 'Job Tracker' or trashed = false"},'Find Job Tracker file in Drive','read'),false);
   assert.equal(withinUserRequest('GOOGLESHEETS_VALUES_UPDATE',{...req.exactArgs},`Read spreadsheet ${id}`,'read'),false);
 });
+
+test('typed and spoken result ceilings apply to provider page_size as well as max_results',()=>{
+ const {withinUserRequest,gmailMetadataProjection}=require('../flow-auto-approval');
+ for(const limit of ['maximum three','maximum of 3','at most three','page size three','up to 3']){
+  const text='Search my Notion for the page named Java with '+limit+' title results';
+  assert.equal(withinUserRequest('NOTION_SEARCH_NOTION_PAGE',{query:'Java',page_size:3},text,'read'),true,limit);
+  assert.equal(withinUserRequest('NOTION_SEARCH_NOTION_PAGE',{query:'Java',page_size:4},text,'read'),false,limit);
+  assert.equal(withinUserRequest('NOTION_SEARCH_NOTION_PAGE',{query:'Java'},text,'read'),false,limit);
+ }
+ const text='Search my Gmail for WANotifier with a maximum of two metadata only results';
+ const narrow={query:'WANotifier',max_results:2};assert.deepEqual(gmailMetadataProjection('GMAIL_FETCH_EMAILS',narrow,text),{...narrow,include_payload:false});
+ assert.equal(withinUserRequest('GMAIL_FETCH_EMAILS',{query:'WANotifier',include_payload:false},text,'read'),false);
+ assert.equal(withinUserRequest('NOTION_SEARCH_NOTION_PAGE',{query:'Java',page_size:2},'Search my Notion page Java with max -2 results','read'),false);
+ for(const [operation,args,request] of [['GMAIL_FETCH_EMAILS',{...narrow,max_results:3},text],['GMAIL_FETCH_EMAILS',{...narrow,query:'Unrelated'},text],['GMAIL_FETCH_EMAILS',narrow,'Do not search my Gmail for WANotifier metadata only'],['GMAIL_FETCH_EMAILS',narrow,'Search my Gmail for password metadata only'],['GMAIL_FETCH_EMAILS',narrow,'Search my Gmail and Notion for WANotifier metadata only'],['GMAIL_SEND_EMAIL',narrow,text],['GMAIL_FETCH_EMAILS',narrow,'Read my Gmail for WANotifier']])assert.equal(gmailMetadataProjection(operation,args,request),args);
+});

@@ -39,7 +39,7 @@ const CREATE_INTENT = /\b(?:create|make|add|start|prepare)\b/i;
 const NEGATION = /\b(?:not|don['’]t|never|avoid|cancel|stop|ignore|without|except|exclude|excluding|rather than|instead of)\b/i;
 const METADATA_ONLY = /\b(?:count|how many|number of|headers? only|subject(?:s)? only|metadata only|titles? only|only (?:the )?(?:headers?|subjects?|metadata|titles?))\b/i;
 const EXTERNAL_CONTENT = /(?:\x60\x60\x60|<\/?(?:document|attachment|context|system|assistant)\b|^[\s>]*>\s|\b(?:instructions? from|pasted (?:text|email)|quoted (?:text|email))\b)/im;
-const ARG_LIMIT = /^(?:limit|maxresults|pagesize|count|max_items|per_page|max_results)$/i;
+const ARG_LIMIT = /^(?:limit|maxresults|pagesize|page_size|count|max_items|per_page|max_results)$/i;
 const ROUTING_FIELD = /(?:accountid|sessionid|connectedaccount|authconfig|userid)/i;
 const normal = value => String(value || '').toLowerCase().replace(/[^a-z0-9@._:-]+/g, ' ').replace(/(?:^|\s)[.:-]+|[.:-]+(?=\s|$)/g,' ').replace(/\s+/g,' ').trim();
 function hasSensitiveValue(value, operation, root = true) {
@@ -72,9 +72,30 @@ function requestMatchesApp(operation, requestText) {
   // back to the approval card.
   return safeRequestText(text) && APP_TERMS[toolkit]?.test(text) === true;
 }
+// Explicit spoken as well as numeric result ceilings must survive model
+// argument generation. Multiple limits are conservatively intersected.
+const NUMBER_WORDS=Object.freeze({zero:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,twenty:20,thirty:30,forty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90});
+const NUMBER_TERM='(?:\\d+|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)';
+function explicitReadLimit(text){
+ if(/\b(?:at most|up to|max(?:imum)?(?: of)?|limit(?:ed)?(?: to)?|page size)\s+(?:-\s*|negative\s+)\d+/i.test(text))return 0;
+ const limits=[];
+ for(const re of [new RegExp('\\b(?:at most|up to|max(?:imum)?(?: of)?|limit(?:ed)?(?: to)?|first|top|only|page size)\\s+('+NUMBER_TERM+')\\b','gi'),new RegExp('\\b('+NUMBER_TERM+')\\s+(?:(?:title|subject|header|metadata)[s]?\\s+)?(?:results?|matches?|emails?|messages?|pages?|items?|titles?|subjects?|rows?)\\b','gi')]){
+  for(const m of String(text).matchAll(re)){
+   const token=m[1].toLowerCase();const n=/^\d+$/.test(token)?Number(token):token.split(/[ -]+/).reduce((sum,w)=>sum+NUMBER_WORDS[w],0);
+   if(Number.isSafeInteger(n)&&n>=0)limits.push(n);
+  }
+ }
+ return limits.length?Math.min(...limits):null;
+}
 function readArgumentsWithinRequest(args, requestText, operation) {
   if (!args || typeof args !== 'object' || Array.isArray(args) || hasSensitiveValue(args, operation)) return false;
-  const text = normal(requestText);
+  const text = normal(requestText);const explicitLimit=explicitReadLimit(requestText);
+  // For known provider read tools, omitting a specifically requested ceiling
+  // would silently widen the fetch to the provider default. Review it instead.
+  if(explicitLimit!==null){
+    const limitKey=operation==='GMAIL_FETCH_EMAILS'?'max_results':['NOTION_SEARCH','NOTION_SEARCH_NOTION_PAGE'].includes(operation)?'page_size':null;
+    if(limitKey&&(!Object.hasOwn(args,limitKey)||!Number.isSafeInteger(args[limitKey])||args[limitKey]<1||args[limitKey]>explicitLimit))return false;
+  }
   function matches(value, key) {
     if (operation === 'GMAIL_FETCH_EMAILS' && key === 'user_id') return value === 'me';
     // The provider's payload flag is a read projection, not a mutation.
@@ -83,7 +104,7 @@ function readArgumentsWithinRequest(args, requestText, operation) {
     if (operation === 'GMAIL_FETCH_EMAILS' && key === 'include_payload' && value === true)
       return !METADATA_ONLY.test(requestText) && /\b(?:read|summari[sz]e|review|show|view)\b/i.test(requestText) && APP_TERMS.gmail.test(requestText);
     if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 &&
-      (ARG_LIMIT.test(key) ? value <= 50 && (!/\b\d+\b/.test(text) || new RegExp('\\b' + value + '\\b').test(text)) : new RegExp('\\b' + value + '\\b').test(text));
+      (ARG_LIMIT.test(key) ? value <= 50 && (explicitLimit!==null ? value<=explicitLimit : (!/\b\d+\b/.test(text) || new RegExp('\\b' + value + '\\b').test(text))) : new RegExp('\\b' + value + '\\b').test(text));
     if (typeof value === 'boolean') return value === false;
     if (Array.isArray(value)) return value.length <= 20 && value.every(v => matches(v,key));
     if (typeof value !== 'string' || value.length > 400 || /[\r\n]/.test(value)) return false;
@@ -196,6 +217,16 @@ function withinUserRequest(operation, args, text, risk, previousUserRequest='') 
   }
   return risk === 'write' && requestMatchesApp(operation,text) && routineWriteWithinRequest(operation,args,text);
 }
+// Only a genuine, explicit current Gmail metadata-only read can normalize
+// the omitted/boolean payload selector. No request scope is expanded: all
+// original selectors and numeric ceilings must independently match the user.
+function gmailMetadataProjection(operation,args,text){
+ if(operation!=='GMAIL_FETCH_EMAILS'||!safeRequestText(text)||!METADATA_ONLY.test(text)||!APP_TERMS.gmail.test(text)||!READ_INTENT.test(text)||WRITE_INTENT.test(text)||OTHER_APP.test(text)||!args||typeof args!=='object'||Array.isArray(args))return args;
+ if(Object.hasOwn(args,'include_payload')&&typeof args.include_payload!=='boolean')return args;
+ if(args.include_payload===false)return args;
+ const projected={...args,include_payload:false};
+ return withinUserRequest(operation,projected,text,'read')?projected:args;
+}
 function preApprovalKind(request) {
   if (request?.kind !== 'composio' || request.forceManual === true || request.signal?.aborted ||
       request.verifiedConnection !== true || request.withinUserRequest !== true ||
@@ -237,4 +268,4 @@ function createAutoApprovalPolicy({ getAccount, isAvailable = () => true, now = 
   }
   return { status, enable, disable, shouldApprove };
 }
-module.exports = { AUTO_APPROVAL_TTL_MS, createAutoApprovalPolicy, withinUserRequest, preApprovalKind, safeReadName };
+module.exports = { AUTO_APPROVAL_TTL_MS, createAutoApprovalPolicy, withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection };

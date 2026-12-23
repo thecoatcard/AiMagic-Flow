@@ -1331,3 +1331,15 @@ test('QA Notion parent lookup and child reads for Java notes',async()=>{
   const pending=propose(t,'other',CONTENTS,{block_id:'32345678-1234-1234-1234-123456789abc'});await t.flush();
   assert.equal(t.cards().length,1);t.click('declined');await pending;
 });
+
+test('typed Gmail metadata-only projection is narrow and requires authoritative exact boolean schema',async()=>{
+ const properties={query:{type:'string'},max_results:{type:'integer'},include_payload:{type:'boolean'}};
+ const schema={type:'object',properties,required:['query']};
+ const text='Search my Gmail for WANotifier with at most two metadata only results';
+ for(const [kind,metaSchema,userRequest,args] of [['safe',schema,text,{query:'WANotifier',max_results:2}],['explicit-broad-flag',schema,text,{query:'WANotifier',max_results:2,include_payload:true}],['unknown-projection',{type:'object',properties:{query:properties.query,max_results:properties.max_results}},text,{query:'WANotifier',max_results:2}],['unrelated',schema,text,{query:'Other',max_results:2}],['negated',schema,'Do not search my Gmail for WANotifier metadata only',{query:'WANotifier',max_results:2}]]){
+  const t=setup({auto:true,userRequest,search:{results:[{primaryToolSlugs:[READ]}],toolSchemas:{[READ]:{inputSchema:metaSchema}}},meta:{[READ]:{version:'v1',readOnly:true,inputSchema:metaSchema}}});await search(t);
+  const p=propose(t,'typed-'+kind,READ,args);await t.flush();
+  if(kind==='safe'||kind==='explicit-broad-flag'){assert.equal((await p).status,'done',kind);assert.equal(t.cards().length,0);assert.deepEqual(t.executes()[0].body.arguments,{query:'WANotifier',max_results:2,include_payload:false});}
+  else {assert.equal(t.cards().length,1,kind);assert.equal(t.executes().length,0,kind);t.click('declined');await p;}
+ }
+});
