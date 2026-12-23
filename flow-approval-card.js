@@ -23,7 +23,10 @@
     unknown: 'Outcome could not be confirmed. Check the destination.',
     not_run: 'Action did not run.', closed: 'Review closed. See task status.',
   };
-  const clip = (value, max) => String(value ?? '').slice(0, max);
+  const clip = (value, max) => {
+    const text = String(value ?? '');
+    return text.length > max ? text.slice(0, max - 1) + '…' : text;
+  };
 
   function el(doc, tag, className, text) {
     const node = doc.createElement(tag);
@@ -43,7 +46,12 @@
     head.append(el(doc, 'strong', '', clip(evt.title || 'Review action', 140)));
     const risk = evt.details?.risk;
     head.append(el(doc, 'span', 'aiMagic-approval-tag', risk === 'read' ? 'Read only' : risk === 'write' ? 'Changes data' : 'Needs review'));
-    card.append(head);
+    const body = el(doc, 'div', 'aiMagic-approval-body');
+    body.setAttribute('tabindex', '0');
+    body.setAttribute('role', 'region');
+    body.setAttribute('aria-label', 'Action details; scroll to review');
+    body.append(head);
+    card.append(body);
 
     const meta = el(doc, 'dl', 'aiMagic-approval-meta');
     const row = (label, value) => {
@@ -52,14 +60,17 @@
     row('App', evt.app);
     row('Account', evt.account);
     row('Operation', evt.operation);
-    card.append(meta);
-    if (evt.details?.reviewReason) card.append(el(doc, 'div', 'aiMagic-approval-status', clip(evt.details.reviewReason, 180)));
+    body.append(meta);
+    if (evt.details?.reviewReason) body.append(el(doc, 'div', 'aiMagic-approval-status', clip(evt.details.reviewReason, 180)));
 
     const fields = Array.isArray(evt.details?.fields) ? evt.details.fields.slice(0, 12) : [];
     if (fields.length) {
       const data = el(doc, 'dl', 'aiMagic-approval-data');
       for (const f of fields) data.append(el(doc, 'dt', '', clip(f.label, 60)), el(doc, 'dd', '', clip(f.value, 400)));
-      card.append(el(doc, 'div', 'aiMagic-approval-label', 'Affected data'), data);
+      body.append(el(doc, 'div', 'aiMagic-approval-label', 'Affected data'), data);
+      if (evt.details.fields.length >= 12 || fields.some(f => String(f.label ?? '').length >= 60 || String(f.value ?? '').length >= 400)) {
+        body.append(el(doc, 'div', 'aiMagic-approval-preview-note', 'Long values or additional fields may be shortened in this preview.'));
+      }
     }
 
     let trustBox = null;
@@ -68,7 +79,7 @@
       trustBox = doc.createElement('input');
       trustBox.type = 'checkbox';
       label.append(trustBox, doc.createTextNode(' Do not ask again for this read-only action in this session'));
-      card.append(label);
+      body.append(label);
     }
 
     const actions = el(doc, 'div', 'aiMagic-approval-actions');

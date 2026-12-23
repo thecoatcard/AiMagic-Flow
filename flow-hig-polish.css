@@ -259,3 +259,27 @@
 }
 
 @media(prefers-reduced-motion:reduce) { .aimagic-shell { --flow-chat-layout-motion:1ms; } }
+
+/* Keep long review details readable without pushing decision controls below
+   the composer or the live voice controls. The actual decision paths are unchanged. */
+.aimagic-frame .aiMagic-approval-card {
+  min-width:0; max-width:100%; overflow-wrap:anywhere;
+}
+.aimagic-frame .aiMagic-approval-body {
+  max-height:clamp(100px, 30vh, 280px); overflow-y:auto; overflow-x:hidden;
+  scrollbar-width:thin; scrollbar-color:var(--line-strong) transparent;
+  padding-inline-end:5px; overscroll-behavior:contain;
+}
+.aimagic-frame .aiMagic-approval-body:focus-visible { outline:2px solid var(--brand); outline-offset:-2px; }
+.aimagic-frame .aiMagic-approval-body :is(strong,dd,dt) { overflow-wrap:anywhere; min-width:0; }
+.aimagic-frame .aiMagic-approval-body :is(.aiMagic-approval-status,.aiMagic-approval-preview-note) { color:var(--hig-secondary); overflow-wrap:anywhere; }
+.aimagic-frame .aiMagic-approval-preview-note { font-size:12px; line-height:1.4; margin:4px 0; }
+.aimagic-frame .aiMagic-approval-card > .aiMagic-approval-status:empty { display:none; }
+.aimagic-frame .aiMagic-approval-actions { flex-wrap:wrap; }
+.aimagic-frame #voice-approvals:not(:empty), .aimagic-frame #control-review:not(:empty) {
+  max-height:46vh; overflow-y:auto; overflow-x:hidden; scrollbar-width:thin; overscroll-behavior:contain;
+}
+@media(max-height:570px) {
+  .aimagic-frame .aiMagic-approval-body { max-height:24vh; }
+  .aimagic-frame .aiMagic-approval-card { padding:8px 10px; margin:4px 0; }
+}
