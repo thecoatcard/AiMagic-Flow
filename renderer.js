@@ -1547,18 +1547,22 @@ function chatStreamDone(fullText) {
   const activity=finishChatActivity(stopped||interrupted?'cancelled':'done');
   endAllApprovalCards('cancelled');
   settlePendingRun(run,stopped?'stopped':interrupted?'interrupted':'completed',activity);
-  const resultText=finalText||(stopped?'Stopped.':'Run interrupted. Outcome could not be confirmed.');
+  const completed=!stopped&&!interrupted;
+  // A confirmed artifact-only or source-only reply is successful without model text.
+  // Null/undefined completion is still interruption, never a success receipt.
+  const completedFiles=completed?generatedFiles:[];
+  const resultText=finalText||(stopped?'Stopped.':interrupted?'Run interrupted. Outcome could not be confirmed.':completedFiles.length?'Downloadable file is ready.':'Retrieved sources.');
   delete run.entry.run.partialPreview;
   if(visible&&chatStreamEl){
     const row=chatStreamEl.closest('.aiMagic-chat-message');
     paintChatMarkdown(chatStreamEl,resultText);
     appendChatQuote(chatStreamEl,chatStreamQuote);appendChatSources(chatStreamEl,chatStreamSources);
-    if(fullText)for(const file of generatedFiles)appendDownload(chatStreamEl,file);
+    for(const file of completedFiles)appendDownload(chatStreamEl,file);
     if(finalText)appendAiCopyAction(row,finalText);
   }
-  run.history.push({role:'model',text:resultText,...(fullText&&generatedFiles.length?{fileIds:generatedFiles.map(f=>f.id)}:{}),sources:chatStreamSources,quote:chatStreamQuote,...(activity?{activity}:{})});
+  run.history.push({role:'model',text:resultText,...(completedFiles.length?{fileIds:completedFiles.map(f=>f.id)}:{}),sources:chatStreamSources,quote:chatStreamQuote,...(activity?{activity}:{})});
   savePendingHistory(run);
-  if(!stopped&&!interrupted&&fullText)queueConversationTitle(conversations.find(c=>c.id===run.id));
+  if(completed)queueConversationTitle(conversations.find(c=>c.id===run.id));
   pendingChat=null;chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
   setStreamingState(false);renderChatHistory();
   if(pinned)scrollChatToBottom();

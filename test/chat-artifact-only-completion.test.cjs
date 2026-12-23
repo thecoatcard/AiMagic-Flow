@@ -1,0 +1,41 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const renderer=fs.readFileSync(require.resolve('../renderer.js'),'utf8');
+const start=renderer.indexOf('function chatStreamDone(fullText) {');
+const end=renderer.indexOf('\nfunction chatStreamError(value)',start);
+assert.ok(start>=0&&end>start);
+const implementation=renderer.slice(start,end);
+function complete({fullText='',files=[],sources=[],visible=true,stopped=false,buffer='',owner='same'}={}){
+ const run={id:'fixture',owner,entry:{run:{partialPreview:'preview'}},history:[]};
+ const cards=[],paint=[],states=[],titles=[],saved=[],rendered=[];
+ const sandbox={chatStreaming:true,pendingChat:run,historyOwner:'same',chatStreamEl:{closest:()=>({})},chatStreamBuffer:buffer,chatStreamSources:sources,chatStreamQuote:null,generatedFiles:files,chatStopRequested:stopped,
+ pendingChatVisible:()=>visible,chatViewportPinned:()=>true,cancelPendingStreamPaint:()=>{},finishChatActivity:state=>({state}),endAllApprovalCards:()=>{},settlePendingRun:(_r,state)=>states.push(state),paintChatMarkdown:(_el,t)=>paint.push(t),appendChatQuote:()=>{},appendChatSources:(_el,s)=>rendered.push(...s),appendDownload:(_el,f)=>cards.push(f.id),appendAiCopyAction:()=>{},savePendingHistory:r=>saved.push(r),queueConversationTitle:c=>titles.push(c.id),conversations:[{id:'fixture'}],setStreamingState:()=>{},renderChatHistory:()=>{},scrollChatToBottom:()=>{}};
+ vm.runInNewContext(implementation+'\nchatStreamDone('+ (fullText===undefined?'undefined':JSON.stringify(fullText))+');',sandbox);
+ return JSON.parse(JSON.stringify({states,history:run.history,cards,paint,titles,saved:saved.length,rendered}));
+}
+test('confirmed artifact-only completion keeps visible download cards and durable file IDs',()=>{
+ const out=complete({files:[{id:'file-a'},{id:'file-b'}]});
+ assert.deepEqual(out.states,['completed']);assert.deepEqual(out.cards,['file-a','file-b']);
+ assert.deepEqual(out.history[0].fileIds,['file-a','file-b']);assert.match(out.history[0].text,/Downloadable file is ready/);
+ assert.deepEqual(out.titles,['fixture']);assert.equal(out.saved,1);
+});
+test('artifact-only completion while a different chat is mounted saves the original run without mounting cards',()=>{
+ const out=complete({files:[{id:'file-a'}],visible:false});
+ assert.deepEqual(out.states,['completed']);assert.deepEqual(out.cards,[]);assert.deepEqual(out.history[0].fileIds,['file-a']);
+});
+test('confirmed source-only completion is not labeled interrupted',()=>{
+ const out=complete({sources:[{url:'https://example.invalid'}]});
+ assert.deepEqual(out.states,['completed']);assert.match(out.history[0].text,/Retrieved sources/);assert.equal(out.rendered.length,1);
+});
+test('null or stopped completion never claims confirmed artifact or source success',()=>{
+ for(const args of [{fullText:null,files:[{id:'unconfirmed'}]},{fullText:'',files:[{id:'unconfirmed'}],stopped:true},{fullText:'',buffer:'',files:[],sources:[]}]){
+  const out=complete(args);assert.notEqual(out.states[0],'completed');assert.deepEqual(out.cards,[]);assert.equal(out.history[0].fileIds,undefined);assert.deepEqual(out.titles,[]);
+ }
+});
+test('plain text completed and cross-account stale callbacks still behave normally',()=>{
+ assert.equal(complete({fullText:'Answer'}).history[0].text,'Answer');
+ const stale=complete({files:[{id:'other'}],owner:'previous-account'});assert.deepEqual(stale.states,[]);assert.deepEqual(stale.history,[]);
+});
