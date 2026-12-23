@@ -465,6 +465,7 @@ function artifactExportError(error){
       case 'no-id':return 'The earlier slide group has no verifiable request ID. It will not be replayed.'+retained+' A separate, explicit fresh request is needed to start over.';
       case 'terminal-uncertain':return 'The earlier slide group has a terminal receipt but no recoverable plan. It will not be replayed.'+retained+' A separate, explicit fresh request is needed to start over.';
       case 'exhausted':return 'The bounded recovery attempts are exhausted. No new model request was sent.'+retained;
+      case 'render':return 'The complete slide plan was validated, but local rendering failed before saving.'+retained+' Repeat the exact request to retry rendering without regenerating slides.';
       case 'quota':return 'The document planner reached a request limit.'+retained+' Repeat the exact request when capacity returns.';
       case 'auth':return 'The document planner could not authenticate.'+retained+' Sign in again, then repeat the exact request.';
       case 'ambiguous':return 'The earlier slide group could not be confirmed.'+retained+' Repeat the exact request to check its read-only status before any further generation.';
@@ -1246,23 +1247,10 @@ async function generateLongArtifact(options,spec){
     if(!result||signal?.aborted)return null;
     if(!theme&&themedFormat(format))theme=result.card.theme;
     titles.push(result.card.title);
-    for(const sec of result.card.sections){
-      const key=normTopic(sec.heading||'');
-      const existing=key?sections.find(s=>normTopic(s.heading||'')===key):null;
-      if(!existing){sections.push(sec);continue;}
-      // Merge distinct content into the existing section instead of dropping it.
-      for(const field of ['paragraphs','bullets','items','rows']){
-        if(!Array.isArray(sec[field])||!sec[field].length)continue;
-        if(!Array.isArray(existing[field]))existing[field]=[];
-        for(const item of sec[field]){
-          const sig=JSON.stringify(item);
-          if(!existing[field].some(e=>JSON.stringify(e)===sig))existing[field].push(item);
-        }
-      }
-      if(sec.code&&!existing.code)existing.code=sec.code;
-      if(sec.table&&!existing.table)existing.table=sec.table;
-      if(sec.diagram&&!existing.diagram)existing.diagram=sec.diagram;
-    }
+    // Keep repeated headings rather than silently discarding validated
+    // ordered blocks, tables or diagrams, or moving later content ahead of
+    // intervening sections. The complete plan is validated again below.
+    sections.push(...result.card.sections);
     addUsage(result.usage);
     completed++;queue.shift();
   }
@@ -1399,7 +1387,7 @@ function validateLongDeckCheckpoint(record,key,spec){
     }
     const queue=list(v.queue,40).map(part=>{
       fields(part,['heading','detail','topics','count','segment','segments']);
-      if(!validCheckpointInteger(part.count,1,10)||!validCheckpointInteger(part.segments,1,15)||!validCheckpointInteger(part.segment,1,part.segments))bad();
+      if(!validCheckpointInteger(part.count,1,10)||!validCheckpointInteger(part.segments,1,16)||!validCheckpointInteger(part.segment,1,part.segments))bad();
       return {heading:str(part.heading,120),detail:str(part.detail,7000,{empty:true}),topics:list(part.topics,80).map(x=>str(x,200)),count:part.count,segment:part.segment,segments:part.segments};
     });
     if(v.completed+queue.length>40||slides.length+queue.reduce((sum,p)=>sum+p.count,0)!==spec.target)return null;
@@ -1533,9 +1521,19 @@ async function generateLongPptx(options,spec){
         const secondTopics=topics.length>1?topics.slice(Math.floor(topics.length/2)):topics;
         const baseSeg=Number.isInteger(part.segment)?part.segment:1;
         const totalSeg=Number.isInteger(part.segments)?part.segments:1;
+        // The split inserts exactly one new segment into this module. Shift
+        // later siblings instead of doubling metadata or exceeding the
+        // original 15-group checkpoint cap plus one bounded split.
+        const newSegments=totalSeg+1;
+        for(let i=1;i<queue.length;i++){
+          const sibling=queue[i];
+          if(sibling.heading===part.heading&&sibling.segment>baseSeg){
+            queue[i]={...sibling,segment:sibling.segment+1,segments:newSegments};
+          }
+        }
         queue.splice(0,1,
-          {...part,count:firstCount,topics:firstTopics,segment:baseSeg*2-1,segments:totalSeg*2},
-          {...part,count:part.count-firstCount,topics:secondTopics,segment:baseSeg*2,segments:totalSeg*2}
+          {...part,count:firstCount,topics:firstTopics,segment:baseSeg,segments:newSegments},
+          {...part,count:part.count-firstCount,topics:secondTopics,segment:baseSeg+1,segments:newSegments}
         );
         splitUsed=true;totalParts++;usageKnown=false;
         if(adapter&&key&&expiry()){
@@ -1573,11 +1571,27 @@ async function generateLongPptx(options,spec){
   const raw=JSON.stringify({filename:stem+'.pptx',title:title||'Presentation',theme:theme||DEFAULT_THEME,slides,...(customPalette&&{customPalette})});
   try{parsePlan(raw,'pptx',{assembledDeck:true,trustedPalette:true});}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Assembled presentation exceeded safe validation limits.');}
   if(signal?.aborted||!scopeCurrent())return cancel();
-  // Retain checkpoint until final render & storage commit succeeds.
-  if(signal?.aborted||!scopeCurrent())return cancel();
-  const card=await stage('Render complete '+spec.target+'-slide presentation',()=>store.create(raw,'pptx',{signal,assembledDeck:true,...(customPalette&&{trustedPalette:true})}));
-  if(signal?.aborted||!scopeCurrent())return cancel();
+  // Never leave a ready-to-render checkpoint during an uncertain store
+  // commit: a crash after publishing can otherwise create duplicate files.
   await forget();
+  if(signal?.aborted||!scopeCurrent())return cancel();
+  let card;
+  try{
+    card=await stage('Render complete '+spec.target+'-slide presentation',()=>store.create(raw,'pptx',{signal,assembledDeck:true,...(customPalette&&{trustedPalette:true})}));
+  }catch(error){
+    // makeStore reports renderer errors before any persistence call. Regain
+    // the validated plan only on this known pre-commit failure, never on an
+    // ambiguous storage error or other unknown exception.
+    if(error?.code==='FLOW_ARTIFACT_RENDER_FAILED'&&expiry()&&!signal?.aborted){
+      expires=expires||Date.now()+LONG_DECK_TTL;
+      if(await preserve(snapshot())){
+        allowRecovery=true;
+        throw deckRecoveryError(resumes>=MAX_LONG_RESUMES?'exhausted':'render',completed,error);
+      }
+    }
+    throw error;
+  }
+  if(signal?.aborted||!scopeCurrent())return cancel();
   return {card,usage:usageKnown?usage:null,longPptx:{slideCount:spec.target,parts:totalParts,requestedRange:[spec.min,spec.max],...(saved&&{resumedParts:saved.completed})}};
   }catch(error){if(!allowRecovery)await forget();throw error;}
 }

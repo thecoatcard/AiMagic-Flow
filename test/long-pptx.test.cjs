@@ -190,3 +190,34 @@ test('a failed split subgroup retains the split budget and validated first half 
  const result=await a.generateArtifact({...opts,runStage:(label,fn)=>{assert.notEqual(label,'Recover first slide group in two smaller groups');return fn();},stream:async p=>{const c=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]);first??=c.slideRange[0];return fixture(p);}});
  assert.equal(first,6);assert.equal(result.card.slides.length,120);assert.equal(disk.size,0);
 });
+test('one 150-slide module splits to 16 consistently numbered durable groups and resumes after memory loss',async()=>{
+ a.clearLongCheckpoints();const disk=new Map(),checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const request='Create exactly 150 slides in a PowerPoint presentation.\n### Module 1: Foundations\n- Topic one\n- Topic two';
+ const opts={format:'pptx',prompt:request,resumeScope:'owner/large-single-module',currentScope:()=> 'owner/large-single-module',checkpointStore,store:{create:async(raw,fmt,opts)=>a.parsePlan(raw,fmt,opts)}};
+ let calls=0;
+ const response=p=>{
+   const c=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]);
+   const [first,last]=c.slideRange;
+   return {text:JSON.stringify({filename:'fixture.pptx',title:'Fixture',theme:'forest',slides:Array.from({length:last-first+1},(_,i)=>({title:'Lesson '+(first+i),body:c.group+' explanation '+(first+i),notes:i===0?c.assignedTopics.join(' '):''}))})};
+ };
+ await assert.rejects(a.generateArtifact({...opts,stream:async p=>{calls++;if(calls===1)return {text:'invalid'};if(calls===3)throw Object.assign(Error('quota'),{status:429});return response(p);}}),e=>e.resumeParts===1);
+ assert.equal(disk.size,1,'checkpoint survives split with 16 segments');
+ const saved=[...disk.values()][0].value;
+ assert.equal(saved.queue.length,15);assert.deepEqual(saved.queue.map(p=>p.segment),Array.from({length:15},(_,i)=>i+2));assert.ok(saved.queue.every(p=>p.segments===16));
+ a.clearLongCheckpoints();const segments=[];
+ const result=await a.generateArtifact({...opts,stream:async p=>{const c=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]);segments.push(c.segment);assert.equal(c.segments,16);return response(p);}});
+ assert.deepEqual(segments,Array.from({length:15},(_,i)=>i+2));assert.equal(result.card.slides.length,150);assert.equal(disk.size,0);
+});
+test('known precommit render failure retains completed deck; unknown storage failure cannot replay it',async()=>{
+ a.clearLongCheckpoints();const disk=new Map(),checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const opts={format:'pptx',prompt,resumeScope:'owner/render',currentScope:()=> 'owner/render',checkpointStore};
+ const failing=a.makeStore({owner:()=> 'owner',render:async()=>{throw Error('local render');}});
+ await assert.rejects(a.generateArtifact({...opts,stream:async p=>fixture(p),store:failing}),e=>e.deckRecovery==='render'&&e.resumeParts===12);
+ assert.equal(disk.size,1);assert.equal([...disk.values()][0].value.queue.length,0);
+ a.clearLongCheckpoints();
+ const real=a.makeStore({owner:()=> 'owner'});
+ const result=await a.generateArtifact({...opts,stream:async()=>assert.fail('no model replay'),store:real});
+ assert.equal(result.card.slideCount,120);assert.equal(disk.size,0);
+ await assert.rejects(a.generateArtifact({...opts,stream:async p=>fixture(p),store:{create:async()=>{assert.equal(disk.size,0,'checkpoint cleared before uncertain publish');throw Object.assign(Error('storage uncertainty'),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});}}}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
+ assert.equal(disk.size,0);a.clearLongCheckpoints();
+});

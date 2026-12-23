@@ -325,3 +325,43 @@ test('a validated split group checkpoints across later failure and resumes witho
   assert.equal((await store.read(result.card.id)).bytes.subarray(0,5).toString(),'%PDF-');
   a.clearLongCheckpoints();
 });
+test('repeated headings preserve ordered PDF blocks and required final code without reordering',async()=>{
+ const store=a.makeStore({owner:()=> 'ordered-heading-fixture'}),expected=[],actual=[];
+ let part=0,created=0;
+ const result=await a.generateArtifact({format:'pdf',prompt:exact+' End with a Java code example.',stream:async args=>{
+   const draft=partPlan(args);part++;
+   draft.sections=draft.sections.map(({heading,paragraphs,bullets})=>({heading,blocks:[...paragraphs.map(text=>({kind:'prose',text})),...bullets.map(text=>({kind:'bullet',text}))]}));
+   const appendix={heading:'Worked Example',blocks:[
+     {kind:'prose',text:'Unique block '+part},
+     {kind:'table',headers:['Marker'],rows:[['TABLE-'+part]]},
+     {kind:'diagram',title:'Flow '+part,steps:['Start','Process','Finish']},
+     {kind:'code',language:'java',text:'System.out.println("CODE-'+part+'");'}
+   ]};
+   expected.push(appendix);draft.sections.push(appendix);
+   return {text:JSON.stringify(draft)};
+ },store:{create:async(raw,fmt,options)=>{
+   created++;const parsed=a.parsePlan(raw,fmt);
+   actual.push(...parsed.sections.filter(s=>s.heading==='Worked Example'));
+   assert.equal(parsed.sections.at(-1).blocks.at(-1).kind,'code');
+   assert.match(parsed.sections.at(-1).blocks.at(-1).text,/CODE-4/);
+   return store.create(raw,fmt,options);
+ }}});
+ assert.equal(created,1);assert.deepEqual(actual,expected);
+ assert.equal((await store.read(result.card.id)).bytes.subarray(0,5).toString(),'%PDF-');
+});
+test('repeated legacy headings preserve plural tables and diagrams in PDF and DOCX order',async()=>{
+ for(const format of ['pdf','docx']){
+   let part=0;const expected=[],actual=[],store=a.makeStore({owner:()=> 'legacy-heading-fixture'});
+   const result=await a.generateArtifact({format,prompt:exact.replace('PDF',format==='pdf'?'PDF':'Word document'),stream:async args=>{
+     const draft=partPlan(args);draft.filename='Java.'+format;part++;
+     const repeated={heading:'Worked Example',paragraphs:['Unique legacy text '+part],bullets:['Unique bullet '+part],tables:[{headers:['Marker'],rows:[['TABLE-'+part]]}],...(format==='pdf'&&{diagrams:[{title:'Flow '+part,steps:['Start','Process','Finish']}]})};
+     expected.push(repeated);draft.sections.push(repeated);return {text:JSON.stringify(draft)};
+   },store:{create:async(raw,fmt,options)=>{
+     actual.push(...a.parsePlan(raw,fmt).sections.filter(s=>s.heading==='Worked Example'));
+     return store.create(raw,fmt,options);
+   }}});
+   assert.equal(part,4);assert.deepEqual(actual,expected);
+   const bytes=(await store.read(result.card.id)).bytes;
+   assert.equal(bytes.subarray(0,format==='pdf'?5:2).toString(),format==='pdf'?'%PDF-':'PK');
+ }
+});
