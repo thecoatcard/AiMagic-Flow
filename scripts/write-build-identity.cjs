@@ -22,7 +22,7 @@ function makeBuildIdentity({directory, env=process.env, now=()=>new Date(), git=
 }
 async function beforePack(context) {
   // Use the actual application directory, not the calling shell or environment SHA.
-  const directory = context.appDir || context.packager?.appDir;
+  const directory = context.packager?.info?.appDir || context.appDir;
   if (!directory) throw Error('Missing application directory.');
   const metadata = makeBuildIdentity({directory});
   fs.writeFileSync(path.join(directory,FILE),JSON.stringify(metadata)+'\n','utf8');
