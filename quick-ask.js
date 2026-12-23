@@ -98,6 +98,9 @@ function createQuickAsk({ available, getGeneration, runChat, publish = () => {},
           entry.status = [...entry.tools.values()].at(-1) || [...entry.skillLabels].at(-1) || 'Working on Quick Ask';
           onActivity?.(entry.status);
         }
+      } else if (channel === 'chat:activity' && value?.admissionWait===true && entry.status!=='Waiting for your approval') {
+        entry.status = value.message==='Waiting for available AI capacity' ? value.message : [...entry.tools.values()].at(-1) || [...entry.skillLabels].at(-1) || 'Working on Quick Ask';
+        onActivity?.(entry.status);
       } else if (channel === 'chat:done') {
         entry.done = true;
         entry.answer = limitAnswer(typeof value === 'string' ? value.trim() : '');

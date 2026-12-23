@@ -366,6 +366,13 @@ async function readErrorResponse(response) {
     state: payload?.state || null,
     quotaReason: payload?.quota_reason || null,
   });
+  // Fast admission refuses before reserving quota or recording an idempotency
+  // receipt. A denial with a request ID is the legacy admission path and is NOT
+  // retried here. Require the exact server-defined non-admission response.
+  if (response.status === 429 && payload?.code === 'QUOTA_EXCEEDED' &&
+      payload.quota_reason === 'concurrent' && typeof payload.error === 'string' &&
+      Object.keys(payload).every(k => ['code','error','quota_reason'].includes(k)) &&
+      response.headers?.get?.('retry-after') === '1') error.preAdmissionConcurrent = true;
   // The readiness middleware's full pre-admission receipt has exactly these
   // two fields. Do not infer safe retry from a proxy 503 or allocated receipt.
   if (response.status === 503 && payload?.code === 'SERVICE_STARTING' && typeof payload?.error === 'string' &&
@@ -531,6 +538,9 @@ async function streamFlowChat({
   fetchImpl = globalThis.fetch,
   freshRetry = false,
   continuationRetry = false,
+  onAdmissionWaiting,
+  admissionWaitMs = 60000,
+  admissionRetryDelayMs = 1000,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -575,7 +585,7 @@ async function streamFlowChat({
     tools: Array.isArray(tools) ? tools : [],
   });
 
-  const { response } = await fetchWithAuthRefresh({
+  const request = () => fetchWithAuthRefresh({
     accessToken,
     onUnauthorizedRefresh,
     makeRequest: (token) => fetchWithRetry(fetchImpl, `${baseUrl}/v1/ai/stream`, {
@@ -591,10 +601,27 @@ async function streamFlowChat({
     }, { timeoutMs: Infinity, totalTimeoutMs: Infinity, delaysMs: [400], retryTimeout: false, retryJsonErrors: false }),
   });
 
-  if (!response.ok) {
-    const error = await readErrorResponse(response);
-    // Ambiguous provider outcome is not permission to dispatch a new billable request.
-    throw error;
+  let response;
+  // A bounded, cancellable admission wait is a single logical model call.
+  // Reuse exactly the same body and key; never retry an ambiguous/allocated
+  // failure, even if an earlier attempt was safely denied.
+  let waitDeadline = null;
+  let waits = 0;
+  try {
+    for (;;) {
+      ({ response } = await request());
+      if (response.ok) break;
+      const error = await readErrorResponse(response);
+      if (!onAdmissionWaiting || !error.preAdmissionConcurrent || signal?.aborted) throw error;
+      waitDeadline ??= Date.now() + admissionWaitMs;
+      if (waits >= 5 || Date.now() + admissionRetryDelayMs > waitDeadline) throw error;
+      waits++;
+      try { onAdmissionWaiting(true); } catch {}
+      await sleep(admissionRetryDelayMs, undefined, { signal });
+      if (Date.now() > waitDeadline) throw error;
+    }
+  } finally {
+    if (waits) try { onAdmissionWaiting(false); } catch {}
   }
 
   if (response.headers?.get?.('content-type')?.includes('application/json')) {

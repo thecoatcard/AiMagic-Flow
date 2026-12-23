@@ -201,3 +201,8 @@ test('Quick Ask displays local skill receipt in ambient status without tool or a
  const ask=createQuickAsk({available:()=>true,getGeneration:()=>1,publish:x=>events.push(x),runChat:async(_,ctx)=>{ctx.emit('chat:tool-activity',e);ctx.emit('chat:tool-activity',e);ctx.emit('chat:done','Answer');}});
  assert.equal(await ask.run('Make slides',{onActivity:l=>labels.push(l)}),'Answer');assert.deepEqual(labels,['Working on Quick Ask','Skill selected: PowerPoint']);assert.deepEqual(events.map(x=>x.type),['state','finished']);
 });
+test('Quick Ask communicates waiting for confirmed admission only, with no invented tool receipt',async()=>{
+ const labels=[],events=[];
+ const ask=createQuickAsk({available:()=>true,getGeneration:()=>1,publish:x=>events.push(x),runChat:async(_,ctx)=>{ctx.emit('chat:activity',{message:'Waiting for available AI capacity',admissionWait:true});ctx.emit('chat:activity',{message:null,admissionWait:true});ctx.emit('chat:done','Answer');}});
+ assert.equal(await ask.run('Check an account',{onActivity:x=>labels.push(x)}),'Answer');assert.deepEqual(labels,['Working on Quick Ask','Waiting for available AI capacity','Working on Quick Ask']);assert.deepEqual(events.map(x=>x.type),['state','finished']);
+});

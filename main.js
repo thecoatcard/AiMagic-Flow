@@ -507,6 +507,7 @@ function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   scheduledTasks?.stop();
   generatedFiles.clear(); artifactOpener.clear(); files.clearLongCheckpoints();
   sessionGuard.bump();
+  chatTitleGenerator.cancel();
   quickAsk?.cancelAll();
   quickAskPanel?.reset();
   refreshInFlight = null;
@@ -1127,7 +1128,7 @@ liveVoiceService = createLiveVoiceService({
   hasAuth: hasGatewayAuth,
   getAuth: requireSignedInGatewayAuth,
   refreshToken: refreshGatewayAccessToken,
-  createLiveSession: createFlowLiveSession,
+  createLiveSession: params => {chatTitleGenerator.cancel();return createFlowLiveSession(params);},
   send: (channel, payload) => sendWindowMessage(channel, payload),
   controlStart: (req) => controlController.start(req),
   controlTool,
@@ -1137,17 +1138,18 @@ liveVoiceService = createLiveVoiceService({
 
 // Streams a generation through the AiMagic gateway to the renderer: chat:chunk / chat:done / chat:error.
 const chatTitleGenerator = require('./chat-title').createGenerator({
-  getScope:()=>sessionGuard.current(),isAvailable:()=>hasGatewayAuth()&&!signingOut,
+  getScope:()=>sessionGuard.current(),idleDelayMs:8000,isAvailable:()=>hasGatewayAuth()&&!signingOut&&!chatAbort&&!quickAsk?.getState()&&!liveVoiceService?.active(),
   generate:async ({text,systemInstruction,signal,tools})=>{
     const auth=requireSignedInGatewayAuth();
-    return generateFlow({gatewayUrl:auth.gatewayUrl,accessToken:auth.accessToken,onUnauthorizedRefresh:auth.onUnauthorizedRefresh,
-      operation:FLOW_OPERATIONS.SOLVE,model:'text_fast',text,systemInstruction,temperature:0,tools,signal,retry:false,
+    return streamFlowChat({gatewayUrl:auth.gatewayUrl,accessToken:auth.accessToken,onUnauthorizedRefresh:auth.onUnauthorizedRefresh,
+      model:'text_fast',text,systemInstruction,temperature:0,tools,signal,
       idempotencyKey:require('node:crypto').randomUUID()});
   },
 });
 const toolContinuations = new Map();
 const continuationIntent = text => /^(?:please\s+)?(?:continue|keep going|carry on|finish (?:it|the rest)|resume)(?:\s+please)?[.!?]*$/i.test(String(text||'').trim());
 async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId }, quick = null) {
+  chatTitleGenerator.cancel();
   const generation = sessionGuard.current();
   const emit = (channel, value) => {
     if (sessionGuard.isCurrent(generation) && !signingOut) {
@@ -1163,7 +1165,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   const reportActivity = (message) => { if (quick || message==='Synthesizing retrieved sources') send('chat:activity', { message }); };
   const telemetry = createChatPerformance({ emit:send });
   const skillReceipts = createSkillReceiptTracker((id,name) => telemetry.appliedSkill(id,name));
-  const measuredStream = params => { if(!params.signal?.aborted)skillReceipts.observe(params.systemInstruction); return telemetry.measureStream(streamFlowChat,params); };
+  const measuredStream = params => { if(!params.signal?.aborted)skillReceipts.observe(params.systemInstruction); return telemetry.measureStream(streamFlowChat,{...params,onAdmissionWaiting:waiting=>send('chat:activity',{message:waiting?'Waiting for available AI capacity':null,admissionWait:true})}); };
   if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
 
   if (!quick && chatAbort) {
@@ -1689,6 +1691,7 @@ app.whenReady().then(() => {
       void liveVoiceService?.end('account-change');
       generatedFiles.clear(); artifactOpener.clear(); files.clearLongCheckpoints();
       sessionGuard.bump();
+      chatTitleGenerator.cancel();
       quickAsk?.cancelAll();
       quickAskPanel?.reset();
       refreshInFlight = null;
@@ -1726,6 +1729,7 @@ app.whenReady().then(() => {
     // From here on, any refresh that is still running is stale and its result is dropped.
     generatedFiles.clear(); artifactOpener.clear(); files.clearLongCheckpoints();
     sessionGuard.bump();
+    chatTitleGenerator.cancel();
     const { baseUrl, refreshToken, installationId } = gatewayAuth;
     let serverRevoked = false;
     let warning = '';
@@ -1957,7 +1961,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?readAloud.stop('chat'):false);
   ipcMain.handle('chat:generate-title',(e,prompt)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?chatTitleGenerator.request(prompt):null);
-  ipcMain.on('chat:start', (_e, req) => {chatTitleGenerator.cancel();return startChat(req);});
+  ipcMain.on('chat:start', (_e, req) => startChat(req));
   ipcMain.on('chat:stop', () => {
     files.clearLongCheckpoints();
     if (chatAbort) {

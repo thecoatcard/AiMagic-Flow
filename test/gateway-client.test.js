@@ -1219,3 +1219,15 @@ test('JSON format never uses the text suffix continuation after a partial provid
  }),{code:'PROVIDER_INTERRUPTED'});
  assert.equal(calls,1);
 });
+test('exact fast-admission concurrent denial waits with identical body/key and supports cancel',async()=>{
+ const reqs=[],status=[];const denial=()=>Response.json({code:'QUOTA_EXCEEDED',error:'Gateway quota exceeded for this request',quota_reason:'concurrent'},{status:429,headers:{'Retry-After':'1'}});
+ const result=await streamFlowChat({gatewayUrl:'https://gateway.example.invalid',accessToken:'fixture',text:'Test admission',onAdmissionWaiting:x=>status.push(x),admissionRetryDelayMs:1,fetchImpl:async(_url,req)=>{reqs.push(req);return reqs.length<3?denial():new Response('event: delta\ndata: {"text":"Success"}\n\nevent: completed\ndata: {"state":"SUCCEEDED"}\n\n',{headers:{'Content-Type':'text/event-stream'}})}});
+ assert.equal(result.text,'Success');assert.equal(reqs.length,3);assert.equal(new Set(reqs.map(x=>x.headers['Idempotency-Key'])).size,1);assert.equal(new Set(reqs.map(x=>x.body)).size,1);assert.deepEqual(status,[true,true,false]);
+ const stop=new AbortController();let calls=0;const waiting=[];await assert.rejects(streamFlowChat({gatewayUrl:'https://gateway.example.invalid',accessToken:'fixture',text:'Stop while waiting',signal:stop.signal,onAdmissionWaiting:x=>{waiting.push(x);if(x)stop.abort()},fetchImpl:async()=>{calls++;return denial()}}),{name:'AbortError'});assert.equal(calls,1);assert.deepEqual(waiting,[true,false]);
+});
+test('admission wait never retries a receipt, unknown response or another quota reason',async()=>{
+ const base={code:'QUOTA_EXCEEDED',error:'Gateway quota exceeded for this request',quota_reason:'concurrent'};
+ for(const response of [Response.json({...base,request_id:'existing'},{status:429,headers:{'Retry-After':'1'}}),Response.json(base,{status:429}),Response.json({...base,quota_reason:'tokens'},{status:429,headers:{'Retry-After':'1'}}),Response.json({...base,code:'OUTCOME_UNKNOWN'},{status:429,headers:{'Retry-After':'1'}})]){
+  let calls=0;await assert.rejects(streamFlowChat({gatewayUrl:'https://gateway.example.invalid',accessToken:'fixture',text:'Test admission',onAdmissionWaiting:()=>assert.fail('unexpected wait'),fetchImpl:async()=>{calls++;return response}}));assert.equal(calls,1);
+ }
+});

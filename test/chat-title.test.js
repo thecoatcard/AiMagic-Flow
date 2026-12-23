@@ -18,3 +18,11 @@ test('title timeout returns fallback without a repeated provider call',async()=>
 test('existing short gateway generate can disable transport retries',async()=>{
  let calls=0;await assert.rejects(generateFlow({gatewayUrl:'https://fixture.invalid',accessToken:'fixture',operation:FLOW_OPERATIONS.SOLVE,text:'A title',tools:[],retry:false,idempotencyKey:'title-test-12345678',fetchImpl:async(_url,req)=>{calls++;const body=JSON.parse(req.body);assert.equal(body.operation,'flow_solve');assert.equal(body.model,'text_fast');assert.deepEqual(body.tools,[]);return new Response(JSON.stringify({error:'Unavailable',code:'TEST_UNAVAILABLE'}),{status:503,headers:{'content-type':'application/json'}})}}));assert.equal(calls,1);
 });
+test('low-priority title canceled before dispatch on foreground request or account change',async()=>{
+ let scope=1,calls=0;const g=createGenerator({getScope:()=>scope,idleDelayMs:25,generate:async()=>{calls++;return {text:'Java Roadmap'}}});
+ const keep=setTimeout(()=>{},150);
+ let one=g.request('Create a Java Roadmap');g.cancel();assert.equal(await one,null);await new Promise(r=>setTimeout(r,35));assert.equal(calls,0);
+ one=g.request('Create a Java Roadmap');scope=2;assert.equal(await one,null);assert.equal(calls,0);
+ one=g.request('Create a Java Roadmap');assert.equal(await one,'Java Roadmap');assert.equal(calls,1);
+ clearTimeout(keep);
+});

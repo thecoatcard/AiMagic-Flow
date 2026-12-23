@@ -31,6 +31,12 @@ if(!process.versions.electron){
   await wait("document.querySelector('.flow-attachment-chip .flow-attachment-name')?.textContent==='private-fixture.txt'");
   await say('Review my attachment');const first=await request(1),origin=first.conversationId;
   assert.ok(origin&&first.attachments?.length===1);
+  send(first.requestId,'chat:activity',{message:'Waiting for available AI capacity',admissionWait:true});
+  await wait("chatActivityView?.head.textContent.includes('Waiting for available AI capacity')");
+  assert.equal(await run("chatActivityView.model.steps.length"),0);
+  assert.equal(await run("document.getElementById('aiMagic-chat-stop-btn').checkVisibility()"),true);
+  send(first.requestId,'chat:activity',{message:null,admissionWait:true});
+  await wait("!chatActivityView.head.textContent.includes('Waiting for available AI capacity')");
   send(first.requestId,'chat:chunk','FIRST PARTIAL');
   send(first.requestId,'chat:tool-activity',{id:'tool1',phase:'start',label:'Reading fixture'});
   await wait("chatStreamEl?.textContent.includes('FIRST PARTIAL')");

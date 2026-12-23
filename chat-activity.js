@@ -294,7 +294,7 @@
       if (this.toolMode && this.model) this.model.setMetrics(value);
     }
     setWorkingLabel(value) {
-      if(!this.toolMode||!this.model||this.model.finished||value!=='Synthesizing retrieved sources')return;
+      if(!this.toolMode||!this.model||this.model.finished||!['Synthesizing retrieved sources','Waiting for available AI capacity',null].includes(value))return;
       this.workingLabel=value;this._paintToolSummary(this.model.snapshot(),false);
     }
 
@@ -498,7 +498,7 @@
         const n = steps.filter(s => s.status === status).length;
         return n ? [`${n} ${status === 'unknown' ? 'unconfirmed' : status === 'cancelled' ? 'stopped' : 'failed'}`] : [];
       });
-      const label = [!finished ? (active?.label||this.workingLabel||null) : null, skillSummary, summary, ...outcomes].filter(Boolean).join(' · ');
+      const label = [!finished ? (this.workingLabel||active?.label||null) : null, skillSummary, summary, ...outcomes].filter(Boolean).join(' · ');
       if (count||!finished) {
         this._setText(label||'Working');
         this.head.setAttribute('aria-label', `${label||'Working; no tool calls or skills reported yet'}; toggle activity history`);
