@@ -66,6 +66,49 @@ export function isSafeDiagramSource(code) {
   if(/@\s*\{[^}]*\b(?:img|icon|href|url|style|css)\s*:/is.test(code)) return false;
   return true;
 }
+// Only standalone flowchart presentation directives whose entire syntax is
+// recognized can be discarded. Never send source CSS to Mermaid. Deny unknown
+// values, functions, URLs, directives, mixed statements, and multiline labels.
+function removableFlowStyle(line) {
+  const match = line.match(/^\s*(classDef|style|linkStyle)\s+([A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*)\s+(.+?)\s*;?\s*$/);
+  if (!match) return false;
+  const [,,targets,body] = match;
+  if (match[1] === 'linkStyle' ? !/^(?:default|\d+(?:,\d+)*)$/.test(targets) : !/^[A-Za-z_][\w-]*(?:,[A-Za-z_][\w-]*)*$/.test(targets)) return false;
+  const declarations = body.split(',');
+  if (!declarations.length || declarations.length > 16) return false;
+  const colors = /^(?:#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|black|white|gray|grey|red|green|blue|yellow|orange|purple|pink|brown|cyan|magenta|navy|teal|silver|lime|gold|none|transparent)$/i;
+  return declarations.every(raw => {
+    const pair = raw.trim().match(/^([a-z-]+)\s*:\s*([^;]+)$/i);
+    if (!pair) return false;
+    const [,key,value] = pair;
+    if (['fill','stroke','color'].includes(key)) return colors.test(value);
+    if (['stroke-width','font-size','rx','ry'].includes(key)) return /^\d{1,3}(?:\.\d{1,2})?(?:px|pt)?$/.test(value);
+    if (['opacity','fill-opacity','stroke-opacity'].includes(key)) return /^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(value);
+    if (key==='font-weight') return /^(?:normal|bold|[1-9]00)$/.test(value);
+    if (key==='stroke-dasharray') return /^(?:none|\d{1,3}(?:[ ]+\d{1,3}){0,5})$/.test(value);
+    return false;
+  });
+}
+export function prepareDiagramSource(code) {
+  if (typeof code !== 'string' || code.length > 20000) return null;
+  if (isSafeDiagramSource(code)) return code;
+  // Other Mermaid diagram grammars use class/style-like words structurally.
+  // Restrict recovery to explicitly recognized flowchart declarations only.
+  if (!/^\s*(?:flowchart|graph)\s+(?:TB|TD|BT|LR|RL)\b/i.test(code)) return null;
+  let quoted=false, depth=0, removed=0;
+  const normalized=code.split(/\r?\n/).map(line=>{
+    if(!quoted&&depth===0&&removableFlowStyle(line)){removed++;return '';}
+    for(let i=0;i<line.length;i++){
+      if(line[i]==='\\'){i++;continue;}
+      if(line[i]==='"'){quoted=!quoted;continue;}
+      if(quoted)continue;
+      if('([{'.includes(line[i]))depth++;
+      else if(')]}'.includes(line[i]))depth=Math.max(0,depth-1);
+    }
+    return line;
+  }).join('\n');
+  return removed>0&&isSafeDiagramSource(normalized)?normalized:null;
+}
 export function makeThemeVariables(p) {
   const result = {
     darkMode:p.dark, background:p.surface,

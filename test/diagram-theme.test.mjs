@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {contrast,makeDiagramPalette,makeThemeVariables,rgbToHex,isSafeDiagramSource} from '../chat-diagram-theme.mjs';
+import {contrast,makeDiagramPalette,makeThemeVariables,rgbToHex,isSafeDiagramSource,prepareDiagramSource} from '../chat-diagram-theme.mjs';
 
 test('diagram role text/edge contrast and pie values remain readable',()=>{
   for(const config of [
@@ -31,4 +31,14 @@ test('untrusted custom style, links and resource directives are rejected; regula
   ]) assert.equal(isSafeDiagramSource(code),false,code);
   assert.equal(isSafeDiagramSource('classDiagram\n class Animal\n Animal <|-- Dog'),true);
   assert.equal(isSafeDiagramSource('flowchart TD\nA([Start]) --> B{Check?}\nB --> C[(Storage)]'),true);
+});
+
+test('only recognized standalone static flowchart presentation is removed before parsing',()=>{
+ const base='graph TB\nsubgraph Client ["Client Layer"]\n direction LR\n Mob[("Mobile Apps")]\n Web["Web Browser"]\nend\n Mob -->|HTTPS| Web';
+ const cosmetic='\n classDef client fill:#e8f3ff,stroke:#3567ab,stroke-width:2px;\n class Mob,Web client\n style Client fill:#eef,stroke:#445\n linkStyle 0 stroke:#445,stroke-width:2px';
+ const normalized=prepareDiagramSource(base+cosmetic);assert.ok(normalized);assert.ok(normalized.startsWith(base));assert.match(normalized,/class Mob,Web client/);assert.doesNotMatch(normalized,/style Client|classDef|linkStyle/);assert.ok(isSafeDiagramSource(normalized));
+ for(const bad of ['\n style Client fill:url(https://example.invalid/image)','\n classDef bad fill:#fff,stroke:url(#a)','\n style Client fill:red;click Mob "https://example.invalid"','\n classDef bad background-image:url(https://example.invalid/x)','\n classDef bad fill:red,behavior:evil','\n linkStyle 0 stroke:red\n click Mob "https://example.invalid"','\n %%{init:{}}%%','\n A["foo\n style A fill:red\nbar"]','\n style Client fill:red\n A@{img:"https://example.invalid/x",shape:img}'])assert.equal(prepareDiagramSource(base+bad),null,bad);
+ assert.equal(prepareDiagramSource(base+'\n A[foo\n style A fill:red\nbar]'),null);
+ assert.equal(prepareDiagramSource('classDiagram\n class Animal\n classDef thing fill:red'),null);
+ assert.equal(prepareDiagramSource('graph TD\n'+ 'A'.repeat(20000)),null);
 });

@@ -174,7 +174,19 @@ function artifactInstruction(format,guidance=''){
     'VALIDATION: Before returning JSON, check field names, format, values, structure, completeness, references and internal consistency. Do not claim a file was produced, opened, rendered or verified; the local runtime determines the actual outcome.'
   ].filter(Boolean).join('\n\n');
 }
-const bad=()=>{throw Error('The document plan was invalid or exceeded safe file limits. Request a smaller or simpler file.');};
+const artifactError=(code,message)=>Object.assign(Error(message),{code});
+const bad=()=>{throw artifactError('FLOW_ARTIFACT_PLAN_INVALID','The document plan was invalid or exceeded safe file limits. Request a smaller or simpler file.');};
+function artifactExportError(error){
+  switch(error?.code){
+    case 'FLOW_ARTIFACT_SOURCE_LIMIT':return 'The source material or generated document exceeds the safe export limits. No partial synthesis was created for that format; narrow the request.';
+    case 'FLOW_ARTIFACT_PLAN_INVALID':return 'The AI did not return a complete valid document plan. No file was created. Try again or split the requested document into sections.';
+    case 'FLOW_ARTIFACT_FONT_UNAVAILABLE':return 'The PDF contains text that cannot be rendered with available fonts. No text was silently removed. Try a Word document instead.';
+    case 'FLOW_ARTIFACT_RENDER_FAILED':return 'The document renderer could not create the file. No file was saved.';
+    case 'FLOW_ARTIFACT_STORAGE_FAILED':return 'The document was generated but could not be stored securely on this device. No download was created.';
+    case 'FLOW_ARTIFACT_CANCELLED':return 'Document generation was cancelled. No file was created.';
+    default:return 'Could not complete the export. Check source access or try again.';
+  }
+}
 const ctrl=/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 const plain=v=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
 function fields(o,allowed){if(!plain(o)||Object.keys(o).some(k=>!allowed.includes(k)))bad();}
@@ -239,7 +251,7 @@ async function renderBuffer(plan,format){
     const PDFDocument=require('pdfkit');
     const doc=new PDFDocument({size:'A4',margin:48,info:{Title:plan.title,Producer:'AiMagic Flow'}});
     const parts=[];let size=0;
-    const output=new Promise((resolve,reject)=>{doc.on('data',chunk=>{size+=chunk.length;if(size>MAX_FILE_BYTES){doc.destroy(Error('PDF exceeded file limit'));return;}parts.push(chunk);});doc.on('end',()=>resolve(Buffer.concat(parts)));doc.on('error',reject);});
+    const output=new Promise((resolve,reject)=>{doc.on('data',chunk=>{size+=chunk.length;if(size>MAX_FILE_BYTES){doc.destroy(Error('PDF exceeded file limit'));return;}parts.push(chunk);});doc.on('end',()=>resolve(Buffer.concat(parts)));doc.on('error',reject);doc.on('close',()=>reject(Error('PDF closed before completion')));});
     try{
       // Fixed system fonts only. No user/model path can be read.
       const root=process.env.WINDIR||'C:\\Windows';
@@ -262,7 +274,7 @@ async function renderBuffer(plan,format){
             }
           }catch{}
         }
-        throw Error('A required Unicode font is unavailable on this PC.');
+        throw artifactError('FLOW_ARTIFACT_FONT_UNAVAILABLE','A required Unicode font is unavailable on this PC.');
       }
       function lines(text,max,size,bold=false){
         doc.fontSize(size);
@@ -343,7 +355,7 @@ async function renderBuffer(plan,format){
         }
       }
       doc.end();return await output;
-    }catch(e){doc.destroy();await output.catch(()=>{});throw e;}
+    }catch(e){doc.destroy(e);await output.catch(()=>{});throw e;}
   }
   if(format==='xlsx'){
     const ExcelJS=require('exceljs');const book=new ExcelJS.Workbook();book.creator='AiMagic Flow';book.title=plan.title;
@@ -395,9 +407,9 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     const account=owner();
     if(!account||signal?.aborted)throw Error('Sign in to create a document.');
     const plan=parsePlan(raw,format);
-    const bytes=await render(plan,format);
-    verifyMagic(bytes,format);
-    if(signal?.aborted||owner()!==account)throw Error('Document request was cancelled.');
+    let bytes;
+    try{bytes=await render(plan,format);verifyMagic(bytes,format);}catch(e){if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE')throw e;throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document rendering failed.');}
+    if(signal?.aborted||owner()!==account)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
     let total=bytes.length;
     for(const [id,record] of records){
       if(!find(id))records.delete(id);
@@ -411,7 +423,7 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     const id=crypto.randomUUID();
     const createdAt=now();
     const card=Object.freeze({id,name:plan.filename,format,bytes:bytes.length,expiresAt:createdAt+TTL_MS});
-    vault?.put('file',id,{card,createdAt,bytes:bytes.toString('base64')});
+    try{vault?.put('file',id,{card,createdAt,bytes:bytes.toString('base64')});}catch{throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','Secure document storage failed.');}
     records.set(id,{account,card,bytes,createdAt:now()});
     return card;
   }
@@ -444,11 +456,28 @@ function downloadHandler({store,getWindow,getGeneration,showSaveDialog,getDownlo
     finally{busy=false;}
   };
 }
+function combinedArtifactUsage(a,b){if(!a||!b)return null;const n=(v)=>Number.isFinite(v)?v:0;const tokens=u=>({input:n(u.input_tokens??u.inputTokens??u.promptTokenCount),output:n(u.output_tokens??u.outputTokens??(n(u.candidatesTokenCount)+n(u.thoughtsTokenCount)))});const x=tokens(a),y=tokens(b);return {input_tokens:x.input+y.input,output_tokens:x.output+y.output};}
 async function generateArtifact({format,guidance,prompt,history,signal,stream,store,auth}){
-  const out=await stream({...auth,model:'text_fast',text:prompt,history,systemInstruction:artifactInstruction(format,guidance),tools:[],signal});
-  if(out.aborted||signal?.aborted)return null;
-  const card=await store.create(out.text,format,{signal});
-  return {card,usage:out.usage};
+  const instruction=artifactInstruction(format,guidance);
+  const extra='\n\nFORMAT CHECK: for PDF and DOCX, code samples belong inside paragraphs as JSON strings with escaped newlines and quotes, not a new code property. Table rows must match header width. Do not include extra fields. Close every array and object.';
+  let previousUsage=null;
+  for(let attempt=0;attempt<2;attempt++){
+    if(signal?.aborted)return null;
+    const retryNote=attempt?'\n\nRECOVERY: The previous completed response was not a valid complete plan. Regenerate the requested document from scratch using the exact schema. Return one complete JSON object only; do not append to the previous response. Avoid malformed code strings, keep sections focused, and preserve every requested topic. If the full requested depth cannot fit, explicitly label the scope.':'';
+    const out=await stream({...auth,model:'text_fast',text:prompt,history,systemInstruction:instruction+extra+retryNote,tools:[],signal,temperature:0.2,continuationRetry:true});
+    if(out.aborted||signal?.aborted)return null;
+    try{
+      if(out.truncated===true)bad();
+      parsePlan(out.text,format);
+    }catch(e){
+      if(e?.code!=='FLOW_ARTIFACT_PLAN_INVALID'||attempt!==0)throw e;
+      previousUsage=out.usage;continue;
+    }
+    if(signal?.aborted)return null;
+    const card=await store.create(out.text,format,{signal});
+    return {card,usage:attempt?combinedArtifactUsage(previousUsage,out.usage):out.usage};
+  }
+  bad();
 }
 // Grounded synthesis is separate from raw export. It receives only verified
 // excerpts from the current authorized retrieval, with no tools or chat history.
@@ -466,6 +495,7 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
   if(Buffer.byteLength(systemInstruction,'utf8')>CHAT_LIMITS.systemInstruction)throw limitError();
   const out=await stream({...auth,model:'text_fast',text,history:[],systemInstruction,tools:[],signal});
   if(out.aborted||signal?.aborted)return null;
+  if(out.truncated===true)bad();
   const parsed=parsePlan(out.text,format);
   // Refuse ungrounded plans, fabricated references and novel web URLs. This
   // checks reference provenance, not semantic entailment of all model claims.
@@ -499,4 +529,4 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
   const card=await store.create(finalPlan,format,{signal});
   return {card,usage:out.usage};
 }
-module.exports={publicEvidence,appEvidence,routeFiles,evidencePlan,generateEvidenceArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,MAX_PLAN_BYTES,MAX_FILE_BYTES};
+module.exports={publicEvidence,appEvidence,routeFiles,evidencePlan,generateEvidenceArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,artifactExportError,MAX_PLAN_BYTES,MAX_FILE_BYTES};

@@ -128,7 +128,10 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
    // never a new read/write or approval grant. Only a finalized current user
    // transcript can choose a skill, never tool arguments or output.
    if(['composio_search','web_search'].includes(call.name)&&response.status==='ok'&&authorization?.text&&authorization.isCurrent?.()){
-     const hint=skillHint(authorization.text);
+     // Derive generic workflow context only from the adapter's exact-schema
+     // discovery results, never from provider prose, model query, or guesses.
+     const exact=call.name==='composio_search'&&Array.isArray(response.tools)?response.tools.filter(t=>t?.schemaStatus==='available'&&plain(t.inputSchema)&&/^GMAIL_[A-Z0-9_]+$/.test(t.tool||'')&&t.toolkit==='gmail'):[];
+     const hint=skillHint(authorization.text,{discoveredToolkit:exact.length?'gmail':undefined});
      if(hint&&ctx.isUserRequestCurrent()&&Buffer.byteLength(JSON.stringify({...response,localWorkflow:hint}),'utf8')<=MAX_RESULT_BYTES)response.localWorkflow=hint;
    }
    progress(owner,call,response);

@@ -20,13 +20,13 @@ const entries=[
  ['discernment-nudge','Discernment Nudge','Learning',/\b(?:recommend|should i|estimate|forecast|evaluate|decision|tradeoffs?|projections?)\b/i,
   'Highlight assumptions and checks before acting on advice.',
   'For consequential decisions identify the assumption most likely to change the answer. Offer one concrete verification step suited to the user’s context. Skip unnecessary prompts for simple factual requests.'],
- ['doc-coauthoring','Document Coauthoring','Writing',/\b(?:co-?author|proposal|technical spec|decision doc|write documentation|design doc)\b/i,
+ ['doc-coauthoring','Document Coauthoring','Writing',/\b(?:co-?author|proposal|technical spec|decision doc|write documentation|design doc|professional report|formal report|research report|project report|white paper|briefing document|(?:write|draft|prepare|create|compose|make)\b[^.!?\n]{0,60}\b(?:document|report)\b(?!\s+(?:parser|reader|writer|converter|generator|library|app|software|editor)))\b/i,
   'Shape proposals and specifications around their readers.',
   'Identify the intended reader and the decision the document should support. Draft from available facts, mark missing inputs, and check that a reader unfamiliar with the conversation can understand the result.'],
  ['docx','Word Documents · DOCX','Documents',/\b(?:docx|word (?:document|file|report))\b/i,
   'Structure Word documents with real headings, lists and tables.',
   'Use hierarchical headings, separate paragraphs, native bullets and consistent table widths. Keep related text together and check page margins.'],
- ['frontend-design','Frontend Design','Development',/\b(?:front[ -]?end|landing page|web design|design (?:a |an )?(?:website|dashboard|ui)|user interface)\b/i,
+ ['frontend-design','Frontend Design','Development',/\b(?:front[ -]?end|landing page|web design|user interface|\b(?:design|create|build|make|redesign|revamp|polish|improve)\b[^.!?\n]{0,80}\b(?:website|web ?app|dashboard|ui|interface|app layout)\b|\b(?:website|web ?app|dashboard|ui|interface)\b[^.!?\n]{0,80}\b(?:premium|modern|beautiful|good[ -]looking|responsive|polished)\b)\b/i,
   'Design distinctive, responsive interfaces for the intended audience.',
   'Start with the intended audience, product and main task; choose a distinctive visual direction rather than defaulting to generic cards. Establish grid, type hierarchy, spacing, contrast, responsive behavior, real keyboard focus, reduced motion and loading, empty and error states. Use only supported output elements; label any unbuilt concept as a proposal.'],
  ['internal-comms','Internal Communications','Writing',/\b(?:internal comm(?:s|unications)|team update|company announcement|status report|weekly update|incident report)\b/i,
@@ -38,7 +38,7 @@ const entries=[
  ['pdf','PDF','Documents',/\bpdfs?\b/i,
   'Organize paginated documents and preserve readable tables.',
   'Plan page flow, Unicode typography, section hierarchy, wrapping and repeated table headers. Check rendered pages and extracted text before claiming validation.'],
- ['pptx','PowerPoint · PPTX','Documents',/\b(?:pptx?|powerpoint|slide deck|presentation)\b/i,
+ ['pptx','PowerPoint · PPTX','Documents',/\b(?:pptx?|powerpoint|slide deck|presentation|(?:make|create|design|prepare|build|turn)\b[^.!?\n]{0,80}\bslides\b)\b/i,
   'Turn material into a coherent slide deck with speaker notes.',
   'Give each slide one takeaway. Use concise titles and at most four short bullets. Put detail in speaker notes, use a consistent visual theme and check for clipping.'],
  ['skill-creator','Skill Creator','Development',/\b(?:skill creator|(?:create|design|build|write|evaluate|improve) (?:a |an |my )?(?:agent |new )?skill)\b/i,
@@ -50,19 +50,19 @@ const entries=[
  ['theme-factory','Theme Factory','Design',/\b(?:theme factory|color palette|design tokens|visual theme|theme for|theme my)\b/i,
   'Build a reusable palette and typography system.',
   'Choose a palette that supports the purpose and existing brand. Define background, surface, text, accent and semantic colors with accessible contrast, pair complementary type styles and show consistent usage. If the renderer supports only preset themes, choose the closest supported preset rather than invent unsupported tokens.'],
- ['web-artifacts-builder','Web Artifacts Builder','Development',/\b(?:web artifact|interactive (?:dashboard|web|prototype|widget)|single[ -]page app)\b/i,
+ ['web-artifacts-builder','Web Artifacts Builder','Development',/\b(?:web artifact|interactive (?:dashboard|web|prototype|widget|website|tool|calculator)|single[ -]page app)\b/i,
   'Plan interactive web components, state and navigation.',
   'Break the interface into components and state transitions. Prefer the simplest architecture that fits. Include functional controls, responsive layout, accessible interaction and a verification plan.'],
  ['webapp-testing','Web App Testing','Development',/\b(?:playwright|web ?app testing|test (?:my |the |a )?(?:website|web ?app)|browser test|end.to.end test)\b/i,
   'Design browser tests for real user journeys and failure modes.',
   'Define user-visible assertions, inspect rendered state before choosing locators, use stable roles and explicit readiness checks. Cover failed requests, keyboard interaction and narrow layouts. Distinguish suggested tests from executed tests.'],
- ['xlsx','Excel Workbooks · XLSX','Documents',/\b(?:xlsx|excel (?:sheet|workbook|spreadsheet|file))\b/i,
+ ['xlsx','Excel Workbooks · XLSX','Documents',/\b(?:xlsx|excel (?:sheet|workbook|spreadsheet|file)|(?:spreadsheet|tracker|table)\b[^.!?\n]{0,60}\b(?:in|as|for)\s+excel)\b/i,
   'Organize spreadsheet data, column types and readable formatting.',
   'Use descriptive sheet names, unique headers and typed values. Preserve source precision, separate assumptions from results and verify totals. Follow the local renderer restrictions on formulas and links.']
 ];
 const anthropicSkills=Object.freeze(entries.map(([slug,name,category,trigger,description,note])=>Object.freeze({
  id:'anthropic-'+slug,name,category,description,note,trigger,toolkit:'anthropic',version:'1.0.0',
- defaultInstalled:true,defaultEnabled:category==='Documents',
+ defaultInstalled:true,defaultEnabled:true,
  permissions:Object.freeze(['Guidance only. No additional app access or scripts.',slug==='doc-coauthoring'?'Independent Flow workflow for Document Coauthoring.':'Adapted by Flow from Anthropic Skills · 719bc4d.'])
 })));
 module.exports={anthropicSkills};

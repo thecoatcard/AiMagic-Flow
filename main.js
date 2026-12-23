@@ -1098,7 +1098,7 @@ async function* streamFlowChatChunks(params, stream = streamFlowChat) {
 
 // Live Voice (plan phase 3). Spoken app requests use the same tools and approvals as text chat. Gate: liveVoice.
 liveVoiceService = createLiveVoiceService({
-  skillHint: text => skills.voiceHint(text),
+  skillHint: (text, context) => skills.voiceHint(text, context),
   ipcMain,
   fromMainWindow: (e) => !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame,
   getEngine: () => flowEngine,
@@ -1361,7 +1361,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         return finish('Created '+cards.map(c=>c.name).join(', ')+'.');
       }catch(error){
         return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'. ':'')+
-          (error?.code==='FLOW_ARTIFACT_SOURCE_LIMIT'?'The source material or generated document exceeds the safe export limits. No partial synthesis was created for that format; narrow the request.':'Could not complete the export. Check source access or try a smaller document.'));
+          files.artifactExportError(error));
       }
     })() : documentAttachments ? await (async () => {
       const result = await documentRequest({ stream: measuredStream, auth, prompt, systemInstruction:buildSystemInstruction(assistantModeNote({mode:quick?'quick':'chat',attachments:true})),

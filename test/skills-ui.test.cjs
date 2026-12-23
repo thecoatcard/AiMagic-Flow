@@ -38,6 +38,8 @@ if(!process.versions.electron){
     getAccount:()=>auth.email,isSignedIn:()=>auth.authenticated===true,
     store:{read:key=>storeMap.get(key),write:(key,value)=>storeMap.set(key,value)}
   }):null;
+  // Exercise installation for an explicit saved opt-out; a new account defaults to reviewed guidance.
+  if(realSkills){for(const id of ['gmail-workflow','sheets-workflow'])assert.equal(realSkills.set({id,installed:false}).ok,true);}
   const handlers={
    'auth:session-status':()=>auth,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
    'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
@@ -113,7 +115,7 @@ if(!process.versions.electron){
   release();defer=null;await delay(100);assert.equal(await run(()=>document.querySelectorAll('.skill-card').length),0);
   auth=user('second@example.invalid');w.webContents.send('auth:session-changed',auth);
   await wait(()=>document.querySelectorAll('.skill-card').length===22);
-  assert.ok(await run(()=>document.querySelector('[data-skill-id="gmail-workflow"]').textContent.includes('Not installed')));
+  assert.ok(await run(()=>document.querySelector('[data-skill-id="gmail-workflow"]').textContent.includes('Enabled')));
   assert.equal(changed.length,3);
   await run(()=>document.getElementById('skills-anthropic').click());
   await wait(()=>document.querySelectorAll('.skill-card').length===19);
@@ -124,13 +126,16 @@ if(!process.versions.electron){
     await shot('anthropic-catalog');
   }
   await run(()=>document.querySelector('[data-skill-id="anthropic-frontend-design"] .skill-toggle').click());
+  await wait(()=>document.querySelector('[data-skill-id="anthropic-frontend-design"] .skill-toggle')?.textContent==='Enable');
+  assert.deepEqual(changed.at(-1),{id:'anthropic-frontend-design',enabled:false});
+  await run(()=>document.querySelector('[data-skill-id="anthropic-frontend-design"] .skill-toggle').click());
   await wait(()=>document.querySelector('[data-skill-id="anthropic-frontend-design"] .skill-toggle')?.textContent==='Disable');
   assert.deepEqual(changed.at(-1),{id:'anthropic-frontend-design',enabled:true});
   await run(()=>document.querySelector('[data-skill-id="anthropic-frontend-design"] .skill-toggle').click());
   await wait(()=>document.querySelector('[data-skill-id="anthropic-frontend-design"] .skill-toggle')?.textContent==='Enable');
   assert.deepEqual(changed.at(-1),{id:'anthropic-frontend-design',enabled:false});
   await run(()=>document.getElementById('skills-enabled').click());
-  await wait(()=>document.querySelectorAll('.skill-card').length===5);
+  await wait(()=>document.querySelectorAll('.skill-card').length===21);
   assert.equal(external,0);w.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
 }

@@ -263,7 +263,13 @@ function renderDiagram(host, code) {
       mountStaticDiagram(host,svg,()=>loadMermaid(window.AiMagicMermaidUrl || MERMAID_URL).then(mermaid=>mermaid.render(code)));
       host.removeAttribute('aria-busy');
     })
-    .catch(() => { if (host.isConnected && diagramVersions.get(host) === version) host.outerHTML = renderPlainCode(code, 'mermaid'); });
+    .catch(error => {
+      if (!host.isConnected || diagramVersions.get(host) !== version) return;
+      const message = error?.message === 'Unsupported diagram directives'
+        ? 'Diagram uses unsupported elements or exceeds the safe size limit. Source shown below.'
+        : 'Diagram could not be rendered. Source shown below.';
+      host.outerHTML = `<div class="aiMagic-rich-pending" role="status">${escapeHtml(message)}</div>` + renderPlainCode(code, 'mermaid');
+    });
 }
 
 // Replaces the placeholders in a finished answer with charts, widgets and diagrams. A block that cannot be drawn stays as code.

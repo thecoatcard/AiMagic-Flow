@@ -1,5 +1,5 @@
 import mermaid from 'mermaid';
-import { makeDiagramPalette, makeThemeVariables, isSafeDiagramSource } from './chat-diagram-theme.mjs';
+import { makeDiagramPalette, makeThemeVariables, prepareDiagramSource } from './chat-diagram-theme.mjs';
 
 let counter = 0;
 let queue = Promise.resolve();
@@ -113,7 +113,8 @@ function cleanRenderedSvg(svg, palette, shapes) {
 // Mermaid initializes a global configuration; serialize renders so palettes can't race.
 window.AiMagicMermaid = {
   async render(code) {
-    if (!isSafeDiagramSource(code)) throw new Error('Unsupported diagram directives');
+    const normalized = prepareDiagramSource(code);
+    if (!normalized) throw new Error('Unsupported diagram directives');
     const palette = resolvePalette();
     const job = queue.catch(()=>{}).then(async()=>{
       mermaid.initialize({
@@ -135,7 +136,7 @@ window.AiMagicMermaid = {
       document.body.append(staging);
       try {
         const shapes = new Map();
-        const parsed = await mermaid.mermaidAPI.getDiagramFromText(code);
+        const parsed = await mermaid.mermaidAPI.getDiagramFromText(normalized);
         if (typeof parsed.db.getVertices === 'function') {
           for (const node of parsed.db.getVertices().values()) {
             const type = node.shape || node.type;
@@ -143,7 +144,7 @@ window.AiMagicMermaid = {
             if (role && typeof node.domId === 'string') shapes.set(node.domId,role);
           }
         }
-        const {svg} = await mermaid.render('aiMagicMermaid' + (++counter),code,staging);
+        const {svg} = await mermaid.render('aiMagicMermaid' + (++counter),normalized,staging);
         return cleanRenderedSvg(svg,palette,shapes);
       } finally { staging.remove(); }
     });

@@ -537,6 +537,7 @@ async function streamFlowChat({
     throw stateOnlyError(payload, response.status);
   }
   let completed = false;
+  let truncated = false;
   let accumulated = '';
   let requestId = null;
   let modelUsed = null;
@@ -574,6 +575,7 @@ async function streamFlowChat({
     }
     if (event === 'completed') {
       completed = true;
+      truncated = data?.truncated === true;
       if (data?.model_used) modelUsed = data.model_used;
       if (data?.usage) usage = data.usage;
       if (data?.state) state = data.state;
@@ -680,6 +682,7 @@ async function streamFlowChat({
     usage,
     state: signal?.aborted ? 'CANCELLED' : (state || 'SUCCEEDED'),
     aborted: !!signal?.aborted,
+    ...(truncated && { truncated: true }),
     idempotencyKey: key,
     toolCalls,
   };

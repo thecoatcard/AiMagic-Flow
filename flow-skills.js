@@ -8,8 +8,8 @@ const STUDY=' For explicitly requested educational/study/interview notes, explai
 const {anthropicSkills}=require('./anthropic-skills');
 const SKILLS=Object.freeze([
  Object.freeze({id:'notion-notes',name:'Notion Notes',description:'Find, organize and publish clear notes in the right Notion page.',toolkit:'notion',category:'Notes',version:'1.0.0',permissions:Object.freeze(['Connected Notion search/read','Reviewed Notion page and block changes']),defaultInstalled:true,note:NOTION_BASE}),
- Object.freeze({id:'gmail-workflow',name:'Gmail Workflow',description:'Find relevant emails and prepare replies grounded in the right thread.',toolkit:'gmail',category:'Communication',version:'1.0.0',permissions:Object.freeze(['Connected Gmail search/read','Reviewed draft and send actions']),defaultInstalled:false,note:'Search narrowly by sender, subject or date; verify the exact thread and latest message before summarizing or drafting. Distinguish received, sent, and draft messages. Use only confirmed recipients and user-approved attachments. No send/reply without existing manual review, and do not describe a draft as sent. Report the verified outcome or uncertainty.'}),
- Object.freeze({id:'sheets-workflow',name:'Google Sheets Workflow',description:'Locate the correct spreadsheet and range before analyzing or updating rows.',toolkit:'googlesheets',category:'Productivity',version:'1.0.0',permissions:Object.freeze(['Connected Google Sheets search/read','Reviewed spreadsheet changes']),defaultInstalled:false,note:'Search spreadsheets by name, confirm the exact spreadsheet and tab, then read only relevant cell ranges. Preserve formulas, formatting and unrelated cells. Ask if multiple destination ranges match; use bounded, reviewed targeted updates and verify the resulting range. Do not claim a write succeeded without its receipt.'}),
+ Object.freeze({id:'gmail-workflow',name:'Gmail Workflow',description:'Find relevant emails and prepare replies grounded in the right thread.',toolkit:'gmail',category:'Communication',version:'1.0.0',permissions:Object.freeze(['Connected Gmail search/read','Reviewed draft and send actions']),defaultInstalled:true,note:'Search narrowly by sender, subject or date; verify the exact thread and latest message before summarizing or drafting. Distinguish received, sent, and draft messages. Use only confirmed recipients and user-approved attachments. No send/reply without existing manual review, and do not describe a draft as sent. Report the verified outcome or uncertainty.'}),
+ Object.freeze({id:'sheets-workflow',name:'Google Sheets Workflow',description:'Locate the correct spreadsheet and range before analyzing or updating rows.',toolkit:'googlesheets',category:'Productivity',version:'1.0.0',permissions:Object.freeze(['Connected Google Sheets search/read','Reviewed spreadsheet changes']),defaultInstalled:true,note:'Search spreadsheets by name, confirm the exact spreadsheet and tab, then read only relevant cell ranges. Preserve formulas, formatting and unrelated cells. Ask if multiple destination ranges match; use bounded, reviewed targeted updates and verify the resulting range. Do not claim a write succeeded without its receipt.'}),
  ...anthropicSkills,
 ]);
 const known=new Map(SKILLS.map(s=>[s.id,s]));
@@ -25,10 +25,11 @@ function skillMention(s,text) {
  if(s.toolkit==='notion')return /\bnotion\b/i.test(text);
  if(s.toolkit==='gmail')return /\b(?:gmail|google mail)\b/i.test(text);
  if(s.toolkit==='googlesheets')return /\b(?:google\s+sheets?|googlesheets)\b/i.test(text);
- const slug=s.id.replace(/^anthropic-/,'');
+ const slug=s.id.replace(/^anthropic-/,'').replace(/-/g,' ');
  const name=s.name.split(/[^a-zA-Z0-9 ]/)[0].trim().toLowerCase();
  const normalized=text.toLowerCase().replace(/-/g,' ');
- return s.trigger.test(text)||normalized.includes(slug.replace(/-/g,' '))||(name.length>3&&normalized.includes(name));
+ const explicit=[slug,name].filter(Boolean).some(n=>normalized.includes(n+' skill')||normalized.includes('skill '+n));
+ return s.trigger.test(text)||explicit;
 }
 function excluded(s,text) {
  const negative=/(?:\b(?:do not|don't|dont|never|avoid|without|exclude|skip|not|no)\b(?!\s+(?:only|just|necessarily)\b))\s+([^.;!?\n,]{1,100})/gi;
@@ -38,16 +39,21 @@ function excluded(s,text) {
  }
  return false;
 }
+function allSkillsExcluded(text){return /\b(?:without (?:using )?(?:any )?|(?:do not|don't|dont|never) (?:use|apply|load|search for) (?:any )?|skip (?:all )?|no )skills?\b/i.test(text);}
 function matches(s,text){
- if(excluded(s,text))return false;
+ if(excluded(s,text)||allSkillsExcluded(text))return false;
  if(s.toolkit==='anthropic'){
    if(!skillMention(s,text))return false;
+   // Pure definitions/comparisons are ordinary knowledge, not requests to run a workflow.
+   const fact=/^\s*(?:please\s+)?(?:what (?:is|are|does|was|were)|who (?:is|was)|why (?:is|are|does)|define|meaning of|explain|tell me about|difference between|how does)\b/i.test(text);
+   const deliver=/\b(?:create|make|design|build|write|draft|prepare|produce|generate|export|download|format|edit|improve|polish|test|implement|troubleshoot|fix|review|analy[sz]e|compare|recommend|use)\b/i.test(text);
+   if(fact&&!deliver)return false;
    if(s.category==='Documents'&&/\b(?:write|create|build|implement|design)\b[^.!?]{0,80}\b(?:program|script|function|parser|library|app|utility)\b[^.!?]{0,80}\b(?:read|parse|open|process|convert|generate|create|write)\b/i.test(text))return false;
    return true;
  }
  if(s.toolkit==='notion')return /\bnotion\b/i.test(text)&&!/^\s*(?:what is|define|meaning of|explain)\s+(?:the\s+)?notion\s+of\b/i.test(text)&&/\b(?:notion\s+(?:notes?|pages?|workspace|database|blocks?|app)|(?:in|on|to|from|into|my|our)\s+(?:my\s+|our\s+)?notion\b|(?:find|search|read|check|open|create|write|add|append|update|edit|make|organize|publish|list|summari[sz]e)\b[^.!?\n]{0,90}\bnotion\b)/i.test(text);
- if(s.toolkit==='gmail')return /\b(?:gmail|google mail)\b/i.test(text)&&/\b(?:my|our|inbox|mail|emails?|threads?|drafts?|repl(?:y|ies)|send|check|find|search|read|open|review)\b/i.test(text);
- return /\b(?:google\s+sheets?|googlesheets)\b/i.test(text)&&/\b(?:my|our|spreadsheet|sheets?|cells?|rows?|range|tab|check|find|search|read|open|update|edit|add)\b/i.test(text);
+ if(s.toolkit==='gmail')return /\b(?:gmail|google mail)\b/i.test(text)&&/\b(?:my|our|inbox|emails?|threads?|drafts?|repl(?:y|ies)|send|check|find|search|read|open|review|summari[sz]e)\b/i.test(text)&&!/^\s*(?:what is|define|explain)\s+(?:the\s+)?gmail\b/i.test(text);
+ return /\b(?:google\s+sheets?|googlesheets)\b/i.test(text)&&/\b(?:my|our|spreadsheet|cells?|rows?|range|tab|check|find|search|read|open|update|edit|add|count|analy[sz]e)\b/i.test(text)&&!/^\s*(?:what is|define|explain)\s+(?:the\s+)?google\s+sheets?\b/i.test(text);
 }
 function educationalNotes(text){
  const work=/\b(?:meeting|working session|standup|client|project|incident|task|call|release|product|team|sprint|customer|interview feedback)\s+(?:notes?|recap|summary)\b|\bnotes?\s+(?:on|about|for|of|from)\s+(?:the\s+)?(?:meeting|working session|standup|client|project|incident|task|call|release|team|sprint|customer)\b/i;
@@ -80,7 +86,7 @@ function createSkills({getAccount,isSignedIn,store}){
    try{
      const saved=states(key),t=intentText(text);
      return anthropicSkills.filter(s=>state(s,saved).enabled&&
-       (format&&s.category==='Documents'?s.id==='anthropic-'+format&&!excluded(s,t):matches(s,t)))
+       (format&&s.category==='Documents'?s.id==='anthropic-'+format&&!excluded(s,t)&&!allSkillsExcluded(t):matches(s,t)))
        .sort((a,b)=>Number(b.id==='anthropic-'+format)-Number(a.id==='anthropic-'+format))
        .slice(0,5).map(s=>s.name+' guidance: '+s.note).join('\n').slice(0,3500);
    }catch{return '';}
@@ -91,7 +97,18 @@ function createSkills({getAccount,isSignedIn,store}){
    const result=list();if(!result.ok)return 'Skill settings unavailable. Do not guess what is enabled.';
    return result.skills.map(s=>s.name+' ('+(!s.installed?'not installed':s.enabled?'enabled':'disabled')+')').join('; ')+'. Skills provide guidance only; enable or disable them in Skills settings.';
  }
- function voiceHint(text,{toolkit}={}){const active=select(text).filter(s=>!toolkit||s.toolkit===toolkit);return active.length?active.map(s=>({id:s.id,guidance:s.note})):undefined;}
+ function voiceHint(text,{toolkit,discoveredToolkit}={}){
+   const active=select(text).filter(s=>!toolkit||s.toolkit===toolkit);
+   // A generic inbox request does not itself establish Gmail. Add this local
+   // workflow only after the native adapter returned an exact Gmail schema.
+   const t=intentText(text),gmail=known.get('gmail-workflow'),key=account();
+   if(key&&discoveredToolkit==='gmail'&&(!toolkit||toolkit==='gmail')&&!active.some(s=>s.id===gmail.id)&&!allSkillsExcluded(t)&&!excluded(gmail,t)&&
+      /\b(?:my|our|the)\s+(?:recent\s+)?(?:e-?mails?|inbox|mail|drafts?)\b/i.test(t)&&/\b(?:check|read|review|fetch|find|search|summari[sz]e|show|look|send|draft|reply)\b/i.test(t)&&
+      !/\b(?:outlook|microsoft (?:mail|exchange)|yahoo mail|proton ?mail)\b/i.test(t)){
+     try{if(state(gmail,states(key)).enabled)active.push({id:gmail.id,name:gmail.name,toolkit:gmail.toolkit,note:gmail.note});}catch{}
+   }
+   return active.length?active.map(s=>({id:s.id,guidance:s.note})):undefined;
+ }
  return {list,set,select,systemNote,voiceHint,guidance,catalogNote};
 }
 module.exports={createSkills};

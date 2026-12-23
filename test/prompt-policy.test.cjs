@@ -42,7 +42,7 @@ test('real artifact entry passes curated guidance, schema and no tools; disabled
  const off=artifactInstruction('pptx',r.guidance(prompt,'pptx'));
  assert.doesNotMatch(off,/PowerPoint.*guidance:/);assert.match(off,/one takeaway per slide/);assert.match(off,/Do not claim a file was produced/);
  let called=false;
- const result=await generateArtifact({format:'pptx',guidance:on,prompt,stream:async params=>{called=true;assert.deepEqual(params.tools,[]);assert.match(params.systemInstruction,/ENABLED CURATED DESIGN GUIDANCE/);assert.match(params.systemInstruction,/Return only one complete JSON object/);return {text:'fixture'};},store:{create:async(text,format)=>({text,format})}});
+ const result=await generateArtifact({format:'pptx',guidance:on,prompt,stream:async params=>{called=true;assert.deepEqual(params.tools,[]);assert.match(params.systemInstruction,/ENABLED CURATED DESIGN GUIDANCE/);assert.match(params.systemInstruction,/Return only one complete JSON object/);return {text:JSON.stringify({filename:'fixture.pptx',title:'Fixture',theme:'navy',slides:[{title:'Example',body:'Content'}]})};},store:{create:async(text,format)=>({text,format})}});
  assert.ok(called);assert.equal(result.card.format,'pptx');
 });
 test('native public research only adds enabled local guidance for verified user intent',async()=>{

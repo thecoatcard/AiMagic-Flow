@@ -34,6 +34,57 @@ if(!process.versions.electron){
     const render=async blocks=>win.webContents.executeJavaScript(`(()=>{const out=document.getElementById('out');out.innerHTML=AiMagicMessageRenderer.render(${JSON.stringify(blocks.join('\n\n'))});AiMagicMessageRenderer.hydrate(out);})()`);
     const fence=(code)=>'\x60\x60\x60mermaid\n'+code+'\n\x60\x60\x60';
     const overview='## Java architecture\n\n'+fence('flowchart TD\n  subgraph JDK["Java Development Kit · JDK"]\n    C["Java compiler"]\n    subgraph JRE["Java Runtime Environment · JRE"]\n      JVM["Java Virtual Machine · JVM"]\n      Lib["Runtime class libraries"]\n    end\n  end\n  Source["Java source"] --> C\n  C -->|bytecode| JVM\n  JVM --- Lib');
+    const architecture=`graph TB
+    subgraph Client ["Client Layer"]
+      direction LR
+      Mob[("Mobile Apps")]
+      Web[("Web Browsers")]
+      Mark[("Third-Party Marketplaces")]
+    end
+    subgraph Edge ["Edge & Traffic Management"]
+      direction LR
+      DNS["Global DNS & CDN"]
+      WAF["Web Application Firewall"]
+      LB["Load Balancer"]
+    end
+    subgraph Services ["Application Services"]
+      direction LR
+      Catalog["Catalog Service"]
+      Cart["Shopping Cart"]
+      Sale["Flash Sale Service"]
+      Checkout["Checkout & Payments"]
+      Queue[("Event Queue")]
+    end
+    subgraph Data ["Persistence Layer"]
+      direction LR
+      Cache[("Redis Cache")]
+      Orders[("Order Database")]
+      Inventory[("Inventory Database")]
+    end
+    Mob --> DNS
+    Web --> DNS
+    Mark --> DNS
+    DNS --> WAF --> LB
+    LB --> Catalog
+    LB --> Cart
+    LB --> Sale
+    Sale -->|Reserve inventory| Inventory
+    Sale --> Queue
+    Cart --> Cache
+    Cart --> Checkout
+    Checkout --> Orders
+    Queue --> Checkout
+    Catalog --> Cache`;
+    // Plausible screenshot reconstruction: nested layer structure, cylinders, labels,
+    // a legitimate cosmetic tail from the model, and an unsafe style to reject.
+    const styled=architecture+'\n  classDef client fill:#cceeff,stroke:#003366\n  class Mob,Web,Mark client\n  style Client fill:#eeeeff\n  linkStyle 0 stroke:#000,stroke-width:2px';
+    await render([fence(architecture),fence(styled)]);
+    await waitFor(()=>!document.querySelector('[aria-busy=true]'));
+    const graph=await run(()=>[...document.querySelectorAll('.aiMagic-mermaid svg')].map(s=>({nodes:s.querySelectorAll('.node').length,clusters:s.querySelectorAll('.cluster').length,edges:s.querySelectorAll('.flowchart-link').length,text:s.textContent,unsafe:s.querySelectorAll('script,image,a,foreignObject').length})));
+    assert.equal(graph.length,2,JSON.stringify(graph));
+    assert.ok(graph[0].nodes>=12&&graph[0].clusters>=4&&graph[0].edges>=12);
+    assert.deepEqual(graph.map(({nodes,clusters,edges,unsafe})=>({nodes,clusters,edges,unsafe})),[...Array(2)].map(()=>(({nodes,clusters,edges,unsafe})=>({nodes,clusters,edges,unsafe}))(graph[0])));
+    for(const g of graph){assert.ok(g.text.includes('Third-Party Marketplaces')&&g.text.includes('Reserve inventory'));assert.equal(g.unsafe,0);}
     await render([overview]);
     await waitFor(()=>!!document.querySelector('.aiMagic-mermaid svg')&&!document.querySelector('[aria-busy=true]'));
     const geometry=await run(()=>{
@@ -157,10 +208,15 @@ if(!process.versions.electron){
     await render([
       fence('%%{init: {"securityLevel":"loose"}}%%\nflowchart TD\nA --> B'),
       fence('flowchart TD\nA --> B\nclick A "https://example.invalid"'),
-      fence('flowchart TD\nA --> B\nstyle A fill:red'),
+      fence('flowchart TD\nA --> B\nstyle A fill:url(https://example.invalid/evil.png)'),
       fence('flowchart TD\nA@{img:"https://example.invalid/p.png",shape:img} --> B'),
     ]);
     await waitFor(()=>document.querySelectorAll('.aiMagic-code-container').length===4);
+    assert.equal(await run(()=>[...document.querySelectorAll('[role=status]')].filter(n=>n.textContent.includes('Source shown below.')).length),4);
+    const fallbackSources=await run(()=>[...document.querySelectorAll('.aiMagic-code-container .aiMagic-copy-btn')].map(n=>AiMagicMessageRenderer.decodeCode(n.dataset.code)));
+    assert.ok(fallbackSources.some(s=>s.includes('style A fill:url(https://example.invalid/evil.png)')));
+    assert.ok(fallbackSources.some(s=>s.includes('click A \"https://example.invalid\"')));
+    assert.equal(await run(()=>document.querySelectorAll('.aiMagic-code-container .aiMagic-download-btn').length),4);
     assert.equal(externalRequests,0);
     win.destroy();app.exit(0);
   }).catch(e=>{console.error(e);app.exit(1)});

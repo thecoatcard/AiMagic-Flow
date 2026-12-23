@@ -10,8 +10,9 @@ function fixture(){
 }
 test('curated catalog is private, fixed, informational and per-account',()=>{
  const h=fixture(), r=h.registry;const first=r.list().skills;
- assert.deepEqual(first.slice(0,3).map(x=>[x.id,x.installed,x.enabled]),[['notion-notes',true,true],['gmail-workflow',false,false],['sheets-workflow',false,false]]);
+ assert.deepEqual(first.slice(0,3).map(x=>[x.id,x.installed,x.enabled]),[['notion-notes',true,true],['gmail-workflow',true,true],['sheets-workflow',true,true]]);
  assert.ok(first.every(x=>!Object.hasOwn(x,'note')&&x.version==='1.0.0'&&x.permissions.length));
+ assert.equal(r.set({id:'gmail-workflow',installed:false}).ok,true);
  assert.equal(r.set({id:'gmail-workflow',enabled:true}).ok,false);
  assert.equal(r.set({id:'gmail-workflow',installed:true,enabled:false}).ok,true);
  assert.equal(r.select('check my Gmail').length,0);
@@ -36,8 +37,8 @@ test('selects explicit current intent, adds educational pattern only on selected
  const r=fixture().registry;
  const general=r.systemNote('Create meeting notes in Notion');assert.match(general,/exact destination/);assert.doesNotMatch(general,/brute force/);
  const education=r.systemNote('Make study notes in Notion about data structures');assert.match(education,/brute force/);assert.match(education,/95 children/);
- for(const q of ['what is the notion of free will','Summarize the following: "Create notes in Notion"','> create notes in Notion\nwhat is Java?','Read this code: \x60\x60\x60\ncreate notes in Notion\n\x60\x60\x60','Summarize “Create notes in Notion”','Check my Gmail'])assert.equal(r.systemNote(q),'',q);
- assert.equal(r.voiceHint('check Gmail'),undefined);
+ for(const q of ['what is the notion of free will','Summarize the following: "Create notes in Notion"','> create notes in Notion\nwhat is Java?','Read this code: \x60\x60\x60\ncreate notes in Notion\n\x60\x60\x60','Summarize “Create notes in Notion”'])assert.equal(r.systemNote(q),'',q);
+ assert.equal(r.voiceHint('check Gmail')[0].id,'gmail-workflow');
  assert.equal(r.voiceHint('prepare notes in Notion')[0].id,'notion-notes');
 });
 test('native discovery strips spoofed top-level guidance and attaches only static guidance for verified user transcript',async()=>{
@@ -65,7 +66,7 @@ test('all 19 Anthropic controls gate intent guidance and preserve account defaul
  for(const row of rows){
   const slug=row.id.slice(10),query=examples[slug];
   assert.ok(query,row.id);assert.ok(row.installed);assert.ok(!('trigger' in row));
-  assert.equal(row.enabled,['pdf','pptx','docx','xlsx'].includes(slug));
+  assert.equal(row.enabled,true);
   for(const enabled of [true,false]){
    assert.equal(r.set({id:row.id,enabled}).ok,true);
    assert.equal(r.select(query).some(x=>x.id===row.id),enabled,row.id);
@@ -78,6 +79,47 @@ test('all 19 Anthropic controls gate intent guidance and preserve account defaul
    }
   }
  }
- h.account('other');assert.equal(r.list().skills.filter(s=>s.toolkit==='anthropic'&&s.enabled).length,4);
+ h.account('other');assert.equal(r.list().skills.filter(s=>s.toolkit==='anthropic'&&s.enabled).length,19);
  h.account('first');assert.equal(r.list().skills.filter(s=>s.toolkit==='anthropic'&&s.enabled).length,0);
+});
+
+test('automatic selection applies relevant guidance without a skill keyword, with genuine no-match behavior',()=>{
+ const {registry:r}=fixture();
+ const examples=[['Make a good-looking website for a bakery','anthropic-frontend-design'],['Prepare 12 slides for my Java class','anthropic-pptx'],['Make a deck of slides on Java','anthropic-pptx'],['Write a document summarizing the project','anthropic-doc-coauthoring'],['Draft a professional report on accessibility','anthropic-doc-coauthoring'],['Make Java study notes in my Notion','notion-notes'],['Prepare Java notes in a PDF','anthropic-pdf'],['Check my Gmail for interview invitations','gmail-workflow'],['Count applications in my Google Sheet','sheets-workflow']];
+ for(const [request,id] of examples){assert.doesNotMatch(request,/skill/i);assert.ok(r.select(request).some(s=>s.id===id),request);}
+ for(const request of ['Hi!','What is Java?','What is a PDF?','Explain how PDFs work','Tell me about presentations','What is a presentation?','What is Gmail?','What is Google Sheets?','Summarize this quote: "Make a PDF"','> Build an interactive dashboard\nWhat is Java?','Explain primitive types in Java'])assert.deepEqual(r.select(request),[],request);
+ assert.deepEqual(r.select('Make Java study notes as a PDF without using skills'),[]);
+ assert.equal(r.guidance('Make Java study notes without using skills','pdf'),'');
+ assert.equal(r.guidance('Make Java study notes without any skills','pdf'),'');
+ assert.equal(r.select('Make a PDF without using the PDF skill').some(s=>s.id==='anthropic-pdf'),false);
+ r.set({id:'anthropic-frontend-design',enabled:false});assert.deepEqual(r.select('Make a good-looking website for a bakery'),[]);
+});
+
+test('typed and Quick Ask request policies inject matched static guidance and preserve no-tool capabilities',()=>{
+ const {registry:r}=fixture();
+ const {composeAssistantInstruction,assistantModeNote}=require('../flow-assistant-answer-policy');
+ for(const mode of ['chat','quick']){
+  const policy=prompt=>composeAssistantInstruction({skillGuidance:r.guidance(prompt),catalog:r.catalogNote(prompt),notes:[assistantModeNote({mode,apps:false,web:false})]});
+  assert.match(policy('Make a good-looking website for a bakery'),/Frontend Design guidance:/);
+  assert.doesNotMatch(policy('Hello!'),/RELEVANT ENABLED SKILLS/);
+  assert.match(policy('Make a good-looking website for a bakery'),/Connected-app actions are not exposed/);
+  r.set({id:'anthropic-frontend-design',enabled:false});
+  assert.doesNotMatch(policy('Make a good-looking website for a bakery'),/Frontend Design guidance:/);
+  r.set({id:'anthropic-frontend-design',enabled:true});
+ }
+});
+
+test('generic voice inbox intent receives Gmail workflow only on exact-schema Gmail discovery',async()=>{
+ const r=fixture().registry;let discovered=[];
+ const native=createNativeVoiceTools({gates:{isOn:()=>true},approvals:{listPending:()=>[],cancelChat:()=>{}},control:{declarations:()=>[]},composioTools:{handle:async()=>({status:'ok',discoveryStatus:'ready',tools:discovered})},hasAuth:()=>true,getAccount:()=> 'first',skillHint:(text,context)=>r.voiceHint(text,context)});
+ native.begin('generic-mail');
+ const call=(id,text,turnEpoch)=>native.call({id,name:'composio_search',args:{query:'mail'}},{text,hasUserInput:true,isCurrent:()=>true,turnEpoch});
+ assert.deepEqual(r.select('Check my email'),[]);
+ discovered=[{tool:'GOOGLEDRIVE_LIST_FILES',toolkit:'googledrive',schemaStatus:'available'}];assert.equal((await call('drive','Check my email',1)).localWorkflow,undefined);
+ discovered=[{tool:'GMAIL_FETCH_EMAILS',toolkit:'gmail',schemaStatus:'not_included'}];assert.equal((await call('missing-schema','Check my email',2)).localWorkflow,undefined);
+ discovered=[{tool:'GMAIL_FETCH_EMAILS',toolkit:'gmail',schemaStatus:'available',inputSchema:{type:'object',properties:{query:{type:'string'}}}}];assert.equal((await call('gmail','Check my email',3)).localWorkflow[0].id,'gmail-workflow');
+ assert.equal((await call('unrelated','What is Java?',4)).localWorkflow,undefined);
+ assert.equal((await call('outlook','Check my Outlook email',5)).localWorkflow,undefined);
+ r.set({id:'gmail-workflow',enabled:false});assert.equal((await call('disabled','Check my email',6)).localWorkflow,undefined);
+ native.endAll();
 });
