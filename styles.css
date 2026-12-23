@@ -310,6 +310,8 @@ nav .sidebar-chat-delete {
   display: none;
 }
 
+.aimagic-chat-page { --flow-chat-column: 740px; }
+
 .aimagic-chat-messages {
   flex: 1;
   min-height: 0;
@@ -324,8 +326,11 @@ nav .sidebar-chat-delete {
   mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 18px), transparent 100%);
 }
 
-.aimagic-chat-messages > .aiMagic-chat-message {
-  width: min(100%, 740px);
+/* A live session is one section containing message rows. It must occupy
+   the same conversation column as direct persisted/typed chat rows. */
+.aimagic-chat-messages > :is(.aiMagic-chat-message, .flow-live-conversation) {
+  width: min(100%, var(--flow-chat-column));
+  min-width: 0;
   margin-inline: auto;
 }
 
@@ -1116,7 +1121,7 @@ nav .sidebar-chat-delete {
 }
 
 .aimagic-composer-inner {
-  width: min(100%, 740px);
+  width: min(100%, var(--flow-chat-column));
   margin-inline: auto;
 }
 
@@ -1535,7 +1540,7 @@ nav .sidebar-chat-delete {
 .flow-voice-active .aimagic-composer,
 .flow-voice-active .flow-composer-hint,
 .flow-voice-active .control-choices { display:none; }
-.flow-live-conversation { display:flex; flex-direction:column; gap:14px; width:100%; min-width:0; }
+.flow-live-conversation { display:flex; flex-direction:column; gap:14px; min-width:0; }
 .flow-voice-caption { white-space:pre-wrap; overflow-wrap:anywhere; }
 .flow-voice-activity { width:100%; max-width:100%; align-self:flex-start; }
 #voice-bar { background:var(--panel); border-color:var(--line); padding:10px 12px; border-radius:var(--radius-lg); }
