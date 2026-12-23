@@ -1316,9 +1316,20 @@ select {
   color: var(--danger-ink);
   font-weight: 600;
 }
+/* The general .btn:hover state has higher specificity than the resting
+ * danger rule. Keep its semantic fill and label together in every state;
+ * darken the fill, not the entire control (which also affects the glyph). */
 .btn.danger:hover:not(:disabled) {
-  filter: brightness(1.08);
+  background: color-mix(in srgb, var(--danger-solid) 90%, black);
+  color: var(--danger-ink);
   border-color: transparent;
+  filter: none;
+}
+.btn.danger:active:not(:disabled) {
+  background: color-mix(in srgb, var(--danger-solid) 80%, black);
+  color: var(--danger-ink);
+  border-color: transparent;
+  filter: none;
 }
 @keyframes scrim-in {
   from { opacity: 0; }
