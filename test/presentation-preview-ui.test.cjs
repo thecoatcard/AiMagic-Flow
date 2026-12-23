@@ -52,6 +52,22 @@ if(!process.versions.electron){
   await run("window.confirmFlowAction=async()=>true; document.querySelectorAll('.generated-file-actions button')[2].click()");
   await wait("document.querySelector('.generated-file').textContent==='File deleted'");
   assert.deepEqual(deleted,[card.id]);assert.equal(store.preview(card.id,0),null);
+  // The actual source-only two-slide conversion must be previewed using the
+  // same generated card, not another overview or hand-built SVG.
+  const artifacts=require('../chat-artifacts'),prompt='Create a downloadable TWO-slide PPT based on that PDF';
+  const route=artifacts.routeFiles(prompt);
+  const local=await artifacts.generateHistoryArtifact({format:route.formats[0],prompt,evidence:artifacts.historyArtifactEvidence([{role:'model',text:'## Attached fixture\nThree recorded labels\n- Alpha\n- Beta\n- Gamma'}]),synthesize:route.synthesize,store,stream:async()=>assert.fail('No model reconstruction for this short source')});
+  assert.equal(local.card.slideCount,2);
+  await run("appendDownload(document.getElementById('aiMagic-chat-messages'),"+JSON.stringify(local.card)+");");
+  await wait("document.querySelector('.slide-preview-image')?.complete&&document.querySelector('.slide-preview-image').naturalWidth>0");
+  assert.equal(await run("document.querySelector('.slide-preview-count').textContent"),'Slide 1 of 2');
+  assert.ok(await run("document.querySelector('.slide-preview-image').alt.includes('Attached fixture')"));
+  assert.ok(Buffer.from(store.preview(local.card.id,0).svgDataUrl.split(',')[1],'base64').toString().includes('Alpha'));
+  await run("document.querySelectorAll('.slide-preview-toolbar button')[1].click()");
+  await wait("document.querySelector('.slide-preview-count').textContent==='Slide 2 of 2'&&document.querySelector('.slide-preview-image')?.complete&&document.querySelector('.slide-preview-image').naturalWidth>0");
+  const svg=Buffer.from(store.preview(local.card.id,1).svgDataUrl.split(',')[1],'base64').toString();
+  assert.ok(svg.includes('Beta')&&svg.includes('Gamma'));assert.doesNotMatch(svg,/Category A|Category B/);
+  assert.deepEqual(previews.slice(-2),[[local.card.id,0],[local.card.id,1]]);
   win.destroy();app.exit(0);
  }).catch(error=>{console.error(error);app.exit(1)});
 }
