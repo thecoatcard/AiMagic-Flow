@@ -123,13 +123,12 @@ function createLiveVoice({
       }
     }
   }
-  function explicitPublicSpeech(run){return !!run.finalUserRequest&&(!run.publicActivity||run.publicActivity.epoch===run.userRequestEpoch);}
+  function explicitPublicSpeech(run){return !run.oldTurnBoundaryPending&&!!run.finalUserRequest&&(!run.publicActivity||run.publicActivity.epoch===run.userRequestEpoch);}
   // A timed provider proof remains usable only while its exact input caption
   // and speech epoch are still current; later interim text invalidates it.
   function currentActivityProof(run,proof=run.activityProof){
     return !!proof&&run.activityProof===proof&&proof.activity===true&&proof.epoch===run.userRequestEpoch&&
-      run.publicActivity?.epoch===proof.epoch&&!run.publicActivity.invalid&&!run.caption.input?.interim&&
-      run.caption.input?.final?.trim()===proof.text;
+      proofText(run,run.publicActivity)===proof.text;
   }
   function waitForPublicProof(run,key,{allowPublicActivityProof=true,allowManualPublicReview=true}={}){
     if(explicitPublicSpeech(run))return Promise.resolve({epoch:run.userRequestEpoch,text:run.finalUserRequest});
@@ -164,42 +163,103 @@ function createLiveVoice({
     if(run.activityTimer!=null)clearProgressTimer(run.activityTimer);
     run.activityTimer=null;run.publicActivity=null;run.activityProof=null;
   }
+  function proofText(run,a){
+    if(!a||a.invalid||a.epoch!==run.userRequestEpoch||a.end==null||run.caption.input?.interim)return '';
+    let text='';
+    if(a.mode==='timed'&&a.span?.start===a.start&&a.span?.end===a.end)text=a.span.text.trim();
+    else if(a.mode==='ordered'&&a.orderedFrames>0&&!a.sawInterim&&!a.orderedUnsafe)text=a.orderedText.trim();
+    return !!text&&run.caption.input?.final?.trim()===text?text:'';
+  }
+  function invalidateActivity(run,a){
+    if(a)a.invalid=true;
+    if(run.activityTimer!=null)clearProgressTimer(run.activityTimer);
+    run.activityTimer=null;run.activityProof=null;
+  }
   function tryActivityProof(run){
     const a=run.publicActivity;
     if(run.activityTimer!=null)clearProgressTimer(run.activityTimer);
     run.activityTimer=null;
-    if(!a||a.invalid||a.epoch!==run.userRequestEpoch||a.end==null||a.span?.start!==a.start||a.span?.end!==a.end||run.caption.input?.interim||run.caption.input?.final?.trim()!==a.span.text.trim())return;
+    const text=proofText(run,a);if(!text)return;
+    // Offsetless frames are safe only in an unambiguous ordered interval. A
+    // brief quiet window also yields to a fresh provider activity start.
     run.activityTimer=setProgressTimer(()=>{
       run.activityTimer=null;
-      if(cur!==run||run.ended||run.publicActivity!==a||a.invalid||a.epoch!==run.userRequestEpoch||run.caption.input?.interim||run.caption.input?.final?.trim()!==a.span.text.trim()||a.span.end!==a.end)return;
-      const proof=run.activityProof={epoch:a.epoch,text:a.span.text.trim(),activity:true};
-      if(proof.text)finishProofWaits(run,w=>w.allowPublicActivityProof&&w.epoch===proof.epoch,proof);
-    },250);run.activityTimer?.unref?.();
+      if(cur!==run||run.ended||run.publicActivity!==a||proofText(run,a)!==text)return;
+      const proof=run.activityProof={epoch:a.epoch,text,activity:true};
+      if(a.mode==='timed')run.orderedCarryUnsafe=false;
+      finishProofWaits(run,w=>w.allowPublicActivityProof&&w.epoch===proof.epoch,proof);
+    },a.mode==='ordered'?500:250);run.activityTimer?.unref?.();
+  }
+  function freshUnboundActivity(run){
+    const a=run.publicActivity;
+    return a&&!a.invalid&&a.epoch===null&&a.end===null&&!a.mode?a:null;
   }
   function noteActivity(run,frame){
     const offset=frame?.offset_ms;
     if(!Number.isSafeInteger(offset)||offset<0||offset>900000)return;
+    // An early normal completion was already seen and its owed results have
+    // settled. A later monotone START is the next turn, not an interruption
+    // of the old completed turn. Preserve only verified adjacent context.
+    if(frame.phase==='start'&&offset>run.lastVoiceOffset&&run.turnCompletePending&&!run.inflightCalls.size)completeTurn(run);
     const prior=run.publicActivity;
     if(frame.phase==='start'){
-      if(prior&&offset<=prior.start)return;
-      if(prior)cancelProofWaits(run);
+      if(prior&&offset===prior.start&&prior.end===null)return; // identical duplicate
+      if(offset<=run.lastVoiceOffset||prior&&prior.end===null){invalidateActivity(run,prior);return;}
+      const ambiguousPrior=!!prior&&!proofText(run,prior)&&!explicitPublicSpeech(run);
+      const incompleteCaption=!prior&&!!run.caption.input&&!explicitPublicSpeech(run);
+      const orderedUnsafe=run.orderedCarryUnsafe||ambiguousPrior||incompleteCaption;
+      // When a new activity begins before the previous model turn finishes,
+      // immediately fence that earlier authorization. Attach the new interval
+      // only when its actual first input frame arrives.
+      if(prior||run.caption.input||run.finalUserRequest||run.turnCompletePending){
+        cancelProofWaits(run);delegate.cancelActive?.();run.inflightCalls.clear();run.turnCompletePending=false;
+        run.caption.input=null;run.finalUserRequest='';run.oldTurnBoundaryPending=true;
+        run.previousFinalUserRequest='';run.previousPublicRequest='';run.manualPublicRequest='';
+      }
       clearActivityProof(run);
-      run.publicActivity={start:offset,end:null,epoch:run.caption.input?run.userRequestEpoch:null,span:null,invalid:false};
-    }else if(frame.phase==='end'&&prior&&offset>prior.start&&prior.end==null){
-      prior.end=offset;tryActivityProof(run);
+      run.lastVoiceOffset=offset;
+      run.publicActivity={start:offset,end:null,epoch:null,span:null,mode:null,orderedText:'',orderedFrames:0,sawInterim:false,orderedUnsafe,invalid:false};
+    }else if(frame.phase==='end'){
+      if(prior&&prior.end===offset)return; // identical duplicate
+      if(!prior||offset<=run.lastVoiceOffset||offset<=prior.start||prior.end!=null){invalidateActivity(run,prior);run.orderedCarryUnsafe=true;return;}
+      run.lastVoiceOffset=offset;prior.end=offset;
+      if(prior.epoch===null){invalidateActivity(run,prior);return;}
+      tryActivityProof(run);
     }
+  }
+  function noteInputInterim(run,frame){
+    const a=run.publicActivity;
+    if(!a||a.epoch!==run.userRequestEpoch||!frame.text)return;
+    a.sawInterim=true;
+    if(a.mode==='ordered')invalidateActivity(run,a);
   }
   function noteNormalInput(run,frame){
     const a=run.publicActivity;
     if(!a||a.epoch!==run.userRequestEpoch||a.invalid||!frame.text)return;
-    // Only a provider-timed normal transcription spanning the *exact*
-    // observed activity can qualify. No silence guesses or model tool text.
+    if(run.oldTurnBoundaryPending){invalidateActivity(run,a);return;}
     const start=frame.start_ms,end=frame.end_ms;
-    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<a.start||end<=start||end>900000||(a.end!=null&&end>a.end)){a.invalid=true;run.activityProof=null;return;}
+    const missing=start==null&&end==null;
+    if(missing){
+      // Provider normal transcription is trustworthy here only when it is
+      // received between exactly one unmatched activity start/end, on the
+      // same caption/epoch, with no interim, mixed offsets, or late frames.
+      if(a.orderedUnsafe||a.end!==null||a.sawInterim||a.mode==='timed'){invalidateActivity(run,a);return;}
+      a.mode='ordered';
+      const old=a.orderedText,next=frame.text;
+      if(!old||next.startsWith(old))a.orderedText=next;
+      else if(old===next){} // same provider frame repeated
+      else if((/\s$/.test(old)||/^\s/.test(next))&&!old.endsWith(next))a.orderedText=old+next;
+      else {invalidateActivity(run,a);return;}
+      if(++a.orderedFrames>32||a.orderedText.length>12000){invalidateActivity(run,a);return;}
+      if(run.caption.input?.final?.trim()!==a.orderedText.trim()){invalidateActivity(run,a);return;}
+      run.activityProof=null;return;
+    }
+    if(a.mode==='ordered'||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<a.start||end<=start||end>900000||(a.end!=null&&end>a.end)){invalidateActivity(run,a);return;}
+    a.mode='timed';
     if(run.activityProof&&frame.text!==a.span?.text)run.activityProof=null;
     if(start===a.start&&(!a.span||end>=a.span.end))a.span={start,end,text:frame.text};
     else if(a.span&&start===a.span.end)a.span={start:a.start,end,text:a.span.text+frame.text};
-    else if(!a.span||start!==a.span.start||end!==a.span.end||frame.text!==a.span.text){a.invalid=true;run.activityProof=null;return;}
+    else if(!a.span||start!==a.span.start||end!==a.span.end||frame.text!==a.span.text){invalidateActivity(run,a);return;}
     tryActivityProof(run);
   }
   function commitCaption(run, role, entry) {
@@ -254,14 +314,14 @@ function createLiveVoice({
       entry.final = (entry.final && next.startsWith(entry.final) ? next : entry.final + next).slice(-12000);
       entry.interim = '';
     } else entry.interim = frame.text.slice(-12000);
-    if(role==='input'&&frame.final===true)noteNormalInput(run,frame);
+    if(role==='input'){if(frame.final===true)noteNormalInput(run,frame);else noteInputInterim(run,frame);}
     say({ type: 'transcript', chatId: run.chatId, id: entry.id, role, text: (entry.final + entry.interim).slice(-12000), final: frame.finished === true || role === 'output' && frame.final === true });
     if (frame.finished) {
       // Only the gateway's finalized INPUT transcription is user intent.
       // A model-generated flow_delegate request, interim speech or output
       // transcription cannot authorize a silent app action.
       if (role === 'input') {
-        run.finalUserRequest = entry.final.trim(); commitCaption(run,'input',entry);
+        run.finalUserRequest = entry.final.trim(); if(!run.oldTurnBoundaryPending&&run.finalUserRequest)run.orderedCarryUnsafe=false; commitCaption(run,'input',entry);
         if(run.finalUserRequest)finishProofWaits(run,w=>w.epoch===run.userRequestEpoch,{epoch:run.userRequestEpoch,text:run.finalUserRequest});
       }
       else if(!run.dropOutput&&!run.dropHistoryOutput)run.completedOutput.push(entry);
@@ -324,6 +384,22 @@ function createLiveVoice({
     scheduleProgress(run);
   }
 
+  function completeTurn(run){
+    const incoming=freshUnboundActivity(run);
+    if(!incoming&&run.publicActivity&&!proofText(run,run.publicActivity)&&!explicitPublicSpeech(run))run.orderedCarryUnsafe=true;
+    completeHistoryTurn(run);
+    // Never carry manual public topic or unverified/incoming speech into
+    // connected-app clarification context.
+    const priorSpeech=incoming?'':explicitPublicSpeech(run)?run.finalUserRequest:currentActivityProof(run)?run.activityProof.text:'';
+    run.previousFinalUserRequest=priorSpeech;
+    run.previousPublicRequest=incoming?'':priorSpeech||run.manualPublicRequest||'';run.manualPublicRequest='';
+    finishProofWaits(run);clearActivityProof(run);
+    run.dropOutput=false;run.caption={input:null,output:null};
+    run.turnCompletePending=false;run.oldTurnBoundaryPending=false;
+    delegate.cancelActive?.();run.userRequestEpoch++;run.finalUserRequest='';nextSpeechEpoch(run);
+    if(incoming)run.publicActivity=incoming;
+  }
+
   async function openSession(run) {
     const seq = ++run.seq;
     run.startupWaiting=false;
@@ -340,35 +416,36 @@ function createLiveVoice({
       },
       onInterrupted: () => {
         if (!live(run, seq)) return;
+        const incoming=freshUnboundActivity(run);
+        if(!incoming&&run.publicActivity&&!proofText(run,run.publicActivity)&&!explicitPublicSpeech(run))run.orderedCarryUnsafe=true;
         run.dropOutput = false;
         stopProgress(run);
         run.lastInputAt = now();
         discardUnfinishedHistory(run);
         cancelProofWaits(run);clearActivityProof(run);
+        run.inflightCalls.clear();run.turnCompletePending=false;run.oldTurnBoundaryPending=false;
         run.previousFinalUserRequest = '';run.previousPublicRequest='';run.manualPublicRequest='';
         delegate.cancelActive?.();
         run.userRequestEpoch++;
-        run.finalUserRequest = '';
+        run.finalUserRequest = '';run.caption.input=null;
         nextSpeechEpoch(run);
+        // Gemini can start the new activity before reporting interruption of
+        // the old turn. Preserve only the untouched, still-unbound interval.
+        if(incoming)run.publicActivity=incoming;
         safe(() => audio.flush());
         run.speaking = false;
         publish(run);
       },
       onTurnComplete: () => {
         if (!live(run, seq)) return;
-        completeHistoryTurn(run);
-        // Capture only actual completed provider speech before clearing the turn.
-        // A manually entered public search topic is never connected-app context.
-        const priorSpeech=explicitPublicSpeech(run)?run.finalUserRequest:currentActivityProof(run)?run.activityProof.text:'';
-        run.previousFinalUserRequest=priorSpeech;
-        run.previousPublicRequest=priorSpeech||run.manualPublicRequest||'';run.manualPublicRequest='';
-        cancelProofWaits(run);clearActivityProof(run);
-        run.dropOutput = false;
-        run.caption = { input: null, output: null };
-        delegate.cancelActive?.();
-        run.userRequestEpoch++;
-        run.finalUserRequest = '';
-        nextSpeechEpoch(run);
+        // A native blocking result is still owed unless the provider cancels
+        // it. A normal turnComplete must not invalidate current verified input.
+        if(run.inflightCalls.size&&!freshUnboundActivity(run)){
+          run.turnCompletePending=true;
+          if(!explicitPublicSpeech(run)&&!currentActivityProof(run)&&!proofText(run,run.publicActivity))finishProofWaits(run);
+          return;
+        }
+        completeTurn(run);
       },
       onTranscript: (frame) => { if (live(run, seq)) transcript(run, frame); },
       onVoiceActivity: (frame)=>{if(live(run,seq))noteActivity(run,frame);},
@@ -444,6 +521,13 @@ function createLiveVoice({
     const key = `${seq}:${frame.call_id}`;
     if (run.received.has(key) || run.cancelled.has(key)) return;
     run.received.add(key);
+    // Tool calls during a new activity whose old model boundary has not yet
+    // arrived cannot safely be attributed to the new speaker request.
+    if(run.oldTurnBoundaryPending){
+      if(run.session){safe(()=>run.session.sendToolResult(frame.call_id,frame.name,{status:'not_run',outcome:'not_done',confirmed:false,message:'The spoken turn changed. Repeat the completed request.'}));run.sent.add(key);}
+      return;
+    }
+    run.inflightCalls.add(key);
     const dispatch=(proof)=>{
       if(!proof && frame.name==='composio_propose_action' && !run.finalUserRequest &&
         currentActivityProof(run)) proof=run.activityProof;
@@ -488,6 +572,9 @@ function createLiveVoice({
       if (!delegate.pendingCount()) stopProgress(run, true);
       stashLate(run, response);
       publish(run);
+    }).finally(()=>{
+      run.inflightCalls.delete(key);
+      if(live(run,seq)&&run.turnCompletePending&&!run.inflightCalls.size&&!explicitPublicSpeech(run)&&!currentActivityProof(run))completeTurn(run);
     });
     publish(run);
   }
@@ -502,7 +589,7 @@ function createLiveVoice({
     if (run.reconnecting || !live(run, seq)) return;
     const code = String(info?.closing?.code || TERMINAL_SOCKET_CODES[info?.code] || '');
     run.seq++; // invalidate old socket callbacks immediately, before backoff
-    cancelProofWaits(run);clearActivityProof(run);
+    cancelProofWaits(run);clearActivityProof(run);run.inflightCalls.clear();run.turnCompletePending=false;run.oldTurnBoundaryPending=false;run.lastVoiceOffset=-1;run.orderedCarryUnsafe=false;
     run.session = null;
     stopProgress(run, true);
     run.caption = { input: null, output: null };
@@ -551,7 +638,7 @@ function createLiveVoice({
     const run = cur = {
       chatId: newChatId(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
       reconnecting: false, sent: new Set(), cancelled: new Set(), received: new Set(), tick: null, stopping: null,
-      caption: { input: null, output: null }, captionId: 0, publicProofWaits:new Map(), publicActivity:null, activityProof:null, activityTimer:null, completedOutput:[], committedThisTurn:new Set(), dropHistoryOutput:false, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '', previousPublicRequest:'', manualPublicRequest:'',
+      caption: { input: null, output: null }, captionId: 0, publicProofWaits:new Map(), publicActivity:null, activityProof:null, activityTimer:null, lastVoiceOffset:-1, turnCompletePending:false, oldTurnBoundaryPending:false, orderedCarryUnsafe:false, inflightCalls:new Set(), completedOutput:[], committedThisTurn:new Set(), dropHistoryOutput:false, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '', previousPublicRequest:'', manualPublicRequest:'',
       progressLabel: '', progressTimer: null, progressAbort: null, progressPlaying: false, lastProgressAt: -Infinity, lastProgressLabel: '', progressRepeats: 0, lastInputAt: -Infinity,
     };
     lastEmitted = '';
@@ -636,7 +723,7 @@ function createLiveVoice({
     if (!run || run.ended) return false;
     stopProgress(run);
     run.lastInputAt = now();
-    cancelProofWaits(run);clearActivityProof(run);
+    cancelProofWaits(run);clearActivityProof(run);run.inflightCalls.clear();run.turnCompletePending=false;run.oldTurnBoundaryPending=false;
     delegate.cancelActive?.();
     run.userRequestEpoch++;
     run.finalUserRequest = '';

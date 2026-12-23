@@ -482,7 +482,7 @@ test('interruption and completed-turn boundaries discard deferred public lookup 
  await h.call('stale-boundary','web_search',{query:'public news'});
  h.session().h.onTurnComplete();
  h.speak('Search latest Gemini release');await settle();
- assert.deepEqual(queries,[]);assert.equal(h.session().frames.some(f=>f.id==='stale-boundary'),false);
+ assert.deepEqual(queries,[]);assert.equal(h.session().frames.find(f=>f.id==='stale-boundary')?.response.status,'not_run');
  h.session().h.onTurnComplete();h.speak('Search latest public',false);
  await h.call('interrupt-proof','web_search',{query:'public news'});
  h.session().h.onInterrupted();
@@ -649,5 +649,88 @@ test('typed public review topic never becomes previous connected-app authorizati
   await h.action('manual-only-title',SHEET_SEARCH,{query:'Job Application Tracker',search_type:'name',max_results:5});
   assert.equal(h.cards.length,1);assert.equal(h.executes.length,0);
   h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();
+ }finally{await h.svc.end();}
+});
+// Observed on authenticated Gemini: activity START, normal untimed input,
+// activity END, blocking tool call; an old turn interruption/completion can
+// arrive after START for the next input but before its transcription.
+async function orderedSpeech(h,text,start,end){
+ h.session().h.onVoiceActivity({phase:'start',offset_ms:start});
+ h.session().h.onTranscript({role:'input',text,final:true,finished:false});
+ h.session().h.onVoiceActivity({phase:'end',offset_ms:end});
+}
+async function quiet(){await new Promise(r=>setTimeout(r,620));await settle();}
+test('single ordered provider activity with no transcript offsets runs all verified Sheets reads',async()=>{
+ const h=sheetFixture();await h.svc.start();try{
+  await orderedSpeech(h,'Read my Google Sheet named Job Application Tracker',1000,2000);
+  await h.discover('untimed-discovery','find sheet by name');await quiet();
+  assert.equal(h.session().frames.find(f=>f.id==='untimed-discovery')?.response.targetToolkit,'googlesheets');
+  const title=await h.action('untimed-title',SHEET_SEARCH,{query:'Job Application Tracker',search_type:'name',max_results:3});assert.equal(title?.status,'done');
+  const names=await h.action('untimed-names',SHEET_NAMES,{spreadsheet_id:SHEET_ID});assert.equal(names?.status,'done');
+  const values=await h.action('untimed-values',SHEET_VALUES,{spreadsheet_id:SHEET_ID,range:'Applications!A1:B2'});assert.equal(values?.status,'done');
+  assert.equal(h.cards.length,0);assert.equal(h.executes.length,3);
+ }finally{await h.svc.end();}
+});
+test('observed provider old interruption and turnComplete preserve untouched new start and ordered new speech only',async()=>{
+ const queries=[],h=fixture({searchPublic:async q=>{queries.push(q);return [{title:q,url:'https://example.org/test/evidence',snippet:q+' verified evidence'}]}});await h.svc.start();try{
+  await orderedSpeech(h,'Search latest India news',440,3960);
+  await h.call('old','web_search',{query:'untrusted model topic'});
+  h.session().h.onVoiceActivity({phase:'start',offset_ms:4280});
+  h.session().h.onToolCancel({call_ids:['old']});h.session().h.onInterrupted();h.session().h.onTurnComplete();
+  h.session().h.onTranscript({role:'input',text:'Search latest public technology release',final:true,finished:false});
+  h.session().h.onVoiceActivity({phase:'end',offset_ms:6800});
+  await h.call('new','web_search',{query:'untrusted model topic'});await quiet();
+  assert.equal(h.session().frames.some(f=>f.id==='old'),false);assert.equal(h.session().frames.find(f=>f.id==='new')?.response.status,'ok');
+  assert.ok(queries.length>0);assert.equal(queries.some(q=>q.includes('India')||q.includes('untrusted')),false);
+ }finally{await h.svc.end();}
+});
+test('normal turnComplete never silently drops a pending still-valid discovery or an unverified proof refusal',async()=>{
+ const h=sheetFixture();await h.svc.start();try{
+  await orderedSpeech(h,'Read my Google Sheet named Job Application Tracker',1000,2000);
+  await h.discover('wait-proof','find Google Sheet');h.session().h.onTurnComplete();await quiet();
+  assert.equal(h.session().frames.find(f=>f.id==='wait-proof')?.response.targetToolkit,'googlesheets');
+  const title=await h.action('after-early-complete',SHEET_SEARCH,{query:'Job Application Tracker',search_type:'name',max_results:3});assert.equal(title?.status,'done');
+  h.session().h.onTurnComplete();
+  await h.discover('no-proof','find Google Sheet');h.session().h.onTurnComplete();await settle();
+  const denied=h.session().frames.find(f=>f.id==='no-proof')?.response;assert.equal(denied?.status,'not_run');
+ }finally{await h.svc.end();}
+});
+test('untimed proof is refused for delayed, interim, overlapping, mixed-offset and unclosed prior activity',async()=>{
+ for(const kind of ['delayed','interim','overlap','mixed','unclosed','ambiguous-prior','old-before-boundary']){
+  const h=fixture({progressTiming:{publicProofWaitMs:700}});await h.svc.start();try{
+   const p=h.session().h;
+   if(kind==='ambiguous-prior'){p.onVoiceActivity({phase:'start',offset_ms:100});p.onVoiceActivity({phase:'end',offset_ms:200});p.onTurnComplete();}
+   p.onVoiceActivity({phase:'start',offset_ms:1000});
+   if(kind==='delayed')p.onVoiceActivity({phase:'end',offset_ms:2000});
+   if(kind==='interim')p.onTranscript({role:'input',text:'Find my Google',final:false});
+   if(kind==='mixed')p.onTranscript({role:'input',text:'Find my Google',final:true,start_ms:1000,end_ms:1500});
+   if(kind==='overlap')p.onVoiceActivity({phase:'start',offset_ms:1500});
+   if(kind==='old-before-boundary'){p.onTranscript({role:'input',text:'Find my Google Sheet',final:true});p.onVoiceActivity({phase:'end',offset_ms:2000});p.onVoiceActivity({phase:'start',offset_ms:2500});}
+   p.onTranscript({role:'input',text:'Find my Google Sheet',final:true,finished:false});
+   if(kind!=='delayed'&&kind!=='unclosed')p.onVoiceActivity({phase:'end',offset_ms:kind==='old-before-boundary'?3000:2000});
+   await h.discover('bad-'+kind,'find my Google Sheet');await new Promise(r=>setTimeout(r,780));await settle();
+   assert.equal(h.requests.length,0,kind);assert.equal(h.executes.length,0,kind);assert.equal(h.session().frames.find(f=>f.id==='bad-'+kind)?.response.status,'not_run',kind);
+  }finally{await h.svc.end();}
+ }
+});
+test('ordered cumulative normal chunks may form one exact utterance, unclear concatenation cannot',async()=>{
+ for(const cumulative of [true,false]){
+  const h=fixture({progressTiming:{publicProofWaitMs:1000}});await h.svc.start();try{
+   const p=h.session().h;p.onVoiceActivity({phase:'start',offset_ms:1000});
+   p.onTranscript({role:'input',text:'Find my Google',final:true});p.onTranscript({role:'input',text:cumulative?'Find my Google Sheet':'Sheet',final:true});p.onVoiceActivity({phase:'end',offset_ms:2000});
+   await h.discover('chunk','find my Google Sheet');await new Promise(r=>setTimeout(r,1100));await settle();
+   assert.equal(h.requests.length>0,cumulative);
+  }finally{await h.svc.end();}
+ }
+});
+test('next activity after an already-seen early completion and settled tool needs no extra old boundary',async()=>{
+ const h=sheetFixture();await h.svc.start();try{
+  await orderedSpeech(h,'Find my Google Sheet for job applications',1000,2000);
+  await h.discover('first-pending','find Google Sheets');h.session().h.onTurnComplete();await quiet();
+  assert.equal(h.session().frames.find(f=>f.id==='first-pending')?.response.targetToolkit,'googlesheets');
+  await orderedSpeech(h,"It's Job Application Tracker",3000,4000);
+  await h.discover('next-pending','search file Job Application Tracker');await quiet();
+  assert.equal(h.session().frames.find(f=>f.id==='next-pending')?.response.targetToolkit,'googlesheets');
+  const title=await h.action('next-title',SHEET_SEARCH,{query:'Job Application Tracker',search_type:'name',max_results:3});assert.equal(title?.status,'done');assert.equal(h.cards.length,0);
  }finally{await h.svc.end();}
 });
