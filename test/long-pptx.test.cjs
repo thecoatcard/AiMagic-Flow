@@ -71,14 +71,16 @@ test('durable checkpoint captures validated batches and resumes after process-me
  const scope='owner-a/conversation-7';let calls=0;
  const opts={format:'pptx',prompt,guidance:'test',resumeScope:scope,currentScope:()=>scope,checkpointStore,store:{create:async(raw)=>a.parsePlan(raw,'pptx',{assembledDeck:true})}};
  await assert.rejects(a.generateArtifact({...opts,stream:async p=>{calls++;return fixture(p,{wrong:calls>=3});}}),e=>e.resumeParts===2);
- assert.equal(snapshots[0][1].value.completed,1);assert.equal(snapshots[1][1].value.completed,2);assert.equal(disk.size,1);
- assert.equal(snapshots[0][1].expires,snapshots[1][1].expires);assert.ok(snapshots[0][1].expires<=Date.now()+15*60_000);
+ assert.equal(snapshots[0][1].value.completed,0);assert.equal(snapshots[0][1].value.paused.kind,'unknown');
+ const ready=snapshots.filter(([,record])=>!record.value.paused);
+ assert.equal(ready[0][1].value.completed,1);assert.equal(ready[1][1].value.completed,2);assert.equal(disk.size,1);
+ assert.equal(snapshots[0][1].expires,snapshots[1][1].expires);assert.ok(snapshots[0][1].expires<=Date.now()+2*60*60_000);
  a.clearLongCheckpoints();const firsts=[];
  const result=await a.generateArtifact({...opts,stream:async p=>{firsts.push(JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0]);return fixture(p);}});
  assert.equal(firsts[0],21);assert.equal(result.card.slides.length,120);assert.equal(disk.size,0);
  // A snapshot of a completed group taken while the original process was
  // still running must also be usable after an abrupt restart.
- const [key,firstRecord]=snapshots[0];disk.set(key,firstRecord);a.clearLongCheckpoints();
+ const [key,firstRecord]=ready[0];disk.set(key,firstRecord);a.clearLongCheckpoints();
  const afterCrash=[];await a.generateArtifact({...opts,stream:async p=>{afterCrash.push(JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0]);return fixture(p);}});
  assert.equal(afterCrash[0],11);assert.equal(disk.size,0);
 });
@@ -101,5 +103,50 @@ test('persistent checkpoint exact scope and deadline validation, cancel cleanup 
  await a.generateArtifact({...opts,resumeScope:scope,signal:cancel.signal,stream:async p=>{resumed=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0];cancel.abort();return {aborted:true};}});
  assert.equal(resumed,11);assert.equal(disk.size,0);
  disk.set(key,record);await assert.rejects(a.generateArtifact({...opts,resumeScope:scope,stream:async()=>{throw new Error('unknown');}}));
- assert.equal(disk.size,0);a.clearLongCheckpoints();
+ assert.equal(disk.size,1);assert.equal(disk.get(key).value.paused.kind,'unknown');assert.equal(disk.get(key).value.paused.requestId,null);a.clearLongCheckpoints();
+});
+test('paused known request requires matching terminal FAILED or CANCELLED GET before one explicit new missing group',async()=>{
+ const ID='11111111-1111-4111-8111-111111111111';
+ for(const failure of ['FAILED','CANCELLED']){
+  a.clearLongCheckpoints();const disk=new Map(),checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+  const opts={format:'pptx',prompt,resumeScope:'owner/chat',currentScope:()=> 'owner/chat',checkpointStore,store:{create:async(raw,fmt,opts)=>a.parsePlan(raw,fmt,opts)}};
+  let calls=0;
+  await assert.rejects(a.generateArtifact({...opts,stream:async p=>{if(++calls>1)throw Object.assign(new Error('secret detail'),{code:'OUTCOME_UNKNOWN',requestId:ID,state:'DISPATCHING',partialText:'private partial'});return fixture(p);}}),e=>e.deckRecovery==='ambiguous'&&e.resumeParts===1);
+  assert.equal(calls,2);assert.equal(disk.size,1);const record=[...disk.values()][0];assert.equal(record.value.paused.requestId,ID);assert.ok(!JSON.stringify(record).includes('private partial'));assert.ok(!JSON.stringify(record).includes('secret detail'));
+  const statuses=[{state:'DISPATCHING'},null,{state:'SUCCEEDED'},{state:'UNRESOLVED'},{state:'FAILED',operation:'flow_speak'},{state:'FAILED',request_id:'22222222-2222-4222-8222-222222222222'}];
+  let reads=0;
+  for(const status of statuses){
+    a.clearLongCheckpoints();
+    await assert.rejects(a.generateArtifact({...opts,lookupRequestStatus:async({requestId,signal})=>{reads++;assert.equal(requestId,ID);assert.ok(signal);return status&&{request_id:ID,operation:'flow_chat',...status};},stream:async()=>assert.fail('no provider dispatch while unresolved')}),e=>['pending','unconfirmed','terminal-uncertain'].includes(e.deckRecovery));
+    assert.equal(disk.size,1);assert.equal([...disk.values()][0].value.resumes,0);
+  }
+  assert.equal(reads,statuses.length);
+  const firsts=[];a.clearLongCheckpoints();
+  const result=await a.generateArtifact({...opts,lookupRequestStatus:async()=>({request_id:ID,operation:'flow_chat',state:failure}),stream:async p=>{firsts.push(JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0]);return fixture(p);}});
+  assert.equal(firsts[0],11);assert.equal(result.card.slides.length,120);assert.equal(disk.size,0);
+ }
+});
+test('known quota and auth pause preserve validated work and permit bounded explicit retry; exhausted is retained',async()=>{
+ for(const status of [401,429]){
+  a.clearLongCheckpoints();const disk=new Map(),checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+  const opts={format:'pptx',prompt,resumeScope:'a/chat',currentScope:()=> 'a/chat',checkpointStore,store:{create:async()=>assert.fail('must not publish incomplete')}};
+  let calls=0;const stream=async p=>{if(++calls>1)throw Object.assign(Error('fixture'),{status});return fixture(p);};
+  await assert.rejects(a.generateArtifact({...opts,stream}),e=>e.deckRecovery===(status===401?'auth':'quota')&&e.resumeParts===1);
+  assert.equal(calls,2);
+  for(let i=0;i<2;i++){
+    a.clearLongCheckpoints();await assert.rejects(a.generateArtifact({...opts,stream,lookupRequestStatus:async()=>assert.fail('no lookup needed')}));assert.equal(disk.size,1);
+  }
+  assert.equal(calls,4);
+  a.clearLongCheckpoints();await assert.rejects(a.generateArtifact({...opts,stream:async()=>assert.fail('exhausted must not dispatch')}),e=>e.deckRecovery==='exhausted');assert.equal(disk.size,1);
+ }
+});
+test('in-flight durable checkpoint after abrupt process loss is blocked without a verifiable request ID',async()=>{
+ a.clearLongCheckpoints();const disk=new Map(),checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const opts={format:'pptx',prompt,resumeScope:'a/chat',currentScope:()=> 'a/chat',checkpointStore,store:{create:async()=>assert.fail('must not publish')}};
+ let calls=0,snapshot;
+ await assert.rejects(a.generateArtifact({...opts,stream:async p=>{if(++calls>1){snapshot=structuredClone([...disk.entries()][0]);throw Error('unknown outcome');}return fixture(p);}}),e=>e.deckRecovery==='no-id');
+ assert.equal(snapshot[1].value.completed,1);assert.equal(snapshot[1].value.paused.requestId,null);
+ disk.set(...snapshot);a.clearLongCheckpoints();
+ await assert.rejects(a.generateArtifact({...opts,lookupRequestStatus:async()=>assert.fail('no valid ID'),stream:async()=>assert.fail('no provider dispatch')}),e=>e.deckRecovery==='no-id');
+ assert.equal(disk.size,1);
 });

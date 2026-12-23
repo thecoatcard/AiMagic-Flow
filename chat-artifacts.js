@@ -453,6 +453,21 @@ function schemaAt(reason,fn){
 }
 function artifactExportError(error){
   const reason=documentReason(error),detail=reason?' Last validation issue: '+reason+'.':'';
+  if(error?.deckRecovery){
+    const saved=Number.isInteger(error.resumeParts)?error.resumeParts:0;
+    const retained=' '+saved+' validated slide group(s) are retained for up to two hours. No PPTX was published.';
+    switch(error.deckRecovery){
+      case 'pending':return 'The earlier slide group is still running. No new model request was sent.'+retained+' Repeat the exact request later to check its status.';
+      case 'unconfirmed':return 'The earlier slide group has an unconfirmed outcome. No new model request was sent.'+retained+' Repeat the exact request later to check its status.';
+      case 'no-id':return 'The earlier slide group has no verifiable request ID. It will not be replayed.'+retained+' A separate, explicit fresh request is needed to start over.';
+      case 'terminal-uncertain':return 'The earlier slide group has a terminal receipt but no recoverable plan. It will not be replayed.'+retained+' A separate, explicit fresh request is needed to start over.';
+      case 'exhausted':return 'The bounded recovery attempts are exhausted. No new model request was sent.'+retained;
+      case 'quota':return 'The document planner reached a request limit.'+retained+' Repeat the exact request when capacity returns.';
+      case 'auth':return 'The document planner could not authenticate.'+retained+' Sign in again, then repeat the exact request.';
+      case 'ambiguous':return 'The earlier slide group could not be confirmed.'+retained+' Repeat the exact request to check its read-only status before any further generation.';
+      default:return 'The slide group could not be completed.'+retained+' Repeat the exact request to resume from the validated groups.';
+    }
+  }
   if(error?.resumeParts>0)return 'The document planner did not finish. No file was created.'+detail+' Repeat the exact request soon (checkpoint expires after 15 minutes) to resume '+error.resumeParts+' validated section group(s), rather than start over.';
   switch(error?.code){
     case 'FLOW_ARTIFACT_PALETTE_INVALID':return (error.message||'Custom palette is not readable.')+' No file was created.';
@@ -878,10 +893,13 @@ function downloadHandler({store,getWindow,getGeneration,showSaveDialog,getDownlo
 }
 function combinedArtifactUsage(a,b){if(!a||!b)return null;const n=(v)=>Number.isFinite(v)?v:0;const tokens=u=>({input:n(u.input_tokens??u.inputTokens??u.promptTokenCount),output:n(u.output_tokens??u.outputTokens??(n(u.candidatesTokenCount)+n(u.thoughtsTokenCount)))});const x=tokens(a),y=tokens(b);return {input_tokens:x.input+y.input,output_tokens:x.output+y.output};}
 function plannerError(error){
+  if(['OUTCOME_UNKNOWN','REQUEST_PENDING','RESULT_NOT_REPLAYABLE','TIMEOUT','GATEWAY_START_TIMEOUT'].includes(error?.code)||error?.state==='UNRESOLVED'){
+    return Object.assign(artifactError('FLOW_ARTIFACT_GATEWAY_FAILED','Model request outcome is unconfirmed.'),{deckPause:unknownDeckPause(error)});
+  }
   if(error?.code==='PROVIDER_INTERRUPTED')return artifactError('FLOW_ARTIFACT_GATEWAY_INTERRUPTED','Model interrupted during document planning.');
   if(error?.status===401||error?.status===403)return artifactError('FLOW_ARTIFACT_GATEWAY_AUTH','Model request was not authorized.');
   if(error?.status===429)return artifactError('FLOW_ARTIFACT_GATEWAY_QUOTA','Model request was limited.');
-  return artifactError('FLOW_ARTIFACT_GATEWAY_FAILED','Model document request failed.');
+  return Object.assign(artifactError('FLOW_ARTIFACT_GATEWAY_FAILED','Model document request failed.'),{deckPause:unknownDeckPause(error)});
 }
 // Only a clear requested deck length is exact. Ranges, approximate counts,
 // optional conditions, references to slide numbers and competing counts are not.
@@ -907,7 +925,7 @@ function exactPptxSlideCount(prompt){
   }
   const unique=[...new Set(counts)];return unique.length===1?unique[0]:null;
 }
-async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null,forcedSlideCount=null,forcedPalette=undefined}){
+async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null,forcedSlideCount=null,forcedPalette=undefined,manualRecovery=false}){
   const requestedCount=format==='pptx'?(forcedSlideCount??exactPptxSlideCount(prompt)):null;
   if(requestedCount!==null&&(requestedCount<1||requestedCount>40))throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a presentation with 1 to 40 slides.');
   const chosen=themedFormat(format)?(isTheme(forcedTheme)?forcedTheme:explicitArtifactTheme(prompt)):null;
@@ -922,7 +940,7 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
     try{out=await stream({...auth,model:'text_fast',text:prompt,history,systemInstruction:instruction+extra+retryNote,tools:[],signal,temperature:0.2,continuationRetry:true,responseFormat:'json'});}
     catch(error){
       if(signal?.aborted)return null;
-      if(error?.code==='PROVIDER_INTERRUPTED'&&attempt===0)continue;
+      if(error?.code==='PROVIDER_INTERRUPTED'&&attempt===0&&!manualRecovery)continue;
       throw plannerError(error);
     }
     if(out.aborted||signal?.aborted)return null;
@@ -960,7 +978,7 @@ const MAX_LONG_PAGES=40,MIN_LONG_PAGES=10,MAX_LONG_PARTS=6;
 // Ephemeral, bounded, account-session scoped checkpoints. Never store credentials,
 // raw prompts, partial model output, or files here. Only validated section plans
 // are kept after known safe draft failures; user must explicitly repeat request.
-const LONG_CHECKPOINT_TTL=15*60_000,MAX_LONG_CHECKPOINTS=3,MAX_LONG_RESUMES=2;
+const LONG_CHECKPOINT_TTL=15*60_000,LONG_DECK_TTL=2*60*60_000,MAX_LONG_CHECKPOINTS=3,MAX_LONG_RESUMES=2;
 const longCheckpoints=new Map();
 function clearLongCheckpoints(){
   for(const entry of longCheckpoints.values())clearTimeout(entry.timer);
@@ -1302,23 +1320,49 @@ function validateDeckPart(plan,part,seen){
 }
 // Optional secure adapter belongs to the caller's immutable account namespace.
 const validCheckpointInteger=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
+const deckRequestId=id=>typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)?id.toLowerCase():null;
+const DECK_STATES=['ADMITTED','RESERVED','DISPATCHING','FAILED','CANCELLED','SUCCEEDED','UNRESOLVED'];
+function unknownDeckPause(error){
+  return {kind:'unknown',requestId:deckRequestId(error?.requestId),state:DECK_STATES.includes(error?.state)?error.state:null};
+}
 function validateLongDeckCheckpoint(record,key,spec){
   try{
-    if(!record||record.version!==1||record.key!==key||!Number.isSafeInteger(record.expires)||record.expires<=Date.now()||record.expires>Date.now()+LONG_CHECKPOINT_TTL)return null;
+    if(!record||record.version!==1||record.key!==key||!Number.isSafeInteger(record.expires)||record.expires<=Date.now()||record.expires>Date.now()+LONG_DECK_TTL)return null;
     if(Buffer.byteLength(JSON.stringify(record),'utf8')>MAX_ASSEMBLED_PPTX_BYTES)return null;
     const v=record.value;
-    fields(v,['kind','title','theme','slides','queue','completed','resumes','expires']);
-    if(v.kind!=='long-pptx'||v.expires!==record.expires||!validCheckpointInteger(v.completed,1,40)||!validCheckpointInteger(v.resumes,0,MAX_LONG_RESUMES-1))return null;
-    const plan=parsePlan(JSON.stringify({filename:'checkpoint.pptx',title:v.title,theme:v.theme,slides:v.slides}),'pptx',{assembledDeck:true});
-    if(plan.slides.length<v.completed||plan.slides.length>v.completed*10||new Set(plan.slides.map(slideIdentity)).size!==plan.slides.length)return null;
+    fields(v,['kind','title','theme','slides','queue','completed','resumes','expires','paused']);
+    if(v.kind!=='long-pptx'||v.expires!==record.expires||!validCheckpointInteger(v.completed,0,40)||!validCheckpointInteger(v.resumes,0,MAX_LONG_RESUMES))return null;
+    str(v.title,180);
+    if(!Array.isArray(v.slides))return null;
+    const slides=v.slides.length?parsePlan(JSON.stringify({filename:'checkpoint.pptx',title:v.title,theme:v.theme,slides:v.slides}),'pptx',{assembledDeck:true}).slides:[];
+    if(slides.length<v.completed||slides.length>v.completed*10||new Set(slides.map(slideIdentity)).size!==slides.length)return null;
+    if(v.theme!==null&&v.theme!==undefined&&!isTheme(v.theme))return null;
+    if(v.paused){
+      fields(v.paused,['kind','requestId','state']);
+      if(v.paused.kind!=='unknown'||(v.paused.requestId!==null&&!deckRequestId(v.paused.requestId))||(v.paused.state!==null&&!DECK_STATES.includes(v.paused.state)))return null;
+    }
     const queue=list(v.queue,40).map(part=>{
       fields(part,['heading','detail','topics','count','segment','segments']);
       if(!validCheckpointInteger(part.count,1,10)||!validCheckpointInteger(part.segments,1,15)||!validCheckpointInteger(part.segment,1,part.segments))bad();
       return {heading:str(part.heading,120),detail:str(part.detail,7000,{empty:true}),topics:list(part.topics,80).map(x=>str(x,200)),count:part.count,segment:part.segment,segments:part.segments};
     });
-    if(v.completed+queue.length>40||plan.slides.length+queue.reduce((sum,p)=>sum+p.count,0)!==spec.target)return null;
-    return {...v,slides:plan.slides,queue};
+    if(v.completed+queue.length>40||slides.length+queue.reduce((sum,p)=>sum+p.count,0)!==spec.target)return null;
+    return {...v,slides,queue};
   }catch{return null;}
+}
+async function deckStatus(paused,lookup,signal){
+  if(!paused.requestId)return 'no-id';
+  if(typeof lookup!=='function')return 'unconfirmed';
+  const error={code:'OUTCOME_UNKNOWN',requestId:paused.requestId};
+  await require('./chat-error-policy').resolveChatOutcome(error,{signal,lookup:(requestId,signal)=>lookup({requestId,signal})});
+  const state=error.verifiedState;
+  if(['FAILED','CANCELLED'].includes(state))return 'safe';
+  if(['ADMITTED','RESERVED','DISPATCHING'].includes(state))return 'pending';
+  if(['UNRESOLVED','SUCCEEDED'].includes(state))return 'terminal-uncertain';
+  return 'unconfirmed';
+}
+function deckRecoveryError(reason,completed,original){
+  return Object.assign(original||artifactError('FLOW_ARTIFACT_GATEWAY_FAILED','Slide group recovery paused.'),{deckRecovery:reason,resumeParts:completed});
 }
 async function removePersistentDeckCheckpoint(adapter,key){
   if(!key)return;
@@ -1352,14 +1396,29 @@ async function generateLongPptx(options,spec){
   const memory=takeLongCheckpoint(key);
   let saved=memory||await readPersistentDeckCheckpoint(adapter,key,spec);
   if(!scopeCurrent())return null;
-  const resumes=saved?saved.resumes+1:0;
+  let resumes=saved?.resumes||0;
   let expires=saved?.expires||null;
   // A resume spends one recovery attempt before dispatch, even if the process
   // dies while awaiting a provider response.
   const forget=async()=>{dropLongCheckpoint(key);await removePersistentDeckCheckpoint(adapter,key);};
   const cancel=async()=>{await forget();return null;};
   if(signal?.aborted)return cancel();
-  if(saved&&adapter)await writePersistentDeckCheckpoint(adapter,key,{...saved,resumes},spec);
+  const preserve=async value=>{
+    const local=saveLongCheckpoint(key,structuredClone(value),value.expires);
+    const durable=await writePersistentDeckCheckpoint(adapter,key,value,spec);
+    return local||durable;
+  };
+  if(saved){
+    if(saved.paused){
+      const reason=await stage('Check previous slide group status (read only)',()=>deckStatus(saved.paused,options.lookupRequestStatus,signal));
+      if(signal?.aborted||!scopeCurrent())return cancel();
+      if(reason!=='safe'){await preserve(saved);throw deckRecoveryError(reason,saved.completed);}
+      delete saved.paused;
+    }
+    if(resumes>=MAX_LONG_RESUMES){await preserve(saved);throw deckRecoveryError('exhausted',saved.completed);}
+    resumes++;
+    await preserve({...saved,resumes});
+  }
   let title=saved?.title||largeDeckTitle(prompt),theme=saved?.theme||explicitArtifactTheme(prompt),slides=saved?.slides||[],queue=saved?.queue;
   const customPalette=explicitPptxPalette(prompt);
   let usage=null,usageKnown=!saved;
@@ -1386,7 +1445,7 @@ async function generateLongPptx(options,spec){
   let completed=saved?.completed||0,totalParts=completed+queue.length;
   const seen=new Set(slides.map(slideIdentity));
   const expiry=()=> (!expires||expires>Date.now())&&options.currentScope?.()===options.resumeScope;
-  const snapshot=()=>({kind:'long-pptx',title,theme,slides,queue,completed,resumes,expires});
+  const snapshot=(paused)=>({kind:'long-pptx',title,theme:theme||null,slides,queue,completed,resumes,expires,...(paused&&{paused})});
   let allowRecovery=false;
   try{
   while(queue.length){
@@ -1397,19 +1456,25 @@ async function generateLongPptx(options,spec){
     if(Buffer.byteLength(artifactInstruction('pptx',guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Presentation guidance exceeds gateway limits.');
     const capture={create:async(raw,fmt)=>parsePlan(raw,fmt,{trustedPalette:true})};
     let result;
-    try{result=await stage('Write slide group '+(completed+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedSlideCount:part.count,validatePlan:plan=>validateDeckPart(plan,part,seen)}));}
+    // The durable pre-dispatch marker prevents a crash from making an
+    // unconfirmed in-flight group look safe to send again.
+    if(key&&adapter&&expiry()){
+      expires=expires||Date.now()+LONG_DECK_TTL;
+      await preserve(snapshot(unknownDeckPause(null)));
+      if(signal?.aborted||!scopeCurrent())return cancel();
+    }
+    try{result=await stage('Write slide group '+(completed+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedSlideCount:part.count,manualRecovery:true,validatePlan:plan=>validateDeckPart(plan,part,seen)}));}
     catch(error){
       if(signal?.aborted||!scopeCurrent())return cancel();
-      const safe=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED'].includes(error?.code);
-      // Start the bounded checkpoint lifetime when a recoverable failure first
-      // happens, not when a long deck starts generating. Later resumes retain
-      // that same deadline and cannot extend a checkpoint indefinitely.
-      if(safe&&completed&&resumes<MAX_LONG_RESUMES&&expiry()){
-        expires=expires||Date.now()+LONG_CHECKPOINT_TTL;
-        const value=snapshot();
-        const local=saveLongCheckpoint(key,value,expires);
-        const durable=await writePersistentDeckCheckpoint(adapter,key,value,spec);
-        if(local||durable){error.resumeParts=completed;allowRecovery=true;}
+      const reason=error?.code==='FLOW_ARTIFACT_GATEWAY_QUOTA'?'quota':error?.code==='FLOW_ARTIFACT_GATEWAY_AUTH'?'auth':
+        ['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED'].includes(error?.code)?'retry':'ambiguous';
+      if(expiry()){
+        expires=expires||Date.now()+LONG_DECK_TTL;
+        const paused=reason==='ambiguous'?(error.deckPause||unknownDeckPause(error)):null;
+        if(await preserve(snapshot(paused))){
+          allowRecovery=true;
+          throw deckRecoveryError(resumes>=MAX_LONG_RESUMES?'exhausted':paused&&!paused.requestId?'no-id':reason,completed,error);
+        }
       }
       throw error;
     }
@@ -1418,9 +1483,9 @@ async function generateLongPptx(options,spec){
     addUsage(result.usage);for(const slide of result.card.slides){seen.add(slideIdentity(slide));slides.push(slide);}completed++;queue.shift();
     // Persist only the complete, validated group before dispatching the next
     // one. The first durable group starts a fixed bounded recovery window.
-    if(adapter&&key&&resumes<MAX_LONG_RESUMES){
-      expires=expires||Date.now()+LONG_CHECKPOINT_TTL;
-      await writePersistentDeckCheckpoint(adapter,key,snapshot(),spec);
+    if(adapter&&key&&expiry()){
+      expires=expires||Date.now()+LONG_DECK_TTL;
+      await preserve(snapshot());
     }
   }
   if(signal?.aborted||!scopeCurrent())return cancel();
