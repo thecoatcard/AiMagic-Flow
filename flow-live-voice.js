@@ -519,6 +519,7 @@ function createLiveVoice({
     }
     if(earlyFailure){safe(()=>session.close());throw earlyFailure;}
     run.session = session;
+    run.audioStreamOpen = false; // New provider socket, no microphone data sent yet.
     run.startupWaiting=false;
     run.sessionSeq = seq;
     run.reconnecting=false;
@@ -600,8 +601,14 @@ function createLiveVoice({
     if (run.reconnecting || !live(run, seq)) return;
     const code = String(info?.closing?.code || TERMINAL_SOCKET_CODES[info?.code] || '');
     run.seq++; // invalidate old socket callbacks immediately, before backoff
+    run.audioStreamOpen = false;
     settleAttachment(run,{ok:false,error:'The file delivery could not be confirmed. It was not retried.'});
-    if(run.fileDiscussion&&!exitDiscussion)return void end('file-connection-lost','File discussion disconnected. The attachment was not retained. Start a new call.');
+    if(run.fileDiscussion&&!exitDiscussion){
+      // A private file is never replayed on another session. Only expose stable
+      // gateway categories, never a raw socket/provider reason or file contents.
+      const suffix=code==='INVALID_FRAME'||code==='FRAME_TOO_LARGE'?' The gateway rejected a message.':code==='UPSTREAM_FAILED'?' The voice provider connection failed.':code==='IDLE_TIMEOUT'?' The call was idle too long.':code==='RATE_LIMITED'?' The gateway rate limit was reached.':'';
+      return void end('file-connection-lost','File discussion disconnected.'+suffix+' Flow did not retain the attachment or retry it. Start a new call.');
+    }
     if(exitDiscussion){run.fileDiscussion=false;delegate.endAll();delegate.begin(run.chatId);}
     cancelProofWaits(run);clearActivityProof(run);run.inflightCalls.clear();run.turnCompletePending=false;run.oldTurnBoundaryPending=false;run.lastVoiceOffset=-1;run.orderedCarryUnsafe=false;
     run.session = null;
@@ -653,7 +660,7 @@ function createLiveVoice({
       chatId: newChatId(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
       reconnecting: false, sent: new Set(), cancelled: new Set(), received: new Set(), tick: null, stopping: null,
       caption: { input: null, output: null }, captionId: 0, publicProofWaits:new Map(), publicActivity:null, activityProof:null, activityTimer:null, lastVoiceOffset:-1, turnCompletePending:false, oldTurnBoundaryPending:false, orderedCarryUnsafe:false, inflightCalls:new Set(), completedOutput:[], committedThisTurn:new Set(), dropHistoryOutput:false, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '', previousPublicRequest:'', manualPublicRequest:'',
-      fileDiscussion:false, attachmentPending:null,
+      fileDiscussion:false, attachmentPending:null, audioStreamOpen:false,
       progressLabel: '', progressTimer: null, progressAbort: null, progressPlaying: false, lastProgressAt: -Infinity, lastProgressLabel: '', progressRepeats: 0, lastInputAt: -Infinity,
     };
     lastEmitted = '';
@@ -668,7 +675,7 @@ function createLiveVoice({
       run.audioStartPending=true;
       run.audioStartPromise=Promise.resolve().then(()=>audio.start((chunk) => {
         if (cur !== run || run.ended || run.muted || !run.session || run.attachmentPending) return;
-        safe(() => run.session.sendAudio(chunk));
+        safe(() => { run.session.sendAudio(chunk); run.audioStreamOpen=true; });
       })).finally(()=>{run.audioStartPending=false;});
       started=await run.audioStartPromise;
     } catch (err) {
@@ -734,6 +741,12 @@ function createLiveVoice({
     return finish(run, message);
   }
 
+  // Gemini audioStreamEnd terminates an active microphone stream. Muting already
+  // flushes it; sending a second terminator before the file is unnecessary.
+  function endActiveAudio(run){
+    if(!run.session||!run.audioStreamOpen)return;
+    run.session.sendAudioEnd();run.audioStreamOpen=false;
+  }
   function settleAttachment(run,result){const pending=run.attachmentPending;if(!pending)return;clearTimeout(pending.timer);run.attachmentPending=null;pending.resolve(result);if(cur===run&&!run.ended)publish(run);}
   function attachFile(payload){
     const run=cur;
@@ -743,7 +756,7 @@ function createLiveVoice({
     let item;try{item=require('./live-voice-attachment').validate(payload.item);}catch(error){return Promise.resolve({ok:false,error:error.message});}
     run.fileDiscussion=true;run.completedOutput=[];run.committedThisTurn.clear();run.caption={input:null,output:null};run.userRequestEpoch++;run.finalUserRequest='';run.previousFinalUserRequest='';run.previousPublicRequest='';run.manualPublicRequest='';clearActivityProof(run);cancelProofWaits(run);
     return new Promise(resolve=>{const id=require('node:crypto').randomUUID();const timer=setTimeout(()=>settleAttachment(run,{ok:false,error:'File delivery could not be confirmed. Exit file discussion before retrying.'}),10000);timer.unref?.();run.attachmentPending={id,resolve,timer};publish(run);
-      try{run.session.sendAudioEnd();run.session.sendAttachment(id,item);}catch{settleAttachment(run,{ok:false,error:'File delivery could not be confirmed. Exit file discussion before retrying.'});}
+      try{endActiveAudio(run);run.session.sendAttachment(id,item);}catch{settleAttachment(run,{ok:false,error:'File delivery could not be confirmed. Exit file discussion before retrying.'});}
     });
   }
   async function exitFileDiscussion(chatId){const run=cur;if(!run||run.ended||run.chatId!==chatId||!run.fileDiscussion||run.attachmentPending||!run.session||!isSignedIn()||(delegate.isCurrentOwner&&!delegate.isCurrentOwner()))return {ok:false,error:'File discussion is not available.'};
@@ -775,7 +788,7 @@ function createLiveVoice({
     run.muted = next;
     safe(() => audio.setMuted(next));
     // Tell the model the user stopped talking, so words said just before muting are not left hanging.
-    if (next && run.session) safe(() => run.session.sendAudioEnd());
+    if (next && run.session) safe(() => endActiveAudio(run));
     publish(run);
     return true;
   }
