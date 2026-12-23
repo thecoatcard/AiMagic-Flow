@@ -2,6 +2,8 @@
 
 const crypto = require('node:crypto');
 const { setTimeout: sleep } = require('node:timers/promises');
+const {interruptedVisual,prepareVisualRegeneration,runVisualRegeneration,validateRegeneratedVisual,UNRECOVERED}=require('./chat-visual-regeneration');
+const {wantsSvgSource,wantsMermaidSource}=require('./svg-source-intent');
 
 const FLOW_OPERATIONS = Object.freeze({
   CHAT: 'flow_chat',
@@ -739,6 +741,27 @@ async function streamFlowChat({
         Buffer.byteLength(accumulated, 'utf8') <= 128 * 1024 && !signal?.aborted) {
       // A newly admitted, text-only continuation is not a replay of the
       // failed stream. Never issue tools, pass attachments, or repeat writes.
+      const failedVisual=interruptedVisual(accumulated);
+      if(failedVisual){
+        // The existing generic continuation asks for a fresh sentence. That
+        // cannot be appended to an unfinished SVG or chart fence. Run the
+        // existing bounded, tool-free single visual reconstruction instead,
+        // then replace only that incomplete suffix in the final answer.
+        if(wantsSvgSource(input.text)||wantsMermaidSource(input.text))throw err;
+        const plan=prepareVisualRegeneration({kind:failedVisual.kind,source:failedVisual.source,request:input.text});
+        if(!plan)throw err;
+        // A provider may stop after valid XML/JSON but before the final fence.
+        // Close that exact data locally, rather than making another request.
+        const closed=failedVisual.kind!=='mermaid'&&validateRegeneratedVisual('```'+failedVisual.kind+'\n'+failedVisual.source.trim()+'\n```',plan);
+        if(closed)return {text:[failedVisual.prefix,closed].filter(Boolean).join('\n\n'),usage:null,recovered:true,replacedVisual:true};
+        try{
+          const repaired=await runVisualRegeneration({plan,auth:{gatewayUrl,accessToken,onUnauthorizedRefresh},signal,
+            stream:params=>streamFlowChat({...params,fetchImpl,onEvent,freshRetry:true,continuationRetry:true})});
+          if(repaired.aborted||signal?.aborted)return {text:accumulated,aborted:true,state:'CANCELLED',requestId,idempotencyKey:key};
+          if(!repaired.text||repaired.text===UNRECOVERED)throw err;
+          return {...repaired,text:[failedVisual.prefix,repaired.text].filter(Boolean).join('\n\n'),usage:null,recovered:true,replacedVisual:true};
+        }catch(repairError){if(repairError instanceof GatewayError)repairError.partialText=accumulated;throw repairError;}
+      }
       let suffix = '', delivered = false;
       try {
         const resumed = await streamFlowChat({

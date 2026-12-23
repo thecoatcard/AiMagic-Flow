@@ -211,6 +211,18 @@ if(!process.versions.electron){
   assert.equal(await run("document.querySelector('#out .aiMagic-vector-fallback .aiMagic-download-btn').dataset.fileName"),'code.txt');
   assert.ok(await run("!document.querySelector('#out img,#out iframe,#out script,#out foreignObject')"));
   assert.equal(await run("window.__pwned||0"),0);
+  assert.match(await run("document.querySelector('#out .aiMagic-vector-fallback [role=status]').textContent"),/No downloadable diagram was created/);
+  // Render the exact signed-in QA prompt's deterministic reply in both
+  // compact and wide views, then exercise the actual native export validator.
+  const qaPrompt='Draw a flowchart with four boxes Start \u2192 Validate \u2192 Ship \u2192 Done. Show it inline and provide a downloadable SVG.';
+  const local=require('../chat-visual-regeneration').explicitFlowchartAnswer(qaPrompt);assert.ok(local);
+  for(const size of [[480,580],[1100,900]]){
+   win.setContentSize(...size);await render(local);await wait("!!document.querySelector('#out .flow-diagram-card svg')");
+   const counts=await run("(()=>{const svg=document.querySelector('#out .flow-diagram-card svg');return {rects:svg.querySelectorAll('rect').length,arrows:svg.querySelectorAll('polygon').length,lines:svg.querySelectorAll('line').length,labels:[...svg.querySelectorAll('text')].map(x=>x.textContent),fallback:!!document.querySelector('#out .aiMagic-vector-fallback')}})()");
+   assert.deepEqual(counts,{rects:4,arrows:3,lines:3,labels:['Flowchart','Start','Validate','Ship','Done'],fallback:false});
+  }
+  await run("window.savedVectors=[];document.querySelector('#out .flow-diagram-download').click()");await wait("savedVectors.length===1");const exact=await run('savedVectors[0]');
+  assert.ok(parseAsset(exact));assert.equal(exact.kind,'diagram');assert.match(exact.content,/Start/);assert.match(exact.content,/Validate/);assert.match(exact.content,/Ship/);assert.match(exact.content,/Done/);assert.equal((exact.content.match(/<rect /g)||[]).length,5);assert.equal((exact.content.match(/<rect [^>]*rx="12"/g)||[]).length,4); // Four nodes plus the trusted standalone background.
   assert.equal(external,0);console.log('18 theme/viewport fits, 9 expanded semantic palettes, three native-validated SVG exports, '+attacks.length+' hostile cases safely shown as source.');
   win.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});

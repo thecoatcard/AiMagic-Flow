@@ -283,6 +283,7 @@ async function runChatWithWebSearch({
           text += chunk.text;
           sendText(chunk.text);
         }
+        if(typeof chunk?.replacementText==='string')text=chunk.replacementText;
         if (chunk?.usageMetadata) usage = chunk.usageMetadata;
         const found = groundingSources(chunk);
         const queries = (chunk?.candidates || []).flatMap((candidate) => candidate?.groundingMetadata?.webSearchQueries || []);

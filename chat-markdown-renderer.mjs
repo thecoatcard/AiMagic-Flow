@@ -326,7 +326,7 @@ function renderDiagram(host, code) {
 
 function showVectorFallback(host,code,kind='flow-svg',message='Vector diagram could not be rendered safely.') {
   const panel=document.createElement('div');panel.className='aiMagic-vector-fallback';
-  const status=document.createElement('div');status.setAttribute('role','status');status.textContent=message;
+  const status=document.createElement('div');status.setAttribute('role','status');status.textContent=message+' No downloadable diagram was created.';
   const details=document.createElement('details');const summary=document.createElement('summary');summary.textContent='Reveal source (text only)';
   details.append(summary);panel.append(status);
   if(typeof window.requestChartVisualRepair==='function'){

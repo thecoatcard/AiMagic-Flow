@@ -7,7 +7,7 @@ const { createScheduledTasks } = require('./scheduled-tasks-device');
 const { showTaskReviewDialog } = require('./flow-task-review-dialog');
 const { FOLLOWUP_RESEARCH_NOTE } = require('./flow-progress-policy');
 const { wantsSvgSource } = require('./svg-source-intent');
-const {prepareVisualRegeneration,runVisualRegeneration,UNRECOVERED}=require('./chat-visual-regeneration');
+const {explicitFlowchartAnswer,prepareVisualRegeneration,runVisualRegeneration,UNRECOVERED}=require('./chat-visual-regeneration');
 const { composeAssistantInstruction, assistantModeNote, CHAT_VISUAL_NOTE, FINAL_EVIDENCE_NOTE } = require('./flow-assistant-answer-policy');
 const fs = require('fs');
 const path = require('path');
@@ -1083,6 +1083,8 @@ async function* streamFlowChatChunks(params, stream = streamFlowChat) {
     },
   }).then(
     (result) => {
+      // Only a confirmed visual repair can replace the streamed text prefix.
+      if(result?.replacedVisual===true&&typeof result.text==='string')queue.push({replacementText:result.text});
       const usage = normalizeUsage(result?.usage);
       if (usage) {
         queue.push({
@@ -1364,6 +1366,11 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     const directNews = !documentAttachments && !images.length && publicQueryAllowed(prompt) && planNewsSearch(prompt, normalizedHistory);
     const plainGreeting = !documentAttachments && isBareChatGreeting({ text: prompt, history: normalizedHistory, images });
     const format = !quick && !documentAttachments && !images.length && !continuation && files.routeFiles(prompt);
+    // An explicit, fully specified simple label chain has no missing facts and
+    // needs no model, file planner, web lookup or connected-app action. The
+    // actual renderer still validates this canonical flow-svg and owns export.
+    const localVisual=!quick&&!documentAttachments&&!images.length&&!continuation&&!format&&!controller.signal.aborted?explicitFlowchartAnswer(prompt):null;
+    if(localVisual){send('chat:chunk',localVisual);send('chat:done',localVisual);return;}
     const useToolChat = continuation?.mode!=='text_only' && !directNews && !plainGreeting && (useApps || controlDeclarations.length > 0) && !format;
     if (useToolChat || format?.source==='apps' && useApps) {
       appsChatId = quick?.id || `chat-${requestId}-${require('crypto').randomUUID()}`;

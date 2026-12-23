@@ -895,6 +895,7 @@ async function runToolLoop({
       images:first&&!continuing?images:undefined,
       final:!withTools,signal,
     });
+    const roundStart=allText.length;
     let roundText='',writingReported=false;
     const calls=[];
     for await(const chunk of stream){
@@ -903,6 +904,7 @@ async function runToolLoop({
         if(!writingReported){writingReported=true;onActivity('Writing the response');}
         roundText+=chunk.text;allText+=chunk.text;sendText(chunk.text);
       }
+      if(typeof chunk?.replacementText==='string'){roundText=chunk.replacementText;allText=allText.slice(0,roundStart)+roundText;}
       if(chunk?.usageMetadata)addUsage(chunk.usageMetadata);
       if(chunk?.toolCall)calls.push(chunk.toolCall);
     }
