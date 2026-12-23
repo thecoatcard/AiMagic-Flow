@@ -634,7 +634,7 @@ test('recorded stats hold timing and outcome only, no arguments or bodies', asyn
 
 // ---- tool loop ----
 
-test('the tool loop stops at six rounds and then asks for a plain answer', async () => {
+test('distinct successful tool steps stop at the hard round budget and then ask for a plain answer', async () => {
   const requests = [];
   let handled = 0;
   const res = await runToolLoop({
@@ -645,23 +645,24 @@ test('the tool loop stops at six rounds and then asks for a plain answer', async
       requests.push({ text, history, final });
       return (async function* () {
         yield { text: 'step ' };
-        yield { toolCall: { id: `id${requests.length}`, name: 'composio_search', args: { query: 'q' } } };
+        yield { toolCall: { id: `id${requests.length}`, name: 'composio_search', args: { query: 'q'+requests.length } } };
         yield { usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 2 } };
       }());
     },
-    handle: async () => { handled += 1; return { status: 'ok' }; },
+    handle: async () => { handled += 1; return { status: 'ok', tools:[{tool:'NOTION_SEARCH'}] }; },
   });
-  assert.equal(MAX_TOOL_ROUNDS, 6);
-  assert.equal(handled, 6);
-  assert.equal(requests.length, 7);
-  assert.equal(requests.slice(0, 6).every((r) => r.final === false), true);
-  assert.equal(requests[6].final, true);
+  assert.equal(MAX_TOOL_ROUNDS, 16);
+  assert.equal(handled, 16);
+  assert.equal(requests.length, 17);
+  assert.equal(requests.slice(0, 16).every((r) => r.final === false), true);
+  assert.equal(requests[16].final, true);
   assert.equal(res.hitLimit, true);
-  assert.equal(res.usage.promptTokenCount, 7);
+  assert.equal(res.usage.promptTokenCount, 17);
   // Tool turns are carried in history for the next request.
   const last = requests[6].history;
   assert.equal(last[0].text, 'earlier');
-  assert.deepEqual(last.find((x) => x.toolCalls).toolCalls[0], { id: 'id1', name: 'composio_search', args: { query: 'q' } });
+  assert.ok(last.some(x=>x.role==='user'&&x.text.includes('go')));
+  assert.equal(last.find((x) => x.toolCalls).toolCalls[0].name,'composio_search');
   assert.equal(last.find((x) => x.toolResults).toolResults[0].result.status, 'ok');
 });
 
@@ -1174,4 +1175,78 @@ test('Drive named search uses the same toolkit receipt for metadata only and nev
     const cross=propose(t,'cross',SHEET_NAMES,tabArgs);await t.flush();assert.equal(t.cards().length,1);t.click('declined');assert.equal((await cross).status,'not_run');
     assert.equal(t.executes().length,2);
   }
+});
+
+test('long Notion deliverable executes one page create plus seven distinct append batches with review', async()=>{
+  const SEARCH='NOTION_SEARCH_NOTION_PAGE',CREATE='NOTION_CREATE_NOTION_PAGE',APPEND='NOTION_ADD_MULTIPLE_PAGE_CONTENT';
+  const parent='11111111-1111-1111-1111-111111111111',page='22222222-2222-2222-2222-222222222222';
+  const schemas={
+    [SEARCH]:{type:'object',properties:{query:{type:'string'}},required:['query']},
+    [CREATE]:{type:'object',properties:{parent:{type:'object'},title:{type:'string'}},required:['parent','title']},
+    [APPEND]:{type:'object',properties:{block_id:{type:'string'},children:{type:'array'}},required:['block_id','children']},
+  };
+  const fixture=setup({auto:false,search:{results:[{primaryToolSlugs:[SEARCH,CREATE,APPEND]}],toolSchemas:Object.fromEntries(Object.entries(schemas).map(([tool,inputSchema])=>[tool,{inputSchema}]))},
+    meta:Object.fromEntries(Object.keys(schemas).map(tool=>[tool,{version:'1',readOnly:tool===SEARCH}])),
+    executeFn:({tool})=>({successful:true,data:{id:tool===SEARCH?parent:page}})});
+  const calls=[
+    {name:'composio_search',args:{query:'Notion search named parent Java study notes create page append children'}},
+    {name:'composio_propose_action',args:{tool:SEARCH,arguments:{query:'Study Notes'}}},
+    {name:'composio_propose_action',args:{tool:CREATE,arguments:{parent:{page_id:parent},title:'Java Study Notes'}}},
+    ...Array.from({length:7},(_,i)=>({name:'composio_propose_action',args:{tool:APPEND,arguments:{block_id:page,children:[{type:'paragraph',paragraph:{rich_text:[{type:'text',text:{content:'Section '+(i+1)+' '+('Java concepts. '.repeat(60))}}]}}]}}})),
+  ];
+  let current=0,approved=0;
+  const run=runToolLoop({prompt:'Create detailed Java notes in my Notion Study Notes parent',chatId:'chat1',
+    streamTurn:async()=> (async function*(){const call=calls[current++];if(call)yield{toolCall:{id:'call-'+current,...call}};else yield{text:'Saved Java Study Notes.'};})(),
+    handle:(call,ctx)=>fixture.tools.handle(call,ctx)});
+  for(let i=0;i<1000&&approved<9;i++){await fixture.flush();const cards=fixture.cards();if(cards.length>approved){fixture.click('approved',{},approved);approved++;}}
+  const result=await run;
+  assert.equal(result.rounds,10);assert.equal(result.hitLimit,false);assert.equal(approved,9);
+  assert.equal(fixture.executes().filter(c=>c.body.tool===CREATE).length,1);
+  assert.equal(fixture.executes().filter(c=>c.body.tool===APPEND).length,7);
+  assert.ok(fixture.executes().filter(c=>c.body.tool===APPEND).every(c=>c.body.arguments.block_id===page));
+  assert.equal(result.text,'Saved Java Study Notes.');
+});
+test('runaway repeated failures and unknown writes stop without new execution',async()=>{
+  for(const status of ['failed','unknown']){
+    let handled=0,round=0;
+    const result=await runToolLoop({prompt:'Save notes',chatId:'c',
+      streamTurn:async({final})=>(async function*(){if(!final)yield{toolCall:{id:'id'+(++round),name:'composio_propose_action',args:{tool:'NOTION_CREATE_PAGE',arguments:{title:'Notes'}}}};else yield{text:'Partial result.'};})(),
+      handle:async()=>{handled++;return{status};}});
+    assert.equal(handled,1);assert.equal(result.stopReason,status==='unknown'?'unknown':'stalled');assert.match(result.text,/not automatically repeat|repeated tool requests/);
+  }
+});
+test('checkpoint continuation skips previously confirmed create and appends only new section, with no stale authorization',async()=>{
+  const create={name:'composio_propose_action',args:{tool:'NOTION_CREATE_PAGE',arguments:{title:'Java'}}};
+  const append={name:'composio_propose_action',args:{tool:'NOTION_APPEND_BLOCK_CHILDREN',arguments:{block_id:'a',children:[{text:'Next section'}]}}};
+  let first=0;
+  const initial=await runToolLoop({prompt:'Create Java notes',chatId:'c',maxRounds:1,
+    streamTurn:async({final})=>(async function*(){if(!final)yield{toolCall:{id:'one',...create}};else yield{text:'Incomplete.'};})(),
+    handle:async()=>({status:'done',result:{id:'22222222-2222-2222-2222-222222222222'}})});
+  assert.equal(initial.stopReason,'budget');
+  const invoked=[];
+  const continued=await runToolLoop({prompt:'continue',chatId:'new-c',continuation:initial.checkpoint,
+    streamTurn:async({history})=>(async function*(){assert.ok(history.some(t=>t.text.includes('Create Java notes')));if(first++===0)yield{toolCall:{id:'new-id',...create}};else if(first===2)yield{toolCall:{id:'new-batch',...append}};else yield{text:'Done.'};})(),
+    handle:async(call,ctx)=>{invoked.push([call.args.tool,ctx.userRequest]);return{status:'done'};}});
+  assert.deepEqual(invoked,[['NOTION_APPEND_BLOCK_CHILDREN','continue']]);assert.equal(continued.text,'Done.');
+});
+test('Notion provider constraints reject oversize rich text before manual review or dispatch',async()=>{
+  const {notionWriteProblem}=require('../flow-composio-tools');
+  assert.match(notionWriteProblem('NOTION_APPEND_BLOCK_CHILDREN',{children:[{paragraph:{rich_text:[{text:{content:'x'.repeat(2001)}}]}}]}),/2,000/);
+  assert.match(notionWriteProblem('NOTION_APPEND_BLOCK_CHILDREN',{children:Array.from({length:101},()=>({type:'paragraph'}))}),/100/);
+  assert.equal(notionWriteProblem('NOTION_APPEND_BLOCK_CHILDREN',{children:[{paragraph:{rich_text:[{text:{content:'x'.repeat(2000)}}]}}]}),'');
+});
+test('account transition stops extended workflow before next tool dispatch',async()=>{
+  let valid=true,handled=0;
+  const result=await runToolLoop({prompt:'Save notes',chatId:'c',isUserRequestCurrent:()=>valid,
+    streamTurn:async()=> (async function*(){yield{toolCall:{id:'one',name:'composio_search',args:{query:'first'}}};yield{toolCall:{id:'two',name:'composio_search',args:{query:'second'}}};})(),
+    handle:async()=>{handled++;valid=false;return{status:'done'};}});
+  assert.equal(handled,1);assert.equal(result.aborted,true);
+});
+
+test('multiple calls per round cannot exceed the 24-action hard budget',async()=>{
+  let handled=0,round=0;
+  const result=await runToolLoop({prompt:'long task',chatId:'c',
+    streamTurn:async({final})=>(async function*(){if(!final){round++;for(let i=0;i<4;i++)yield{toolCall:{id:'r'+round+'-'+i,name:'composio_search',args:{query:'query '+round+' '+i}}};}else yield{text:'Partial.'};})(),
+    handle:async()=>{handled++;return{status:'ok',tools:[{tool:'NOTION_SEARCH_NOTION_PAGE'}]};}});
+  assert.equal(handled,24);assert.equal(result.stopReason,'budget');assert.equal(result.hitLimit,true);
 });

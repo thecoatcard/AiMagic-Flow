@@ -655,6 +655,7 @@ async function chatSend() {
 
   window.api.startChat({
     prompt: rawPrompt || CHAT_DEFAULT_PROMPT,
+    conversationId: activeConversationId,
     systemInstruction: CHAT_SYSTEM_INSTRUCTION,
     history: historyToSend,
     imageData: attachedImage,

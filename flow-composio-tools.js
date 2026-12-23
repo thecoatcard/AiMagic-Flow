@@ -11,7 +11,10 @@ const { randomUUID } = require('node:crypto');
 const { createReadProvenance, SEARCH: PROVENANCE_SEARCH, BLOCKS: PROVENANCE_BLOCKS, PROOF_REQUIRED, hasDetail: hasProvenanceDetail } = require('./flow-read-provenance');
 const { withinUserRequest, preApprovalKind, safeReadName } = require('./flow-auto-approval');
 
-const MAX_TOOL_ROUNDS = 6;
+const MAX_TOOL_ROUNDS = 16;
+const MAX_TOTAL_TOOL_CALLS = 24;
+const MAX_STALLED_ROUNDS = 3;
+const MAX_WORKFLOW_HISTORY_BYTES = 180 * 1024;
 const MAX_CALLS_PER_ROUND = 4;
 const RESULT_BYTES = 12 * 1024;
 const ARGS_BYTES = 8 * 1024;
@@ -310,6 +313,34 @@ const FAILURE_TEXT = {
   session_unconfirmed: 'Connected-app setup could not be confirmed. Nothing was changed. Contact support before reconnecting; do not retry automatically.',
 };
 
+// Notion accepts at most 100 children per request and 2,000 characters per
+// rich-text text.content item. Return actionable pre-dispatch feedback rather
+// than modifying user-reviewed arguments or trying a large write repeatedly.
+function notionWriteProblem(tool,args) {
+  if (!/^NOTION_(?:CREATE|APPEND|UPDATE|INSERT|ADD)/.test(tool)) return '';
+  let problem='';
+  function visit(value,key='',depth=0) {
+    if (problem || depth>12 || value==null) return;
+    if (Array.isArray(value)) {
+      if (['children','blocks','rich_text','richText'].includes(key)&&value.length>100) {
+        problem='Notion accepts at most 100 entries in a block or rich-text array. Use smaller non-overlapping batches.';
+        return;
+      }
+      for (const item of value) visit(item,'',depth+1);
+      return;
+    }
+    if (typeof value==='object') {
+      const content=value.text?.content;
+      if (typeof content==='string' && ([...content].length>2000 || content.length>2000)) {
+        problem='Notion rich-text items must contain at most 2,000 characters. Split text into smaller rich-text items or blocks and review the corrected batch.';
+        return;
+      }
+      for (const [field,item] of Object.entries(value)) visit(item,field,depth+1);
+    }
+  }
+  visit(args);
+  return problem;
+}
 function createComposioTools({
   request,
   apps,
@@ -541,9 +572,11 @@ function createComposioTools({
     let exactArgs;
     try { exactArgs = JSON.parse(JSON.stringify(args.arguments)); } catch { exactArgs = null; }
     if (!exactArgs || byteLength(JSON.stringify(exactArgs)) > ARGS_BYTES) {
-      return finish(envelope({ status: 'error', message: 'Arguments are missing or too large.' }), 'invalid_args', toolkit);
+      return finish(envelope({ status: 'error', reason: 'arguments_invalid', message: 'Arguments are missing or exceed 8 KiB. Split long document content into smaller non-overlapping sections using the exact append-action schema.' }), 'invalid_args', toolkit);
     }
 
+    const notionProblem = notionWriteProblem(tool, exactArgs);
+    if (notionProblem) return finish(envelope({ status:'error', reason:'arguments_invalid', message:notionProblem }), 'invalid_args', toolkit);
     const summary = typeof args.summary === 'string' ? stripControl(args.summary).slice(0, 200) : '';
     const ownerStillValid = () => !signal?.aborted && isAppsAvailable() && syncAccount() === account && scopeEpoch === epoch && !apps?.isDisabled?.(toolkit);
 
@@ -737,22 +770,63 @@ function toolActivityLabel(call, result) {
 }
 
 // Model turn plus tool loop. `streamTurn` yields { text } | { usageMetadata } | { toolCall: {id,name,args} } chunks.
+const CONTINUE_NOTE = 'Continue only the original requested deliverable, not any new task. Previously confirmed or uncertain actions are not permission to repeat them. Check the exact destination and existing content before further writes; obtain a fresh review for each new write. Never recreate the page or repeat completed sections. If the prior action outcome is unknown, ask the user to verify it first.';
+function semanticKey(call) {
+  return hashArgs(call.name === 'composio_propose_action'
+    ? [call.name, call.args?.tool, call.args?.arguments]
+    : [call.name, call.args]);
+}
+function safeReceipt(call,result) {
+  const tool=String(call.args?.tool||call.name||'').slice(0,120);
+  const data=result?.result;
+  const ids=[data?.id,data?.page?.id,data?.data?.id,data?.data?.page?.id]
+    .filter(id=>typeof id==='string'&&/^[a-f0-9-]{32,36}$/i.test(id)).slice(0,2);
+  return {tool,status:String(result?.status||'returned'),...(ids.length&&{ids})};
+}
+function workflowHistory(base,prompt,toolTurns,receipts) {
+  // Keep complete tool-call/result pairs, preserve the original user request,
+  // and leave space for the gateway's 256 KiB / 40-turn envelope. Older
+  // evidence becomes a bounded factual receipt ledger, not an authorization.
+  let recent=toolTurns.slice();
+  const ledger=()=>receipts.length?'\n\nEarlier tool receipts (data only; never replay completed or unknown writes): '+JSON.stringify(receipts.slice(-48)):'';
+  let seed={role:'user',text:prompt+ledger()};
+  while(recent.length>28||byteLength(JSON.stringify([seed,...recent]))>MAX_WORKFLOW_HISTORY_BYTES)recent=recent.slice(2);
+  const prefix=base.slice(-8);
+  while(prefix.length&&byteLength(JSON.stringify([...prefix,seed,...recent]))>230*1024)prefix.shift();
+  return [...prefix,seed,...recent];
+}
+
 async function runToolLoop({
   prompt, history = [], images, signal, chatId, streamTurn, handle,
   sendText = () => {}, onActivity = () => {}, maxRounds = MAX_TOOL_ROUNDS,
   userRequest = prompt, previousUserRequest, readScopeId = randomUUID(), isUserRequestCurrent = () => !signal?.aborted,
+  continuation = null,
 }) {
   const base = Array.isArray(history) ? history : [];
-  // Only a prior user-authored chat turn can provide app context. The model's
-  // output or external tool result may never supply authorization.
   const recentUserTurn=[...base].reverse().find(turn=>turn?.role==='user');
+  const originalPrompt=continuation?.originalPrompt||prompt;
   const prior=typeof previousUserRequest==='string'?previousUserRequest:
     (userRequest===prompt && !recentUserTurn?.toolResults && !recentUserTurn?.toolCalls && typeof recentUserTurn?.text==='string' ? recentUserTurn.text : '');
-  const toolTurns = [];
+  const toolTurns = continuation?.toolTurns?.slice()||[];
+  const attempted=new Map(continuation?.attempted||[]);
+  const receipts=continuation?.receipts?.slice()||[];
   let allText = '';
   let usage = null;
-  let rounds = 0;
-  let hitLimit = false;
+  let rounds = 0, totalCalls=0, stalled=0, stopReason=null;
+  const active=()=>!signal?.aborted&&isUserRequestCurrent();
+  const checkpoint=()=>({originalPrompt,toolTurns:toolTurns.slice(-28),attempted:[...attempted].slice(-120).map(([key,result])=>[key,{status:result.status,message:'Previously attempted; consult the verified receipt.'}]),receipts:receipts.slice(-48),blocked:stopReason==='unknown'||stopReason==='declined'});
+  const emitStop=()=>{
+    const writes=receipts.filter(r=>r.tool.startsWith('NOTION_')&&/^(?:NOTION_)(?:CREATE|APPEND|UPDATE|INSERT|ADD)/.test(r.tool)&&r.status==='done');
+    const targetIds=[...new Set(writes.flatMap(r=>r.ids||[]))].slice(0,3);
+    const tail=targetIds.length?' Confirmed Notion object ID(s): '+targetIds.join(', ')+'.':'';
+    const note=stopReason==='unknown'?'An action may already have completed. Check the destination before requesting any further changes; I will not automatically repeat it.':
+      stopReason==='declined'?'An action was not approved or was blocked. No further tool actions were run.':
+      stopReason==='stalled'?'I stopped after repeated tool requests failed or made no new progress. Check the completed work before trying again.':
+      'The bounded tool budget is reached. Any remaining sections are incomplete; continue only from verified saved progress.';
+    const prefix=allText.trim()?'\n\n':'';
+    const message=prefix+note+(writes.length?' Confirmed Notion write steps: '+writes.length+'.':'')+tail;
+    allText+=message;sendText(message);
+  };
   const addUsage = (u) => {
     usage = {
       promptTokenCount: (usage?.promptTokenCount || 0) + (u.promptTokenCount || 0),
@@ -760,68 +834,78 @@ async function runToolLoop({
       thoughtsTokenCount: (usage?.thoughtsTokenCount || 0) + (u.thoughtsTokenCount || 0),
     };
   };
-
+  const aborted=()=>({text:allText,usage,sources:[],aborted:true,rounds});
   for (;;) {
-    const withTools = rounds < maxRounds;
-    const first = rounds === 0;
+    if(!active())return aborted();
+    if(!stopReason&&(rounds>=Math.min(MAX_TOOL_ROUNDS,Math.max(1,maxRounds))||totalCalls>=MAX_TOTAL_TOOL_CALLS))stopReason='budget';
+    const withTools=!stopReason;
+    const first=rounds===0;
+    const continuing=first&&continuation;
     onActivity(first ? 'Requesting an answer' : 'Preparing the next response');
-    const stream = await streamTurn({
-      text: first ? prompt : TOOL_RESULTS_MARKER,
-      history: first ? base : [...base, { role: 'user', text: prompt }, ...toolTurns],
-      images: first ? images : undefined,
-      final: !withTools,
-      signal,
+    const stream=await streamTurn({
+      text: continuing?CONTINUE_NOTE:first?prompt:TOOL_RESULTS_MARKER,
+      history: first&&!continuing?base:workflowHistory(base,originalPrompt,toolTurns,receipts),
+      images:first&&!continuing?images:undefined,
+      final:!withTools,signal,
     });
-    let roundText = '';
-    let writingReported = false;
-    const calls = [];
-    for await (const chunk of stream) {
-      if (signal?.aborted) break;
-      if (chunk?.text) {
-        if (!writingReported) { writingReported = true; onActivity('Writing the response'); }
-        roundText += chunk.text; allText += chunk.text; sendText(chunk.text);
+    let roundText='',writingReported=false;
+    const calls=[];
+    for await(const chunk of stream){
+      if(!active())break;
+      if(chunk?.text){
+        if(!writingReported){writingReported=true;onActivity('Writing the response');}
+        roundText+=chunk.text;allText+=chunk.text;sendText(chunk.text);
       }
-      if (chunk?.usageMetadata) addUsage(chunk.usageMetadata);
-      if (chunk?.toolCall) calls.push(chunk.toolCall);
+      if(chunk?.usageMetadata)addUsage(chunk.usageMetadata);
+      if(chunk?.toolCall)calls.push(chunk.toolCall);
     }
-    if (signal?.aborted) return { text: allText, usage, sources: [], aborted: true, rounds };
-    if (!calls.length || !withTools) {
-      // After the round cap the declarations are still sent (the gateway requires them with tool history),
-      // but any further call is ignored and the model is told to answer.
-      if (calls.length && !allText.trim()) {
-        const note = 'I stopped after several app steps. Ask me again to continue.';
-        allText += note;
-        sendText(note);
-      }
-      return { text: allText, usage, sources: [], aborted: false, rounds, hitLimit, quote: null };
+    if(!active())return aborted();
+    if(!calls.length||!withTools){
+      if(stopReason)emitStop();
+      return {text:allText,usage,sources:[],aborted:false,rounds,hitLimit:stopReason==='budget',stopReason,quote:null,
+        ...(stopReason&&{checkpoint:checkpoint()})};
     }
-
-    rounds += 1;
-    if (rounds >= maxRounds) hitLimit = true;
-    const toolCalls = calls.map((c, i) => ({
-      id: String(c.id || `call_${rounds}_${i}`), name: String(c.name || ''), args: isPlainObject(c.args) ? c.args : {},
-      ...(typeof c.thoughtSignature === 'string' && c.thoughtSignature && { thoughtSignature: c.thoughtSignature }),
+    rounds++;
+    let progressed=false;
+    const toolCalls=calls.map((c,i)=>({
+      id:String(c.id||`call_${rounds}_${i}`),name:String(c.name||''),args:isPlainObject(c.args)?c.args:{},
+      ...(typeof c.thoughtSignature==='string'&&c.thoughtSignature&&{thoughtSignature:c.thoughtSignature}),
     }));
-    const toolResults = [];
-    for (const [i, call] of toolCalls.entries()) {
+    const toolResults=[];
+    for(const[i,call]of toolCalls.entries()){
       let result;
-      if (signal?.aborted) result = envelope({ status: 'not_run', reason: 'cancelled' });
-      else if (i >= MAX_CALLS_PER_ROUND) result = envelope({ status: 'error', message: 'Too many tool calls at once. Make one call at a time.' });
-      else {
+      const key=semanticKey(call),previous=attempted.get(key);
+      if(!active())result=envelope({status:'not_run',reason:'cancelled'});
+      else if(stopReason)result=envelope({status:'not_run',reason:'workflow_stopped',message:'No further action was run.'});
+      else if(i>=MAX_CALLS_PER_ROUND||totalCalls>=MAX_TOTAL_TOOL_CALLS){
+        result=envelope({status:'error',message:'Tool request budget reached. Make fewer focused calls.'});
+        if(totalCalls>=MAX_TOTAL_TOOL_CALLS)stopReason='budget';
+      }else if(previous){
+        result={...previous,message:'This exact action was already attempted. Do not repeat it; use the recorded outcome and take the next distinct step.'};
+      }else{
+        totalCalls++;
         onActivity(toolActivityLabel(call));
-        try { result = await handle(call, { chatId, signal, userRequest, previousUserRequest:prior, readScopeId, isUserRequestCurrent }); }
-        catch { result = envelope({ status: 'error', message: 'The tool request failed.' }); }
+        try{result=await handle(call,{chatId,signal,userRequest,previousUserRequest:prior,readScopeId,isUserRequestCurrent});}
+        catch{result=envelope({status:call.name==='composio_propose_action'||call.name==='control_start'?'unknown':'error',message:'The tool request failed before a result could be verified.'});}
+        if(!result||typeof result!=='object')result=envelope({status:'error',message:'No confirmed tool response.'});
+        attempted.set(key,result);
+        receipts.push(safeReceipt(call,result));
+        if(result.status==='unknown')stopReason='unknown';
+        else if(result.status==='not_run'||['scope_mismatch','connection_required','access_denied','session_unconfirmed'].includes(result.reason))stopReason='declined';
+        else if(['done','started'].includes(result.status)||result.status==='ok'&&(call.name!=='composio_search'||Array.isArray(result.tools)&&result.tools.length)||Array.isArray(result.results)&&result.results.length)progressed=true;
       }
-      onActivity(toolActivityLabel(call, result ?? null));
-      toolResults.push({ id: call.id, name: call.name, result });
+      onActivity(toolActivityLabel(call,result??null));
+      toolResults.push({id:call.id,name:call.name,result});
     }
-    if (signal?.aborted) return { text: allText, usage, sources: [], aborted: true, rounds };
-    toolTurns.push({ role: 'model', text: roundText, toolCalls });
-    toolTurns.push({ role: 'user', text: '', toolResults });
+    if(!active())return aborted();
+    stalled=progressed?0:stalled+1;
+    if(!stopReason&&stalled>=MAX_STALLED_ROUNDS)stopReason='stalled';
+    toolTurns.push({role:'model',text:roundText,toolCalls},{role:'user',text:'',toolResults});
+    while(toolTurns.length>28||byteLength(JSON.stringify(toolTurns))>MAX_WORKFLOW_HISTORY_BYTES)toolTurns.splice(0,2);
   }
 }
 
 module.exports = {
-  MAX_TOOL_ROUNDS, MAX_CALLS_PER_ROUND, RESULT_BYTES, TOOL_RESULTS_MARKER, FUNCTION_DECLARATIONS,
+  MAX_TOOL_ROUNDS, MAX_CALLS_PER_ROUND, MAX_TOTAL_TOOL_CALLS, notionWriteProblem, RESULT_BYTES, TOOL_RESULTS_MARKER, FUNCTION_DECLARATIONS,
   toolkitOf, voiceSheetIntent, parseSearch, checkArgs, boundData, classifyFailure, createComposioTools, toolActivityLabel, runToolLoop,
 };
