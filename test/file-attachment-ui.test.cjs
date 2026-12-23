@@ -143,7 +143,9 @@ if (!process.versions.electron) {
     assert.equal(await run(()=>window.fileReads),1);
     assert.ok(await run(()=>document.getElementById('chat-file-attach').disabled));
     assert.equal(await run(()=>document.querySelectorAll('.flow-attachment-chip').length),0);
-    assert.ok(!(await run(()=>localStorage.getItem('aimagic_chat_conversations_v1'))).includes('private fixture document'));
+    assert.ok(!(await run(()=>localStorage.getItem('aimagic_chat_conversations_v1')||'')).includes('private fixture document'));
+    assert.ok(!(await run(()=>localStorage.getItem(ownerHistoryKey(historyOwner))||'')).includes('private fixture document'));
+    assert.ok((await run(()=>localStorage.getItem(ownerHistoryKey(historyOwner))||'')).includes('"attachmentCount":1'));
     await drop('late.txt','ignored while streaming');
     assert.equal(await run(()=>document.querySelectorAll('.flow-attachment-chip').length),0);
     win.webContents.send('chat:done',{requestId:requests[0].requestId,value:'Fixture answer'});

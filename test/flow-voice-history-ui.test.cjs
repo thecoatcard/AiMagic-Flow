@@ -77,7 +77,9 @@ if(!process.versions.electron){
   assert.ok(!(await run("document.body.textContent")).includes('First private request'));
   await changeAccount(user('second@example.invalid'));
   assert.equal(await run('conversations.some(c=>!!c.voiceOwner)'),false);
-  assert.ok(await run("conversations.some(c=>c.title==='Legacy typed history')"));
+  assert.equal(await run("conversations.some(c=>c.title==='Legacy typed history')"),false);
+  assert.ok(await run("localStorage.getItem(CONVERSATIONS_KEY).includes('Legacy typed history')"));
+  assert.equal(await run("document.getElementById('chat-history-recover').hidden"),false);
   send({type:'state',state:'listening',chatId:'late-old-start',muted:false,busy:false});
   send({type:'transcript-committed',chatId:'late-old-start',role:'input',id:'1',text:'stale old account'});
   await delay(60);assert.equal(await run('liveVoiceState'), 'idle');assert.deepEqual(await getScoped(),[]);

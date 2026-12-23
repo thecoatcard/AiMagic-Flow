@@ -1,7 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const on = (ch, cb) => ipcRenderer.on(ch, (_e, p) => cb(p));
-let chatRequestId = 0;
+// A new renderer/reload must not reuse a prior in-flight request ID.
+let chatRequestId = null;
+const nextChatRequestId=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const onChat = (channel, callback) => on(channel, ({ requestId, value }) => {
   if (requestId === chatRequestId) callback(value);
 });
@@ -56,7 +58,7 @@ contextBridge.exposeInMainWorld('api', {
   setToastOpacity: (pct) => ipcRenderer.send('settings:toast-opacity', pct),
   setTheme: (mode) => ipcRenderer.send('settings:theme', mode),
   capture: () => ipcRenderer.invoke('capture'),
-  startChat: (req) => ipcRenderer.send('chat:start', { ...req, requestId: ++chatRequestId }),
+  startChat: (req) => ipcRenderer.send('chat:start', { ...req, requestId: (chatRequestId=nextChatRequestId()) }),
   generateChatTitle: (prompt) => ipcRenderer.invoke('chat:generate-title', prompt),
   stopChat: () => ipcRenderer.send('chat:stop'),
   readAloud: (id,text) => ipcRenderer.invoke('chat:read-aloud',{id,text}),

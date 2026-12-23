@@ -231,6 +231,11 @@
             <span>Routine write auto-approval is on. Sensitive actions still need review.</span>
             <button class="btn" id="auto-approval-stop" type="button">Turn off</button>
           </div>
+          <div class="aimagic-key-banner" id="background-chat-banner" hidden>
+            <span id="background-chat-label" role="status"></span>
+            <button type="button" class="btn" id="background-chat-return">Return</button>
+            <button type="button" class="btn" id="background-chat-stop">Stop</button>
+          </div>
           <div class="flow-first-run" id="flow-setup-banner" hidden>
             <div><strong>Make Flow yours</strong><span>Set up your shortcut, check the microphone and explore optional app connections.</span></div>
             <div class="flow-setup-actions"><button type="button" class="btn quiet" id="flow-setup-skip">Skip for now</button><button type="button" class="btn primary" data-settings-page="dictation" data-settings-anchor="guide-title">Get started</button></div>
@@ -406,6 +411,7 @@
             <input id="chat-history-search" type="search" placeholder="Search conversations" aria-label="Search conversations" />
             <button class="btn primary" id="chat-history-new" type="button">New chat</button>
             <button class="btn quiet" id="chat-history-clear" type="button" disabled>Clear history</button>
+            <button class="btn quiet" id="chat-history-recover" type="button" hidden>Recover old device chats</button>
           </div>
           <p class="msg" id="chat-history-status" role="status" aria-live="polite"></p>
           <ul class="list" id="chat-history-list" aria-label="Saved conversations"></ul>

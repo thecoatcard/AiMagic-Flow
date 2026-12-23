@@ -1,0 +1,114 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+const {setTimeout:delay}=require('node:timers/promises');
+if(!process.versions.electron){
+ require('node:test')('real chat runs survive navigation, persist origin/attachment metadata, reject stale replies across reload and account switch',{skip:process.platform!=='win32'},()=>{
+ const tmp=fs.realpathSync(os.tmpdir()),profile=fs.mkdtempSync(path.join(tmp,'flow-background-chat-'));const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
+ try{const r=require('node:child_process').spawnSync(require('electron'),[__filename,profile],{env,encoding:'utf8',windowsHide:true,timeout:60000});if(r.error)throw r.error;assert.equal(r.status,0,r.stdout+r.stderr);console.log(r.stdout);}
+ finally{if(path.dirname(fs.realpathSync(profile))===tmp&&path.basename(profile).startsWith('flow-background-chat-'))fs.rmSync(profile,{recursive:true,force:true,maxRetries:5});}
+ });
+}else{
+ const {app,BrowserWindow,ipcMain,session}=require('electron');app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
+ app.whenReady().then(async()=>{
+  const root=path.resolve(__dirname,'..'),win=new BrowserWindow({show:false,width:1000,height:760,useContentSize:true,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
+  let external=0,stops=0,account={authenticated:true,phase:'authenticated',email:'first@example.invalid',baseUrl:'https://fixture.invalid'};
+  session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,cb)=>{external++;cb({cancel:true});});
+  const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true},requests=[],approvals=[];
+  for(const[ch,fn] of Object.entries({
+   'auth:session-status':()=>account,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),'shortcuts:get':()=>({shortcuts:{}}),
+   'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false}),
+   'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]}), 'chat:generate-title':()=>({title:'Fixture'}),
+   'approval:resolve':p=>{approvals.push(p);return{ok:true}},
+  }))ipcMain.handle(ch,(_e,...args)=>fn(...args));
+  ipcMain.on('chat:start',(_e,req)=>requests.push(req));ipcMain.on('chat:stop',()=>stops++);
+  const run=s=>win.webContents.executeJavaScript(s),wait=async s=>{const end=Date.now()+7000;while(!await run(s)){assert.ok(Date.now()<end,s);await delay(15);}};
+  const request=async n=>{const end=Date.now()+7000;while(requests.length<n){assert.ok(Date.now()<end);await delay(15);}return requests[n-1];};
+  const send=(id,ch,value)=>win.webContents.send(ch,{requestId:id,value});
+  const ready="historyReady&&acctSession?.authenticated&&document.getElementById('aiMagic-chat-input').checkVisibility()";
+  const say=async text=>run("document.getElementById('aiMagic-chat-input').value="+JSON.stringify(text)+";chatSend()");
+  await win.loadFile(path.join(root,'index.html'));await wait(ready);
+  await run("(()=>{const dt=new DataTransfer();dt.items.add(new File(['private fixture bytes'],'private-fixture.txt',{type:'text/plain'}));const c=document.querySelector('.aimagic-composer');c.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}));})()");
+  await wait("document.querySelector('.flow-attachment-chip .flow-attachment-name')?.textContent==='private-fixture.txt'");
+  await say('Review my attachment');const first=await request(1),origin=first.conversationId;
+  assert.ok(origin&&first.attachments?.length===1);
+  send(first.requestId,'chat:chunk','FIRST PARTIAL');
+  send(first.requestId,'chat:tool-activity',{id:'tool1',phase:'start',label:'Reading fixture'});
+  await wait("chatStreamEl?.textContent.includes('FIRST PARTIAL')");
+  await run("navigateToPage('tasks')");await wait("pageIsActive('tasks')");
+  send(first.requestId,'chat:chunk',' WHILE TASKS OPEN');
+  await run("openConversation("+JSON.stringify(origin)+")");await wait("pageIsActive('chat')&&chatStreamEl?.textContent.includes('WHILE TASKS OPEN')");
+  assert.equal(stops,0);
+  await run("startNewChat()");await wait("chatStreaming&&document.getElementById('background-chat-banner').checkVisibility()");
+  await say('Draft another chat');
+  assert.equal(requests.length,1);assert.equal(stops,0);
+  assert.equal(await run("document.getElementById('aiMagic-chat-send-btn').disabled"),true);
+  send(first.requestId,'chat:chunk',' BACKGROUND');
+  win.webContents.send('approval:event',{type:'request',requestId:first.requestId,id:'review1',chatId:origin,callId:'c1',kind:'composio',title:'Review fixture',app:'gmail',account:'first@example.invalid',operation:'GMAIL_SEND_EMAIL',details:{risk:'write',fields:[]}});
+  await delay(750);
+  assert.equal(await run("document.querySelector('#aiMagic-chat-messages .aiMagic-approval-card')===null"),true);
+  const stored=await run("localStorage.getItem(ownerHistoryKey(historyOwner))");assert.ok(stored.includes('FIRST PARTIAL')&&stored.includes('BACKGROUND')&&stored.includes('"attachmentCount":1'));
+  assert.ok(!stored.includes('private-fixture.txt')&&!stored.includes('private fixture bytes')&&!stored.includes(Buffer.from('private fixture bytes').toString('base64')));
+  await run("document.getElementById('background-chat-return').click()");await wait("activeConversationId==="+JSON.stringify(origin)+"&&!!document.querySelector('#aiMagic-chat-messages .aiMagic-approval-card')&&chatStreamEl.textContent.includes('BACKGROUND')");
+  await run("startNewChat()");await say('Preserve my draft');
+  send(first.requestId,'chat:tool-activity',{id:'tool1',phase:'finish',label:'Reading fixture',status:'done',durationMs:1200});
+  win.webContents.send('approval:event',{type:'resolved',requestId:first.requestId,id:'review1',decision:'declined'});
+  send(first.requestId,'chat:done','FIRST FINISHED');
+  await wait("!chatStreaming&&document.getElementById('aiMagic-chat-input').value==='Preserve my draft'");
+  assert.equal(await run("document.getElementById('aiMagic-chat-messages').textContent.includes('FIRST FINISHED')"),false);
+  assert.equal(await run("document.getElementById('aiMagic-chat-send-btn').disabled"),false);
+  await run("openConversation("+JSON.stringify(origin)+")");
+  await wait("document.getElementById('aiMagic-chat-messages').textContent.includes('FIRST FINISHED')");
+  assert.equal(await run("document.querySelector('.flow-attachment-sent').textContent"),'1 file attached');
+  assert.equal(await run("chatHistory[0].run.state"),'completed');
+  assert.equal(await run("document.querySelectorAll('.wl-step').length"),1);
+  await run("startNewChat()");await say('Background cancellation fixture');const cancelled=await request(2);
+  send(cancelled.requestId,'chat:chunk','STOP PARTIAL');await wait("chatStreamEl?.textContent.includes('STOP PARTIAL')");
+  await run("startNewChat()");await say('Keep this other draft');
+  await run("document.getElementById('background-chat-stop').click()");await delay(25);assert.equal(stops,1);
+  send(cancelled.requestId,'chat:done',null);await wait("!chatStreaming&&document.getElementById('aiMagic-chat-input').value==='Keep this other draft'");
+  await run("openConversation("+JSON.stringify(cancelled.conversationId)+")");
+  await wait("document.getElementById('aiMagic-chat-messages').textContent.includes('STOP PARTIAL')&&document.getElementById('aiMagic-chat-messages').textContent.includes('Run stopped')");
+  assert.equal(await run("chatHistory[0].run.state"),'stopped');
+  await run("startNewChat()");await say('Second in-flight fixture');const second=await request(3);
+  send(first.requestId,'chat:chunk','STALE FIRST');send(second.requestId,'chat:chunk','SECOND PARTIAL');
+  await wait("chatStreamEl?.textContent.includes('SECOND PARTIAL')");assert.equal(await run("chatStreamEl.textContent.includes('STALE FIRST')"),false);
+  await delay(850);
+  win.reload();await wait(ready);await wait("!!conversations.find(c=>c.id==="+JSON.stringify(second.conversationId)+")");
+  await run("openConversation("+JSON.stringify(second.conversationId)+")");await wait("document.getElementById('aiMagic-chat-messages').textContent.includes('outcome unconfirmed')");
+  assert.equal(await run("chatHistory[0].run.state"),'interrupted');
+  assert.ok(stops>=1);assert.equal(requests.length,3);
+  await run("startNewChat()");await say('Third private fixture');const third=await request(4);assert.notEqual(third.requestId,first.requestId);assert.notEqual(third.requestId,second.requestId);
+  send(second.requestId,'chat:chunk','STALE SECOND');send(third.requestId,'chat:chunk','THIRD PARTIAL');await wait("chatStreamEl?.textContent.includes('THIRD PARTIAL')");assert.equal(await run("chatStreamEl.textContent.includes('STALE SECOND')"),false);
+  account={...account,email:'second@example.invalid'};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='second@example.invalid'&&!chatStreaming");
+  send(third.requestId,'chat:done','LEAK PRIVATE');await delay(50);
+  assert.equal(await run("conversations.some(c=>c.id==="+JSON.stringify(origin)+")"),false);assert.equal(await run("document.getElementById('aiMagic-chat-messages').textContent.includes('LEAK PRIVATE')"),false);
+  // Seed old, unowned device history; neither account sees its content until
+  // the signed-in owner explicitly confirms recovery.
+  const legacy={id:'legacy-fixture',title:'Old local conversation',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),messages:[{role:'user',text:'Legacy unassigned contents'}]};
+  await run("localStorage.setItem(CONVERSATIONS_KEY,"+JSON.stringify(JSON.stringify([legacy]))+")");
+  win.reload();await wait(ready);
+  assert.equal(await run("conversations.some(c=>c.id==='legacy-fixture')"),false);
+  assert.equal(await run("localStorage.getItem(CONVERSATIONS_KEY)"),JSON.stringify([legacy]));
+  await run("navigateToPage('chat-history')");
+  await wait("document.getElementById('chat-history-recover').checkVisibility()");
+  assert.equal(await run("document.getElementById('chat-history-recover').textContent"),'Recover older device chats');
+  await run("window.confirmFlowAction=async()=>false;document.getElementById('chat-history-recover').click()");
+  await delay(30);assert.equal(await run("conversations.some(c=>c.id==='legacy-fixture')"),false);
+  account={...account,email:'first@example.invalid'};win.webContents.send('auth:session-changed',account);
+  await wait("acctSession?.email==='first@example.invalid'&&conversations.some(c=>c.id==="+JSON.stringify(origin)+")");
+  assert.equal(await run("localStorage.getItem(CONVERSATIONS_KEY)"),JSON.stringify([legacy]));
+  // A partially completed local recovery claim is only visible to its confirmed owner.
+  await run("localStorage.setItem(LEGACY_RECOVERY_KEY,historyOwner)");
+  account={...account,email:'second@example.invalid'};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='second@example.invalid'");
+  await run("navigateToPage('chat-history')");assert.equal(await run("document.getElementById('chat-history-recover').hidden"),true);
+  account={...account,email:'first@example.invalid'};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='first@example.invalid'");
+  await run("navigateToPage('chat-history');window.confirmFlowAction=async()=>true;document.getElementById('chat-history-recover').click()");
+  await wait("conversations.some(c=>c.id==='legacy-fixture'&&c.chatOwner===historyOwner)");
+  assert.equal(await run("localStorage.getItem(CONVERSATIONS_KEY)"),'[]');assert.equal(await run("localStorage.getItem(LEGACY_RECOVERY_KEY)"),null);
+  win.reload();await wait(ready);await wait("conversations.some(c=>c.id==='legacy-fixture'&&c.chatOwner===historyOwner)");
+  account={...account,email:'second@example.invalid'};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='second@example.invalid'");
+  assert.equal(await run("conversations.some(c=>c.id==='legacy-fixture')"),false);
+  assert.equal(external,0);console.log('Real navigation, busy draft, review isolation, original completion, scoped file count, restart interruption and cross-account stale event checks passed.');
+  win.destroy();app.exit(0);
+ }).catch(e=>{console.error(e);app.exit(1)});
+}

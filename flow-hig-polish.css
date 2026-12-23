@@ -306,3 +306,8 @@
 .aimagic-chat-page .slide-preview-count { font-size:.8rem; color:var(--ink-soft,var(--ink)); font-variant-numeric:tabular-nums; }
 .aimagic-chat-page .slide-preview-note { color:var(--ink-soft,var(--ink)); font-size:.72rem; }
 .aimagic-chat-page .slide-preview:focus-visible { outline:2px solid var(--brand,var(--ink)); outline-offset:3px; border-radius:8px; }
+
+/* A running reply can remain in its original chat while the user browses. */
+#background-chat-banner { flex-wrap:wrap; }
+#background-chat-label { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; }
+.sidebar-chat-item[data-pending="true"] .sidebar-chat-open::after { content:' •'; color:var(--brand); font-weight:700; }

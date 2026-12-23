@@ -26,6 +26,7 @@ const CHAT_DEFAULT_PROMPT =
 const WELCOME_HTML = $('aiMagic-chat-messages').innerHTML;
 const HISTORY_KEY = 'aiMagic_chat_history';
 const CONVERSATIONS_KEY = 'aimagic_chat_conversations_v1';
+const LEGACY_RECOVERY_KEY = CONVERSATIONS_KEY+':recovery-owner';
 const THEME_KEY = 'aimagic_flow_theme';
 const UI_OPACITY_KEY = 'uiOpacity';
 const TOAST_OPACITY_KEY = 'toastOpacity';
@@ -33,6 +34,7 @@ const MAX_INPUT_HEIGHT = 132;
 
 let chatHistory = [];
 let conversations = [];
+let unassignedConversations = []; // preserved legacy device records, not visible/searchable by account
 let historyOwner = '';
 let historyReady = false;
 let privateHistoryReadable=true;
@@ -40,6 +42,8 @@ let conversationSearchCache = new WeakMap();
 let activeConversationId = null;
 let chatAttachedImage = null;
 let chatStreaming = false;
+let pendingChat = null; // one main-process request, independent of mounted conversation
+let progressSaveTimer = null;
 let chatStreamBuffer = '';
 let chatLastPrompt = '';
 let chatLastHadFiles = false;
@@ -467,6 +471,7 @@ function acctApplySession(session) {
     setVoiceUi('idle');
     conversationSearchCache = new WeakMap();
     // An editable partial transcript and its chat context belong to the previous login.
+    abortPendingChat('interrupted');
     startNewChat(false);
     clearApprovalCards(approvalCards);
     endVoiceCards();
@@ -556,7 +561,7 @@ const fileComposer = FlowChatAttachments.createComposer({
 });
 function updateSendAvailability() {
   const hasPrompt = !!$('aiMagic-chat-input').value.trim();
-  $('aiMagic-chat-send-btn').disabled = fileComposer.preparing || (!hasPrompt && (!chatAttachedImage || fileComposer.count > 0));
+  $('aiMagic-chat-send-btn').disabled = (chatStreaming && !pendingChatVisible()) || fileComposer.preparing || (!hasPrompt && (!chatAttachedImage || fileComposer.count > 0));
 }
 
 function resizeChatInput() {
@@ -593,15 +598,85 @@ function focusChatInput() {
 
 // ── Chat ─────────────────────────────────────────────────────────────────────
 
+function pendingChatVisible() { return !!pendingChat && pendingChat.id === activeConversationId && pendingChat.owner === historyOwner; }
+function updatePendingComposer() {
+  const here = chatStreaming && pendingChatVisible();
+  fileComposer.setLocked(here);
+  $('aiMagic-chat-send-btn').hidden = here;
+  $('aiMagic-chat-stop-btn').hidden = !here;
+  const banner=$('background-chat-banner');
+  if(banner){
+    banner.hidden=!chatStreaming||here||!pendingChat;
+    if(!banner.hidden){
+      const label=$('background-chat-label');
+      const title=conversations.find(c=>c.id===pendingChat.id)?.title||'Another chat';
+      const next=title+' is still working. Return to it or stop before sending a new message.';
+      if(label.textContent!==next)label.textContent=next;
+    }
+  }
+  updateSendAvailability();
+}
 function setStreamingState(active) {
   chatStreaming = active;
-  fileComposer.setLocked(active);
-  $('aiMagic-chat-send-btn').hidden = active;
-  $('aiMagic-chat-stop-btn').hidden = !active;
+  updatePendingComposer();
+}
+function detachPendingChat() {
+  if(!pendingChatVisible()||pendingChat.rows)return;
+  cancelPendingStreamPaint();
+  const fragment=document.createDocumentFragment(),host=$('aiMagic-chat-messages');
+  while(host.firstChild)fragment.append(host.firstChild);
+  pendingChat.rows=fragment;
+}
+function savePendingHistory(run) {
+  if(!run||run.owner!==historyOwner||run.owner!==voiceHistoryOwner(acctSession))return false;
+  const conversation=conversations.find(c=>c.id===run.id);
+  if(!conversation||historyScope(conversation)!==run.owner)return false;
+  conversation.updatedAt=new Date().toISOString();
+  conversation.messages=run.history.slice();
+  conversations.sort((a,b)=>Date.parse(b.updatedAt||b.createdAt)-Date.parse(a.updatedAt||a.createdAt));
+  try {writeHistoryFor(conversation);return true;}
+  catch {reportHistoryError('Could not save this chat run.');return false;}
+}
+function stopProgressTimer(){if(progressSaveTimer!==null)clearTimeout(progressSaveTimer);progressSaveTimer=null;}
+function persistPendingProgress() {
+  if(!pendingChat||progressSaveTimer!==null)return;
+  const run=pendingChat;
+  progressSaveTimer=setTimeout(()=>{
+    progressSaveTimer=null;
+    if(pendingChat!==run||!chatStreaming)return;
+    run.entry.run.reportedActions=chatActivityView?.model?.steps?.length||0;
+    run.entry.run.partialPreview=chatStreamBuffer.slice(0,12000);
+    savePendingHistory(run);
+  },700);
+}
+function settlePendingRun(run,state,activity=null) {
+  if(!run)return;
+  stopProgressTimer();
+  run.entry.run.state=state;
+  run.entry.run.completedAt=new Date().toISOString();
+  if(Array.isArray(activity?.steps))run.entry.run.reportedActions=activity.steps.length;
+  if(state!=='interrupted')delete run.entry.run.partialPreview;
+  else run.entry.run.partialPreview=chatStreamBuffer.slice(0,12000);
+}
+function abortPendingChat(state) {
+  const run=pendingChat;
+  if(!run)return;
+  chatStopRequested=true;
+  window.api.stopChat();
+  settlePendingRun(run,state);
+  savePendingHistory(run);
+  cancelPendingStreamPaint();
+  finishChatActivity('cancelled');
+  endAllApprovalCards('cancelled');
+  pendingChat=null;
+  chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
+  setStreamingState(false);
 }
 
 async function chatSend() {
-  if (chatStreaming || fileComposer.preparing || liveVoiceState!=='idle') return;
+  if(chatStreaming){updatePendingComposer();return;}
+  if (fileComposer.preparing || liveVoiceState!=='idle') return;
+  if(!historyOwner||historyOwner!==voiceHistoryOwner(acctSession))return;
   const inputEl = $('aiMagic-chat-input');
   const rawPrompt = inputEl.value.trim();
   if (!rawPrompt && !chatAttachedImage && !fileComposer.count) return;
@@ -633,20 +708,24 @@ async function chatSend() {
   const displayText = rawPrompt || '(Solve this)';
   chatLastPrompt = rawPrompt;
   chatLastHadFiles = !!attachments;
+  // Continuing legacy unowned history creates a new account-scoped copy; never
+  // write newly authenticated turns or their attachment metadata to the shared key.
+  const current=conversations.find(c=>c.id===activeConversationId);
+  if(current&&!historyScope(current))activeConversationId=null;
+  const runId=globalThis.crypto?.randomUUID?.()||String(Date.now());
+  const entry={role:'user',text:displayText,...(attachments?{attachmentCount:Math.min(attachments.length,4)}:{}),
+    run:{id:runId,state:'running',startedAt:new Date().toISOString(),reportedActions:0}};
   const userBubble = chatAppendBubble('user', displayText);
-  if (attachments) {
-    const badge = document.createElement('div');
-    badge.className = 'flow-attachment-sent';
-    badge.textContent = attachments.length + (attachments.length === 1 ? ' file attached' : ' files attached');
-    userBubble.append(badge);
-  }
+  appendRunMetadata(userBubble,entry,false);
   inputEl.value = '';
   resizeChatInput();
   inputEl.focus();
 
-  const historyToSend = chatHistory.length > 0 ? chatHistory.slice(-20) : undefined;
-  chatHistory.push({ role: 'user', text: displayText });
-  saveChatHistory();
+  const historyToSend = chatHistory.length > 0 ? chatHistory.slice(-20).map(({role,text})=>({role,text})) : undefined;
+  chatHistory.push(entry);
+  saveChatHistory({scopeNew:true});
+  pendingChat={id:activeConversationId,owner:historyOwner,history:chatHistory,entry,rows:null};
+  renderSidebarHistory();
 
   endAllApprovalCards('cancelled');
   setStreamingState(true);
@@ -867,26 +946,47 @@ function voiceHistoryOwner(session) {
   const server=typeof session.baseUrl==='string'?session.baseUrl.trim().replace(/\/+$/,'').toLowerCase():'';
   return 'voice:'+server+'|'+email;
 }
+function historyScope(c){return c?.chatOwner||c?.voiceOwner||'';}
 function ownerHistoryKey(owner){return CONVERSATIONS_KEY+':'+encodeURIComponent(owner);}
 function normalizeSavedConversations(items) {
   return Array.isArray(items)?items.filter(c=>c&&typeof c.id==='string'&&Array.isArray(c.messages)).map(c=>({
     id:c.id,title:String(c.title||'Previous conversation'),createdAt:String(c.createdAt||''),
     updatedAt:String(c.updatedAt||c.createdAt||''),
     ...(typeof c.voiceOwner==='string'&&c.voiceOwner?{voiceOwner:c.voiceOwner}:{}),
+    ...(typeof c.chatOwner==='string'&&c.chatOwner?{chatOwner:c.chatOwner}:{}),
+    ...(typeof c.legacyRecoveryId==='string'&&c.legacyRecoveryId?{legacyRecoveryId:c.legacyRecoveryId}:{}),
     ...(['pending','requested','generated','fallback'].includes(c.titleState)?{titleState:c.titleState}:{}),
-    messages:c.messages.filter(m=>m&&['user','model'].includes(m.role)&&typeof m.text==='string'),
+    messages:c.messages.filter(m=>m&&['user','model'].includes(m.role)&&typeof m.text==='string').map(m=>{
+      const copy={...m};
+      // A renderer/app restart cannot verify or reattach an old main-process
+      // action. Never auto-replay an interrupted request.
+      if(copy.run?.state==='running')copy.run={...copy.run,state:'interrupted'};
+      return copy;
+    }),
   })):[];
 }
 function partitionHistory(all,owner) {
-  // The old unowned text store remains separate from authenticated voice history.
-  const legacy=all.filter(c=>!c.voiceOwner);
+  // Old device history has no provable account owner. Keep it in the legacy
+  // store, never display it in another account without explicit recovery.
+  try{
+    const raw=localStorage.getItem(CONVERSATIONS_KEY);
+    unassignedConversations=raw?normalizeSavedConversations(JSON.parse(raw)).filter(c=>!historyScope(c)):all.filter(c=>!historyScope(c));
+  }catch{unassignedConversations=all.filter(c=>!historyScope(c));}
+
   let scoped=[];privateHistoryReadable=true;
   if(owner)try{
     const stored=JSON.parse(localStorage.getItem(ownerHistoryKey(owner))||'[]');
     if(!Array.isArray(stored))throw new Error('Invalid stored history');
-    scoped=normalizeSavedConversations(stored).filter(c=>c.voiceOwner===owner);
+    const interrupted=stored.some(c=>historyScope(c)===owner&&c.messages?.some(m=>m.run?.state==='running'));
+    scoped=normalizeSavedConversations(stored).filter(c=>historyScope(c)===owner);
+    if(interrupted){
+      // A new renderer cannot resume an old local IPC request. Stop any
+      // surviving main-process stream, persist interrupted state, never replay.
+      window.api.stopChat();
+      localStorage.setItem(ownerHistoryKey(owner),JSON.stringify(scoped));
+    }
   }catch{privateHistoryReadable=false;reportHistoryError('Could not load your private voice conversations.');}
-  conversations=[...legacy,...scoped];
+  conversations=scoped;
   conversations.sort((a,b)=>Date.parse(b.updatedAt||b.createdAt)-Date.parse(a.updatedAt||a.createdAt));
 }
 function applyHistoryOwner(owner) {
@@ -896,33 +996,75 @@ function applyHistoryOwner(owner) {
   partitionHistory(conversations,owner);
   conversationSearchCache=new WeakMap();
   if(activeConversationId&&!conversations.some(c=>c.id===activeConversationId)){
-    startNewChat(false);
+    abortPendingChat('interrupted');startNewChat(false);
   }
   renderChatHistory();
   if(owner&&!activeConversationId&&conversations.length)openConversation(conversations[0].id);
 }
 function writePrivateVoiceHistory(visible=conversations){
   if(!historyOwner||!privateHistoryReadable)throw new Error('Private voice history is unavailable');
-  localStorage.setItem(ownerHistoryKey(historyOwner),JSON.stringify(visible.filter(c=>c.voiceOwner===historyOwner)));
+  localStorage.setItem(ownerHistoryKey(historyOwner),JSON.stringify(visible.filter(c=>historyScope(c)===historyOwner)));
 }
 function writeLegacyConversations(visible=conversations){
-  // The unowned legacy key must never hold a newly authenticated voice turn.
-  localStorage.setItem(CONVERSATIONS_KEY,JSON.stringify(visible.filter(c=>!c.voiceOwner)));
+  // This compatibility branch never stores newly authenticated requests.
+  // Preserve quarantined records rather than clearing them with an account.
+  const records=new Map(unassignedConversations.map(c=>[c.id,c]));
+  for(const c of visible.filter(c=>!historyScope(c)))records.set(c.id,c);
+  const next=[...records.values()];
+  localStorage.setItem(CONVERSATIONS_KEY,JSON.stringify(next));
+  unassignedConversations=next;
 }
 function writeVisibleHistory(visible=conversations) {
   if(historyOwner)writePrivateVoiceHistory(visible);
-  writeLegacyConversations(visible);
+}
+async function recoverUnassignedHistory(){
+  const owner=historyOwner;
+  if(!owner||owner!==voiceHistoryOwner(acctSession)||!unassignedConversations.length||!privateHistoryReadable)return;
+  const claimed=localStorage.getItem(LEGACY_RECOVERY_KEY);
+  if(claimed&&claimed!==owner)return;
+  if(chatStreaming){$('chat-history-status').textContent='Finish or stop your running reply before recovering old chats.';return;}
+  const approved=await window.confirmFlowAction('Recover older device chats?', 'These conversations were not assigned to an account. Recover them only if they are yours. They will be moved locally into the signed-in account.', 'Recover');
+  if(!approved||owner!==historyOwner||owner!==voiceHistoryOwner(acctSession)||chatStreaming)return;
+  // Claim only after explicit local ownership confirmation. If the two
+  // storage writes are interrupted, the same owner can resume idempotently
+  // and another owner cannot recover the same records.
+  try{
+    const claim=localStorage.getItem(LEGACY_RECOVERY_KEY);
+    if(claim&&claim!==owner)return;
+    localStorage.setItem(LEGACY_RECOVERY_KEY,owner);
+  }catch{$('chat-history-status').textContent='Could not start recovery. Old device chats are unchanged.';return;}
+  const existing=new Set(conversations.map(c=>c.id));
+  const next=conversations.slice();
+  for(const record of unassignedConversations){
+    if(next.some(c=>c.legacyRecoveryId===record.id))continue;
+    const id=existing.has(record.id)?globalThis.crypto.randomUUID():record.id;existing.add(id);
+    next.push({...record,id,chatOwner:owner,legacyRecoveryId:record.id});
+  }
+  try {writePrivateVoiceHistory(next);}
+  catch {$('chat-history-status').textContent='Could not recover old chats. Their original data has been preserved.';return;}
+  conversations=next;
+  try{
+    localStorage.setItem(CONVERSATIONS_KEY,'[]');
+    unassignedConversations=[];
+    localStorage.removeItem(HISTORY_KEY);
+    localStorage.removeItem(LEGACY_RECOVERY_KEY);
+    $('chat-history-status').textContent='Older device chats recovered into this account.';
+  }catch{
+    $('chat-history-status').textContent='Recovered copies into this account. Some old device data could not be removed.';
+  }
+  conversations.sort((a,b)=>Date.parse(b.updatedAt||b.createdAt)-Date.parse(a.updatedAt||a.createdAt));
+  renderChatHistory();
 }
 function writeHistoryFor(conversation,visible=conversations){
-  if(conversation?.voiceOwner===historyOwner&&conversation?.voiceOwner)writePrivateVoiceHistory(visible);
-  else if(!conversation?.voiceOwner)writeLegacyConversations(visible);
+  if(historyScope(conversation)===historyOwner&&historyScope(conversation))writePrivateVoiceHistory(visible);
+  else if(!historyScope(conversation))writeLegacyConversations(visible);
   else throw new Error('Conversation owner changed');
 }
 function writeLegacyHistory(conversation) {
-  if(conversation?.voiceOwner)localStorage.removeItem(HISTORY_KEY);
+  if(historyScope(conversation))localStorage.removeItem(HISTORY_KEY);
   else localStorage.setItem(HISTORY_KEY,JSON.stringify(chatHistory.slice(-20)));
 }
-function saveChatHistory() {
+function saveChatHistory({scopeNew=false}={}) {
   if (!chatHistory.length) {
     if (!activeConversationId) return;
     const removed=conversations.find(c=>c.id===activeConversationId);
@@ -942,7 +1084,7 @@ function saveChatHistory() {
   const firstUser = chatHistory.find(item=>item.role==='user'&&AimagicChatTitles.substantive(item.text));
   let conversation = conversations.find((item) => item.id === activeConversationId);
   if (!conversation) {
-    conversation = { id: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`, title: AimagicChatTitles.fallback(firstUser?.text), titleState:'pending', createdAt: now, updatedAt: now, messages: [] };
+    conversation = { id: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`, title: AimagicChatTitles.fallback(firstUser?.text), titleState:'pending', createdAt: now, updatedAt: now, messages: [], ...(scopeNew&&historyOwner?{chatOwner:historyOwner}:{}) };
     activeConversationId = conversation.id;
     conversations.unshift(conversation);
   }
@@ -1002,6 +1144,8 @@ function renderChatHistory({ sidebar = true } = {}) {
   if (!list) return;
   if (sidebar) renderSidebarHistory();
   $('chat-history-clear').disabled = !conversations.length;
+  const recovery=$('chat-history-recover');
+  if(recovery){const claim=localStorage.getItem(LEGACY_RECOVERY_KEY);recovery.hidden=!historyOwner||!unassignedConversations.length||!!(claim&&claim!==historyOwner);recovery.disabled=chatStreaming;recovery.textContent='Recover older device chats';}
   // Most saves happen while chatting; defer the full history list until the user opens it.
   if (!pageIsActive('chat-history')) return;
   const query = $('chat-history-search').value.trim().toLocaleLowerCase();
@@ -1049,6 +1193,7 @@ async function deleteConversation(id) {
   const owner=historyOwner;
   if (!conversation || !await window.confirmFlowAction('Delete this conversation?', 'This conversation will be deleted from this device. This cannot be undone.', 'Delete')) return false;
   if(owner!==historyOwner||!conversations.includes(conversation))return false;
+  if(pendingChat?.id===id)abortPendingChat('interrupted');
   const remaining = conversations.filter((item) => item.id !== id);
   try {
     writeHistoryFor(conversation,remaining);
@@ -1123,6 +1268,7 @@ function renderSidebarHistory() {
     open.className = 'sidebar-chat-open';
     open.textContent = conversation.title || 'New conversation';
     open.title = conversation.title || 'New conversation';
+    if(pendingChat?.id===conversation.id){row.dataset.pending='true';open.setAttribute('aria-label',open.title+' (reply in progress)');}
     if (conversation.id === activeConversationId) open.setAttribute('aria-current', 'page');
     open.addEventListener('click', () => openConversation(conversation.id));
     const remove = document.createElement('button');
@@ -1144,14 +1290,38 @@ function renderSidebarHistory() {
   list.replaceChildren(fragment);
 }
 
+function appendRunMetadata(bubble,message,reopened=true) {
+  if(Number.isInteger(message.attachmentCount)&&message.attachmentCount>0&&message.attachmentCount<=4){
+    const badge=document.createElement('div');badge.className='flow-attachment-sent';
+    badge.textContent=message.attachmentCount+(message.attachmentCount===1?' file attached':' files attached');bubble.append(badge);
+  }
+  if(!reopened||!message.run||message.run.state==='completed'||message.run.state==='running')return;
+  const label=document.createElement('div');label.className='flow-attachment-sent';
+  const state=message.run.state;
+  label.textContent=state==='interrupted'?'Previous run interrupted; outcome unconfirmed. Check before retrying.':state==='stopped'?'Run stopped.':state==='failed'?'Run failed. Check the response before retrying.':'Run outcome unconfirmed. Check before retrying.';
+  bubble.append(label);
+  if(state==='interrupted'&&typeof message.run.partialPreview==='string'&&message.run.partialPreview){
+    const d=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');
+    summary.textContent='Partial reply before interruption';pre.textContent=message.run.partialPreview.slice(0,12000);d.append(summary,pre);bubble.append(d);
+  }
+}
 function openConversation(id) {
   stopChatReadAloud();
   const conversation = conversations.find((item) => item.id === id);
   if (!conversation) return;
-  if (chatStreaming) startNewChat(false);
-  if (id !== activeConversationId) resetComposer();
+  if(chatStreaming&&pendingChatVisible()&&id===activeConversationId){
+    navigateToPage('chat');return;
+  }
+  if (id !== activeConversationId) {detachPendingChat();resetComposer();}
   activeConversationId = id;
   renderSidebarHistory();
+  if(pendingChat&&pendingChat.id===id&&pendingChat.owner===historyOwner&&pendingChat.rows){
+    chatHistory=pendingChat.history;
+    clearDeferredChatVisuals();
+    $('aiMagic-chat-messages').replaceChildren(pendingChat.rows);
+    pendingChat.rows=null;updatePendingComposer();flushStreamRender();
+    navigateToPage('chat');scrollChatToBottom();return;
+  }
   chatHistory = conversation.messages.slice();
   clearDeferredChatVisuals();
   $('aiMagic-chat-messages').replaceChildren();
@@ -1162,8 +1332,10 @@ function openConversation(id) {
       svgSource = window.FlowSvgSourceIntent?.wantsSvgSource(message.text) === true;
       mermaidSource = window.FlowSvgSourceIntent?.wantsMermaidSource(message.text) === true;
     }
-    chatAppendBubble(message.role, message.text, false, message.sources, message.quote, message.activity, message.fileIds, svgSource, mermaidSource);
+    const bubble=chatAppendBubble(message.role, message.text, false, message.sources, message.quote, message.activity, message.fileIds, svgSource, mermaidSource);
+    if(message.role==='user')appendRunMetadata(bubble,message);
   }
+  updatePendingComposer();
   navigateToPage('chat');
   $('aiMagic-chat-input')?.focus();
   scrollChatToBottom();
@@ -1185,36 +1357,26 @@ function resetComposer() {
 
 function startNewChat(openChat = true) {
   stopChatReadAloud();
-  endAllApprovalCards('cancelled');
-  if (chatStreaming) {
-    chatStopRequested = true;
-    window.api.stopChat();
+  if(chatStreaming&&pendingChat)detachPendingChat();
+  else{
+    endAllApprovalCards('cancelled');cancelPendingStreamPaint();
+    chatStreamBuffer='';chatStreamEl=null;chatStreamSources=[];chatStreamQuote=null;finishChatActivity('cancelled');
   }
-  cancelPendingStreamPaint();
-  chatStreaming = false;
-  chatHistory = [];
-  activeConversationId = null;
+  chatHistory=[];
+  activeConversationId=null;
   resetComposer();
-  chatStreamBuffer = '';
-  chatStreamEl = null;
-  chatStreamSources = [];
-  chatStreamQuote = null;
-  finishChatActivity('cancelled');
   clearDeferredChatVisuals();
-  $('aiMagic-chat-messages').innerHTML = WELCOME_HTML;
-  setStreamingState(false);
+  $('aiMagic-chat-messages').innerHTML=WELCOME_HTML;
+  updatePendingComposer();
   renderSidebarHistory();
-  if (openChat) {
-    navigateToPage('chat');
-    $('aiMagic-chat-input')?.focus();
-  }
+  if(openChat){navigateToPage('chat');$('aiMagic-chat-input')?.focus();}
 }
 
 // Reports a step that really started (the backend sends one per search, quote lookup and so on).
 function chatToolActivity(event) {
   if (!chatStreaming || !chatActivityView) return;
   const pinned = chatViewportPinned();
-  if (chatActivityView.tool(event) && pinned) scrollChatToBottom();
+  if (chatActivityView.tool(event)) {persistPendingProgress();if(pinned&&pendingChatVisible())scrollChatToBottom();}
 }
 
 // Ends the live line with 'done', 'failed' or 'cancelled'. Returns the saved form to keep with the reply.
@@ -1228,7 +1390,7 @@ function flushStreamRender() {
   if (!chatStreamEl) return;
   const pinned = chatViewportPinned();
   paintChatMarkdown(chatStreamEl, chatStreamBuffer, true);
-  if (pinned) scrollChatToBottom();
+  if (pinned&&pendingChatVisible()) scrollChatToBottom();
 }
 
 function cancelPendingStreamPaint() {
@@ -1239,7 +1401,8 @@ function chatChunkReceived(chunk) {
   if (!chatStreamEl || typeof chunk !== 'string' || !chunk) return;
   chatActivityView?.outputStarted();
   chatStreamBuffer += chunk;
-  chatStreamScheduler.request();
+  persistPendingProgress();
+  if(pendingChatVisible())chatStreamScheduler.request();
 }
 
 // Preview one validated local slide at a time; the download is still the
@@ -1348,85 +1511,57 @@ function appendDownload(host,file) {
 }
 
 function chatStreamDone(fullText) {
-  if (!chatStreaming) return;
+  if(!chatStreaming||!pendingChat||pendingChat.owner!==historyOwner)return;
+  const run=pendingChat,visible=pendingChatVisible(),pinned=visible&&chatViewportPinned();
   cancelPendingStreamPaint();
-  setStreamingState(false);
-  const pinned = chatViewportPinned();
-  const finalText = (fullText ?? chatStreamBuffer) || '';
+  const finalText=(fullText??chatStreamBuffer)||'';
+  const stopped=chatStopRequested,interrupted=!stopped&&!fullText;
+  const activity=finishChatActivity(stopped||interrupted?'cancelled':'done');
   endAllApprovalCards('cancelled');
-  if (!finalText) {
-    finishChatActivity('cancelled');
-    if (chatStreamEl) {
-      chatMarkdownSlots.delete(chatStreamEl);
-      chatStreamEl.innerHTML = '<div style="color:var(--ink-2);font-style:italic;">(Stopped)</div>';
-      chatStreamEl = null;
-    }
-    if (chatHistory[chatHistory.length - 1]?.role === 'user') chatHistory.pop();
-    chatStreamBuffer = '';
-    saveChatHistory();
-    return;
-  }
-  // A reply cut short by Stop still keeps what was written, but its summary says it was stopped.
-  const activity = finishChatActivity(chatStopRequested ? 'cancelled' : 'done');
-  if (chatStreamEl) {
-    const row = chatStreamEl.closest('.aiMagic-chat-message');
-    paintChatMarkdown(chatStreamEl, finalText);
-    appendChatQuote(chatStreamEl, chatStreamQuote);
-    appendChatSources(chatStreamEl, chatStreamSources);
+  settlePendingRun(run,stopped?'stopped':interrupted?'interrupted':'completed',activity);
+  const resultText=finalText||(stopped?'Stopped.':'Run interrupted. Outcome could not be confirmed.');
+  delete run.entry.run.partialPreview;
+  if(visible&&chatStreamEl){
+    const row=chatStreamEl.closest('.aiMagic-chat-message');
+    paintChatMarkdown(chatStreamEl,resultText);
+    appendChatQuote(chatStreamEl,chatStreamQuote);appendChatSources(chatStreamEl,chatStreamSources);
     if(fullText)for(const file of generatedFiles)appendDownload(chatStreamEl,file);
-
-    appendAiCopyAction(row, finalText);
-    chatStreamEl = null;
+    if(finalText)appendAiCopyAction(row,finalText);
   }
-  chatHistory.push({ role: 'model', text: finalText, ...(fullText&&generatedFiles.length?{fileIds:generatedFiles.map(f=>f.id)}:{}), sources: chatStreamSources, quote: chatStreamQuote, ...(activity ? { activity } : {}) });
-  chatStreamBuffer = '';
-  saveChatHistory();
-  if(!chatStopRequested&&fullText)queueConversationTitle(conversations.find(c=>c.id===activeConversationId));
-  if (pinned) scrollChatToBottom();
+  run.history.push({role:'model',text:resultText,...(fullText&&generatedFiles.length?{fileIds:generatedFiles.map(f=>f.id)}:{}),sources:chatStreamSources,quote:chatStreamQuote,...(activity?{activity}:{})});
+  savePendingHistory(run);
+  if(!stopped&&!interrupted&&fullText)queueConversationTitle(conversations.find(c=>c.id===run.id));
+  pendingChat=null;chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
+  setStreamingState(false);renderChatHistory();
+  if(pinned)scrollChatToBottom();
 }
 
 function chatStreamError(value) {
-  if (!chatStreaming) return;
-  const retrySafe = typeof value === 'string' || value?.retrySafe === true;
-  let message = typeof value === 'string' ? value : typeof value?.message === 'string' ? value.message : 'AiMagic could not finish the answer.';
+  if(!chatStreaming||!pendingChat||pendingChat.owner!==historyOwner)return;
+  const run=pendingChat,visible=pendingChatVisible();
+  const retrySafe=typeof value==='string'||value?.retrySafe===true;
+  let message=typeof value==='string'?value:typeof value?.message==='string'?value.message:'AiMagic could not finish the answer.';
   cancelPendingStreamPaint();
-  setStreamingState(false);
-  finishChatActivity('failed');
-  endAllApprovalCards('cancelled');
-  if (retrySafe && chatHistory[chatHistory.length - 1]?.role === 'user') {
-    chatHistory.pop();
-  } else if (!retrySafe) {
-    // Preserve the warning alongside the original request so a reopened chat
-    // or follow-up cannot mistake an uncertain action for a fresh instruction.
-    chatHistory.push({ role: 'model', text: message });
+  const activity=finishChatActivity('failed');endAllApprovalCards('cancelled');
+  settlePendingRun(run,retrySafe?'failed':'unknown',activity);
+  // Keep the original prompt and a truthful terminal state, even when the user
+  // has left the conversation. Never restore a retry into another chat.
+  const resultText=chatStreamBuffer?chatStreamBuffer+'\n\n'+message:message;
+  run.history.push({role:'model',text:resultText,...(activity?{activity}:{})});
+  savePendingHistory(run);
+  const inputEl=$('aiMagic-chat-input');
+  if(visible&&retrySafe&&inputEl&&chatLastPrompt&&!inputEl.value.trim()){
+    inputEl.value=chatLastPrompt;resizeChatInput();
+    message=chatLastHadFiles?`${message} Reattach your files before retrying.`:`${message} Your message is back in the box, press Enter to try again.`;
   }
-  saveChatHistory();
-  // Restore only prompts which can be safely retried explicitly. A pending or potentially completed write must not be queued for accidental resend.
-  const inputEl = $('aiMagic-chat-input');
-  if (retrySafe && inputEl && chatLastPrompt && !inputEl.value.trim()) {
-    inputEl.value = chatLastPrompt;
-    resizeChatInput();
-    message = chatLastHadFiles ? `${message} Reattach your files before retrying.` : `${message} Your message is back in the box, press Enter to try again.`;
+  if(visible&&chatStreamEl){
+    paintChatMarkdown(chatStreamEl,chatStreamBuffer);
+    const error=document.createElement('div');error.className='aiMagic-error';error.textContent=message;chatStreamEl.append(error);
+    appendChatQuote(chatStreamEl,chatStreamQuote);appendChatSources(chatStreamEl,chatStreamSources);
   }
-  if (chatStreamEl) {
-    paintChatMarkdown(chatStreamEl, chatStreamBuffer);
-    const error = document.createElement('div');
-    error.className = 'aiMagic-error';
-    error.textContent = message;
-    chatStreamEl.append(error);
-    appendChatQuote(chatStreamEl, chatStreamQuote);
-    appendChatSources(chatStreamEl, chatStreamSources);
-    chatStreamEl = null;
-  } else {
-    const errRow = document.createElement('div');
-    errRow.className = 'aiMagic-chat-message ai';
-    errRow.innerHTML = `<div class="aiMagic-chat-message-content"><div class="aiMagic-error">${escapeHtml(message)}</div></div>`;
-    $('aiMagic-chat-messages').appendChild(errRow);
-  }
-  chatStreamBuffer = '';
-  chatStreamSources = [];
-  chatStreamQuote = null;
-  scrollChatToBottom();
+  pendingChat=null;chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
+  setStreamingState(false);renderChatHistory();
+  if(visible)scrollChatToBottom();
 }
 
 function attachScreenshot(payload) {
@@ -1843,6 +1978,8 @@ $('aiMagic-chat-stop-btn').onclick = () => {
   chatStopRequested = true;
   window.api.stopChat();
 };
+$('background-chat-return').onclick=()=>{if(pendingChat)openConversation(pendingChat.id);};
+$('background-chat-stop').onclick=()=>{if(pendingChat){chatStopRequested=true;window.api.stopChat();}};
 $('aiMagic-chat-clear-btn').onclick = () => {
   startNewChat();
 };
@@ -1854,10 +1991,12 @@ document.addEventListener('flow-page-change', ({ detail }) => {
   if (detail?.page === 'chat-history') renderChatHistory({ sidebar: false });
 });
 $('chat-history-new').addEventListener('click', startNewChat);
+$('chat-history-recover').addEventListener('click',()=>void recoverUnassignedHistory());
 $('chat-history-clear').addEventListener('click', async () => {
   const owner=historyOwner;
   if (!conversations.length || !await window.confirmFlowAction('Clear chat history?', 'This deletes your currently visible saved conversations from this device. This cannot be undone.', 'Delete all')) return;
   if(owner!==historyOwner)return;
+  abortPendingChat('interrupted');
   try {
     writeVisibleHistory([]);
   } catch {
@@ -1868,7 +2007,7 @@ $('chat-history-clear').addEventListener('click', async () => {
   invalidateVoiceBinding();
   startNewChat(false);
   try {
-    localStorage.removeItem(HISTORY_KEY);
+    if(!unassignedConversations.length)localStorage.removeItem(HISTORY_KEY);
     $('chat-history-status').textContent = 'Chat history cleared.';
   } catch {
     $('chat-history-status').textContent = 'Chat history cleared. Older chat data could not be removed from device storage.';
@@ -1922,9 +2061,9 @@ window.api.onShown(() => {
 window.api.onChunk(chatChunkReceived);
 window.api.onToolActivity?.(chatToolActivity);
 window.api.onChatMetrics?.(metrics => { if (chatStreaming) chatActivityView?.setMetrics(metrics); });
-window.api.onGeneratedFile?.(card => { generatedFiles.push(card); });
-window.api.onSources((sources) => { chatStreamSources = Array.isArray(sources) ? sources : []; });
-window.api.onMarketQuote((quote) => { chatStreamQuote = quote; });
+window.api.onGeneratedFile?.(card => { if(chatStreaming&&pendingChat?.owner===historyOwner)generatedFiles.push(card); });
+window.api.onSources((sources) => { if(chatStreaming&&pendingChat?.owner===historyOwner)chatStreamSources = Array.isArray(sources) ? sources : []; });
+window.api.onMarketQuote((quote) => { if(chatStreaming&&pendingChat?.owner===historyOwner)chatStreamQuote = quote; });
 window.api.onDone(chatStreamDone);
 window.api.onError(chatStreamError);
 
@@ -1978,7 +2117,7 @@ window.api.onApproval?.((evt) => {
       host.replaceChildren(card.el);
       document.querySelectorAll('.control-choices details').forEach(panel => { panel.open = false; });
     } else host.appendChild(card.el);
-    scrollChatToBottom();
+    if(pendingChatVisible()||host.id==='control-review')scrollChatToBottom();
   } else settleApproval(approvalCards, evt);
 });
 // Shared control: target, current action and a visible Stop. Updates come from the main process only.
@@ -2513,7 +2652,7 @@ document.addEventListener('keydown', (e) => {
 try {
   const savedConversations = JSON.parse(localStorage.getItem(CONVERSATIONS_KEY) || 'null');
   if (Array.isArray(savedConversations)) {
-    conversations = normalizeSavedConversations(savedConversations).filter(c=>!c.voiceOwner);
+    conversations = normalizeSavedConversations(savedConversations).filter(c=>!historyScope(c));
   } else {
     const legacy = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
     if (Array.isArray(legacy) && legacy.length) {
