@@ -16,6 +16,19 @@ const READ_OPERATIONS = new Set([
   'GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER','GITHUB_GET_REPOSITORY','GITHUB_LIST_ISSUES','GITHUB_GET_ISSUE',
   'GITHUB_GET_REPOSITORY_CONTENT','GITHUB_LIST_PULL_REQUESTS','GITHUB_GET_PULL_REQUEST','SLACK_LIST_CHANNELS','SLACK_FETCH_CONVERSATION_HISTORY','SLACK_GET_THREAD_REPLIES',
 ]);
+// These exact, already allowlisted list operations can use Gmail's literal
+// self resource selector. It is not a connected-account selector.
+const GMAIL_LIST_READS=new Set(['GMAIL_LIST_EMAILS','GMAIL_LIST_THREADS']);
+const GMAIL_SELF_READS=new Set([
+  'GMAIL_FETCH_EMAILS','GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID','GMAIL_FETCH_MESSAGE_BY_THREAD_ID',
+  'GMAIL_GET_MESSAGE','GMAIL_GET_EMAIL','GMAIL_GET_THREAD','GMAIL_FETCH_THREAD_BY_THREAD_ID',
+  ...GMAIL_LIST_READS,'GMAIL_LIST_LABELS',
+]);
+function gmailListBroadRequest(text,operation){
+  if(operation==='GMAIL_LIST_THREADS')
+    return /^(?:please )?(?:list|show(?: me)?|find|search|check|get) (?:my |the )?(?:(?:gmail|email) threads|threads in (?:my )?gmail)(?: please)?[.!?]*$/i.test(text.trim());
+  return broadGmailRequest(text);
+}
 // These operations only create a new otherwise empty personal item, not edit
 // existing/shared resources. The argument shape is also checked independently.
 const ROUTINE_WRITES = Object.freeze({
@@ -49,7 +62,7 @@ function hasSensitiveValue(value, operation, root = true) {
   return Object.entries(value).some(([key, nested]) => {
     // Gmail's schema uses the literal 'me' for the authenticated mailbox.
     // It is a provider resource selector, never a Composio account override.
-    if (root && ['GMAIL_FETCH_EMAILS','GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID','GMAIL_FETCH_MESSAGE_BY_THREAD_ID','GMAIL_GET_MESSAGE','GMAIL_GET_EMAIL','GMAIL_GET_THREAD','GMAIL_FETCH_THREAD_BY_THREAD_ID'].includes(operation) && key === 'user_id' && nested === 'me') return false;
+    if (root && GMAIL_SELF_READS.has(operation) && key === 'user_id' && nested === 'me') return false;
     return SECRET_FIELD.test(key) || ROUTING_FIELD.test(key.replace(/[_-]/g,'')) || hasSensitiveValue(nested, operation, false);
   });
 }
@@ -98,12 +111,12 @@ function readArgumentsWithinRequest(args, requestText, operation) {
     if(limitKey&&(!Object.hasOwn(args,limitKey)||!Number.isSafeInteger(args[limitKey])||args[limitKey]<1||args[limitKey]>explicitLimit))return false;
   }
   function matches(value, key) {
-    if (operation === 'GMAIL_FETCH_EMAILS' && key === 'user_id') return value === 'me';
+    if (GMAIL_SELF_READS.has(operation) && key === 'user_id') return value === 'me';
     // The provider's payload flag is a read projection, not a mutation.
     // Permit content only if the current user explicitly asks to read or
     // summarize mail, not when they merely search/list it.
-    if (operation === 'GMAIL_FETCH_EMAILS' && key === 'include_payload' && value === true)
-      return !METADATA_ONLY.test(requestText) && /\b(?:read|summari[sz]e|review|show|view)\b/i.test(requestText) && APP_TERMS.gmail.test(requestText);
+    if ((operation === 'GMAIL_FETCH_EMAILS'||GMAIL_LIST_READS.has(operation)) && key === 'include_payload' && value === true)
+      return !METADATA_ONLY.test(requestText) && (/\b(?:read|summari[sz]e|review|show|view)\b/i.test(requestText) || (operation==='GMAIL_FETCH_EMAILS'&&/\bcheck\b/i.test(requestText)&&Number.isSafeInteger(args.max_results)&&args.max_results>=1&&args.max_results<=10)) && APP_TERMS.gmail.test(requestText);
     if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 &&
       (ARG_LIMIT.test(key) ? value <= 50 && (explicitLimit!==null ? value<=explicitLimit : (!/\b\d+\b/.test(text) || new RegExp('\\b' + value + '\\b').test(text))) : new RegExp('\\b' + value + '\\b').test(text));
     if (typeof value === 'boolean') return value === false;
@@ -149,14 +162,14 @@ const GMAIL_NARROW_FILTERS = new Set(['is:unread','in:inbox','label:inbox','labe
 function broadGmailRequest(text) {
   return /^(?:please )?(?:check|read|show(?: me)?|list|find|fetch|review|view|get|summari[sz]e) (?:my |the )?(?:(?:latest|recent|new|unread) )?(?:gmail|e-?mails?|mails?|inbox|mailbox)(?: (?:latest|recent|new|unread|messages|emails))?(?: and reply)?(?: please)?[.!?]*$/i.test(String(text).trim());
 }
-function gmailQueryInScope(args,text,direct) {
+function gmailQueryInScope(args,text,direct,operation='GMAIL_FETCH_EMAILS') {
   const query=args?.query;
-  if(query===undefined || (typeof query==='string'&&!query.trim()))return direct&&broadGmailRequest(text);
+  if(query===undefined || (typeof query==='string'&&!query.trim()))return direct&&gmailListBroadRequest(text,operation);
   if(typeof query!=='string')return false;
   const terms=normal(query).split(' ').filter(Boolean);
   if(!terms.length)return false;
   const specific=terms.some(term=>!GMAIL_NARROW_FILTERS.has(term)&&!/^(?:gmail|e-?mails?|mails?|inbox|mailbox|unread|messages?|latest|recent|new|all)$/i.test(term.replace(/^(?:from|to|subject|label):/,'')));
-  return specific || (direct&&broadGmailRequest(text));
+  return specific || (direct&&gmailListBroadRequest(text,operation));
 }
 const CONTEXT_FOLLOWUP = /^(?:(?:what|how) about|(?:and|also)\b|(?:check|find|search|read|show|list|review|view|look up|get|tell me)\b)/i;
 function gmailContextMatches(args, text, previous) {
@@ -223,7 +236,8 @@ function withinUserRequest(operation, args, text, risk, previousUserRequest='') 
         /^(?:please\s+)?(?:create|make|write|prepare|generate)\b/i.test(text) &&
         /\bnotes?\b/i.test(text) && /\b(?:in|to|into|on)\s+(?:my\s+)?notion\b/i.test(text) &&
         !/\b(?:gmail|drive|sheets|slack|github|email|send|delete|share)\b/i.test(text) &&
-        typeof args?.query==='string' && Object.keys(args).length===1) {
+        typeof args?.query==='string' && Object.keys(args).every(k=>['query','page_size'].includes(k)) &&
+        (args.page_size===undefined||Number.isSafeInteger(args.page_size)&&args.page_size>=1&&args.page_size<=50)) {
       const q=normal(args.query);
       const subject=normal(text.split(/\b(?:in|to|into|on)\s+(?:my\s+)?notion\b/i)[0]);
       if(!/\bnotes?\b/.test(subject)||/\b(?:and|then|also|except|instead|but|from)\b/.test(subject))return false;
@@ -233,6 +247,13 @@ function withinUserRequest(operation, args, text, risk, previousUserRequest='') 
     const direct=requestMatchesApp(operation,text)&&READ_INTENT.test(text);
     const context=operation==='GMAIL_FETCH_EMAILS'&&gmailContextMatches(args,text,previousUserRequest);
     if (!direct&&!context) return false;
+    if (operation==='GMAIL_LIST_LABELS') {
+      return direct&&!OTHER_APP.test(text)&&/^(?:please )?(?:list|show(?: me)?|check|get) (?:my |the )?(?:gmail labels|labels in (?:my )?gmail)(?: please)?[.!?]*$/i.test(text.trim())&&Object.keys(args||{}).every(k=>k==='user_id')&&readArgumentsWithinRequest(args,text,operation);
+    }
+    if (GMAIL_LIST_READS.has(operation)) {
+      if(METADATA_ONLY.test(text))return false; // aliases have no proven payload projection
+      if(!gmailQueryInScope(args,text,direct,operation)||OTHER_APP.test(text))return false;
+    }
     if (operation==='GMAIL_FETCH_EMAILS') {
       // Count/header-only intent must explicitly request the provider metadata
       // projection rather than accidentally rely on a full-content default.
