@@ -335,97 +335,132 @@ nav .sidebar-chat-delete {
 }
 
 /* ---------- Welcome Empty State ---------- */
+/* Apple HIG layout, typography, buttons and color: a compact desktop action
+   collection with responsive grouping, real buttons and theme-native roles. */
 .aiMagic-chat-welcome {
-  width: min(100%, 520px);
+  width: min(100%, 660px);
+  min-width: 0;
   margin: auto;
-  padding: 24px 16px;
+  padding: clamp(8px, 2vh, 22px) 4px;
+  container-type: inline-size;
   color: var(--ink-2);
   animation: fade-up var(--motion-slow) var(--ease-enter) both;
 }
 
 .aiMagic-chat-welcome h2 {
-  margin: 0 0 6px;
+  margin: 0 0 7px;
   color: var(--ink);
-  font: 600 24px/1.2 var(--font-display);
-  letter-spacing: -0.03em;
+  font: 650 clamp(25px, 4.4cqi, 34px)/1.15 var(--font-display);
+  letter-spacing: -.034em;
+  text-align: center;
+  text-wrap: balance;
 }
 
 .aiMagic-chat-welcome p {
   margin: 0;
-  font-size: 13.5px;
-  line-height: 1.55;
-  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--polish-secondary, var(--ink-2));
+  text-align: center;
+  text-wrap: balance;
 }
 
 .welcome-list {
-  margin-top: 20px;
-  border-top: 1px solid var(--line);
-}
-
-.welcome-list button {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  width: 100%;
-  padding: 13px 4px;
-  text-align: left;
-  color: var(--ink);
-  background: none;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  cursor: pointer;
-  transition: background-color var(--motion-fast) ease;
-}
-
-.welcome-list button:hover,
-.welcome-list button:focus-visible {
+  display: grid;
+  gap: 0;
+  margin-block-start: clamp(16px, 3cqi, 25px);
+  border: 1px solid var(--polish-divider, var(--line));
+  border-radius: 17px;
   background: var(--panel);
 }
 
-/* Slide the content with transform; animating padding forces layout on every frame. */
-.welcome-list button > * {
-  transition: transform var(--motion-fast) var(--ease-change);
-}
-
-.welcome-list button:hover > *,
-.welcome-list button:focus-visible > * {
-  transform: translateX(calc(6px * var(--motion-distance)));
-}
-
-.welcome-list button:active {
-  background: var(--panel-hover);
-}
-
-.welcome-list svg {
-  flex: 0 0 18px;
-  color: var(--ink-2);
-}
-
-.welcome-list button:hover svg {
-  color: var(--brand);
-}
-
-.welcome-copy {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
+.welcome-list button {
+  --welcome-tint: var(--brand);
+  display: grid;
+  grid-template-columns: 38px minmax(0,1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
   min-width: 0;
+  min-height: 66px;
+  padding: 12px;
+  text-align: start;
+  font: inherit;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--polish-divider, var(--line));
+  cursor: pointer;
+  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
 }
+.welcome-list button:first-child { border-radius: 16px 16px 0 0; }
+.welcome-list button:last-child { border-bottom: 0; border-radius: 0 0 16px 16px; }
+.welcome-list button[data-welcome-action="voice"] { --welcome-tint: hsl(var(--info)); }
+.welcome-list button[data-welcome-action="dictation"] { --welcome-tint: hsl(var(--success)); }
+.welcome-list button:hover,
+.welcome-list button:focus-visible { background: var(--polish-hover, var(--panel-hover)); }
+.welcome-list button:active { background: color-mix(in srgb, var(--brand) 12%, var(--panel-hover)); }
+.welcome-list button:focus-visible { outline: 2px solid var(--brand); outline-offset: -3px; }
 
-.welcome-copy strong {
-  font-size: 14px;
-  font-weight: 600;
+.welcome-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  color: color-mix(in srgb, var(--welcome-tint) 58%, var(--ink));
+  background: color-mix(in srgb, var(--welcome-tint) 13%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--welcome-tint) 18%, var(--line));
 }
-
-.welcome-copy span {
-  font-size: 12.5px;
-  color: var(--ink-2);
+.welcome-icon svg { flex: none; }
+.welcome-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.welcome-copy strong { font-size: 14px; line-height: 1.3; font-weight: 630; }
+.welcome-copy > span { font-size: 12.5px; line-height: 1.45; color: var(--polish-secondary, var(--ink-2)); overflow-wrap: anywhere; }
+.welcome-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  min-width: 0;
+  color: var(--polish-secondary, var(--ink-2));
 }
+.welcome-go { font-size: 12px; line-height: 1.3; font-weight: 560; }
+.welcome-chevron { flex: 0 0 14px; }
+.welcome-list button:hover .welcome-chevron { color: var(--ink); }
 
-.welcome-go {
-  font-size: 12px;
-  color: var(--ink-2);
+/* The chat column, not the whole window, determines the collection layout. */
+@container (min-width: 535px) {
+  .welcome-list { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; border: 0; border-radius: 0; background: transparent; }
+  .welcome-list button,
+  .welcome-list button:first-child,
+  .welcome-list button:last-child {
+    grid-template-columns: minmax(0,1fr);
+    grid-template-rows: 38px minmax(0,1fr) auto;
+    align-items: start;
+    gap: 11px;
+    min-height: 155px;
+    padding: 14px;
+    background: var(--panel);
+    border: 1px solid var(--polish-divider, var(--line));
+    border-radius: 17px;
+  }
+  .welcome-list button:hover, .welcome-list button:focus-visible { background: var(--polish-hover, var(--panel-hover)); border-color: var(--line-strong); }
+  .welcome-list button:active { background: color-mix(in srgb, var(--brand) 12%, var(--panel-hover)); }
+  .welcome-meta { width: 100%; align-self: end; }
+}
+@container (max-width: 340px) {
+  .welcome-list button { grid-template-columns: 36px minmax(0,1fr); column-gap: 10px; row-gap: 5px; }
+  .welcome-icon { width: 36px; height: 36px; grid-row: span 2; align-self: start; }
+  .welcome-meta { grid-column: 2; justify-content: flex-start; }
+}
+:root[data-palette="high-contrast"] .welcome-icon { color: var(--ink); background: var(--panel); border-color: var(--line-strong); }
+@media (forced-colors: active) {
+  .welcome-list, .welcome-list button, .welcome-icon { border-color: ButtonText; }
+  .welcome-list button:focus-visible { outline-color: Highlight; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aiMagic-chat-welcome { animation: none; }
+  .welcome-list button { transition: none; }
 }
 
 .aiMagic-chat-welcome kbd,

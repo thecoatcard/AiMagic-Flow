@@ -236,24 +236,30 @@
             <div class="flow-setup-actions"><button type="button" class="btn quiet" id="flow-setup-skip">Skip for now</button><button type="button" class="btn primary" data-settings-page="dictation" data-settings-anchor="guide-title">Get started</button></div>
           </div>
           <div id="aiMagic-chat-messages" class="aimagic-chat-messages">
-            <div class="aiMagic-chat-welcome">
-              <h2>Ask, say it, or show it.</h2>
-              <p>Type below, or pick one of these.</p>
-              <div class="welcome-list">
+            <div class="aiMagic-chat-welcome" aria-labelledby="welcome-heading">
+              <h2 id="welcome-heading">Ask, say it, or show it.</h2>
+              <p>Type a question below or choose how to get started.</p>
+              <div class="welcome-list" aria-label="Ways to get started">
                 <button type="button" data-welcome-action="capture">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" /><circle cx="12" cy="13" r="3" /></svg>
+                  <span class="welcome-icon" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4M7 8h3M7 8v3m10-3h-3m3 0v3"/></svg>
+                  </span>
                   <span class="welcome-copy"><strong>Show it a screen</strong><span>Capture what you see and ask about it.</span></span>
-                  <kbd id="aimagic-welcome-kbd">Alt+Z</kbd>
+                  <span class="welcome-meta"><kbd id="aimagic-welcome-kbd">Alt+Z</kbd><svg class="welcome-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
                 </button>
                 <button type="button" data-welcome-action="voice">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /></svg>
-                  <span class="welcome-copy"><strong>Dictate a chat message</strong><span>Speak, then stop the mic to review before sending.</span></span>
-                  
+                  <span class="welcome-icon" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2m7 9v3m-3 0h6"/></svg>
+                  </span>
+                  <span class="welcome-copy"><strong>Dictate a chat message</strong><span>Speak, then review before sending.</span></span>
+                  <span class="welcome-meta"><span class="welcome-go">Start</span><svg class="welcome-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
                 </button>
                 <button type="button" data-welcome-action="dictation">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h3l2-6 4 12 3-8 2 2h6" /></svg>
+                  <span class="welcome-icon" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12v0m4-4v8m5-12v16m5-12v8m4-4v0"/></svg>
+                  </span>
                   <span class="welcome-copy"><strong>Dictate anywhere</strong><span id="welcome-dictation">Set up your shortcut to type in another app.</span></span>
-                  <span class="welcome-go">Set up</span>
+                  <span class="welcome-meta"><span class="welcome-go">Set up</span><svg class="welcome-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
                 </button>
               </div>
             </div>

@@ -50,11 +50,6 @@
 }
 .aiMagic-chat-message.ai .aiMagic-chat-message-content { padding-block: 4px 0; }
 .aiMagic-agent-name { font-size: .84rem; letter-spacing: -.015em; font-weight: 650; }
-.aiMagic-chat-welcome h2 { font-size: clamp(1.65rem, 3.2vw, 2.1rem); font-weight: 600; letter-spacing: -.035em; }
-.aiMagic-chat-welcome > p { color: var(--polish-secondary); }
-.welcome-list button { border: 1px solid var(--polish-divider); box-shadow: none; background: var(--polish-card); }
-.welcome-list button:hover, .welcome-list button:focus-visible { background: var(--polish-hover); }
-.welcome-list button > * { transform: none; }
 .aimagic-composer { padding: 10px 12px; gap: 7px; background: var(--polish-card); box-shadow: var(--shadow-sm); }
 .aimagic-composer:focus-within { box-shadow: 0 0 0 2px var(--flow-ui-selection), var(--shadow-sm); }
 .aimagic-chat-input { font-size: .91rem; line-height: 1.52; padding-block: 7px; }
