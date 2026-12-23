@@ -1446,6 +1446,15 @@
     const paintUpdate = (u) => {
         lastUpdate = u;
         $('upd-version').textContent = u.version;
+        const build = u.build;
+        const commit = typeof build?.commit === 'string' && /^[a-f0-9]{40}$/.test(build.commit) ? build.commit : null;
+        const label = typeof build?.label === 'string' && /^Test[1-9][0-9]{0,5}$/.test(build.label) ? build.label : null;
+        const timestamp = typeof build?.builtAt === 'string' && Number.isFinite(Date.parse(build.builtAt)) ? build.builtAt : null;
+        const buildName = [label, commit?.slice(0,12), build?.dirty === true ? 'Modified source' : null].filter(Boolean).join(' · ');
+        $('upd-build').textContent = build && timestamp ? buildName || 'Source commit unknown' : 'Unavailable';
+        $('upd-build').title = commit || '';
+        $('upd-build-time').textContent = build && timestamp ? 'Built ' + timestamp.slice(0,19).replace('T',' ') + ' UTC' : 'Build metadata is not available.';
+
         const check = $('upd-check');
         const install = $('upd-install');
         install.style.display = u.state === 'ready' ? '' : 'none';

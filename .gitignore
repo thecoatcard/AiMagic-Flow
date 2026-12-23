@@ -13,3 +13,5 @@ flow-engine-src/.build/
 # Built from chat-mermaid.mjs by npm run build:renderer
 flow-dist/chat-mermaid.js
 build/
+# Generated at package time (never commit an old build identity).
+flow-build-metadata.json

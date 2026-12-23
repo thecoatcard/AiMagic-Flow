@@ -68,6 +68,7 @@
     "electronLanguages": [
       "en-US"
     ],
+    "beforePack": "./scripts/write-build-identity.cjs",
     "npmRebuild": false,
     "asarUnpack": [
       "**/*.cs"

@@ -24,16 +24,17 @@ function startUpdates(app, ipcMain, send) {
   const enabled = app.isPackaged && process.platform === 'win32';
   const updater = enabled ? require('electron-updater').autoUpdater : null;
   const version = app.getVersion();
+  const build = require('./build-identity').loadBuildIdentity(app);
   // Facts about the last check. They stay on screen while the state changes (checking, downloading, ready).
   let meta = { checkedAt: null, latest: null, releaseDate: null, notes: '', size: null };
-  let status = enabled ? { state: 'idle', version, ...meta } : {
-    state: 'unavailable', version, ...meta, message: 'Updates are available in the installed Windows app.',
+  let status = enabled ? { state: 'idle', version, build, ...meta } : {
+    state: 'unavailable', version, build, ...meta, message: 'Updates are available in the installed Windows app.',
   };
 
   function publish(state, details = {}) {
     meta = { ...meta, ...details };
     const { message, ...facts } = meta;
-    status = { state, version, ...facts, ...(state === 'error' ? { message: details.message } : {}) };
+    status = { state, version, build, ...facts, ...(state === 'error' ? { message: details.message } : {}) };
     send('update:status', status);
   }
 

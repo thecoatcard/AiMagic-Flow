@@ -1669,6 +1669,12 @@ select {
   font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
+#upd-build {
+  user-select: text;
+  overflow-wrap: anywhere;
+  text-align: right;
+  font-size: 12px;
+}
 .upd-notes {
   max-height: 320px;
   padding: 14px 16px;

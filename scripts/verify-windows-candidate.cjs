@@ -5,7 +5,9 @@ const { createReadStream } = require('node:fs');
 const fs = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { load } = require('js-yaml');
-const { listPackage } = require('@electron/asar');
+const { listPackage, extractFile } = require('@electron/asar');
+const { FILE, validateBuildIdentity } = require('../build-identity');
+const { readGit } = require('./write-build-identity.cjs');
 const { version } = require('../package.json');
 const candidateName = 'AiMagic-Flow-Setup-' + version + '-x64.exe';
 const dist = resolve('dist');
@@ -28,7 +30,13 @@ async function verify() {
   assert.equal(yaml.files[0].size, (await fs.stat(exe)).size);
   assert.equal(yaml.files[0].sha512, sha512);
   assert.ok((await fs.stat(exe + '.blockmap')).size > 0);
-  const entries=listPackage(join(dist,'win-unpacked','resources','app.asar')).map(name=>name.replaceAll('\\','/').replace(/^\//,''));
+  const archive = join(dist,'win-unpacked','resources','app.asar');
+  const build = validateBuildIdentity(JSON.parse(extractFile(archive,FILE).toString()),version);
+  assert.ok(build && build.commit, 'Missing verified packaged build identity.');
+  assert.equal(build.commit,readGit(resolve('.')).commit, 'Packaged build source checkout mismatch');
+  if(process.env.AIMAGIC_BUILD_LABEL) assert.equal(build.label,process.env.AIMAGIC_BUILD_LABEL);
+  console.log('Verified ASAR build identity: '+JSON.stringify(build));
+  const entries=listPackage(archive).map(name=>name.replaceAll('\\','/').replace(/^\//,''));
   for(const name of ['flow-live-tools.js','flow-live-voice.js','live-voice-attachment.js','live-voice-attachment-ui.js','flow-voice-wiring.js','flow-google-read-scope.js','flow-skills.js','anthropic-skills.js','skills-ui.js','skills-ui.css','chat-artifacts.js','chat-pptx-renderer.js','chat-title.js','document-skills/aimagic/visual-presentation/SKILL.md','chat-pdf-renderer.js','chat-artifact-news.js','chat-artifact-open.js','flow-vault.js','document-skills/anthropic/NOTICE.md','flow-auto-approval.js','flow-approvals.js','renderer.js','preload.js','flow-hig-polish.css','flow-read-provenance.js','flow-assistant-answer-policy.js','flow-dist/flow-engine.js','scheduled-tasks-device.js','chat-render-scheduler.js','chat-event-batcher.js','chat-performance.js','chat-error-policy.js','chat-activity.js','flow-composio-tools.js','chat-static-vector.mjs','svg-source-intent.js','flow-dist/chat-markdown-renderer.js','flow-dist/chat-mermaid.js','flow-dist/widget-frame.html'])
     assert.ok(entries.includes(name),'Missing runtime file: '+name);
   const {anthropicSkills}=require('../anthropic-skills');
