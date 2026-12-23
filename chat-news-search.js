@@ -235,15 +235,20 @@ async function getFeed(topic,plan,{fetchImpl,signal}){
   url.searchParams.set('hl',plan.hl);url.searchParams.set('gl',plan.gl);url.searchParams.set('ceid',plan.ceid);
   const response=await fetchImpl(url.href,{signal,redirect:'error',headers:{accept:'application/rss+xml, application/xml;q=0.9,text/xml;q=0.8','user-agent':'AiMagicFlow/1.0 (public news headlines)'}});
   if(!response.ok)throw Error('News feed is unavailable');
-  return parseNewsFeed(await boundedResponseText(response),plan,topic);
+  const xml=await boundedResponseText(response);
+  if(!/<rss\b|<feed\b/i.test(xml))throw Error('News feed format was unrecognized');
+  return {stories:parseNewsFeed(xml,plan,topic),rawCount:(xml.match(/<item\b/gi)||[]).length};
 }
-async function collectNewsEvidence(plan,{fetchImpl=globalThis.fetch,searchFallback,signal,onActivity=()=>{},timeoutMs=6500}={}){
-  if(!plan||signal?.aborted)return [];
+async function collectNewsEvidence(plan,{fetchImpl=globalThis.fetch,searchFallback,signal,onActivity=()=>{},timeoutMs=6500,withStatus=false}={}){
+  const wrap=(results,status)=>withStatus?{results,status}:results;
+  if(!plan||signal?.aborted)return wrap([],signal?.aborted?'cancelled':'unavailable');
   const controller=new AbortController(),abort=()=>controller.abort(signal?.reason),timer=setTimeout(()=>controller.abort(),timeoutMs);
   signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   try{
     onActivity('Searching the web');
-    const buckets=await Promise.all(plan.topics.map(topic=>getFeed(topic,plan,{fetchImpl,signal:controller.signal}).catch(()=>[])));
+    const feeds=await Promise.all(plan.topics.map(topic=>getFeed(topic,plan,{fetchImpl,signal:controller.signal}).catch(()=>null)));
+    let successful=feeds.filter(Boolean).length,rawCount=feeds.reduce((n,x)=>n+(x?.rawCount||0),0),insufficient=false;
+    const buckets=feeds.map(x=>x?.stories||[]);
     let stories=diversify(buckets);
     // One bounded, date-filtered fallback search for a missing category (or
     // the only topic). Unknown publication dates cannot become today's news.
@@ -251,13 +256,16 @@ async function collectNewsEvidence(plan,{fetchImpl=globalThis.fetch,searchFallba
       const index=plan.topics.findIndex(t=>!stories.some(s=>s.topic===t.name)),topic=plan.topics[index<0?0:index];
       try{
         const fallback=await searchFallback(topic.query+' '+(plan.range?'after:'+plan.range.start+' before:'+plan.range.end:plan.dateLabel),{signal:controller.signal,timeFilter:plan.range?undefined:plan.exactToday?'d':'w',region:plan.gl==='IN'?'in-en':undefined,limit:12});
-        buckets[index<0?0:index].push(...filterSearchArticles(fallback,plan,topic));
+        if(Array.isArray(fallback)){successful++;rawCount+=fallback.length;}
+        else if(fallback?.status==='ok'||fallback?.status==='no_results'||fallback?.status==='insufficient'){successful++;rawCount+=fallback.results?.length||0;insufficient ||= fallback.status==='insufficient';}
+        buckets[index<0?0:index].push(...filterSearchArticles(Array.isArray(fallback)?fallback:fallback?.results,plan,topic));
         stories=diversify(buckets);
       }catch{}
     }
-    if(signal?.aborted)return [];
-    onActivity(stories.length?'Received '+stories.length+' web search results':'Web search found no results');
-    return stories;
+    if(signal?.aborted)return wrap([],'cancelled');
+    const status=stories.length?'ok':rawCount||insufficient?'insufficient':successful?'no_results':'unavailable';
+    onActivity(stories.length?'Received '+stories.length+' web search results':status==='insufficient'?'News results lacked dated evidence':status==='unavailable'?'News search unavailable':'News search returned no results');
+    return wrap(stories,status);
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
 const md=s=>clean(s,650).replace(/[\\`*_{}\[\]<>]/g,'\\$&');

@@ -1,6 +1,6 @@
 'use strict';
 const { planNewsSearch, runPublicNewsRequest, collectNewsEvidence, boundedResponseText } = require('./chat-news-search');
-const { publicQueryAllowed, planPublicSearch, researchPublicSearch } = require('./chat-query-plan');
+const { publicQueryAllowed, planPublicSearch, researchPublicSearch, searchStatusMessage } = require('./chat-query-plan');
 
 function isStockPriceIntent(prompt) {
   return /\b(stock|share|market|ticker)\s+(price|prize|quote|value)\b|\b(stock trades|stock trading at|current price of|price of .* stock)\b/i.test(String(prompt || ''));
@@ -141,7 +141,7 @@ function isDuckDuckGoChallenge(status, html) {
   return status === 202 || /anomaly-modal|anomaly.js|bots use DuckDuckGo/i.test(String(html || ''));
 }
 
-async function searchDuckDuckGo(query, { fetchImpl = globalThis.fetch, signal, timeoutMs = 5000, timeFilter, region, limit=5 } = {}) {
+async function searchDuckDuckGo(query, { fetchImpl = globalThis.fetch, signal, timeoutMs = 5000, timeFilter, region, limit=5, withStatus=false } = {}) {
   if (typeof fetchImpl !== 'function') throw new Error('Fetch is unavailable.');
   const text = String(query || '').trim().slice(0, 300);
   if (!text) return [];
@@ -162,7 +162,11 @@ async function searchDuckDuckGo(query, { fetchImpl = globalThis.fetch, signal, t
     if (!response.ok && response.status !== 202) throw new Error(`DuckDuckGo search returned HTTP ${response.status}.`);
     const html = await boundedResponseText(response,1_000_000);
     if (isDuckDuckGoChallenge(response.status, html)) throw new Error('DuckDuckGo is limiting automated searches right now.');
-    return parseDuckDuckGoHtml(html,Math.max(1,Math.min(12,limit)));
+    const results=parseDuckDuckGoHtml(html,Math.max(1,Math.min(12,limit)));
+    if(!withStatus)return results;
+    // An unknown HTML shape is not proof that the search returned no results.
+    const hasResultMarkup=/\bresult__a\b/.test(html),explicitEmpty=/\bno-results\b|\bno results found\b|\bno results for\b/i.test(html);
+    return {results,status:results.length?'ok':hasResultMarkup?'insufficient':explicitEmpty?'no_results':'unavailable'};
   } finally {
     clearTimeout(timeout);
     signal?.removeEventListener('abort', abort);
@@ -183,11 +187,11 @@ function createPublicSearchSession({search=searchDuckDuckGo,maxQueries=3}={}) {
     const generic=plan?null:planPublicSearch(query,options.history||[],{force:true});
     if(!plan&&!generic)throw Error('Only public search queries are allowed.');
     const key=plan?'news:'+plan.region+':'+plan.day+':'+plan.exactToday+':'+JSON.stringify(plan.range||plan.recentDays)+':'+plan.topics.map(t=>t.query).join('|'):generic.query.toLowerCase();
-    if(cache.has(key))return cache.get(key);
+    if(cache.has(key)){const existing=await cache.get(key);return options.withStatus?existing:existing.results;}
     if(cache.size>=maxQueries||(!plan&&genericCalls>=maxQueries))throw Error('Public web search limit reached for this request.');
-    const boundedSearch=(text,opts)=>{if(genericCalls>=maxQueries)throw Error('Public web search limit reached for this request.');genericCalls++;return search(text,opts);};
-    const request=plan?collectNewsEvidence(plan,{signal:options.signal,searchFallback:boundedSearch}):researchPublicSearch(generic,{search:boundedSearch,signal:options.signal,maxQueries:Math.min(2,maxQueries-genericCalls)}).then(r=>r.results);
-    cache.set(key,request);return request;
+    const boundedSearch=(text,opts)=>{if(genericCalls>=maxQueries)throw Error('Public web search limit reached for this request.');genericCalls++;return search(text,{...opts,withStatus:true});};
+    const request=plan?collectNewsEvidence(plan,{signal:options.signal,searchFallback:boundedSearch,withStatus:true}):researchPublicSearch(generic,{search:boundedSearch,signal:options.signal,maxQueries:Math.min(2,maxQueries-genericCalls)});
+    cache.set(key,request);const result=await request;return options.withStatus?result:result.results;
   };
 }
 
@@ -284,7 +288,7 @@ async function runChatWithWebSearch({
   let quote = null;
   let searchProvider = null;
   let context = systemInstruction || '';
-  let searchContextAdded = false;
+  let searchContextAdded = false, searchStatus='unavailable';
   if (isStockPriceIntent(prompt) && callTool) {
     const symbol = extractStockTicker(prompt);
     if (symbol) {
@@ -301,6 +305,7 @@ async function runChatWithWebSearch({
     onActivity('Searching DuckDuckGo');
     try {
       const result = await fallback();
+      searchStatus=result?.status||((result?.results?.length)?'ok':'unavailable');
       sources.push(...(result?.sources || []));
       searchProvider = result?.sources?.length ? 'DuckDuckGo' : null;
       if (result?.results?.length) {
@@ -311,10 +316,11 @@ async function runChatWithWebSearch({
   }
 
   if (!useNative && !searchContextAdded && !quote) {
-    onActivity('Web search is unavailable; answering from model knowledge');
-    context += '\n\nCurrent web information was unavailable. Clearly distinguish general knowledge from verified current facts and do not claim to know the current answer.';
+    onActivity(searchStatusMessage(searchStatus)+'; answering from model knowledge');
+    context += '\n\n'+searchStatusMessage(searchStatus)+'. Current web information was not verified. Clearly distinguish general knowledge from verified current facts and do not claim to know the current answer.';
   }
   try {
+    if(searchContextAdded)onActivity('Synthesizing retrieved sources');
     const response = await run(useNative, context);
     const uniqueSources = [...new Map([...sources, ...response.sources].map((source) => [source.url, source])).values()];
     return { ...response, sources: uniqueSources, quote, searchProvider: useNative ? 'Google' : searchProvider };
@@ -340,7 +346,8 @@ async function runChatWithWebSearch({
       const searchContext = result?.results?.length
         ? context + webEvidenceContext(result.results)
         : context;
-      if (!result?.results?.length && !quote) onActivity('Web search is unavailable; answering from model knowledge');
+      if (!result?.results?.length && !quote) onActivity(searchStatusMessage(result?.status||'unavailable')+'; answering from model knowledge');
+      else if(result?.results?.length)onActivity('Synthesizing retrieved sources');
       const response = await run(false, result?.results?.length ? searchContext : searchContext + '\n\nCurrent web information was unavailable. Explain that the current facts could not be verified; do not guess.');
       return { ...response, sources: [...new Map([...sources, ...fallbackSources].map((source) => [source.url, source])).values()], quote, searchProvider: fallbackSources.length ? 'DuckDuckGo' : null };
     }

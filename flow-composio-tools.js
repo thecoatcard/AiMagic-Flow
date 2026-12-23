@@ -789,7 +789,7 @@ function toolActivityLabel(call, result) {
   if (name === 'control_start' && result?.status === 'started') return 'Control task started; see task status';
   if (name === 'composio_propose_action' && result?.status === 'done') return 'Connected-app action finished';
   if (name === 'composio_search' && result?.status === 'ok') return Array.isArray(result.tools) ? (result.tools.length ? 'Received ' + result.tools.length + ' connected-app search results' : 'No connected-app actions found') : 'Received connected-app search results';
-  if (name === 'web_search' && Array.isArray(result?.results)) return result.results.length ? 'Received ' + result.results.length + ' web search results' : 'Web search found no results';
+  if (name === 'web_search' && Array.isArray(result?.results)) return result.results.length ? 'Received ' + result.results.length + ' web search results' : ({insufficient:'Search results lacked relevant usable evidence',unavailable:'Web search unavailable',cancelled:'Web search stopped'}[result.status]||'Web search found no results');
   return 'Tool returned a response';
 }
 
@@ -885,7 +885,7 @@ async function runToolLoop({
     const withTools=!stopReason;
     const first=rounds===0;
     const continuing=first&&continuation;
-    onActivity(first ? 'Requesting an answer' : 'Preparing the next response');
+    onActivity(first ? 'Requesting an answer' : (toolTurns.at(-1)?.toolResults?.some(r=>r.name==='web_search'&&r.result?.results?.length)?'Synthesizing retrieved sources':'Preparing the next response'));
     const stream=await streamTurn({
       text: continuing?CONTINUE_NOTE:first?prompt:TOOL_RESULTS_MARKER,
       history: first&&!continuing?base:workflowHistory(base,originalPrompt,toolTurns,receipts),

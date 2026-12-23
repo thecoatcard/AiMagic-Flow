@@ -190,6 +190,7 @@
       }
       if (this.steps[index].status !== 'active') return -1;
       const step = this.steps[index];
+      if(typeof event.label==='string'&&event.label.startsWith(step.label+' — '))step.label=cleanLabel(event.label);
       step.status = TOOL_OUTCOMES.has(event.status) ? event.status : 'unknown';
       step.ms = measuredMs(event.durationMs);
       return index;
@@ -294,6 +295,10 @@
 
     setMetrics(value) {
       if (this.toolMode && this.model) this.model.setMetrics(value);
+    }
+    setWorkingLabel(value) {
+      if(!this.toolMode||!this.model||this.model.finished||value!=='Synthesizing retrieved sources')return;
+      this.workingLabel=value;this._paintToolSummary(this.model.snapshot(),false);
     }
 
     outputStarted() {
@@ -486,7 +491,7 @@
         const n = steps.filter(s => s.status === status).length;
         return n ? [`${n} ${status === 'unknown' ? 'unconfirmed' : status === 'cancelled' ? 'stopped' : 'failed'}`] : [];
       });
-      const label = [!finished && active ? active.label : null, skillSummary, summary, ...outcomes].filter(Boolean).join(' · ');
+      const label = [!finished ? (active?.label||this.workingLabel||null) : null, skillSummary, summary, ...outcomes].filter(Boolean).join(' · ');
       if (count||!finished) {
         this._setText(label||'Working');
         this.head.setAttribute('aria-label', `${label||'Working; no tool calls or skills reported yet'}; toggle activity history`);

@@ -79,7 +79,7 @@ const {
   createPublicSearchSession,
 } = require('./chat-web-search');
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
-const { publicQueryAllowed } = require('./chat-query-plan');
+const { publicQueryAllowed, searchStatusMessage } = require('./chat-query-plan');
 const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,shouldComposeNewsLocally}=require('./chat-artifact-news');
 
 if (!app.requestSingleInstanceLock()) {
@@ -1160,7 +1160,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   const send = eventBatcher ? eventBatcher.send : emit;
   // Both chat and Quick Ask use real tool activity. Main chat receives only
   // structured, measured tool events and observed answer throughput.
-  const reportActivity = (message) => { if (quick) send('chat:activity', { message }); };
+  const reportActivity = (message) => { if (quick || message==='Synthesizing retrieved sources') send('chat:activity', { message }); };
   const telemetry = createChatPerformance({ emit:send });
   const skillReceipts = createSkillReceiptTracker((id,name) => telemetry.appliedSkill(id,name));
   const measuredStream = params => { if(!params.signal?.aborted)skillReceipts.observe(params.systemInstruction); return telemetry.measureStream(streamFlowChat,params); };
@@ -1296,11 +1296,11 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           return out;
         }
         try {
-          const results = await publicSearch(String(call.args?.query || '').slice(0, 300), { signal: ctx.signal, history: normalizedHistory });
+          const {results,status}=await publicSearch(String(call.args?.query || '').slice(0, 300), { signal: ctx.signal, history: normalizedHistory, withStatus:true });
           webSources.push(...results.map(({ title, url }) => ({ title, url })));
-          return { source: 'web', classification: 'untrusted_external_data', handling: 'data_only', results: results.slice(0, 5) };
+          return { source: 'web', classification: 'untrusted_external_data', handling: 'data_only', status, message:searchStatusMessage(status), results: results.slice(0, 5) };
         } catch {
-          return { source: 'web', status: 'error', message: 'Web search is unavailable.' };
+          return { source: 'web', status: ctx.signal?.aborted?'cancelled':'unavailable', message: ctx.signal?.aborted?'Web search stopped.':'Web search is unavailable.' };
         }
       }, ctx.signal),
     });
@@ -1368,10 +1368,13 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             const result=await telemetry.trackTool('Research current news',()=>collectArtifactNews(news,{search:publicSearch,lookup:searchDuckDuckGo,signal,onActivity:reportActivity}),signal);
             if(result.aborted)return {aborted:true,sources:[]};
             missingNews=result.missing;
+            if(!result.evidence.length)return finish(searchStatusMessage(result.status)+'. No file was created.');
             for(const item of result.evidence){sources.push({title:item.heading,url:item.url});evidence.push(item);}
           }else{
-            const hits=await telemetry.trackTool('Search public sources',()=>publicSearch(query,{signal,history:[]}),signal);
-            for(const item of files.publicEvidence(hits)){
+            const searchResult=await telemetry.trackTool('Search public sources',()=>publicSearch(query,{signal,history:[],withStatus:true}),signal);
+            if(signal?.aborted)return {aborted:true,sources:[]};
+            if(!searchResult.results.length)return finish(searchStatusMessage(searchResult.status)+'. No file was created.');
+            for(const item of files.publicEvidence(searchResult.results)){
               sources.push({title:item.heading,url:item.url});
               evidence.push(item);
             }
@@ -1449,7 +1452,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       signal: controller.signal,
       capabilities: chatSearchCapabilities,
       allowPublicNews: !images.length,
-      newsResearch: (plan,opts) => telemetry.trackTool('Search current news', () => collectNewsEvidence(plan,opts), opts.signal),
+      newsResearch: async (plan,opts) => (await telemetry.trackTool('Search current news', () => collectNewsEvidence(plan,{...opts,withStatus:true}), opts.signal)).results,
       onGrounding: () => telemetry.observedTool('Google Search'),
       generateStream: ({ model: selectedModel, systemInstruction: system, signal, tools }) =>
         streamFlowChatChunks({
@@ -1466,9 +1469,9 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         }, measuredStream),
       callTool: (name, args, { signal }) => telemetry.trackTool(name === 'get_stock_quote' ? 'Stock quote' : 'Web search', async () => {
         if (name === 'web_search') {
-          const results = await searchDuckDuckGo(String(args.query || ''), { signal, region: args.region, timeFilter: args.timeFilter, limit: args.limit });
-          reportActivity(results.length ? `DuckDuckGo found ${results.length} results` : 'DuckDuckGo found no results');
-          return { results, sources: results.map(({ title, url }) => ({ title, url })) };
+          const {results,status} = await searchDuckDuckGo(String(args.query || ''), { signal, region: args.region, timeFilter: args.timeFilter, limit: args.limit, withStatus:true });
+          reportActivity(results.length ? `DuckDuckGo found ${results.length} results` : searchStatusMessage(status));
+          return { status,results, sources: results.map(({ title, url }) => ({ title, url })) };
         }
         if (name === 'get_stock_quote') {
           const symbol = String(args.symbol || '').trim().toUpperCase();

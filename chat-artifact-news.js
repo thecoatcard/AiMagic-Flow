@@ -50,14 +50,16 @@ function matchingDetail(story,hits,regionPlan){
 async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}){
   if(!plan||signal?.aborted)return {evidence:[],missing:[],aborted:!!signal?.aborted};
   const groups=await Promise.all(plan.regions.map(async region=>{
-    const rows=await Promise.resolve().then(()=>search(region.query,{signal,history:[]})).catch(()=>[]);
-    return {region,rows:Array.isArray(rows)?rows:[]};
+    const result=await Promise.resolve().then(()=>search(region.query,{signal,history:[],withStatus:true})).catch(()=>({status:'unavailable',results:[]}));
+    const rows=Array.isArray(result)?result:result?.results||[];
+    return {region,rows,status:Array.isArray(result)?(rows.length?'ok':'no_results'):(result?.status||'unavailable')};
   }));
   if(signal?.aborted)return {evidence:[],missing:[],aborted:true};
   const evidence=[],missing=[];
+  const searchStatus=()=>evidence.length?'ok':groups.some(g=>g.rows.length||g.status==='insufficient')?'insufficient':groups.some(g=>g.status==='no_results')?'no_results':'unavailable';
   if(!plan.detailed){
     for(const {region,rows} of groups){const items=publicEvidence(rows);if(!items.length)missing.push(region.name);for(const item of items)evidence.push({...item,text:region.name+'\n'+item.text});}
-    return {evidence,missing,aborted:false};
+    return {evidence,missing,aborted:false,status:searchStatus()};
   }
   onActivity('Finding article details');
   // At most twelve detail lookups, batches of three, within a shared deadline.
@@ -92,7 +94,7 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
       evidence.push({heading:clean(region.name+': '+story.title,150),url:detail.url,text:[region.name,story.title,'Reported by '+story.publisher+'; dated news feed '+story.publishedAt,'Date source: '+story.url,'Public search excerpt (not full article): '+detail.snippet,'Excerpt source: '+detail.url].join('\n')});
     }
     for(const {region} of groups)if(!evidence.some(item=>item.text.startsWith(region.name+'\n')))missing.push(region.name);
-    return {evidence,missing,aborted:false};
+    return {evidence,missing,aborted:false,status:searchStatus()};
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
 // Broad news decks prioritize reported developments, rather than editorial

@@ -93,21 +93,27 @@ function rankPublicEvidence(raw,query,max=8){
 }
 function usableEvidence(rows,plan){return rows.some(r=>(r.specific||plan.allowHomepage)&&r.snippet);}
 async function researchPublicSearch(plan,{search,signal,maxQueries=2,onActivity=()=>{}}={}){
-  if(!plan||!search||signal?.aborted)return {results:[],sources:[],searched:false};
-  let collected=[],searched=false;
+  if(!plan||!search||signal?.aborted)return {results:[],sources:[],searched:false,status:signal?.aborted?'cancelled':'unavailable',insufficient:true};
+  let collected=[],searched=false,successful=0,failed=0,insufficientRaw=false;
   const queries=[plan.query,...(plan.alternate&&plan.alternate!==plan.query?[plan.alternate]:[])].slice(0,Math.max(1,Math.min(2,maxQueries)));
   for(const query of queries){
     if(signal?.aborted)break;
     searched=true;
     try{
       const result=await search(query,{signal,region:plan.region,timeFilter:plan.timeFilter,limit:10});
-      collected.push(...(Array.isArray(result)?result:Array.isArray(result?.results)?result.results:[]));
-    }catch{}
+      if(result?.status==='unavailable'||result?.status==='error'||(!Array.isArray(result)&&!Array.isArray(result?.results))){failed++;continue;}
+      if(result?.status==='cancelled')break;
+      successful++;if(result?.status==='insufficient')insufficientRaw=true;
+      collected.push(...(Array.isArray(result)?result:result.results));
+    }catch{failed++;}
     const ranked=rankPublicEvidence(collected,plan.query);
     if(usableEvidence(ranked,plan))break;
   }
   const ranked=rankPublicEvidence(collected,plan.query),support=ranked.filter(r=>(r.specific||plan.allowHomepage)&&r.snippet);
   const results=(support.length?support:[]).map(({title,url,snippet})=>({title,url,snippet}));
-  return { results, sources:results.map(({title,url})=>({title,url})), searched, insufficient:!results.length };
+  const status=signal?.aborted?'cancelled':results.length?'ok':collected.length||insufficientRaw?'insufficient':successful?'no_results':'unavailable';
+  return { results, sources:results.map(({title,url})=>({title,url})), searched, insufficient:!results.length,status,attempts:successful+failed,failedAttempts:failed };
 }
-module.exports={publicQueryAllowed,planPublicSearch,rankPublicEvidence,researchPublicSearch};
+const SEARCH_STATUS_MESSAGES=Object.freeze({ok:'Article-specific search excerpts retrieved',no_results:'Web search returned no results',insufficient:'Search results lacked relevant usable evidence',unavailable:'Web search is unavailable',cancelled:'Web search stopped'});
+function searchStatusMessage(status){return SEARCH_STATUS_MESSAGES[status]||'Web search status unavailable';}
+module.exports={publicQueryAllowed,planPublicSearch,rankPublicEvidence,researchPublicSearch,searchStatusMessage};

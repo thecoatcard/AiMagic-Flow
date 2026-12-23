@@ -69,10 +69,13 @@ function createChatPerformance({emit = () => {}, now = () => performance.now(), 
     if(signal?.aborted) return task();
     const id = 'tool-' + (++sequence), start = now();
     send('chat:tool-activity',{ id, label, phase:'start' });
-    const finish = status => send('chat:tool-activity',{ id,label,phase:'finish',status,durationMs:Math.max(0,now()-start) });
+    const finish = (status,result) => {
+      const searchLabel=(label==='Web search'||label==='Search current news'||label==='Search public sources'||label==='Research current news')&&['no_results','insufficient','unavailable'].includes(result?.status)?label+({no_results:' — no results',insufficient:' — insufficient evidence',unavailable:' — unavailable'}[result.status]):label;
+      send('chat:tool-activity',{ id,label:searchLabel,phase:'finish',status,durationMs:Math.max(0,now()-start) });
+    };
     try {
       const result = await task();
-      finish(signal?.aborted && toolOutcome(result) === 'done' ? 'cancelled' : toolOutcome(result));
+      finish(signal?.aborted && toolOutcome(result) === 'done' ? 'cancelled' : toolOutcome(result),result);
       return result;
     } catch(error) {
       finish(signal?.aborted || error?.name === 'AbortError' ? 'cancelled' : 'failed');
