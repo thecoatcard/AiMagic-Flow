@@ -153,3 +153,63 @@ test('checkpoint never created for unknown, auth/quota, cancelled or stale scope
     calls=0;first=false;active='A';await a.generateArtifact({...base,signal:undefined});assert.equal(calls,4);
   }
 });
+
+test('checkpointed 8-10 page study guide retains explicit whole-document title, removes only scaffold headings and writes one actual PDF', {skip:process.platform!=='win32'},async()=>{
+  a.clearLongCheckpoints();
+  const prompt='Create a downloadable 8–10 page PDF titled “Software Testing Study Guide”. Write substantive, non-repetitive beginner-friendly sections covering test planning, unit tests, integration tests, end-to-end tests, test data, regression testing, accessibility testing, and reporting defects. Include one small comparison table and one short example code block. Use readable formatting, page numbers, and keep headings with their following text.';
+  const scope='pdf-qa-account';
+  const store=a.makeStore({owner:()=>scope});
+  let fail=true,calls=0,saves=0,finalPlan;
+  const topics=a.longDocumentSpec('pdf',prompt).topics;
+  assert.equal(topics.length,8);
+  const base={format:'pdf',prompt,resumeScope:scope,currentScope:()=>scope,stream:async args=>{
+    calls++;
+    const task=JSON.parse(args.text.split('\n')[0]);
+    if(fail&&task.currentPart===2)throw Object.assign(Error('fixture interruption'),{code:'PROVIDER_INTERRUPTED'});
+    const sections=task.assignedTopics.map(topic=>{
+      const words=Array.from({length:Math.ceil(task.approximateWordTarget/task.assignedTopics.length/12)},(_,i)=>topic+' practice '+i+' provides an example of a check, assertion, and expected result.').join(' ');
+      return {heading:topic,blocks:[{kind:'prose',text:words},{kind:'bullet',text:'Review the expected and actual outcomes.'}]};
+    });
+    if(task.currentPart===1){
+      sections.push({heading:'One Small Comparison Table',blocks:[{kind:'table',headers:['Type','Scope'],rows:[['Unit','Single function'],['Integration','Connected components']]}]});
+    }
+    if(task.currentPart===2&&task.assignedTopics.includes(topics.at(-1))){
+      sections.push({heading:'One Short Example Code Block',blocks:[{kind:'code',language:'python',text:'def test_add():\n    assert 1 + 1 == 2'}]});
+    }
+    return {text:JSON.stringify({filename:'Part '+task.currentPart+'.pdf',title:'Part '+task.currentPart+': '+task.assignedTopics[0],sections}),usage:{input_tokens:10,output_tokens:100}};
+  },store:{create:async(raw,ext,opts)=>{
+    saves++;finalPlan=a.parsePlan(raw,ext);assert.deepEqual(opts.targetPages,[8,10]);return store.create(raw,ext,opts);
+  }}};
+  await assert.rejects(a.generateArtifact(base),error=>error.resumeParts===1);
+  assert.equal(saves,0);fail=false;
+  const result=await a.generateArtifact(base);
+  assert.equal(result.longDocument.resumedParts,1);assert.equal(saves,1);
+  assert.equal(result.card.name,'Document-Software Testing Study Guide.pdf');
+  assert.equal(finalPlan.title,'Software Testing Study Guide');
+  assert.deepEqual(finalPlan.sections.filter(s=>topics.includes(s.heading)).map(s=>s.heading),topics);
+  assert.ok(finalPlan.sections.some(s=>s.heading==='Comparison table'&&s.blocks[0].rows.length===2));
+  assert.ok(finalPlan.sections.some(s=>s.heading==='Worked example (python)'&&s.blocks[0].text.includes('assert 1 + 1 == 2')));
+  const pdf=(await store.read(result.card.id)).bytes;
+  const pages=[...pdf.toString('latin1').matchAll(/\/Count\s+(\d+)/g)].map(m=>Number(m[1]));
+  const pageCount=Math.max(...pages);
+  assert.ok(pageCount>=5&&pageCount<=15,'page target exceeded readable tolerance: '+pageCount);
+  assert.match(pdf.toString('latin1'),/\/Title/);
+  assert.doesNotMatch(pdf.toString('latin1'),/\/Title \(Part 1/);
+  assert.match(pdf.toString('latin1'),/Software Testing Study Guide/);
+  if(process.env.FLOW_TEST_GUIDE_FIXTURE)await fs.writeFile(process.env.FLOW_TEST_GUIDE_FIXTURE,pdf);
+  a.clearLongCheckpoints();
+});
+test('untitled Java final document cannot inherit a draft part title when each group supplies different local titles',{skip:process.platform!=='win32'},async()=>{
+  const store=a.makeStore({owner:()=> 'fixture'});
+  const result=await a.generateArtifact({prompt:exact,format:'pdf',stream:async args=>{
+    const task=JSON.parse(args.text.split('\n')[0]),plan=partPlan(args);
+    plan.title='Part '+task.currentPart+': '+task.assignedTopics.join(' & ');
+    return {text:JSON.stringify(plan)};
+  },store});
+  assert.equal(result.card.name,'Document-Java.pdf');
+  const pdf=(await store.read(result.card.id)).bytes;
+  assert.match(pdf.toString('latin1'),/\/Title [0-9]+ 0 R/);
+  assert.doesNotMatch(pdf.toString('latin1'),/\(Part 1: core Java & OOP\)/);
+  const pages=[...pdf.toString('latin1').matchAll(/\/Count\s+(\d+)/g)].map(m=>Number(m[1]));
+  assert.ok(Math.max(...pages)>=10&&Math.max(...pages)<=25);
+});

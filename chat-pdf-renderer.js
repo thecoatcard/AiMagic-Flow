@@ -38,7 +38,44 @@ function paragraphBlocks(paragraphs){
     ?{kind:'code',language:'Code',text:block.text}:block);
 }
 
-async function renderPdf(plan,{maxBytes=12*1024*1024}={}){
+// Page targets guide typography, not content truncation or padding. Try at
+// most two alternative readable densities; balance requested page count with
+// meaningful final-page fill. Every profile preserves the same validated plan.
+const PROFILES={
+  normal:{margin:49,body:10.8,bodyStep:15,proseGap:6,bulletGap:3,code:9.2,codeStep:13,codePad:10,table:9.2,tableStep:13,diagramMin:40,diagramGap:18},
+  compact:{margin:43,body:10.3,bodyStep:14,proseGap:5,bulletGap:2,code:9.0,codeStep:12,codePad:8,table:9.0,tableStep:12,diagramMin:36,diagramGap:15},
+  comfortable:{margin:52,body:11.5,bodyStep:16.5,proseGap:7,bulletGap:4,code:9.7,codeStep:14,codePad:11,table:9.8,tableStep:14,diagramMin:43,diagramGap:19},
+};
+function pageDistance(count,[min,max]){return count<min?min-count:count>max?count-max:0;}
+const sparseTail=layout=>layout.pages>1&&layout.lastFill<.24;
+function layoutScore(layout,targetPages){
+  const distance=pageDistance(layout.pages,targetPages);
+  // Do not inflate a study guide just to move one example to an almost
+  // empty final page. A readable partly filled page is fine.
+  return distance+(sparseTail(layout)?1.5+(.24-layout.lastFill)*3:0);
+}
+async function renderPdf(plan,{maxBytes=12*1024*1024,targetPages}={}){
+  const initial=await renderPdfProfile(plan,{maxBytes,profile:PROFILES.normal});
+  if(!Array.isArray(targetPages)||targetPages.length!==2||!targetPages.every(n=>Number.isInteger(n)&&n>=1&&n<=40)||targetPages[0]>targetPages[1])return initial.bytes;
+  const distance=pageDistance(initial.pages,targetPages);
+  if(!distance&&!sparseTail(initial))return initial.bytes;
+  const profile=initial.pages<targetPages[0]?PROFILES.comfortable:PROFILES.compact;
+  // No model retry or fabricated sections for a page-count mismatch. If an
+  // alternative profile fails a byte/font/layout limit, retain the already
+  // complete normal document instead of failing an optional improvement.
+  let best=initial;
+  try{
+    const alternative=await renderPdfProfile(plan,{maxBytes,profile});
+    if(layoutScore(alternative,targetPages)<layoutScore(best,targetPages))best=alternative;
+    if(profile!==PROFILES.compact&&sparseTail(best)){
+      const compact=await renderPdfProfile(plan,{maxBytes,profile:PROFILES.compact});
+      if(layoutScore(compact,targetPages)<layoutScore(best,targetPages))best=compact;
+    }
+  }catch{}
+  return best.bytes;
+}
+
+async function renderPdfProfile(plan,{maxBytes,profile}){
   const doc=new PDFDocument({size:'A4',margin:0,bufferPages:true,info:{Title:plan.title,Producer:'AiMagic Flow'}});
   let total=0;const chunks=[];
   const output=new Promise((resolve,reject)=>{
@@ -127,13 +164,14 @@ async function renderPdf(plan,{maxBytes=12*1024*1024}={}){
         x+=length;
       }
     }
-    const margin=49,top=60,bottom=doc.page.height-55,width=doc.page.width-margin*2;
+    const margin=profile.margin,top=60,bottom=doc.page.height-55,width=doc.page.width-margin*2,pageBody=bottom-top;
     let y=top;
     function next(){doc.addPage();y=top;}
     function ensure(height){if(y+height>bottom&&y>top)next();}
     function textBlock(text,size,style='body',opts={}){
       const step=opts.step||Math.ceil(size*1.38),indent=opts.indent||0,lineWidth=width-indent;
-      const rows=wrap(text,lineWidth,size,style);
+      const content=style==='code'?text:String(text).replace(/\n\s*\n(?:\s*\n)+/g,'\n\n').trim();
+      const rows=wrap(content,lineWidth,size,style);
       for(let i=0;i<rows.length;i++){
         // Keep at least two lines together at the start/end of multi-line
         // prose where possible instead of stranding a single line on a page.
@@ -144,14 +182,25 @@ async function renderPdf(plan,{maxBytes=12*1024*1024}={}){
       y+=opts.gap??6;
     }
     function codeBlock(text,language){
-      const size=9.2,step=13,pad=10,head=19;
+      const size=profile.code,step=profile.codeStep,pad=profile.codePad,head=19;
       const rows=wrap(text,width-2*pad,size,'code');
+      const fixed=head+2*pad;
+      // Short examples are indivisible; longer examples use the available
+      // area and break only when necessary, with >=3 lines either side.
+      const short=(fixed+rows.length*step)<=pageBody*0.36;
       let cursor=0;
       while(cursor<rows.length){
-        ensure(head+step+2*pad);
-        let count=Math.min(rows.length-cursor,Math.floor((bottom-y-head-2*pad)/step));
+        const remaining=rows.length-cursor;
+        ensure(fixed+Math.min(remaining,short?remaining:3)*step);
+        let count=Math.min(remaining,Math.floor((bottom-y-fixed)/step));
         if(count<1){next();continue;}
-        if(rows.length-cursor-count===1&&count>2)count--;
+        if(count<remaining){
+          if(remaining-count<3&&count>5)count=remaining-3;
+          // Prefer an actual blank source row near the page boundary.
+          for(let i=count;i>=Math.max(3,count-4);i--){
+            if(rows[cursor+i-1].every(run=>!run.text.trim())&&remaining-i>=3){count=i;break;}
+          }
+        }
         const height=head+count*step+2*pad;
         doc.roundedRect(margin,y,width,height,5).fillAndStroke(P.code,P.rule);
         const label=(language||'Code').toUpperCase()+(cursor?' · CONTINUED':'');
@@ -164,35 +213,44 @@ async function renderPdf(plan,{maxBytes=12*1024*1024}={}){
       const title=String(diagram.title||'Process'),nodeWidth=Math.min(width-42,428),nodeX=margin+(width-nodeWidth)/2;
       const label=()=>textBlock(title,11.5,'bold',{gap:7,color:P.heading,step:16});
       const rows=(diagram.steps||[]).map(step=>wrap(step,nodeWidth-54,10.6,'body'));
-      const height=row=>Math.max(40,row.length*15+16);
-      const overall=23+rows.reduce((sum,row,i)=>sum+height(row)+(i?18:0),0);
-      // Keep short diagrams together. Longer ones break only between nodes.
-      ensure(Math.min(overall,bottom-top));label();
+      const height=row=>Math.max(profile.diagramMin,row.length*profile.bodyStep+16);
+      const labelHeight=wrap(title,width,11.5,'bold').length*16+7;
+      const overall=labelHeight+rows.reduce((sum,row,i)=>sum+height(row)+(i?profile.diagramGap:0),0);
+      // Keep compact diagrams together, but start longer diagrams when two
+      // complete nodes fit rather than leaving half an empty page.
+      const firstTwo=labelHeight+height(rows[0])+height(rows[1])+profile.diagramGap;
+      ensure(overall<=pageBody*0.36?overall:firstTwo);label();
       rows.forEach((row,index)=>{
-        const h=height(row),connector=index?18:0;
+        const h=height(row),connector=index?profile.diagramGap:0;
         if(y+h+connector>bottom){next();textBlock(title+' (continued)',11.5,'bold',{step:16,gap:7,color:P.heading});}
         else if(index){
-          const cx=nodeX+nodeWidth/2;
-          doc.moveTo(cx,y).lineTo(cx,y+14).lineWidth(1.3).stroke(P.muted);
-          doc.moveTo(cx-3.5,y+10).lineTo(cx,y+14).lineTo(cx+3.5,y+10).stroke(P.muted);y+=18;
+          const cx=nodeX+nodeWidth/2,tip=profile.diagramGap-4;
+          doc.moveTo(cx,y).lineTo(cx,y+tip).lineWidth(1.3).stroke(P.muted);
+          doc.moveTo(cx-3.5,y+tip-4).lineTo(cx,y+tip).lineTo(cx+3.5,y+tip-4).stroke(P.muted);y+=profile.diagramGap;
         }
         doc.roundedRect(nodeX,y,nodeWidth,h,6).fillAndStroke(P.stripe,P.rule);
         doc.circle(nodeX+20,y+h/2,12).fill(P.heading);
         const n=runs(String(index+1),'bold');
         draw(n,nodeX+20-measured(n,9.5)/2,y+h/2-6,nodeWidth,9.5,P.white);
-        row.forEach((line,k)=>draw(line,nodeX+40,y+(h-row.length*15)/2+k*15,nodeWidth-54,10.6,P.ink));y+=h;
+        row.forEach((line,k)=>draw(line,nodeX+40,y+(h-row.length*profile.bodyStep)/2+k*profile.bodyStep,nodeWidth-54,10.6,P.ink));y+=h;
       });
       y+=11;
     }
-    function tableBlock(table){
-      const pad=6,size=9.2,step=13,cols=table.headers.length;
+    function tableMetrics(table){
+      const pad=6,size=profile.table,step=profile.tableStep,cols=table.headers.length;
       const min=Math.min(60,width/cols),remaining=width-cols*min;
       const weight=table.headers.map((h,i)=>Math.max(5,Math.min(38,Math.max(display(h).length,...table.rows.slice(0,30).map(row=>display(row[i]).length)))));
       const sum=weight.reduce((a,b)=>a+b,0),widths=weight.map(w=>min+remaining*w/sum);
       const cells=(values,style)=>values.map((v,i)=>wrap(display(v),widths[i]-2*pad,size,style));
       const rowHeight=row=>Math.max(1,...row.map(c=>c.length));
       const head=cells(table.headers,'bold'),headRows=rowHeight(head),headHeight=headRows*step+2*pad;
-      if(headHeight+step+2*pad>bottom-top)throw Error('PDF column headings exceed a page.');
+      if(headHeight+step+2*pad>pageBody)throw Error('PDF column headings exceed a page.');
+      const firstHeight=table.rows.length?rowHeight(cells(table.rows[0],'body'))*step+2*pad:0;
+      const keep=headHeight+(firstHeight+headHeight<=pageBody?firstHeight:step+2*pad);
+      return {pad,size,step,widths,cells,rowHeight,head,headRows,keep};
+    }
+    function tableBlock(table){
+      const {pad,size,step,widths,cells,rowHeight,head,headRows,keep}=tableMetrics(table);
       function band(row,offset,count,kind){
         const height=count*step+2*pad;
         let x=margin;
@@ -205,7 +263,8 @@ async function renderPdf(plan,{maxBytes=12*1024*1024}={}){
         y+=height;
       }
       const printHead=()=>band(head,0,headRows,'head');
-      ensure(headHeight+step+2*pad);printHead();
+      const headHeight=headRows*step+2*pad;
+      ensure(keep);printHead();
       table.rows.forEach((values,index)=>{
         const row=cells(values,'body'),height=rowHeight(row);let offset=0;
         while(offset<height){
@@ -222,9 +281,6 @@ async function renderPdf(plan,{maxBytes=12*1024*1024}={}){
     textBlock(plan.title,25,'bold',{step:30,gap:13,color:P.heading});
     doc.moveTo(margin,y).lineTo(margin+width,y).lineWidth(1.1).stroke(P.rule);y+=15;
     for(const section of plan.sections){
-      const headingRows=wrap(section.heading,width,15,'bold');
-      ensure(Math.min(headingRows.length*20+44,bottom-top));
-      textBlock(section.heading,15,'bold',{step:20,gap:6,color:P.heading});
       // New plans use data-only ordered content blocks. Legacy plans retain
       // their documented category order and fenced paragraph compatibility.
       const blocks=section.blocks||[
@@ -234,24 +290,48 @@ async function renderPdf(plan,{maxBytes=12*1024*1024}={}){
         ...(section.tables||[]).map(table=>({kind:'table',...table})),
         ...(section.diagrams||[]).map(diagram=>({kind:'diagram',...diagram}))
       ];
+      // Keep the heading with the real beginning of its first block.
+      // The fixed lookahead is deliberate for long blocks that can paginate.
+      const first=blocks[0],headingHeight=wrap(section.heading,width,15,'bold').length*20+6;
+      let firstHeight=profile.bodyStep*2;
+      if(first?.kind==='code'){
+        const rows=wrap(first.text,width-2*profile.codePad,profile.code,'code').length;
+        const height=19+2*profile.codePad+rows*profile.codeStep;
+        firstHeight=height<=pageBody*.36?height:19+2*profile.codePad+Math.min(3,rows)*profile.codeStep;
+      }else if(first?.kind==='bullet'){
+        const rows=wrap(first.text,width-15,profile.body,'body').length,full=rows*profile.bodyStep;
+        firstHeight=full<=pageBody*.25?full:Math.min(2,rows)*profile.bodyStep;
+      }else if(first?.kind==='diagram'){
+        const steps=first.steps.map(step=>wrap(step,Math.min(width-42,428)-54,10.6,'body'));
+        const h=row=>Math.max(profile.diagramMin,row.length*profile.bodyStep+16);
+        const titleHeight=wrap(first.title,width,11.5,'bold').length*16+7;
+        const total=titleHeight+steps.reduce((n,row,i)=>n+h(row)+(i?profile.diagramGap:0),0);
+        firstHeight=total<=pageBody*.36?total:titleHeight+h(steps[0])+h(steps[1])+profile.diagramGap;
+      }else if(first?.kind==='table')firstHeight=tableMetrics(first).keep;
+      ensure(Math.min(headingHeight+firstHeight,pageBody));
+      textBlock(section.heading,15,'bold',{step:20,gap:6,color:P.heading});
       for(const b of blocks){
         if(b.kind==='code')codeBlock(b.text,b.language);
-        else if(b.kind==='prose')textBlock(b.text,10.8,'body',{step:15,gap:6});
+        else if(b.kind==='prose')textBlock(b.text,profile.body,'body',{step:profile.bodyStep,gap:profile.proseGap});
         else if(b.kind==='table')tableBlock(b);
         else if(b.kind==='diagram')diagramBlock(b);
         else if(b.kind==='bullet'){
-          const rows=wrap(b.text,width-15,10.8,'body');
+          const rows=wrap(b.text,width-15,profile.body,'body'),step=profile.bodyStep;
+          // Ordinary bullets stay whole; exceptionally long ones break with
+          // at least two lines at the start and end, like prose paragraphs.
+          if(rows.length*step<=pageBody*.25)ensure(rows.length*step);
           for(let j=0;j<rows.length;j++){
-            ensure(15);if(j===0)doc.circle(margin+4,y+7,2).fill(P.heading);
-            draw(rows[j],margin+15,y,width-15,10.8,P.ink);y+=15;
-          }y+=3;
+            ensure(rows.length>1&&(j===0||j===rows.length-2)?step*2:step);
+            if(j===0)doc.circle(margin+4,y+7,2).fill(P.heading);
+            draw(rows[j],margin+15,y,width-15,profile.body,P.ink);y+=step;
+          }y+=profile.bulletGap;
         }
       }
       y+=8;
     }
     // Headers and numbered footers are laid into reserved whitespace after
     // final pagination. They never consume body flow or spawn blank pages.
-    const range=doc.bufferedPageRange();
+    const range=doc.bufferedPageRange(),lastFill=Math.min(1,Math.max(0,(y-top)/pageBody));
     for(let i=range.start;i<range.start+range.count;i++){
       doc.switchToPage(i);
       const header=String(plan.title).replace(/\s+/g,' ').trim();
@@ -263,7 +343,7 @@ async function renderPdf(plan,{maxBytes=12*1024*1024}={}){
       const pageLabel=runs(String(i-range.start+1)+' / '+range.count,'body');
       draw(pageLabel,margin+width-measured(pageLabel,9),h-31,width,9,P.muted);
     }
-    doc.end();return await output;
+    doc.end();return {bytes:await output,pages:range.count,lastFill};
   }catch(err){doc.destroy(err);await output.catch(()=>{});throw err;}
 }
 module.exports={renderPdf,paragraphBlocks};

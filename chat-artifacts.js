@@ -495,7 +495,7 @@ function csvCell(v){
   if(typeof v==='string'&&/^\s*[=+\-@\t\r]/.test(text))text="'"+text;
   return '"'+text.replaceAll('"','""')+'"';
 }
-async function renderBuffer(plan,format){
+async function renderBuffer(plan,format,{targetPages}={}){
   if(format==='txt')return Buffer.from(plan.text,'utf8');
   if(format==='json')return Buffer.from(JSON.stringify(plan.data,null,2)+'\n','utf8');
   if(format==='csv')return Buffer.from('\uFEFF'+[plan.headers,...plan.rows].map(row=>row.map(csvCell).join(',')).join('\r\n')+'\r\n','utf8');
@@ -512,7 +512,7 @@ async function renderBuffer(plan,format){
     const doc=new Document({styles:{default:{document:{run:{font:'Arial',size:22,color:'243244'},paragraph:{spacing:{after:140,line:300}}},title:{run:{font:'Arial',size:44,bold:true,color:'193B65'},paragraph:{spacing:{before:0,after:360},keepNext:true}},heading1:{run:{font:'Arial',size:32,bold:true,color:'193B65'},paragraph:{spacing:{before:260,after:120},keepNext:true}}}},numbering:{config:[{reference:'flow-bullets',levels:[{level:0,format:LevelFormat.BULLET,text:'•',alignment:AlignmentType.LEFT,style:{paragraph:{indent:{left:420,hanging:240}}}}]}]},sections:[{properties:{page:{size:{width:12240,height:15840},margin:{top:1440,bottom:1440,left:1440,right:1440}}},children:body}]});
     return await Packer.toBuffer(doc);
   }
-  if(format==='pdf')return require('./chat-pdf-renderer').renderPdf(plan,{maxBytes:MAX_FILE_BYTES});
+  if(format==='pdf')return require('./chat-pdf-renderer').renderPdf(plan,{maxBytes:MAX_FILE_BYTES,targetPages});
   if(format==='xlsx'){
     const ExcelJS=require('exceljs');const book=new ExcelJS.Workbook();book.creator='AiMagic Flow';book.title=plan.title;
     for(const s of plan.sheets){const sheet=book.addWorksheet(s.name,{views:[{state:'frozen',ySplit:1}]});sheet.addRow(s.headers);for(const row of s.rows)sheet.addRow(row);
@@ -544,12 +544,12 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     if(!record || owner()!==record.account || now()-record.createdAt>=TTL_MS)return null;
     return record;
   }
-  async function create(raw,format,{signal}={}){
+  async function create(raw,format,{signal,targetPages}={}){
     const account=owner();
     if(!account||signal?.aborted)throw Error('Sign in to create a document.');
     const plan=parsePlan(raw,format);
     let bytes;
-    try{bytes=await render(plan,format);verifyMagic(bytes,format);}catch(e){if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE')throw e;throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document rendering failed.');}
+    try{bytes=await render(plan,format,{targetPages});verifyMagic(bytes,format);}catch(e){if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE')throw e;throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document rendering failed.');}
     if(signal?.aborted||owner()!==account)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
     let total=bytes.length;
     for(const [id,record] of records){
@@ -729,6 +729,42 @@ function explicitDocumentTopics(prompt){
   // A single inferred keyword is less reliable than a compact outline.
   return result.length>=2?result:[];
 }
+// A multipart title belongs to the whole document, not an individual draft.
+// Explicit quoted titles are authoritative. Otherwise use the agreed titles
+// or the subject supplied for the requested output, never "Part 1: ...".
+function documentTitle(prompt,outlineTitle,partTitles){
+  const request=String(prompt||'');
+  const quoted=request.match(/\b(?:titled|named|called)\s+(?:"([^"\r\n]{1,170})"|\u201c([^\u201d\r\n]{1,170})\u201d|'([^'\r\n]{1,170})')/i);
+  const clean=value=>typeof value==='string'&&!ctrl.test(value)?value.replace(/\s+/g,' ').trim().slice(0,170):'';
+  if(quoted){const title=clean(quoted[1]||quoted[2]||quoted[3]);if(title)return title;}
+  const full=value=>{const title=clean(value);return /^(?:part|section|chapter|volume)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six)\b/i.test(title)||/\b(?:part|section|chapter|volume)\s+\d+\s*$/i.test(title)?'':title;};
+  const outlined=full(outlineTitle);if(outlined)return outlined;
+  const agreed=partTitles.map(full);
+  if(agreed[0]&&agreed.every(title=>title===agreed[0]))return agreed[0];
+  const topic=request.match(/\b(?:pdf|docx|word\s+(?:document|file))\s+(?:on|about|of|for)\s+([^\n.!?]+)/i)?.[1];
+  if(topic){
+    const subject=clean(topic.split(/\b(?:cover(?:ing|s)?|includ(?:ing|e|es)|with|using)\s+|[,;:]/i)[0]);
+    if(subject)return subject[0].toUpperCase()+subject.slice(1);
+  }
+  const common=agreed.filter(Boolean);
+  return common.length===1&&partTitles.length===1?common[0]:'Study document';
+}
+// Strip model scaffolding from headings only, not from reader content.
+// Exact generic headings such as "One Short Example Code Block" tell the
+// reader what the prompt requested, rather than the topic being taught.
+function readerSectionHeadings(sections){
+  return sections.map(section=>{
+    const h=section.heading.trim();
+    const heading=h.replace(/^\s*(?:\d+\s*[.)]\s*)?/u,'').replace(/[:.]$/u,'').trim();
+    const hasTable=section.blocks?.some(b=>b.kind==='table')||section.tables?.length;
+    const code=section.blocks?.find(b=>b.kind==='code');
+    if(hasTable&&/^(?:(?:one|a|an)\s+)?(?:(?:small|short|simple|sample|example|brief|readable)\s+)*(?:comparison\s+)?table$/i.test(heading))
+      return {...section,heading:'Comparison table'};
+    if((code||section.paragraphs?.some(p=>/^\s*(?:\x60{3}|~{3})/m.test(p)))&&/^(?:(?:one|a|an)\s+)?(?:(?:short|small|simple|sample|example|brief|monospace|code)\s+)*(?:code(?:\s+block|\s+example)?|example\s+code\s+block)$/i.test(heading))
+      return {...section,heading:code&&/^[A-Za-z][A-Za-z0-9+#.-]{0,29}$/.test(code.language)?'Worked example ('+code.language+')':'Worked code example'};
+    return section;
+  });
+}
 function longDocumentSpec(format,prompt){
   if(!['pdf','docx'].includes(format))return null;
   const text=String(prompt||'');
@@ -833,7 +869,7 @@ async function generateLongArtifact(options,spec){
     if(!result||signal?.aborted)return null;
     outline=result.outline;addUsage(result.usage);
   }
-  const baseTarget=Math.ceil(spec.targetWords/spec.parts),baseMin=Math.max(150,Math.floor(spec.minWords/spec.parts)),baseMax=Math.ceil(baseTarget*1.45);
+  const baseTarget=Math.ceil(spec.targetWords/spec.parts),baseMin=Math.max(150,Math.floor(spec.minWords/spec.parts)),baseMax=Math.ceil(baseTarget*(format==='pdf'?1.30:1.45));
   const queue=saved?.queue||outline.parts.map((part,i)=>({...part,index:i,portion:1}));
   let completed=saved?.completed||0,splitUsed=saved?.splitUsed||false;
   // If resuming a multi-topic failed part, halve it once per request. Successful
@@ -852,7 +888,7 @@ async function generateLongArtifact(options,spec){
     const label='Write document part '+(i+1)+' of '+outline.parts.length+(part.portion<1?' ('+part.heading.split(' ').slice(-1)[0]+')':'');
     const stagePrompt=JSON.stringify({originalRequest:prompt,documentOutline:outline.parts.map(p=>({heading:p.heading,topics:p.topics})),
       currentPart:i+1,totalParts:outline.parts.length,assignedTopics:part.topics,minimumWords:perMin,approximateWordTarget:perTarget,maximumWords:perMax})
-      +'\nGenerate only this part as one complete validated '+format.toUpperCase()+' plan, not an outline or excerpt. Each assigned topic must have its own clearly identifiable section heading, using the exact supplied topic words. Write at least '+perMin+' substantive words, targeting approximately '+perTarget+' words and avoiding more than '+perMax+' words for this part. Preserve each assigned topic; meet the budget by removing repetition and unnecessary filler, not meaningful coverage. Follow the original request for actual explanations, practical examples, questions and answers where applicable. For study notes, prioritize point-wise bullets with one useful idea per bullet, concise 2-4 sentence explanations rather than walls of text, worked examples and review points. '+(format==='pdf'?'Use an ordered blocks array and optional linear step diagrams for core processes when useful (e.g. execution flow); each diagram has a short title and 3–8 concise steps, at most two per section. No arbitrary SVG, Mermaid, or images. ':'')+'Use useful comparison tables only; avoid redundant tables, repeated headings, banner/title pages, excessive blank lines and long uninterrupted paragraphs. '+(format==='pdf'?'Use kind:code blocks with language and literal code text; preserve indentation and exact requested reading order.':'Put code examples in fenced Markdown code blocks inside paragraph strings; preserve indentation.')+' Do not repeat material from other parts. Page count varies with rendering; do not claim this part or the document meets an exact page count. Do not invent private facts, citations, or retrieved research.';
+      +'\nGenerate only this part as one complete validated '+format.toUpperCase()+' plan, not an outline or excerpt. Each assigned topic must have its own clearly identifiable section heading, using the exact supplied topic words. Write at least '+perMin+' substantive words, targeting approximately '+perTarget+' words and avoiding more than '+perMax+' words for this part. Preserve each assigned topic; meet the budget by removing repetition and unnecessary filler, not meaningful coverage. Follow the original request for actual explanations, practical examples, questions and answers where applicable. For study notes, prioritize point-wise bullets with one useful idea per bullet, concise 2-4 sentence explanations rather than walls of text, worked examples and review points. '+(format==='pdf'?'Use an ordered blocks array and optional linear step diagrams for core processes when useful (e.g. execution flow); each diagram has a short title and 3–8 concise steps, at most two per section. No arbitrary SVG, Mermaid, or images. ':'')+'Use useful comparison tables only; avoid redundant tables, repeated headings, banner/title pages, excessive blank lines and long uninterrupted paragraphs. '+(format==='pdf'?'Use kind:code blocks with language and literal code text; preserve indentation and exact requested reading order.':'Put code examples in fenced Markdown code blocks inside paragraph strings; preserve indentation.')+' Use the same whole-document title for all parts; never use Part N or the local topic group as the document title. A section heading must name the subject being taught, not quote the requested deliverable or count (for example, never use One Short Example Code Block or One Small Comparison Table). Do not repeat material from other parts. Page count varies with rendering; do not claim this part or the document meets an exact page count. Do not invent private facts, citations, or retrieved research.';
     if(Buffer.byteLength(stagePrompt,'utf8')>CHAT_LIMITS.text)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Long document part request exceeds gateway input limits.');
     const capture={create:async(raw,ext)=>parsePlan(raw,ext)};
     if(Buffer.byteLength(artifactInstruction(format,guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)
@@ -880,17 +916,17 @@ async function generateLongArtifact(options,spec){
   if(signal?.aborted)return null;
   // Validate the complete assembled artifact before writing to the real store.
   // Individual successful draft parts are never exposed as finished files.
-  const title=outline.title||titles[0]||'Long document';
+  const title=documentTitle(prompt,outline.title,titles);
   const stem=title.normalize('NFKD').replace(/[^A-Za-z0-9 _.-]+/g,' ').replace(/\.{2,}/g,'.').trim().replace(/^[^A-Za-z0-9]+|[ .]+$/g,'').slice(0,90).replace(/[ .]+$/g,'')||'Document';
   const filename='Document-'+stem+'.'+format;
-  const raw=JSON.stringify({filename,title,sections});
+  const raw=JSON.stringify({filename,title,sections:readerSectionHeadings(sections)});
   let parsed;
   try{parsed=parsePlan(raw,format);}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','The assembled long document exceeds safe renderer limits. Request a smaller document.');}
   if(format==='pdf'&&requiresEndingCode(prompt)&&!endsWithCode(parsed))bad();
   const words=sectionWordCount(parsed.sections);
   if(words<spec.minWords-spec.parts)bad();
   if(signal?.aborted)return null;
-  const card=await stage('Render complete long document',()=>store.create(raw,format,{signal}));
+  const card=await stage('Render complete long document',()=>store.create(raw,format,{signal,...(format==='pdf'&&{targetPages:[spec.min,spec.max]})}));
   if(signal?.aborted)return null;
   return {card,usage:usageKnown?usage:null,longDocument:{parts:outline.parts.length,words,targetPages:[spec.min,spec.max],...(resumed&&{resumedParts:resumed})}};
 }

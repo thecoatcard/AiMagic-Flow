@@ -74,3 +74,50 @@ test('ordered long table remains before ending code across native PDF pages',{sk
   assert.ok(count(pdf)>=3&&count(pdf)<15);assert.match(pdf.toString('latin1'),/Consolas/);
   if(process.env.FLOW_ORDERED_TABLE_FIXTURE)await fs.writeFile(process.env.FLOW_ORDERED_TABLE_FIXTURE,pdf);
 });
+
+// Extract each native PDFKit page's Flate content stream independently; the
+// renderer marks drawn text as ActualText, so this checks the persisted PDF,
+// not just the incoming layout plan or an abstract page-count estimate.
+function pageContents(pdf){
+  const source=pdf.toString('latin1');
+  const pages=[...source.matchAll(/\/Type \/Page\b[^]*?\/Contents (\d+) 0 R/g)];
+  return pages.map(page=>{
+    const reference=page[1],pattern=new RegExp('(?:^|\\n)'+reference+' 0 obj\\r?\\n[^]*?\\/Length (\\d+)[^]*?stream\\r?\\n');
+    const stream=pattern.exec(source);assert.ok(stream);
+    const start=stream.index+stream[0].length;
+    return require('node:zlib').inflateSync(pdf.subarray(start,start+Number(stream[1]))).toString('latin1');
+  });
+}
+test('short code and ordinary bullets move together, long code/diagrams still fit and no blank continuation page remains',{skip:process.platform!=='win32'},async()=>{
+  const blocks=[
+    {kind:'prose',text:Array.from({length:42},(_,i)=>'Filler line '+i+' with substantive text.').join('\n')},
+    {kind:'code',language:'python',text:'CODE-BEGIN\n    marker_2 = 2\n    marker_3 = 3\n    marker_4 = 4\n    marker_5 = 5\nCODE-END'},
+    {kind:'prose',text:Array.from({length:35},(_,i)=>'Useful notes line '+i+' to force a boundary.').join('\n')},
+    {kind:'bullet',text:'BULLET-BEGIN '+('A meaningful development example helps a learner understand the topic. '.repeat(4))+' BULLET-END'},
+    {kind:'diagram',title:'Workflow',steps:Array.from({length:8},(_,i)=>'PROCESS-NODE-'+i+' with explanatory text')},
+    {kind:'code',language:'python',text:Array.from({length:95},(_,i)=>'LONG-CODE-'+String(i).padStart(3,'0')).join('\n')},
+  ];
+  const pdf=await renderPdf({title:'Pagination verification',sections:[{heading:'Layout',blocks}]});
+  const streams=pageContents(pdf);
+  assert.equal(streams.length,count(pdf));
+  const contentPage=marker=>streams.findIndex(page=>page.includes(marker));
+  assert.ok(contentPage('CODE-BEGIN')>=0);
+  assert.equal(contentPage('CODE-BEGIN'),contentPage('CODE-END'),'short code should be on a single page');
+  assert.ok(contentPage('BULLET-BEGIN')>=0);
+  assert.equal(contentPage('BULLET-BEGIN'),contentPage('BULLET-END'),'ordinary bullet should be on a single page');
+  for(let i=0;i<95;i++)assert.ok(contentPage('LONG-CODE-'+String(i).padStart(3,'0'))>=0,'code was lost');
+  for(let i=0;i<8;i++)assert.ok(contentPage('PROCESS-NODE-'+i)>=0,'process node was lost');
+  for(const stream of streams)assert.ok((stream.match(/\/ActualText/g)||[]).length>2,'blank page with header/footer only');
+  if(process.env.FLOW_PDF_PAGE_FIXTURE)await require('node:fs/promises').writeFile(process.env.FLOW_PDF_PAGE_FIXTURE,pdf);
+});
+test('explicit page target selects bounded compact or comfortable typography without dropping any code lines',{skip:process.platform!=='win32'},async()=>{
+  const plan={title:'Layout density',sections:[{heading:'Code examples',blocks:[
+    {kind:'code',language:'python',text:Array.from({length:210},(_,i)=>'DENSITY-LINE-'+String(i).padStart(3,'0')).join('\n')},
+  ]}]};
+  const normal=await renderPdf(plan),compact=await renderPdf(plan,{targetPages:[2,2]}),comfortable=await renderPdf(plan,{targetPages:[8,8]});
+  assert.ok(count(compact)<=count(normal)&&count(comfortable)>=count(normal));
+  for(const pdf of [compact,comfortable]){
+    const streams=pageContents(pdf);
+    for(let i=0;i<210;i++)assert.equal(streams.filter(s=>s.includes('DENSITY-LINE-'+String(i).padStart(3,'0'))).length,1);
+  }
+});
