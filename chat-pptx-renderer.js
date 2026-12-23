@@ -41,12 +41,33 @@ function wrap(text,width,size){
 }
 // Lightweight static per-line lexical coloring, not a parser or interpreter.
 // The source remains literal data and is never executed.
-function codeRuns(value,colors){
- const tokens=value.match(/\/\/.*$|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\b\d+(?:\.\d+)?\b|[A-Za-z_$][\w$]*|./g)||[];
- const keywords=new Set('abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public record return short static strictfp super switch synchronized this throw throws transient try var void volatile while yield true false null'.split(' '));
+const CODE_KEYWORDS={
+ java:new Set('abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public record return short static strictfp super switch synchronized this throw throws transient try var void volatile while yield true false null'.split(' ')),
+ js:new Set('async await break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while with yield'.split(' ')),
+ python:new Set('False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield'.split(' ')),
+ sql:new Set('SELECT FROM WHERE JOIN INNER LEFT RIGHT FULL ON GROUP BY ORDER HAVING LIMIT OFFSET INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE DROP ALTER INDEX AS AND OR NOT NULL IS IN BETWEEN LIKE UNION DISTINCT COUNT SUM AVG MIN MAX CASE WHEN THEN ELSE END'.split(' ')),
+ go:new Set('break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil'.split(' ')),
+ rust:new Set('as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while'.split(' ')),
+};
+function codeKeywordsFor(language){
+ const lang=String(language||'').toLowerCase().trim();
+ if(/^(?:java|kotlin)$/.test(lang))return CODE_KEYWORDS.java;
+ if(/^(?:js|javascript|jsx|ts|typescript|tsx|node|mjs|cjs)$/.test(lang))return CODE_KEYWORDS.js;
+ if(/^(?:py|python|python3)$/.test(lang))return CODE_KEYWORDS.python;
+ if(/^(?:sql|postgres|postgresql|mysql|sqlite)$/.test(lang))return CODE_KEYWORDS.sql;
+ if(/^(?:go|golang)$/.test(lang))return CODE_KEYWORDS.go;
+ if(/^(?:rs|rust)$/.test(lang))return CODE_KEYWORDS.rust;
+ return null;
+}
+function codeRuns(value,colors,language='java'){
+ const tokens=value.match(/\/\/.*$|\/\*.*?(?:\*\/|$)|#.*$|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\b\d+(?:\.\d+)?\b|[A-Za-z_$][\w$]*|./g)||[];
+ const keywords=codeKeywordsFor(language);
+ const isPy=/^(?:py|python|python3)$/i.test(String(language||'').trim());
  const runs=[];
  for(const token of tokens){
-  const color=/^\/[/*]/.test(token)?colors.muted:/^["']/.test(token)?colors.string:keywords.has(token)?colors.keyword:/^\d/.test(token)?colors.string:colors.text;
+  const isComment=/^\/[/*]/.test(token)||(isPy&&/^#/.test(token));
+  const isKw=keywords&&(keywords.has(token)||keywords.has(token.toUpperCase())&&keywords===CODE_KEYWORDS.sql);
+  const color=isComment?colors.muted:/^["']/.test(token)?colors.string:isKw?colors.keyword:/^\d/.test(token)?colors.string:colors.text;
   if(runs.at(-1)?.color===color)runs.at(-1).text+=token;else runs.push({text:token,color});
  }
  return runs;
@@ -156,7 +177,7 @@ function sceneFor(plan,index){
    v.lines.forEach((row,i)=>{
     const y=top+40+i*step;
     mono(String(i+1).padStart(2,' '),84,y,40,null,colors.muted);
-    mono(row,142,y,1050,codeRuns(row,colors),colors.text);
+    mono(row,142,y,1050,codeRuns(row,colors,v.language),colors.text);
    });
    if(outputRows){
     const outputTop=top+codeH+8;

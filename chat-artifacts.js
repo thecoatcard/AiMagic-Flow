@@ -939,8 +939,13 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
   for(let attempt=0;attempt<2;attempt++){
     if(signal?.aborted)return null;
     const retryNote=attempt?'\n\nRECOVERY: '+(format==='pptx'?'The previous deck failed '+(planReason||'completion')+' validation. Use a simpler valid presentation: prefer compact title/body/bullets; preserve topic coverage, add a visual only when its exact fields and size fit. Never include extra keys or arbitrary SVG/HTML. ':docReason?'Validation issue: '+docReason+'. ':'')+'The previous response was interrupted or was not a valid complete plan. Regenerate the requested document from scratch using the exact schema. Return one complete JSON object only; do not append to the previous response. Avoid malformed code strings, keep sections focused, and preserve every requested topic. If the full requested depth cannot fit, explicitly label the scope.':'';
+    const {CHAT_LIMITS,clipUtf8}=require('./gateway-client');
+    const coreBytes=Buffer.byteLength(instruction+retryNote,'utf8');
+    const boundedExtra=extra&&coreBytes+Buffer.byteLength(extra,'utf8')>CHAT_LIMITS.systemInstruction
+      ?clipUtf8(extra,Math.max(0,CHAT_LIMITS.systemInstruction-coreBytes))
+      :extra;
     let out;
-    try{out=await stream({...auth,model:'text_fast',text:prompt,history,systemInstruction:instruction+extra+retryNote,tools:[],signal,temperature:0.2,continuationRetry:true,responseFormat:'json'});}
+    try{out=await stream({...auth,model:'text_fast',text:prompt,history,systemInstruction:instruction+boundedExtra+retryNote,tools:[],signal,temperature:0.2,continuationRetry:true,responseFormat:'json'});}
     catch(error){
       if(signal?.aborted)return null;
       if(error?.code==='PROVIDER_INTERRUPTED'&&attempt===0&&!manualRecovery)continue;
@@ -1241,7 +1246,11 @@ async function generateLongArtifact(options,spec){
     if(!result||signal?.aborted)return null;
     if(!theme&&themedFormat(format))theme=result.card.theme;
     titles.push(result.card.title);
-    sections.push(...result.card.sections);
+    for(const sec of result.card.sections){
+      const key=normTopic(sec.heading||'');
+      if(key&&sections.some(existing=>normTopic(existing.heading||'')===key))continue;
+      sections.push(sec);
+    }
     addUsage(result.usage);
     completed++;queue.shift();
   }

@@ -279,9 +279,15 @@ function loadSavedTheme() {
   return 'dark';
 }
 
+function writeJsonAtomic(file, value) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value));
+  fs.renameSync(tmp, file);
+}
+
 function saveTheme(mode) {
   try {
-    fs.writeFileSync(themeFile(), JSON.stringify({ mode }));
+    writeJsonAtomic(themeFile(), { mode });
   } catch {}
 }
 
@@ -295,7 +301,7 @@ const flowApps = createFlowApps({
       let all = {};
       try { all = JSON.parse(fs.readFileSync(flowAppsFile(), 'utf8')) || {}; } catch {}
       all[key] = list;
-      fs.writeFileSync(flowAppsFile(), JSON.stringify(all));
+      writeJsonAtomic(flowAppsFile(), all);
     },
   },
   request: async (apiPath, { method, body } = {}) => {
@@ -324,7 +330,7 @@ function loadFlowGates() {
       flowApprovals.cancelAll('gate-off'); composioTools.clear(); toolContinuations.clear();
     }
     if (name === 'apps') sendWindowMessage('approval:auto-status', autoApproval.status());
-    try { fs.writeFileSync(flowGatesFile(), JSON.stringify(flowGates.snapshot())); } catch {}
+    try { writeJsonAtomic(flowGatesFile(), flowGates.snapshot()); } catch {}
   });
 }
 

@@ -30,7 +30,13 @@
     if(typeof value!=='string')return false;
     const markup=value.replace(/<!--(?:(?!--)[\s\S])*-->|<\?[^?]*\?>/g,'');
     const first=/<\s*(?:!DOCTYPE\s+([A-Za-z_][\w:.-]*)|([A-Za-z_][\w:.-]*))(?=[\s/>"'=]|$)/i.exec(markup);
-    return !!first&&(first[1]||first[2]).toLowerCase().split(':').at(-1)==='svg';
+    if(!first)return false;
+    const root=(first[1]||first[2]).toLowerCase().split(':').at(-1);
+    if(root==='svg')return true;
+    // If recovery prose before a broken <svg> includes angle-bracket tokens
+    // (e.g. <note>), still treat it as SVG source unless it is a real HTML doc.
+    if(root==='html')return false;
+    return /<\s*svg\b/i.test(markup);
   }
   // Safe plain-text placeholder while Markdown's lazy bundle loads; never briefly
   // expose model SVG just because the renderer isn't ready yet.

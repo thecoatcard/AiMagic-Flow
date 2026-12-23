@@ -1147,10 +1147,11 @@ function queueConversationTitle(conversation){
   Promise.resolve().then(()=>current()?window.api.generateChatTitle(text):null).catch(()=>null).then(value=>{
     if(!current())return;
     const title=AimagicChatTitles.validate(value,text);
-    if(title)conversation.title=title;
-    conversation.titleState=title?'generated':'fallback';
+    if(title){conversation.title=title;conversation.titleState='generated';}
+    else if(value===null&&(conversation.titleRetries||0)<2){conversation.titleRetries=(conversation.titleRetries||0)+1;conversation.titleState='pending';}
+    else{conversation.titleState='fallback';}
     try{writeHistoryFor(conversation);}catch{conversation.title=originalTitle;conversation.titleState='fallback';return;}
-    renderChatHistory();
+    if(title)renderChatHistory();
   });
 }
 
@@ -2127,9 +2128,12 @@ function settleApproval(cards, evt) {
     }
   }
 }
-window.api.onApproval?.((evt) => {
+window.api.onApproval?.(handleApprovalEvent);
+function handleApprovalEvent(evt) {
   if (!evt) return;
   if (evt.type === 'auto-approved' && evt.kind === 'composio') {
+    const label = typeof evt.title === 'string' && evt.title.trim() ? evt.title.trim() : 'Routine app action';
+    if (typeof showNotice === 'function') showNotice(`Auto-approved: ${label}`, 'ok');
     return;
   }
   if (evt.type === 'request') {
@@ -2148,7 +2152,13 @@ window.api.onApproval?.((evt) => {
     } else host.appendChild(card.el);
     if(pendingChatVisible()||host.id==='control-review')scrollChatToBottom();
   } else settleApproval(approvalCards, evt);
-});
+}
+window.api.approvalPending?.().then((res) => {
+  if (!res?.ok || !Array.isArray(res.items)) return;
+  for (const item of res.items) {
+    if (item?.id && !approvalCards.has(item.id)) handleApprovalEvent({ type: 'request', ...item });
+  }
+}).catch(() => {});
 // Shared control: target, current action and a visible Stop. Updates come from the main process only.
 const CONTROL_STATE_TEXT = {
   observing: 'Looking', proposing: 'Thinking', awaiting_approval: 'Waiting for your approval', executing: 'Working',
