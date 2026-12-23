@@ -154,6 +154,26 @@ function withinUserRequest(operation, args, text, risk, previousUserRequest='') 
   if (risk === 'read') {
     if (!safeReadName(operation) || !safeRequestText(text) || hasSensitiveValue(args,operation)) return false;
     if (GOOGLE_READS.has(operation)) return googleDirectScope(operation,args,text);
+    // A direct export of the user's own recent inbox is a bounded read.
+    if(operation==='GMAIL_FETCH_EMAILS'&&
+       /^(?:please )?(?:create|make|generate) (?:an? )?(?:pdf|docx|xlsx|pptx?|txt|csv) (?:using|from|of) my (?:recent |latest )?(?:emails|gmail|inbox)[.!?]*$/i.test(text.trim())){
+      return Number.isInteger(args?.max_results)&&args.max_results>0&&args.max_results<=10&&
+        Object.keys(args).every(k=>['max_results','user_id','query','include_payload'].includes(k))&&
+        (!('user_id' in args)||args.user_id==='me')&&(!('query' in args)||args.query==='in:inbox')&&
+        (!('include_payload' in args)||typeof args.include_payload==='boolean');
+    }
+    // An explicit Notion notes destination permits a matching title lookup only.
+    if (/^NOTION_SEARCH(?:_NOTION_PAGE)?$/.test(operation) &&
+        /^(?:please\s+)?(?:create|make|write|prepare|generate)\b/i.test(text) &&
+        /\bnotes?\b/i.test(text) && /\b(?:in|to|into|on)\s+(?:my\s+)?notion\b/i.test(text) &&
+        !/\b(?:gmail|drive|sheets|slack|github|email|send|delete|share)\b/i.test(text) &&
+        typeof args?.query==='string' && Object.keys(args).length===1) {
+      const q=normal(args.query);
+      const subject=normal(text.split(/\b(?:in|to|into|on)\s+(?:my\s+)?notion\b/i)[0]);
+      if(!/\bnotes?\b/.test(subject)||/\b(?:and|then|also|except|instead|but|from)\b/.test(subject))return false;
+      return q.length>=3 && (' '+subject+' ').includes(' '+q+' ') &&
+        q.split(' ').some(w=>!['create','make','write','prepare','generate','notes','note','detailed','please','pages','around'].includes(w)&&w.length>=3);
+    }
     const direct=requestMatchesApp(operation,text)&&READ_INTENT.test(text);
     const context=operation==='GMAIL_FETCH_EMAILS'&&gmailContextMatches(args,text,previousUserRequest);
     if (!direct&&!context) return false;

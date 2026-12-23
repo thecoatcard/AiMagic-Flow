@@ -5,10 +5,12 @@
 const crypto=require('node:crypto');
 const NOTION_BASE='Resolve the exact destination with a focused named search; if no unique parent is specified or identifiable, ask for one parent/page. Discover exact actions and verified schemas rather than guessing IDs or properties. Read only the intended page/blocks. For writing, plan the requested sections, create one titled page after review, reuse its confirmed ID, and append in non-overlapping ordered batches (argument JSON below 8 KiB, at most 95 children per batch, text items at most 1,900 characters). Use native headings 1–3, structured paragraphs, lists, and labeled code blocks when helpful. Keep review requirements intact. Never recreate or repeat already confirmed content; stop at declined/failed/unknown writes and report confirmed and remaining sections. Verify the exact destination and receipt, including returned page ID/link when available.';
 const STUDY=' For explicitly requested educational/study/interview notes, explain foundations before advanced concepts, use a practical example, define unfamiliar terms, and add useful comparisons, misconceptions, or revision questions. For coding problems, compare brute force, improved and optimized approaches only if meaningful; include complexity, a dry run, and the requested language. Match requested length and depth; do not turn ordinary meeting/task notes into a textbook or invent source facts.';
+const {anthropicSkills}=require('./anthropic-skills');
 const SKILLS=Object.freeze([
  Object.freeze({id:'notion-notes',name:'Notion Notes',description:'Find, organize and publish clear notes in the right Notion page.',toolkit:'notion',category:'Notes',version:'1.0.0',permissions:Object.freeze(['Connected Notion search/read','Reviewed Notion page and block changes']),defaultInstalled:true,note:NOTION_BASE}),
  Object.freeze({id:'gmail-workflow',name:'Gmail Workflow',description:'Find relevant emails and prepare replies grounded in the right thread.',toolkit:'gmail',category:'Communication',version:'1.0.0',permissions:Object.freeze(['Connected Gmail search/read','Reviewed draft and send actions']),defaultInstalled:false,note:'Search narrowly by sender, subject or date; verify the exact thread and latest message before summarizing or drafting. Distinguish received, sent, and draft messages. Use only confirmed recipients and user-approved attachments. No send/reply without existing manual review, and do not describe a draft as sent. Report the verified outcome or uncertainty.'}),
  Object.freeze({id:'sheets-workflow',name:'Google Sheets Workflow',description:'Locate the correct spreadsheet and range before analyzing or updating rows.',toolkit:'googlesheets',category:'Productivity',version:'1.0.0',permissions:Object.freeze(['Connected Google Sheets search/read','Reviewed spreadsheet changes']),defaultInstalled:false,note:'Search spreadsheets by name, confirm the exact spreadsheet and tab, then read only relevant cell ranges. Preserve formulas, formatting and unrelated cells. Ask if multiple destination ranges match; use bounded, reviewed targeted updates and verify the resulting range. Do not claim a write succeeded without its receipt.'}),
+ ...anthropicSkills,
 ]);
 const known=new Map(SKILLS.map(s=>[s.id,s]));
 const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
@@ -19,17 +21,45 @@ function intentText(text){
  // regions so pasted examples or retrieved content cannot select a skill.
  return text.slice(0,48000).replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)/g,' ').replace(/^\s*>.*$/gm,' ').replace(/"[^"\n]*"|\u201c[^\u201d\n]*\u201d|\x60[^\x60\n]*\x60/g,' ').trim();
 }
+function skillMention(s,text) {
+ if(s.toolkit==='notion')return /\bnotion\b/i.test(text);
+ if(s.toolkit==='gmail')return /\b(?:gmail|google mail)\b/i.test(text);
+ if(s.toolkit==='googlesheets')return /\b(?:google\s+sheets?|googlesheets)\b/i.test(text);
+ const slug=s.id.replace(/^anthropic-/,'');
+ const name=s.name.split(/[^a-zA-Z0-9 ]/)[0].trim().toLowerCase();
+ const normalized=text.toLowerCase().replace(/-/g,' ');
+ return s.trigger.test(text)||normalized.includes(slug.replace(/-/g,' '))||(name.length>3&&normalized.includes(name));
+}
+function excluded(s,text) {
+ const negative=/(?:\b(?:do not|don't|dont|never|avoid|without|exclude|skip|not|no)\b(?!\s+(?:only|just|necessarily)\b))\s+([^.;!?\n,]{1,100})/gi;
+ for(const match of text.matchAll(negative)){
+   const clause=match[1].split(/\b(?:but|instead|rather than|then|and use|and make|and create)\b/i)[0];
+   if(skillMention(s,clause))return true;
+ }
+ return false;
+}
 function matches(s,text){
+ if(excluded(s,text))return false;
+ if(s.toolkit==='anthropic'){
+   if(!skillMention(s,text))return false;
+   if(s.category==='Documents'&&/\b(?:write|create|build|implement|design)\b[^.!?]{0,80}\b(?:program|script|function|parser|library|app|utility)\b[^.!?]{0,80}\b(?:read|parse|open|process|convert|generate|create|write)\b/i.test(text))return false;
+   return true;
+ }
  if(s.toolkit==='notion')return /\bnotion\b/i.test(text)&&!/^\s*(?:what is|define|meaning of|explain)\s+(?:the\s+)?notion\s+of\b/i.test(text)&&/\b(?:notion\s+(?:notes?|pages?|workspace|database|blocks?|app)|(?:in|on|to|from|into|my|our)\s+(?:my\s+|our\s+)?notion\b|(?:find|search|read|check|open|create|write|add|append|update|edit|make|organize|publish|list|summari[sz]e)\b[^.!?\n]{0,90}\bnotion\b)/i.test(text);
  if(s.toolkit==='gmail')return /\b(?:gmail|google mail)\b/i.test(text)&&/\b(?:my|our|inbox|mail|emails?|threads?|drafts?|repl(?:y|ies)|send|check|find|search|read|open|review)\b/i.test(text);
  return /\b(?:google\s+sheets?|googlesheets)\b/i.test(text)&&/\b(?:my|our|spreadsheet|sheets?|cells?|rows?|range|tab|check|find|search|read|open|update|edit|add)\b/i.test(text);
 }
-function noteFor(s,text){return s.note+(s.id==='notion-notes'&&/\b(?:study|study notes|education(?:al)?|learning notes|interview prep(?:aration)?|exam prep(?:aration)?|tutorial|coding problem|algorithm|data structures?)\b/i.test(text)?STUDY:'');}
+function educationalNotes(text){
+ const work=/\b(?:meeting|working session|standup|client|project|incident|task|call|release|product|team|sprint|customer|interview feedback)\s+(?:notes?|recap|summary)\b|\bnotes?\s+(?:on|about|for|of|from)\s+(?:the\s+)?(?:meeting|working session|standup|client|project|incident|task|call|release|team|sprint|customer)\b/i;
+ if(work.test(text))return false;
+ return /\b(?:study|education(?:al)?|learning notes|interview prep(?:aration)?|exam prep(?:aration)?|tutorial|coding problem|algorithm|data structures?|revision|teach|explain(?:ed)?|detailed\s+(?:[\w+#.-]+\s+){0,4}notes?|notes?\s+(?:on|about|for)\s+(?:[A-Z][\w+#.-]*|java|python|javascript|science|math|machine learning|programming))\b/i.test(text);
+}
+function noteFor(s,text){return s.note+(s.id==='notion-notes'&&educationalNotes(text)?STUDY:'');}
 function createSkills({getAccount,isSignedIn,store}){
  function account(){const id=isSignedIn()&&getAccount();return typeof id==='string'&&id?crypto.createHash('sha256').update('flow-skills-v1:'+id).digest('hex'):'';}
  function states(key){const saved=store.read(key);return plain(saved)?saved:{};}
- function state(s,saved){const v=own(saved,s.id)&&plain(saved[s.id])?saved[s.id]:null; const installed=v&&typeof v.installed==='boolean'?v.installed:s.defaultInstalled;return {installed,enabled:installed&&(v&&typeof v.enabled==='boolean'?v.enabled:true)};}
- function view(saved){return SKILLS.map(({note,...s})=>({...s,...state(s,saved)}));}
+ function state(s,saved){const v=own(saved,s.id)&&plain(saved[s.id])?saved[s.id]:null; const installed=v&&typeof v.installed==='boolean'?v.installed:s.defaultInstalled;return {installed,enabled:installed&&(v&&typeof v.enabled==='boolean'?v.enabled:(s.defaultEnabled??true))};}
+ function view(saved){return SKILLS.map(({note,trigger,...s})=>({...s,...state(s,saved)}));}
  function list(){const key=account();if(!key)return {ok:false,error:'Sign in to manage skills.'};try{return {ok:true,skills:view(states(key))};}catch{return {ok:false,error:'Could not read skill preferences.'};}}
  function set(p){
   const key=account();if(!key)return {ok:false,error:'Sign in to manage skills.'};
@@ -43,8 +73,25 @@ function createSkills({getAccount,isSignedIn,store}){
   }catch{return {ok:false,error:'Could not save skill preferences.'};}
  }
  function select(text){const key=account();if(!key)return [];try{const t=intentText(text),saved=states(key);return SKILLS.filter(s=>state(s,saved).enabled&&matches(s,t)).map(s=>({id:s.id,name:s.name,toolkit:s.toolkit,note:noteFor(s,t)}));}catch{return [];}}
- function systemNote(text, mandatoryNotionNote=''){const active=select(text);const selected=active.map(s=>'Curated workflow ('+s.name+'), guidance only; existing scope and review always apply. '+s.note).join('\n\n');return [selected,mandatoryNotionNote&&!active.some(s=>s.id==='notion-notes')&&/\bnotion\b/i.test(text)?mandatoryNotionNote:''].filter(Boolean).join('\n\n');}
+ function systemNote(text, mandatoryNotionNote='',appOnly=false){const active=select(text).filter(s=>!appOnly||s.toolkit!=='anthropic');const selected=active.map(s=>'Curated workflow ('+s.name+'), guidance only; existing scope and review always apply. '+s.note).join('\n\n');return [selected,mandatoryNotionNote&&!active.some(s=>s.id==='notion-notes')&&matches(SKILLS[0],intentText(text))?mandatoryNotionNote:''].filter(Boolean).join('\n\n');}
+ function guidance(text,format){
+   const key=account();
+   if(!key)return '';
+   try{
+     const saved=states(key),t=intentText(text);
+     return anthropicSkills.filter(s=>state(s,saved).enabled&&
+       (format&&s.category==='Documents'?s.id==='anthropic-'+format&&!excluded(s,t):matches(s,t)))
+       .sort((a,b)=>Number(b.id==='anthropic-'+format)-Number(a.id==='anthropic-'+format))
+       .slice(0,5).map(s=>s.name+' guidance: '+s.note).join('\n').slice(0,3500);
+   }catch{return '';}
+ }
+ function catalogNote(text){
+   const t=intentText(text);
+   if(!/\b(?:what|which|list|show|tell me|available|enabled|installed|disabled)\b[^.!?\n]{0,100}\bskills?\b|\bskills?\s+(?:are|do i have|available|enabled|installed|disabled)\b/i.test(t))return '';
+   const result=list();if(!result.ok)return 'Skill settings unavailable. Do not guess what is enabled.';
+   return result.skills.map(s=>s.name+' ('+(!s.installed?'not installed':s.enabled?'enabled':'disabled')+')').join('; ')+'. Skills provide guidance only; enable or disable them in Skills settings.';
+ }
  function voiceHint(text,{toolkit}={}){const active=select(text).filter(s=>!toolkit||s.toolkit===toolkit);return active.length?active.map(s=>({id:s.id,guidance:s.note})):undefined;}
- return {list,set,select,systemNote,voiceHint};
+ return {list,set,select,systemNote,voiceHint,guidance,catalogNote};
 }
 module.exports={createSkills};

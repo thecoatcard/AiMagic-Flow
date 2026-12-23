@@ -148,6 +148,28 @@ if (!process.versions.electron) {
     assert.equal(await run(()=>document.querySelectorAll('.flow-attachment-chip').length),0);
     win.webContents.send('chat:done',{requestId:requests[0].requestId,value:'Fixture answer'});
     await waitFor(()=>!document.getElementById('chat-file-attach').disabled);
+    let savedId;
+    ipcMain.handle('chat:download-file', (_event,id) => { savedId=id; return {ok:true}; });
+    await run(()=>{
+      const input=document.getElementById('aiMagic-chat-input');
+      input.value='Make a PDF about Java';input.dispatchEvent(new Event('input'));
+      document.getElementById('aiMagic-chat-send-btn').click();
+    });
+    const timeout=Date.now()+5000;
+    while(requests.length<2){assert.ok(Date.now()<timeout);await delay(25);}
+    const requestId=requests[1].requestId;
+    const card={id:'fixture-id',name:'notes.pdf',bytes:2048};
+    win.webContents.send('chat:file',{requestId,value:card});
+    win.webContents.send('chat:file',{requestId:requests[0].requestId,value:{...card,id:'stale'}});
+    win.webContents.send('chat:done',{requestId,value:'Created notes.pdf.'});
+    await waitFor(()=>!!document.querySelector('.generated-file button'));
+    await run(()=>document.querySelector('.generated-file button').click());
+    await waitFor(()=>document.querySelector('.generated-file small').textContent==='Saved');
+    assert.equal(savedId,card.id);
+    ipcMain.handle('chat:file-info',(_event,id)=>id===card.id?card:null);
+    await run(()=>{window.savedChat=activeConversationId;document.querySelector('[data-new-chat]').click();});
+    await run(()=>openConversation(window.savedChat));
+    await waitFor(()=>document.querySelector('.generated-file strong')?.textContent==='notes.pdf');
     await drop('second.txt','unsent');
     await waitFor(()=>document.querySelectorAll('.flow-attachment-chip').length===1);
     await run(()=>document.querySelector('[data-new-chat]').click());
@@ -157,7 +179,7 @@ if (!process.versions.electron) {
     win.webContents.send('auth:session-changed',{authenticated:false,phase:'signed-out'});
     await waitFor(()=>document.querySelectorAll('.flow-attachment-chip').length===0);
     assert.equal(await run(()=>window.fileReads),1);
-    assert.equal(requests.length,1);
+    assert.equal(requests.length,2);
     assert.deepEqual(errors,[]);
     app.exit(0);
   }).catch((error) => { console.error(error); app.exit(1); });

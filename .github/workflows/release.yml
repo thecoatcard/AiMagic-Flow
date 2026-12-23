@@ -40,10 +40,10 @@ jobs:
       - name: Verify installed upgrade via loopback
         timeout-minutes: 12
         run: node scripts/verify-windows-installed-upgrade.cjs
-      - name: Verify installed 1.0.27 upgrades and preferences
+      - name: Verify installed 1.0.28 upgrades and preferences
         timeout-minutes: 12
         env:
-          AIMAGIC_UPGRADE_BASELINE: '1.0.27'
+          AIMAGIC_UPGRADE_BASELINE: '1.0.28'
         run: node scripts/verify-windows-installed-upgrade.cjs
       - name: Publish installer and update feed
         shell: pwsh

@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="apple-design-polish.css" />
   <link rel="stylesheet" href="tasks-ui.css" />
   <link rel="stylesheet" href="flow-hig-polish.css" />
+  <link rel="stylesheet" href="skills-ui.css" />
 </head>
 
 <body>
@@ -151,6 +152,9 @@
             <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4M17 3v4M3 10h18M12 13v3l2 1"/></svg>
             <span>Tasks</span><span id="tasks-nav-unread" class="tasks-nav-unread" hidden aria-hidden="true"></span>
           </button>
+          <button data-page="skills" id="skills-nav" title="Browse curated skills">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 3 7.5 12 12l9-4.5L12 3ZM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5"/></svg><span>Skills</span>
+          </button>
           <div class="sidebar-history-heading">Chats</div>
           <div class="sidebar-chat-list" id="sidebar-chat-list" aria-label="Recent conversations"></div>
           <div class="rail-footer">
@@ -181,6 +185,7 @@
           </div>
           <div class="subnav-group"><h3>Assistant</h3>
             <button type="button" data-settings-page="apps" data-nav-item title="Connect Gmail, Calendar, Slack and other apps"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><path d="M17.5 14v7M14 17.5h7" /></svg><span>Apps</span></button>
+            <button type="button" data-settings-page="skills" data-nav-item title="Browse and manage curated skills"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 3 7.5 12 12l9-4.5L12 3ZM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5"/></svg><span>Skills</span></button>
             <button type="button" data-settings-page="live-voice" data-nav-item title="Talk with Flow and hear spoken replies"><svg viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2" /></svg><span>Live Voice</span></button>
             <button type="button" data-settings-page="control" data-nav-item title="Let Flow operate your browser and desktop apps"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /><path d="m9 9 2 2 4-4" /></svg><span>Computer control</span></button>
           </div>
@@ -792,6 +797,30 @@
           <ul class="list" id="histlist"></ul>
         </section>
 
+        <section class="page skills-page" id="page-skills" hidden>
+          <header class="ph skills-header">
+            <div><p class="skills-kicker">CURATED BY AIMAGIC FLOW</p><h1>Skills</h1><p>Choose which workflows guide your answers and files.</p></div>
+            <button class="btn" type="button" id="skills-refresh" aria-label="Refresh skills">Refresh</button>
+          </header>
+          <div class="skills-notice" role="note"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m8 12 3 3 5-6"/></svg><div><strong>Guidance and permissions</strong><p>Anthropic skills are adapted for Flow. Enabling a skill adds guidance without installing scripts or granting access to apps.</p></div></div>
+          <div class="skills-toolbar">
+            <div class="skills-search-wrap"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="skills-search" type="search" autocomplete="off" placeholder="Search skills" aria-label="Search skills"></div>
+            <div class="skills-filters" role="group" aria-label="Show skills"><button type="button" id="skills-all" aria-pressed="true">All</button><button type="button" id="skills-anthropic" aria-pressed="false">Anthropic</button><button type="button" id="skills-installed" aria-pressed="false">Installed</button><button type="button" id="skills-enabled" aria-pressed="false">Enabled</button></div>
+          </div>
+          <p id="skills-status" class="skills-status" role="status" aria-live="polite"></p>
+          <div class="skills-layout">
+            <section aria-labelledby="skills-list-title"><div class="skills-section-heading"><h2 id="skills-list-title">Explore skills</h2><span id="skills-count"></span></div><div id="skills-list" class="skills-grid"></div></section>
+            <section id="skills-detail" class="skills-detail" hidden aria-labelledby="skills-detail-title">
+              <div class="skills-detail-head"><span class="skills-icon" id="skills-detail-icon" aria-hidden="true"></span><div><h2 id="skills-detail-title" tabindex="-1"></h2><p id="skills-detail-meta"></p></div><button class="btn quiet" id="skills-detail-close" type="button" aria-label="Close skill preview">Close</button></div>
+              <p id="skills-detail-description" class="skills-detail-description"></p>
+              <div class="skills-detail-state"><span id="skills-detail-state"></span><strong id="skills-detail-version"></strong></div>
+              <h3>Required app</h3><p id="skills-required-app"></p>
+              <h3>Supported actions</h3><ul id="skills-permissions"></ul>
+              <p class="skills-detail-note">Installing or enabling this skill does not connect apps, broaden access or bypass approvals.</p>
+              <div class="skills-detail-actions"><button class="btn" id="skills-manage-apps" type="button" data-settings-page="apps">Manage connected apps</button><button class="btn primary" id="skills-action" type="button"></button></div>
+            </section>
+          </div>
+        </section>
         <section class="page tasks-page" id="page-tasks" hidden>
           <header class="ph tasks-header">
             <div><p class="tasks-eyebrow">WORK ON YOUR SCHEDULE</p><h1>Tasks</h1><p>Schedule recurring checks, track results and stay in control.</p></div>
@@ -1245,6 +1274,7 @@
   <script src="renderer.js"></script>
   <script src="flow-auto-approval-ui.js"></script>
   <script src="tasks-ui.js"></script>
+  <script src="skills-ui.js"></script>
 </body>
 
 </html>

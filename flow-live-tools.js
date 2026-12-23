@@ -124,10 +124,10 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
      return errors('The request was interrupted. No current result is available.','not_run');
    }
    const response=responseFor(raw,call.name);
-   // This top-level hint is local static guidance, never provider content,
+   // This top-level hint is local static guidance for a verified app or public lookup, never provider content,
    // never a new read/write or approval grant. Only a finalized current user
    // transcript can choose a skill, never tool arguments or output.
-   if(call.name==='composio_search'&&response.status==='ok'&&authorization?.text&&authorization.isCurrent?.()){
+   if(['composio_search','web_search'].includes(call.name)&&response.status==='ok'&&authorization?.text&&authorization.isCurrent?.()){
      const hint=skillHint(authorization.text);
      if(hint&&ctx.isUserRequestCurrent()&&Buffer.byteLength(JSON.stringify({...response,localWorkflow:hint}),'utf8')<=MAX_RESULT_BYTES)response.localWorkflow=hint;
    }

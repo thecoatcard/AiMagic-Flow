@@ -1250,3 +1250,84 @@ test('multiple calls per round cannot exceed the 24-action hard budget',async()=
     handle:async()=>{handled++;return{status:'ok',tools:[{tool:'NOTION_SEARCH_NOTION_PAGE'}]};}});
   assert.equal(handled,24);assert.equal(result.stopReason,'budget');assert.equal(result.hitLimit,true);
 });
+
+test('long Notion deliverable executes one page create plus 26 distinct append batches with review', async()=>{
+  const SEARCH='NOTION_SEARCH_NOTION_PAGE',CREATE='NOTION_CREATE_NOTION_PAGE',APPEND='NOTION_ADD_MULTIPLE_PAGE_CONTENT';
+  const parent='11111111-1111-1111-1111-111111111111',page='22222222-2222-2222-2222-222222222222';
+  const schemas={
+    [SEARCH]:{type:'object',properties:{query:{type:'string'}},required:['query']},
+    [CREATE]:{type:'object',properties:{parent:{type:'object'},title:{type:'string'}},required:['parent','title']},
+    [APPEND]:{type:'object',properties:{block_id:{type:'string'},children:{type:'array'}},required:['block_id','children']},
+  };
+  const fixture=setup({auto:false,search:{results:[{primaryToolSlugs:[SEARCH,CREATE,APPEND]}],toolSchemas:Object.fromEntries(Object.entries(schemas).map(([tool,inputSchema])=>[tool,{inputSchema}]))},
+    meta:Object.fromEntries(Object.keys(schemas).map(tool=>[tool,{version:'1',readOnly:tool===SEARCH}])),
+    executeFn:({tool})=>({successful:true,data:{id:tool===SEARCH?parent:page}})});
+  const lessons=[
+    'JDK compiles .java source into JVM bytecode with javac.',
+    'Primitive int stores a 32-bit signed value. Use long for larger counters.',
+    'String objects are immutable. Compare content with equals, not reference identity.',
+    'An if branch runs when its boolean condition is true.',
+    'A for loop can visit each array index from zero to length minus one.',
+    'Methods use parameters and a return type. Overloads have distinct parameter lists.',
+    'A constructor initializes a new object before the caller receives the reference.',
+    'Encapsulation keeps invariants behind methods rather than exposing fields.',
+    'Inheritance allows a subclass to override an inherited instance method.',
+    'Interfaces specify behavior without requiring a shared superclass.',
+    'Polymorphism dispatches overridden methods according to the runtime class.',
+    'Generic types let the compiler reject incompatible element types.',
+    'ArrayList supports indexed access while LinkedList traverses nodes.',
+    'HashMap keys need consistent equals and hashCode implementations.',
+    'HashSet stores distinct elements and does not guarantee insertion order.',
+    'Checked exceptions must be handled or declared in the method signature.',
+    'Try-with-resources calls close even on exceptional exit.',
+    'Files.readString reads a small file into memory. Stream large inputs.',
+    'Lambda expressions implement a functional interface with a single abstract method.',
+    'Stream filter is lazy until a terminal operation such as count runs.',
+    'Optional.empty represents an absent value. Use orElseGet for lazy defaults.',
+    'Synchronized blocks guard shared mutable state with the same monitor.',
+    'ExecutorService schedules submitted work. Shut it down when finished.',
+    'Garbage collection can reclaim objects unreachable from live roots.',
+    'JUnit assertions compare actual and expected behavior, including boundary inputs.',
+    'Review exercise: implement a frequency counter using Map.merge and test empty input.'
+  ];
+  const calls=[
+    {name:'composio_search',args:{query:'Notion search named parent Java study notes create page append children'}},
+    {name:'composio_propose_action',args:{tool:SEARCH,arguments:{query:'Study Notes'}}},
+    {name:'composio_propose_action',args:{tool:CREATE,arguments:{parent:{page_id:parent},title:'Java Study Notes'}}},
+    ...Array.from({length:26},(_,i)=>({name:'composio_propose_action',args:{tool:APPEND,arguments:{block_id:page,children:[{type:'paragraph',paragraph:{rich_text:[{type:'text',text:{content:'Section '+(i+1)+' '+lessons[i]}}]}}]}}})),
+  ];
+  let current=0,approved=0;
+  const run=runToolLoop({prompt:'Make detailed Java notes around 10–20 pages and save them in Notion',chatId:'chat1',
+    streamTurn:async()=> (async function*(){const call=calls[current++];if(call)yield{toolCall:{id:'call-'+current,...call}};else yield{text:'Saved Java Study Notes.'};})(),
+    handle:(call,ctx)=>fixture.tools.handle(call,ctx)});
+  for(let i=0;i<1000&&approved<28;i++){await fixture.flush();const cards=fixture.cards();if(cards.length>approved){fixture.click('approved',{},approved);approved++;}}
+  const result=await run;
+  assert.equal(result.rounds,29);assert.equal(result.hitLimit,false);assert.equal(approved,28);
+  assert.equal(fixture.executes().filter(c=>c.body.tool===CREATE).length,1);
+  assert.equal(fixture.executes().filter(c=>c.body.tool===APPEND).length,26);
+  assert.ok(fixture.executes().filter(c=>c.body.tool===APPEND).every(c=>c.body.arguments.block_id===page));
+  const written=fixture.executes().filter(c=>c.body.tool===APPEND).map(c=>c.body.arguments.children[0].paragraph.rich_text[0].text.content);
+  assert.deepEqual(written,lessons.map((lesson,i)=>'Section '+(i+1)+' '+lesson));
+  assert.equal(result.text,'Saved Java Study Notes.');
+});
+
+test('QA Notion parent lookup and child reads for Java notes',async()=>{
+  const SOURCE='NOTION_SEARCH_NOTION_PAGE',CONTENTS='NOTION_FETCH_BLOCK_CONTENTS';
+  const marker='a'.repeat(64),page='12345678-1234-1234-1234-123456789abc',child='22345678-1234-1234-1234-123456789abc';
+  const schema={type:'object',properties:{query:{type:'string'}},required:['query']},detail={type:'object',properties:{block_id:{type:'string'},page_size:{type:'integer'}},required:['block_id']};
+  const t=setup({auto:true,userRequest:'create a detailed java notes in my notion use required skills',
+    search:{results:[{primaryToolSlugs:[SOURCE,CONTENTS]}],toolSchemas:{[SOURCE]:{inputSchema:schema},[CONTENTS]:{inputSchema:detail}}},
+    meta:{[SOURCE]:{version:'v1',readOnly:true},[CONTENTS]:{version:'v1',readOnly:true}},
+    statusFn:async()=>({toolkit:'notion',connectionState:'connected',readConnectionMarker:marker}),
+    executeFn:body=>({resultType:'completed',readConnectionMarker:marker,data:body.tool===SOURCE?{object:'list',results:[{object:'page',id:page}]}:{object:'list',results:[{object:'block',id:child,type:'toggle',has_children:true},{object:'block',id:'32345678-1234-1234-1234-123456789abc',type:'child_page',has_children:true}]}})});
+  t.ctx.readScopeId='turn';t.ctx.isUserRequestCurrent=()=>true;
+  await search(t);
+  for(const [id,tool,args] of [['source',SOURCE,{query:'Java'}],['page',CONTENTS,{block_id:page,page_size:20}],['child',CONTENTS,{block_id:child}]]){
+    const p=propose(t,id,tool,args);await t.flush();
+    assert.equal(t.cards().length,0,id+': '+JSON.stringify(t.cards()));
+    assert.equal((await p).status,'done',id);
+  }
+  assert.equal(t.cards().length,0);
+  const pending=propose(t,'other',CONTENTS,{block_id:'32345678-1234-1234-1234-123456789abc'});await t.flush();
+  assert.equal(t.cards().length,1);t.click('declined');await pending;
+});

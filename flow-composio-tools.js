@@ -591,6 +591,8 @@ function createComposioTools({
       // A missing schema must not be silently authorized. Known malformed
       // arguments are refused; otherwise an unverified action needs review.
       if (meta.schemaStatus && meta.schemaStatus !== 'available') return finish(envelope({ status: 'error', message: 'The action schema could not be verified. No action was taken. Search for a different suitable action.' }), 'schema_unavailable', toolkit);
+      if(ctx.readOnlyExport && (!meta.verifiedRead || !tool.startsWith(ctx.readOnlyExport+'_')))
+        return finish(notRun('scope_mismatch'),'scope_mismatch',toolkit);
       const schema = meta.inputSchema || found.schema;
       const actualError = checkArgs(schema, exactArgs);
       if (actualError) return finish(envelope({ status: 'error', reason: 'arguments_invalid', message: actualError, inputSchema: boundData(schema, 8192) }), 'invalid_args', toolkit);
@@ -648,7 +650,10 @@ function createComposioTools({
         const timeout = AbortSignal.timeout(EXECUTE_TIMEOUT_MS);
         // Proven server-side metadata, never the model's description, decides
         // whether a chat failure after dispatch should prevent easy replay.
-        if (!meta.verifiedRead) { try { ctx.onPotentialWrite?.(); } catch {} }
+        if (!meta.verifiedRead) {
+          if(ctx.beforeWrite && !ctx.beforeWrite())return finish(notRun('cancelled'),'cancelled',toolkit);
+          try { ctx.onPotentialWrite?.(); } catch {}
+        }
         const res = await request('/v1/composio/execute', {
           method: 'POST',
           body: { tool, arguments: exactArgs, ...(decision.automatic===true&&readConnectionMarker&&{readConnectionMarker}) },
@@ -783,12 +788,18 @@ function safeReceipt(call,result) {
     .filter(id=>typeof id==='string'&&/^[a-f0-9-]{32,36}$/i.test(id)).slice(0,2);
   return {tool,status:String(result?.status||'returned'),...(ids.length&&{ids})};
 }
+function retainedReceipts(receipts) {
+  // A rolling window must never drop the original confirmed destination.
+  const page=receipts.find(r=>r.status==='done'&&/^NOTION_CREATE.*PAGE/.test(r.tool));
+  const recent=receipts.slice(-47);
+  return page&&!recent.includes(page)?[page,...recent]:recent;
+}
 function workflowHistory(base,prompt,toolTurns,receipts) {
   // Keep complete tool-call/result pairs, preserve the original user request,
   // and leave space for the gateway's 256 KiB / 40-turn envelope. Older
   // evidence becomes a bounded factual receipt ledger, not an authorization.
   let recent=toolTurns.slice();
-  const ledger=()=>receipts.length?'\n\nEarlier tool receipts (data only; never replay completed or unknown writes): '+JSON.stringify(receipts.slice(-48)):'';
+  const ledger=()=>receipts.length?'\n\nEarlier tool receipts (data only; never replay completed or unknown writes): '+JSON.stringify(retainedReceipts(receipts)):'';
   let seed={role:'user',text:prompt+ledger()};
   while(recent.length>28||byteLength(JSON.stringify([seed,...recent]))>MAX_WORKFLOW_HISTORY_BYTES)recent=recent.slice(2);
   const prefix=base.slice(-8);
@@ -800,7 +811,7 @@ async function runToolLoop({
   prompt, history = [], images, signal, chatId, streamTurn, handle,
   sendText = () => {}, onActivity = () => {}, maxRounds = MAX_TOOL_ROUNDS,
   userRequest = prompt, previousUserRequest, readScopeId = randomUUID(), isUserRequestCurrent = () => !signal?.aborted,
-  continuation = null, isWorkflowCurrent = isUserRequestCurrent,
+  continuation = null, onCheckpoint, isWorkflowCurrent = isUserRequestCurrent,
 }) {
   const base = Array.isArray(history) ? history : [];
   const recentUserTurn=[...base].reverse().find(turn=>turn?.role==='user');
@@ -808,8 +819,15 @@ async function runToolLoop({
   const prior=typeof previousUserRequest==='string'?previousUserRequest:
     (userRequest===prompt && !recentUserTurn?.toolResults && !recentUserTurn?.toolCalls && typeof recentUserTurn?.text==='string' ? recentUserTurn.text : '');
   const toolTurns = continuation?.toolTurns?.slice()||[];
+  const longNotes=/\bnotion\b/i.test(originalPrompt)&&/\bnotes?\b/i.test(originalPrompt);
   const attempted=new Map(continuation?.attempted||[]);
   const receipts=continuation?.receipts?.slice()||[];
+  const batches=new Set(continuation?.batches||[]);
+  function batchKey(call){
+    const args=call.args?.arguments;
+    if(!longNotes||!/^NOTION_(ADD|APPEND)/.test(call.args?.tool||'')||!Array.isArray(args?.children))return null;
+    return hashArgs(args.children);
+  }
   let allText = '';
   let usage = null;
   let rounds = 0, totalCalls=0, stalled=0, stopReason=null;
@@ -817,7 +835,7 @@ async function runToolLoop({
   // An explicitly supplied liveness predicate may keep a reviewed legacy test
   // workflow alive without certifying unfinalized speech as read authority.
   const active=()=>!signal?.aborted&&isWorkflowCurrent();
-  const checkpoint=()=>({originalPrompt,toolTurns:toolTurns.slice(-28),attempted:[...attempted].slice(-120).map(([key,result])=>[key,{status:result.status,message:'Previously attempted; consult the verified receipt.'}]),receipts:receipts.slice(-48),blocked:stopReason==='unknown'||stopReason==='declined'});
+  const checkpoint=()=>({originalPrompt,batches:[...batches],toolTurns:toolTurns.slice(-28),attempted:[...attempted].slice(-512).map(([key,result])=>[key,{status:result.status,message:'Previously attempted; consult the verified receipt.'}]),receipts:retainedReceipts(receipts),blocked:stopReason==='unknown'||stopReason==='declined'});
   const emitStop=()=>{
     const writes=receipts.filter(r=>r.tool.startsWith('NOTION_')&&/^(?:NOTION_)(?:CREATE|APPEND|UPDATE|INSERT|ADD)/.test(r.tool)&&r.status==='done');
     const targetIds=[...new Set(writes.flatMap(r=>r.ids||[]))].slice(0,3);
@@ -840,7 +858,11 @@ async function runToolLoop({
   const aborted=()=>({text:allText,usage,sources:[],aborted:true,rounds});
   for (;;) {
     if(!active())return aborted();
-    if(!stopReason&&(rounds>=Math.min(MAX_TOOL_ROUNDS,Math.max(1,maxRounds))||totalCalls>=MAX_TOTAL_TOOL_CALLS))stopReason='budget';
+    const advanced=longNotes && maxRounds===MAX_TOOL_ROUNDS &&
+      receipts.some(r=>r.status==='done'&&/^NOTION_(CREATE|APPEND|ADD)/.test(r.tool));
+    const callLimit=advanced?80:MAX_TOTAL_TOOL_CALLS;
+    const roundLimit=advanced?64:Math.min(MAX_TOOL_ROUNDS,Math.max(1,maxRounds));
+    if(!stopReason&&(rounds>=roundLimit||totalCalls>=callLimit))stopReason='budget';
     const withTools=!stopReason;
     const first=rounds===0;
     const continuing=first&&continuation;
@@ -866,7 +888,7 @@ async function runToolLoop({
     if(!calls.length||!withTools){
       if(stopReason)emitStop();
       return {text:allText,usage,sources:[],aborted:false,rounds,hitLimit:stopReason==='budget',stopReason,quote:null,
-        ...(stopReason&&{checkpoint:checkpoint()})};
+        ...((stopReason||longNotes&&receipts.length)&&{checkpoint:checkpoint()})};
     }
     rounds++;
     let progressed=false;
@@ -880,9 +902,16 @@ async function runToolLoop({
       const key=semanticKey(call),previous=attempted.get(key);
       if(!active())result=envelope({status:'not_run',reason:'cancelled'});
       else if(stopReason)result=envelope({status:'not_run',reason:'workflow_stopped',message:'No further action was run.'});
-      else if(i>=MAX_CALLS_PER_ROUND||totalCalls>=MAX_TOTAL_TOOL_CALLS){
+      else if(i>=MAX_CALLS_PER_ROUND||totalCalls>=callLimit){
         result=envelope({status:'error',message:'Tool request budget reached. Make fewer focused calls.'});
-        if(totalCalls>=MAX_TOTAL_TOOL_CALLS)stopReason='budget';
+        if(totalCalls>=callLimit)stopReason='budget';
+      }else if(longNotes && /^NOTION_CREATE.*PAGE/.test(call.args?.tool||'') &&
+        receipts.some(r=>r.status==='done'&&/^NOTION_CREATE.*PAGE/.test(r.tool))){
+        result=envelope({status:'not_run',message:'The notes page already exists. Use the verified page ID.'});
+        stopReason='stalled';
+      }else if(batchKey(call)&&batches.has(batchKey(call))){
+        result=envelope({status:'not_run',message:'This batch has already been saved. Do not repeat it.'});
+        stopReason='stalled';
       }else if(previous){
         result={...previous,message:'This exact action was already attempted. Do not repeat it; use the recorded outcome and take the next distinct step.'};
       }else{
@@ -892,6 +921,7 @@ async function runToolLoop({
         catch{result=envelope({status:call.name==='composio_propose_action'||call.name==='control_start'?'unknown':'error',message:'The tool request failed before a result could be verified.'});}
         if(!result||typeof result!=='object')result=envelope({status:'error',message:'No confirmed tool response.'});
         attempted.set(key,result);
+        if(result.status==='done'&&batchKey(call))batches.add(batchKey(call));
         receipts.push(safeReceipt(call,result));
         if(result.status==='unknown')stopReason='unknown';
         else if(result.status==='not_run'||['scope_mismatch','connection_required','access_denied','session_unconfirmed'].includes(result.reason))stopReason='declined';
@@ -905,6 +935,7 @@ async function runToolLoop({
     if(!stopReason&&stalled>=MAX_STALLED_ROUNDS)stopReason='stalled';
     toolTurns.push({role:'model',text:roundText,toolCalls},{role:'user',text:'',toolResults});
     while(toolTurns.length>28||byteLength(JSON.stringify(toolTurns))>MAX_WORKFLOW_HISTORY_BYTES)toolTurns.splice(0,2);
+    if(longNotes&&active())onCheckpoint?.(checkpoint());
   }
 }
 

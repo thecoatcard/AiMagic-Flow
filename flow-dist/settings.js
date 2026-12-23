@@ -45,7 +45,7 @@
     const exitLayer = $('page-exit');
     const motion = getComputedStyle(document.documentElement);
     let activePage = $('page-chat');
-    const primaryPages = new Set(['chat', 'chat-history', 'tasks', 'settings']);
+    const primaryPages = new Set(['chat', 'chat-history', 'tasks', 'skills', 'settings']);
     let finishExit;
     let stopRecordingShortcut;
     // Keep navigation motion inside the pane so dialogs and toasts can animate independently.

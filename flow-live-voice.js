@@ -124,9 +124,16 @@ function createLiveVoice({
     }
   }
   function explicitPublicSpeech(run){return !!run.finalUserRequest&&(!run.publicActivity||run.publicActivity.epoch===run.userRequestEpoch);}
+  // A timed provider proof remains usable only while its exact input caption
+  // and speech epoch are still current; later interim text invalidates it.
+  function currentActivityProof(run,proof=run.activityProof){
+    return !!proof&&run.activityProof===proof&&proof.activity===true&&proof.epoch===run.userRequestEpoch&&
+      run.publicActivity?.epoch===proof.epoch&&!run.publicActivity.invalid&&!run.caption.input?.interim&&
+      run.caption.input?.final?.trim()===proof.text;
+  }
   function waitForPublicProof(run,key,{allowPublicActivityProof=true,allowManualPublicReview=true}={}){
     if(explicitPublicSpeech(run))return Promise.resolve({epoch:run.userRequestEpoch,text:run.finalUserRequest});
-    if(allowPublicActivityProof&&run.activityProof?.epoch===run.userRequestEpoch)return Promise.resolve(run.activityProof);
+    if(allowPublicActivityProof&&currentActivityProof(run))return Promise.resolve(run.activityProof);
     if(run.publicProofWaits.size>=4)return Promise.resolve(null);
     return new Promise(resolve=>{
       const waiter={epoch:run.userRequestEpoch,allowFirstInput:!run.caption.input,allowPublicActivityProof,allowManualPublicReview,timer:null,resolve};
@@ -350,11 +357,14 @@ function createLiveVoice({
       onTurnComplete: () => {
         if (!live(run, seq)) return;
         completeHistoryTurn(run);
-        run.previousPublicRequest=run.finalUserRequest||run.activityProof?.text||run.manualPublicRequest||'';run.manualPublicRequest='';
+        // Capture only actual completed provider speech before clearing the turn.
+        // A manually entered public search topic is never connected-app context.
+        const priorSpeech=explicitPublicSpeech(run)?run.finalUserRequest:currentActivityProof(run)?run.activityProof.text:'';
+        run.previousFinalUserRequest=priorSpeech;
+        run.previousPublicRequest=priorSpeech||run.manualPublicRequest||'';run.manualPublicRequest='';
         cancelProofWaits(run);clearActivityProof(run);
         run.dropOutput = false;
         run.caption = { input: null, output: null };
-        run.previousFinalUserRequest = run.finalUserRequest;
         delegate.cancelActive?.();
         run.userRequestEpoch++;
         run.finalUserRequest = '';
@@ -435,20 +445,22 @@ function createLiveVoice({
     if (run.received.has(key) || run.cancelled.has(key)) return;
     run.received.add(key);
     const dispatch=(proof)=>{
+      if(!proof && frame.name==='composio_propose_action' && !run.finalUserRequest &&
+        currentActivityProof(run)) proof=run.activityProof;
       const epoch=proof?.epoch??run.userRequestEpoch;
       const authorization={connectionSeq:seq,turnEpoch:epoch,text:proof?.text??run.finalUserRequest,
         hasUserInput:!!(proof?.text||run.finalUserRequest||run.caption.input?.final||run.caption.input?.interim),previousText:frame.name==='web_search'?(run.previousPublicRequest||run.previousFinalUserRequest):run.previousFinalUserRequest,
-        isCurrent:()=>live(run,seq)&&run.userRequestEpoch===epoch&&(proof?.manual===true||(proof?.activity===true?(run.activityProof===proof||run.finalUserRequest===proof.text):!!run.finalUserRequest))};
+        isCurrent:()=>live(run,seq)&&run.userRequestEpoch===epoch&&(proof?.manual===true||(proof?.activity===true?(currentActivityProof(run,proof)||(explicitPublicSpeech(run)&&run.finalUserRequest===proof.text)):explicitPublicSpeech(run)))};
       try{return Promise.resolve(delegate.call({id:frame.call_id,name:frame.name,args:frame.args},authorization));}
       catch{return Promise.resolve({status:'error',outcome:'error',confirmed:false,message:'The Live tool could not be handled.'});}
     };
     // Composio catalogue discovery needs genuine finalized user speech too.
-    // Do not inherit the public-only activity proof or editable public review.
+    // Provider boundaries must exactly cover stable transcript offsets. Never use public review for apps.
     // The subsequent proposal still follows its own exact approval checks.
     const waitForDiscovery=frame.name==='composio_search'&&!explicitPublicSpeech(run);
-    const responsePromise=waitForDiscovery?waitForPublicProof(run,key,{allowPublicActivityProof:false,allowManualPublicReview:false}).then(proof=>{
-      if(!proof||proof.activity||proof.manual||!live(run,seq)||run.cancelled.has(key)||run.userRequestEpoch!==proof.epoch||
-        !explicitPublicSpeech(run)||run.finalUserRequest!==proof.text||(delegate.isCurrentOwner&&!delegate.isCurrentOwner()))
+    const responsePromise=waitForDiscovery?waitForPublicProof(run,key,{allowPublicActivityProof:true,allowManualPublicReview:false}).then(proof=>{
+      if(!proof||proof.manual||!live(run,seq)||run.cancelled.has(key)||run.userRequestEpoch!==proof.epoch||
+        (proof.activity?!currentActivityProof(run,proof):!explicitPublicSpeech(run)||run.finalUserRequest!==proof.text)||(delegate.isCurrentOwner&&!delegate.isCurrentOwner()))
         return {status:'not_run',outcome:'not_done',confirmed:false,message:'No completed spoken app request was available. Ask the user to repeat the app request; no app discovery or action was run.'};
       return dispatch(proof);
     }):frame.name==='web_search'&&!explicitPublicSpeech(run)?waitForPublicProof(run,key).then(proof=>{

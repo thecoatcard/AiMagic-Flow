@@ -63,8 +63,13 @@ if(!process.versions.electron){
   })()`);
   const palettes=['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast'];
   let maxDisplacement=0;const exceptions=[];
-  for(const [label,width,height] of [['wide',1440,900],['compact',720,500],['resized-wide',1280,770]]){
-    w.setContentSize(width,height);await delay(160);
+  for(const [label,width,height] of [['wide',1440,900],['compact',720,500],['fullscreen'],['resized-wide',1280,770]]){
+    const fullscreen=label==='fullscreen';
+    w.setFullScreen(fullscreen);
+    await delay(240);
+    assert.equal(w.isFullScreen(),fullscreen);
+    if(!fullscreen)w.setContentSize(width,height);
+    await delay(160);
     for(const theme of palettes){
       await run('applyTheme('+JSON.stringify(theme)+')');await delay(240);
       const m=await measure();const parity=Math.max(...['left','right','width'].flatMap(k=>[Math.abs(m.priorA[k]-m.liveA[k]),Math.abs(m.priorU[k]-m.liveU[k]),Math.abs(m.priorA[k]-m.host[k]),Math.abs(m.priorABubble[k]-m.liveABubble[k])]),Math.abs(m.priorUBubble.right-m.liveUBubble.right),Math.abs(m.host.left-m.activity.left),Math.abs(m.host.right-m.activity.right));

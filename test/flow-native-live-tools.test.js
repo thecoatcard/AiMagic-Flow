@@ -557,3 +557,97 @@ test('manual public query review cannot outlive cancellation/account switch',asy
  h.change();assert.equal(h.ipc('voice:public-query-review',{chatId:second.chatId,reviewId:second.reviewId,text:'Latest public news'}).ok,false);assert.deepEqual(queries,[]);
  await h.svc.end();
 });
+test('native markerless app discovery accepts only fully covered provider speech',async()=>{
+ const h=fixture({progressTiming:{publicProofWaitMs:1800}});await h.svc.start();
+ try{
+ h.session().h.onVoiceActivity({phase:'start',offset_ms:1000});
+ await h.discover('timed-app','untrusted Gmail request');
+ h.session().h.onTranscript({role:'input',text:'Find my Google Sheet',final:true,start_ms:1000,end_ms:2000});
+ h.session().h.onVoiceActivity({phase:'end',offset_ms:2000});
+ await new Promise(r=>setTimeout(r,500));await settle();
+ assert.ok(h.requests.length>0);
+ }finally{await h.svc.end();}
+});
+if(process.env.FLOW_QA_REAL_NEWS==='1')test('native Live adapter with real consecutive public evidence',async()=>{
+ const h=fixture();await h.svc.start();
+ try{
+  let n=0;
+  for(const text of ["What is today's India news?", "What is the latest science news?"]){
+    const id='real-news-'+(++n);
+    h.speak(text);await h.call(id,'web_search',{query:'ignored model topic'});
+    const until=Date.now()+30000;
+    let result;
+    while(Date.now()<until){
+      result=h.session().frames.find(f=>f.id===id)?.response;
+      if(result)break;
+      await new Promise(r=>setTimeout(r,100));
+    }
+    assert.equal(result?.status,'ok',JSON.stringify(result?.message));
+    assert.ok(result.results.length>0);
+    assert.ok(result.results.every(r=>r.title&&r.publishedAt&&/^https?:/.test(r.url)));
+    console.log('Public evidence',id,result.results.length);
+    h.session().h.onTurnComplete();
+  }
+ }finally{await h.svc.end();}
+});
+
+// Provider speech may arrive with exact start/end offsets instead of `finished`.
+// Both utterances below use that production-shaped protocol.
+async function markerlessSpeech(h,text,start,end,{activityEnd=end,waitMs=340}={}) {
+ h.session().h.onVoiceActivity({phase:'start',offset_ms:start});
+ h.session().h.onTranscript({role:'input',text,final:true,start_ms:start,end_ms:end});
+ h.session().h.onVoiceActivity({phase:'end',offset_ms:activityEnd});
+ await new Promise(r=>setTimeout(r,waitMs));await settle();
+}
+const sheetFixture=(extra={})=>fixture({googleProof:true,searchOverride:()=>({...compactResult([SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]),discoveryStatus:'ready',connectionState:'connected',items:[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES].map(tool=>({tool,inputSchema:schemas[tool]}))}),...extra});
+test('markerless provider app proof preserves exact adjacent Sheets clarification and receipt authorization',async()=>{
+ const h=sheetFixture();await h.svc.start();
+ try{
+  await markerlessSpeech(h,'How many jobs have I applied to in my Google Sheet?',1000,2000);
+  const first=await h.discover('ms-first','find Google Sheet for job applications');
+  assert.equal(first.targetToolkit,'googlesheets');h.session().h.onTurnComplete();
+  await markerlessSpeech(h,"It's Job Application Tracker",3000,4000);
+  const found=await h.discover('ms-clarified','search file Job Application Tracker');
+  assert.equal(found.targetToolkit,'googlesheets');assert.equal(found.discoveryStatus,'ready');
+  const match=await h.action('ms-title',SHEET_SEARCH,{query:'Job Application Tracker',search_type:'name',max_results:5});
+  assert.equal(match?.status,'done');
+  const names=await h.action('ms-names',SHEET_NAMES,{spreadsheet_id:SHEET_ID});assert.deepEqual(names.result.sheet_names,['Applications','Interviews']);
+  const values=await h.action('ms-values',SHEET_VALUES,{spreadsheet_id:SHEET_ID,range:'Applications!A1:B3'});assert.equal(values.status,'done');
+  assert.equal(h.cards.length,0);assert.equal(h.executes.length,3);assert.ok(h.executes.every(x=>x.readConnectionMarker===MARKER));
+  assert.equal(h.session().frames.some(f=>f.name==='flow_delegate'),false);
+ }finally{await h.svc.end();}
+});
+test('mismatched, interrupted, superseded interim and nonadjacent markerless speech cannot grant follow-up read scope',async()=>{
+ for(const kind of ['mismatch','interrupted','interim','intervening']){
+  const h=sheetFixture();await h.svc.start();
+  try{
+   await markerlessSpeech(h,'How many jobs have I applied to in my Google Sheet?',1000,2000,{activityEnd:kind==='mismatch'?2200:2000});
+   if(kind==='interrupted')h.session().h.onInterrupted();
+   if(kind==='interim')h.session().h.onTranscript({role:'input',text:'actually never mind',final:false});
+   h.session().h.onTurnComplete();
+   if(kind==='intervening'){h.speak('Tell me about the weather');h.session().h.onTurnComplete();}
+   await markerlessSpeech(h,"It's Job Application Tracker",3000,4000);
+   const found=await h.discover('ms-negative-'+kind,'search file Job Application Tracker');
+   assert.equal(found.targetToolkit,undefined,kind);
+   await h.action('ms-manual-'+kind,SHEET_SEARCH,{query:'Job Application Tracker',search_type:'name',max_results:5});
+   assert.equal(h.cards.length,1,kind);assert.equal(h.executes.length,0,kind);
+   h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();
+  }finally{await h.svc.end();}
+ }
+});
+test('typed public review topic never becomes previous connected-app authorization',async()=>{
+ const h=sheetFixture({progressTiming:{manualPublicReview:true,publicProofWaitMs:25,publicReviewMs:1000},searchPublic:async q=>[{title:q,url:'https://example.org/research/current-evidence.html',snippet:q+' public evidence'}]});
+ await h.svc.start();
+ try{
+  await h.call('public-only','web_search',{query:'public topic'});await new Promise(r=>setTimeout(r,70));
+  const review=h.events.find(e=>e.type==='public-query-review');assert.ok(review);
+  // This would match the adjacent app clarification parser if incorrectly reused.
+  assert.equal(h.ipc('voice:public-query-review',{chatId:review.chatId,reviewId:review.reviewId,text:'Find Google Sheet'}).ok,true);await settle();
+  h.session().h.onTurnComplete();
+  h.speak("It's Job Application Tracker");
+  const found=await h.discover('after-public-review','search file Job Application Tracker');assert.equal(found.targetToolkit,undefined);
+  await h.action('manual-only-title',SHEET_SEARCH,{query:'Job Application Tracker',search_type:'name',max_results:5});
+  assert.equal(h.cards.length,1);assert.equal(h.executes.length,0);
+  h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();
+ }finally{await h.svc.end();}
+});

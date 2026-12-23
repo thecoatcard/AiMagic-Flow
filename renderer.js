@@ -59,6 +59,7 @@ let chatVoiceState = 'idle';
 let liveVoiceState = 'idle'; // Live Voice call state, see drawLiveVoice
 let composerRevision = 0;
 let voiceComposerRevision = 0;
+let generatedFiles = [];
 let chatStreamSources = [];
 let chatStreamQuote = null;
 let chatActivityView = null; // the live activity line of the reply being written
@@ -649,6 +650,7 @@ async function chatSend() {
   setStreamingState(true);
   chatStopRequested = false;
   chatStreamBuffer = '';
+  generatedFiles = [];
   chatStreamSources = [];
   chatStreamQuote = null;
   chatStreamEl = chatAppendBubble('ai', '', true);
@@ -797,7 +799,7 @@ function looksLikeMarkdown(text) {
   return typeof text === 'string' && MARKDOWN_SIGNS.some((sign) => sign.test(text));
 }
 
-function chatAppendBubble(role, text, streaming = false, sources = [], quote = null, activity = null) {
+function chatAppendBubble(role, text, streaming = false, sources = [], quote = null, activity = null, fileIds = []) {
   const msgsEl = $('aiMagic-chat-messages');
   const welcome = msgsEl.querySelector('.aiMagic-chat-welcome');
   if (welcome) welcome.remove();
@@ -825,6 +827,14 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
     paintChatMarkdown(bubble, text);
     appendChatQuote(bubble, quote);
     appendChatSources(bubble, sources);
+    if(Array.isArray(fileIds))for(const id of fileIds.slice(0,7)){
+      const slot=document.createElement('div');
+      bubble.append(slot);
+      window.api.fileInfo(id).then(file=>{
+        if(file)appendDownload(slot,file);
+        else slot.textContent='Download expired or deleted.';
+      }).catch(()=>{slot.textContent='Download unavailable.';});
+    }
     // A saved reply keeps its activity summary. Bad or missing data simply shows no summary.
     const saved = activity ? AimagicActivity.ActivityView.restore(activity, 'tools') : null;
     if (saved) bubble.prepend(saved.el);
@@ -1013,6 +1023,10 @@ async function deleteConversation(id) {
     return false;
   }
   conversations = remaining;
+  for(const message of conversation.messages){
+    if(Array.isArray(message.fileIds))for(const fileId of message.fileIds.slice(0,7))
+      window.api.deleteFile?.(fileId).catch(()=>{});
+  }
   if(voiceBinding?.conversationId===id){invalidateVoiceBinding();void window.voiceApi?.end();}
   if (activeConversationId === id) startNewChat(false);
   if (!conversations.length) {
@@ -1102,7 +1116,7 @@ function openConversation(id) {
   clearDeferredChatVisuals();
   $('aiMagic-chat-messages').replaceChildren();
   if (!chatHistory.length) $('aiMagic-chat-messages').innerHTML = WELCOME_HTML;
-  chatHistory.forEach((message) => chatAppendBubble(message.role, message.text, false, message.sources, message.quote, message.activity));
+  chatHistory.forEach((message) => chatAppendBubble(message.role, message.text, false, message.sources, message.quote, message.activity, message.fileIds));
   navigateToPage('chat');
   $('aiMagic-chat-input')?.focus();
   scrollChatToBottom();
@@ -1181,6 +1195,38 @@ function chatChunkReceived(chunk) {
   chatStreamScheduler.request();
 }
 
+function appendDownload(host,file) {
+      const card = document.createElement('aside');
+      card.className = 'generated-file';
+      const label = document.createElement('strong');
+      label.textContent = file.name;
+      const status = document.createElement('small');
+      status.textContent = Math.ceil(file.bytes / 1024) + ' KB · Expires ' + new Date(file.expiresAt).toLocaleString();
+      const button = document.createElement('button');
+      button.className = 'btn primary';
+      button.textContent = 'Download';
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          const result = await window.api.downloadFile(file.id);
+          if (!result.cancelled) status.textContent = result.ok ? 'Saved' : result.error || 'Could not save. Choose a new filename.';
+        } catch { status.textContent = 'Could not save this file.'; }
+        finally { button.disabled = false; }
+      };
+      const remove=document.createElement('button');
+      remove.className='btn';
+      remove.textContent='Delete file';
+      remove.onclick=async()=>{
+        if(!await window.confirmFlowAction('Delete file?', 'Remove this download from this device?', 'Delete'))return;
+        try{
+          if(await window.api.deleteFile(file.id))card.replaceChildren('File deleted');
+          else status.textContent='This file is no longer available.';
+        }catch{status.textContent='Could not delete file.';}
+      };
+      card.append(label,status,button,remove);
+      host.append(card);
+}
+
 function chatStreamDone(fullText) {
   if (!chatStreaming) return;
   cancelPendingStreamPaint();
@@ -1207,10 +1253,12 @@ function chatStreamDone(fullText) {
     paintChatMarkdown(chatStreamEl, finalText);
     appendChatQuote(chatStreamEl, chatStreamQuote);
     appendChatSources(chatStreamEl, chatStreamSources);
+    if(fullText)for(const file of generatedFiles)appendDownload(chatStreamEl,file);
+
     appendAiCopyAction(row, finalText);
     chatStreamEl = null;
   }
-  chatHistory.push({ role: 'model', text: finalText, sources: chatStreamSources, quote: chatStreamQuote, ...(activity ? { activity } : {}) });
+  chatHistory.push({ role: 'model', text: finalText, ...(fullText&&generatedFiles.length?{fileIds:generatedFiles.map(f=>f.id)}:{}), sources: chatStreamSources, quote: chatStreamQuote, ...(activity ? { activity } : {}) });
   chatStreamBuffer = '';
   saveChatHistory();
   if (pinned) scrollChatToBottom();
@@ -1751,6 +1799,7 @@ window.api.onShown(() => {
 window.api.onChunk(chatChunkReceived);
 window.api.onToolActivity?.(chatToolActivity);
 window.api.onChatMetrics?.(metrics => { if (chatStreaming) chatActivityView?.setMetrics(metrics); });
+window.api.onGeneratedFile?.(card => { generatedFiles.push(card); });
 window.api.onSources((sources) => { chatStreamSources = Array.isArray(sources) ? sources : []; });
 window.api.onMarketQuote((quote) => { chatStreamQuote = quote; });
 window.api.onDone(chatStreamDone);

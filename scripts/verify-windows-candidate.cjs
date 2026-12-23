@@ -29,8 +29,18 @@ async function verify() {
   assert.equal(yaml.files[0].sha512, sha512);
   assert.ok((await fs.stat(exe + '.blockmap')).size > 0);
   const entries=listPackage(join(dist,'win-unpacked','resources','app.asar')).map(name=>name.replaceAll('\\','/').replace(/^\//,''));
-  for(const name of ['flow-live-tools.js','flow-live-voice.js','flow-voice-wiring.js','flow-google-read-scope.js','flow-skills.js','flow-auto-approval.js','flow-approvals.js','renderer.js','preload.js','flow-hig-polish.css','flow-read-provenance.js','flow-assistant-answer-policy.js','flow-dist/flow-engine.js','scheduled-tasks-device.js','chat-render-scheduler.js','chat-event-batcher.js','chat-performance.js','chat-error-policy.js','chat-activity.js','flow-composio-tools.js','flow-dist/chat-markdown-renderer.js'])
+  for(const name of ['flow-live-tools.js','flow-live-voice.js','flow-voice-wiring.js','flow-google-read-scope.js','flow-skills.js','anthropic-skills.js','skills-ui.js','skills-ui.css','chat-artifacts.js','flow-vault.js','document-skills/anthropic/NOTICE.md','flow-auto-approval.js','flow-approvals.js','renderer.js','preload.js','flow-hig-polish.css','flow-read-provenance.js','flow-assistant-answer-policy.js','flow-dist/flow-engine.js','scheduled-tasks-device.js','chat-render-scheduler.js','chat-event-batcher.js','chat-performance.js','chat-error-policy.js','chat-activity.js','flow-composio-tools.js','flow-dist/chat-markdown-renderer.js'])
     assert.ok(entries.includes(name),'Missing runtime file: '+name);
+  const {anthropicSkills}=require('../anthropic-skills');
+  assert.equal(anthropicSkills.length,19);
+  assert.ok(entries.includes('document-skills/anthropic/THIRD_PARTY_NOTICES.md'));
+  for(const skill of anthropicSkills){
+    if(skill.id==='anthropic-doc-coauthoring')continue;
+    for(const file of ['SKILL.md','LICENSE.txt']){
+      const required='document-skills/anthropic/'+skill.id.slice('anthropic-'.length)+'/'+file;
+      assert.ok(entries.includes(required),'Missing skill reference: '+required);
+    }
+  }
   for(const name of ['.git','.agents','.claude','AGENTS.md','CLAUDE.md'])
     assert.ok(!entries.some(entry=>entry===name||entry.startsWith(name+'/')),'Unexpected development content: '+name);
   console.log('Verified installer, update manifest, and required packaged runtime assets for ' + version);

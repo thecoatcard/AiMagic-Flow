@@ -10,7 +10,7 @@ function fixture(){
 }
 test('curated catalog is private, fixed, informational and per-account',()=>{
  const h=fixture(), r=h.registry;const first=r.list().skills;
- assert.deepEqual(first.map(x=>[x.id,x.installed,x.enabled]),[['notion-notes',true,true],['gmail-workflow',false,false],['sheets-workflow',false,false]]);
+ assert.deepEqual(first.slice(0,3).map(x=>[x.id,x.installed,x.enabled]),[['notion-notes',true,true],['gmail-workflow',false,false],['sheets-workflow',false,false]]);
  assert.ok(first.every(x=>!Object.hasOwn(x,'note')&&x.version==='1.0.0'&&x.permissions.length));
  assert.equal(r.set({id:'gmail-workflow',enabled:true}).ok,false);
  assert.equal(r.set({id:'gmail-workflow',installed:true,enabled:false}).ok,true);
@@ -49,4 +49,35 @@ test('native discovery strips spoofed top-level guidance and attaches only stati
  const yes=await call('matched','Write my Notion study notes',2);assert.equal(yes.localWorkflow[0].id,'notion-notes');assert.match(yes.localWorkflow[0].guidance,/brute force/);assert.doesNotMatch(JSON.stringify(yes.localWorkflow),/external spoof/);
  registry.set({id:'notion-notes',enabled:false});const off=await call('disabled','Write my Notion notes',3);assert.equal(off.localWorkflow,undefined);
  native.endAll();
+});
+test('all 19 Anthropic controls gate intent guidance and preserve account defaults',()=>{
+ const h=fixture(),r=h.registry;
+ const examples={
+ 'academy-guide':'learn Claude','algorithmic-art':'generative art','brand-guidelines':'brand guidelines',
+ 'canvas-design':'make a poster','claude-api':'use the Claude API','discernment-nudge':'evaluate options',
+ 'doc-coauthoring':'write a proposal',docx:'create a Word document','frontend-design':'create a landing page',
+ 'internal-comms':'write a weekly update','mcp-builder':'build an MCP server',pdf:'make a PDF',
+ pptx:'make a PPT','skill-creator':'create a skill','slack-gif-creator':'make a GIF for Slack',
+ 'theme-factory':'create a color palette','web-artifacts-builder':'build an interactive dashboard',
+ 'webapp-testing':'test my website',xlsx:'create an Excel sheet'};
+ const rows=r.list().skills.filter(x=>x.toolkit==='anthropic');
+ assert.equal(rows.length,19);
+ for(const row of rows){
+  const slug=row.id.slice(10),query=examples[slug];
+  assert.ok(query,row.id);assert.ok(row.installed);assert.ok(!('trigger' in row));
+  assert.equal(row.enabled,['pdf','pptx','docx','xlsx'].includes(slug));
+  for(const enabled of [true,false]){
+   assert.equal(r.set({id:row.id,enabled}).ok,true);
+   assert.equal(r.select(query).some(x=>x.id===row.id),enabled,row.id);
+   assert.equal(r.guidance(query).includes(row.name+' guidance'),enabled,row.id);
+   assert.equal(!!r.voiceHint(query)?.some(x=>x.id===row.id),enabled,row.id);
+   if(row.category==='Documents'){
+    const instruction=require('../chat-artifacts').artifactInstruction(slug,r.guidance(query,slug));
+    assert.equal(instruction.includes(row.name+' guidance'),enabled);
+    assert.match(instruction,/JSON object/);
+   }
+  }
+ }
+ h.account('other');assert.equal(r.list().skills.filter(s=>s.toolkit==='anthropic'&&s.enabled).length,4);
+ h.account('first');assert.equal(r.list().skills.filter(s=>s.toolkit==='anthropic'&&s.enabled).length,0);
 });
