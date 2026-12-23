@@ -1,6 +1,7 @@
 /* Model-authored static vectors are an intentionally tiny SVG subset. Parse
  * inert XML, reject anything outside the grammar, and rebuild in a detached
  * document. No CSS, scripts, external references, URL-bearing attrs or IDs. */
+import { makeDiagramPalette } from './chat-diagram-theme.mjs';
 const NS='http://www.w3.org/2000/svg';
 const XMLNS='http://www.w3.org/2000/xmlns/';
 const TAGS=new Set('svg g rect circle ellipse line polyline polygon path text tspan title desc'.split(' '));
@@ -12,6 +13,8 @@ const GEOMETRY={
   polyline:new Set(['points']),polygon:new Set(['points']),path:new Set(['d']),
   text:new Set(['x','y','dx','dy']),tspan:new Set(['x','y','dx','dy']),title:new Set(),desc:new Set(),
 };
+const SEMANTIC={ink:'ink',muted:'muted',primary:'primary','primary-border':'primaryBorder',decision:'decision','decision-border':'decisionBorder',storage:'storage','storage-border':'storageBorder',terminal:'terminal','terminal-border':'terminalBorder',neutral:'neutral','neutral-border':'neutralBorder',edge:'edge'};
+const PALETTE_KEY=Symbol('palette');
 const THEME={ink:'--ink',muted:'--ink-2',accent:'--brand',surface:'--panel',border:'--line',success:'--ok',warning:'--warn',danger:'--danger'};
 const N='[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][-+]?\\d+)?';
 const NUM=new RegExp('^'+N+'$'), NUM_LIST=new RegExp('^'+N+'(?:[ ,\\t\\n\\r]+'+N+')*$');
@@ -24,22 +27,37 @@ function values(s,min,max){
   if(list.length<min||list.length>max||!list.every(finite))fail();
   return list.map(Number);
 }
-function resolveColor(value,doc,cache) {
-  if(value==='none')return value;
-  if(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value))return value;
-  const key=value==='currentColor'?'ink':value;
-  if(!Object.hasOwn(THEME,key))fail();
-  if(cache.has(key))return cache.get(key);
+function themeColor(key,doc,cache) {
+  const cacheKey='theme:'+key;
+  if(cache.has(cacheKey))return cache.get(cacheKey);
   const probe=doc.createElement('span');probe.hidden=true;probe.style.color='var('+THEME[key]+')';doc.body.append(probe);
   const resolved=doc.defaultView.getComputedStyle(probe).color;probe.remove();
-  // Resolve CSS Color 4/mixed palette values to a plain RGB color using a
-  // trusted local canvas (not user-provided CSS or image data).
+  // Resolve CSS Color 4/mixed palette values through trusted local CSS only.
   const canvas=doc.createElement('canvas');canvas.width=canvas.height=1;
   const ctx=canvas.getContext('2d');ctx.fillStyle=resolved;ctx.fillRect(0,0,1,1);
   const [r,g,b,a]=ctx.getImageData(0,0,1,1).data;
   if(a!==255)fail();
-  const color='rgb('+r+', '+g+', '+b+')';cache.set(key,color);return color;
-
+  const color='rgb('+r+', '+g+', '+b+')';cache.set(cacheKey,color);return color;
+}
+function resolveColor(value,doc,cache) {
+  if(value==='none')return value;
+  if(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value))return value;
+  const key=value==='currentColor'?'ink':value;
+  if(Object.hasOwn(SEMANTIC,key)){
+    if(!cache.has(PALETTE_KEY)){
+      cache.set(PALETTE_KEY,makeDiagramPalette({
+        surface:themeColor('surface',doc,cache),ink:themeColor('ink',doc,cache),
+        muted:themeColor('muted',doc,cache),brand:themeColor('accent',doc,cache),
+        highContrast:doc.documentElement.dataset.palette==='high-contrast',
+      }));
+    }
+    const color=cache.get(PALETTE_KEY)[SEMANTIC[key]];
+    if(!/^#[0-9a-f]{6}$/i.test(color))fail();
+    // Store only opaque numeric colors, never CSS/URI supplied by the model.
+    return 'rgb('+[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)).join(', ')+')';
+  }
+  if(!Object.hasOwn(THEME,key))fail();
+  return themeColor(key,doc,cache);
 }
 function attribute(name,value,tag,doc,cache){
   if(value.length>4096||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value))fail();

@@ -44,7 +44,7 @@ test('main chat visual policy survives actual gateway payload; source-only and t
   await streamFlowChat({gatewayUrl:'https://gateway.aimagic.test',accessToken:'test-token',text:prompt,systemInstruction:sys,tools:[],
    fetchImpl:async(_url,init)=>{body=JSON.parse(init.body);return new Response('event: started\ndata: {"event_id":"e1","request_id":"req"}\n\nevent: delta\ndata: {"event_id":"e2","request_id":"req","text":"Fixture"}\n\nevent: completed\ndata: {"event_id":"e3","request_id":"req"}\n\n',{status:200,headers:{'Content-Type':'text/event-stream'}});}
   });
-  const p=body.input.systemInstruction;assert.match(p,/actively consider a compact visual/i);assert.match(p,/skip decoration, trivial questions/i);assert.match(p,/raw svg fenced block is source code/i);assert.match(p,/no CSS, styles, IDs/i);assert.match(p,/no raster\/photorealism claim/i);assert.match(p,/no extra tool call/i);assert.match(p,/Connected-app actions are not exposed/);
+  const p=body.input.systemInstruction;assert.match(p,/actively consider a compact visual/i);assert.match(p,/skip decoration, trivial questions/i);assert.match(p,/raw svg fenced block is source code/i);assert.match(p,/no CSS, styles, IDs/i);assert.match(p,/no raster\/photorealism claim/i);assert.match(p,/no extra tool call/i);assert.match(p,/primary \/ primary-border/i);assert.match(p,/storage \/ storage-border/i);assert.match(p,/ink for text on tinted regions/i);assert.match(p,/generous spacing/i);assert.match(p,/Connected-app actions are not exposed/);
  }
  const main=require('node:fs').readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8');
  assert.match(main,/notes:quick\|\|notes\.some\([\s\S]*?READ-ONLY EXPORT:[\s\S]*?\?notes:\[CHAT_VISUAL_NOTE,\.\.\.notes\]/);

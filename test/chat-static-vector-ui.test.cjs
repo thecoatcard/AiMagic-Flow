@@ -19,11 +19,24 @@ if(!process.versions.electron){
   const fence=(kind,content)=>'\x60\x60\x60'+kind+'\n'+content+'\n\x60\x60\x60';
   const svg=body=>'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240">'+body+'</svg>';
   const example=svg('<title>Java compilation and execution</title><desc>Source is compiled to bytecode, then executed by JVM.</desc><g fill="surface" stroke="accent" stroke-width="2"><rect x="12" y="55" width="170" height="65" rx="12"/><rect x="235" y="55" width="170" height="65" rx="12"/><rect x="458" y="55" width="170" height="65" rx="12"/></g><g stroke="muted" stroke-width="2"><line x1="182" y1="87" x2="229" y2="87"/><line x1="405" y1="87" x2="452" y2="87"/></g><g fill="accent"><polygon points="229 82 235 87 229 92"/><polygon points="452 82 458 87 452 92"/></g><g fill="ink" text-anchor="middle" font-size="18"><text x="97" y="95">Java source</text><text x="320" y="95">Bytecode</text><text x="543" y="95">JVM</text><text x="320" y="156" font-size="14" fill="muted">Compiler transforms code; JVM runs bytecode.</text></g>');
+  const spatial='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 410"><title>Java JVM memory model: stack vs heap</title><desc>Two thread-local stack frames contain local variables and references to objects in the shared heap.</desc>'
+   +'<text x="24" y="34" font-size="26" font-weight="700" fill="ink">JVM memory at a glance</text><text x="24" y="58" font-size="14" fill="muted">Local method state lives in a thread stack; objects live in the shared heap.</text>'
+   +'<rect x="24" y="85" width="345" height="285" rx="14" fill="neutral" stroke="neutral-border" stroke-width="1.4"/><rect x="471" y="85" width="345" height="285" rx="14" fill="neutral" stroke="neutral-border" stroke-width="1.4"/>'
+   +'<g fill="ink"><text x="44" y="116" font-size="20" font-weight="700">Thread stack</text><text x="491" y="116" font-size="20" font-weight="700">Shared heap</text><text x="44" y="136" font-size="13">Method frames (LIFO)</text><text x="491" y="136" font-size="13">Objects and their fields</text></g>'
+   +'<rect x="44" y="151" width="305" height="77" rx="10" fill="primary" stroke="primary-border" stroke-width="2"/><rect x="44" y="245" width="305" height="77" rx="10" fill="primary" stroke="primary-border" stroke-width="2"/>'
+   +'<g fill="ink"><text x="60" y="174" font-size="16" font-weight="600">methodA()</text><text x="60" y="196" font-size="13">local int: 42</text><text x="60" y="214" font-size="13">userRef: object A</text><text x="60" y="268" font-size="16" font-weight="600">main()</text><text x="60" y="290" font-size="13">local boolean: true</text><text x="60" y="308" font-size="13">listRef: object B</text></g>'
+   +'<rect x="491" y="151" width="305" height="77" rx="10" fill="storage" stroke="storage-border" stroke-width="2"/><rect x="491" y="245" width="305" height="77" rx="10" fill="storage" stroke="storage-border" stroke-width="2"/>'
+   +'<g fill="ink"><text x="507" y="174" font-size="16" font-weight="600">Object A  ·  User</text><text x="507" y="196" font-size="13">name: "Ada"</text><text x="507" y="214" font-size="13">id: 101</text><text x="507" y="268" font-size="16" font-weight="600">Object B  ·  ArrayList</text><text x="507" y="290" font-size="13">size: 2</text><text x="507" y="308" font-size="13">elements: [A, …]</text></g>'
+   +'<g stroke="edge" stroke-width="2"><line x1="349" y1="205" x2="485" y2="205"/><line x1="349" y1="299" x2="485" y2="299"/></g><g fill="edge"><polygon points="485 200 491 205 485 210"/><polygon points="485 294 491 299 485 304"/><text x="420" y="195" font-size="12" text-anchor="middle">reference</text><text x="420" y="289" font-size="12" text-anchor="middle">reference</text></g>'
+   +'<g fill="ink" font-size="13"><text x="44" y="347">Each thread has its own stack.</text><text x="491" y="347">Reachable objects may be shared.</text></g><text x="24" y="397" fill="muted" font-size="12">Illustrative concept; actual JVM memory layout depends on implementation.</text></svg>';
   const render=async(text,streaming=false)=>run(`(()=>{const out=document.getElementById('out');out.innerHTML=AiMagicMessageRenderer.render(${JSON.stringify(text)},{streaming:${streaming}});if(!${streaming})AiMagicMessageRenderer.hydrate(out);})()`);
   const safeText='Java source becomes bytecode, which the JVM executes.\n\n'+fence('flow-svg',example);
   await render(safeText,true);assert.ok(await run("document.querySelector('[data-kind=flow-svg] .aiMagic-rich-pending')&&!document.querySelector('[data-kind=flow-svg] svg')"));
   await render(safeText);await wait("!!document.querySelector('[data-kind=flow-svg] .flow-diagram-card svg')");
   assert.equal(await run("document.querySelector('[data-kind=flow-svg] svg').getAttribute('aria-label')"),'Java compilation and execution');
+  await render('The stack holds frames and references; heap objects may be shared.\n\n'+fence('flow-svg',spatial));
+  await wait("!!document.querySelector('[data-kind=flow-svg] .flow-diagram-card svg')");
+  const {makeDiagramPalette,rgbToHex,contrast}=await import(require('node:url').pathToFileURL(path.join(__dirname,'../chat-diagram-theme.mjs')).href);
   const palettes=['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast'];
   let colors=new Set();
   for(const size of [[1100,900],[480,580]]){
@@ -31,14 +44,21 @@ if(!process.versions.electron){
    for(const theme of palettes){
     await run(`(()=>{const r=document.documentElement,t=${JSON.stringify(theme)};r.classList.remove('theme-dark','theme-light');delete r.dataset.palette;if(['dark','light'].includes(t))r.classList.add('theme-'+t);else if(t!=='system'){r.dataset.palette=t;r.classList.add(t==='coatcard-light'?'theme-light':'theme-dark')}})()`);
     await delay(120);
-    const m=await run("(()=>{const node=document.querySelector('[data-kind=flow-svg] svg'),canvas=node.closest('.aiMagic-mermaid'),r=node.getBoundingClientRect(),c=canvas.getBoundingClientRect();return {width:r.width,height:r.height,canvas:c.width,ink:node.querySelector('g[font-size]').getAttribute('fill'),text:node.textContent,script:node.querySelectorAll('script,foreignObject,image').length}})()");
+    const m=await run("(()=>{const node=document.querySelector('[data-kind=flow-svg] svg'),canvas=node.closest('.aiMagic-mermaid'),r=node.getBoundingClientRect(),c=canvas.getBoundingClientRect();return {width:r.width,height:r.height,canvas:c.width,ink:node.querySelector('text').getAttribute('fill'),text:node.textContent,script:node.querySelectorAll('script,foreignObject,image').length,rects:[...node.querySelectorAll('rect')].map(x=>({fill:x.getAttribute('fill'),stroke:x.getAttribute('stroke')})),raw:(()=>{const read=v=>{const p=document.createElement('span');p.hidden=true;p.style.color='var('+v+')';document.body.append(p);const c=getComputedStyle(p).color;p.remove();return c};return {surface:read('--panel'),ink:read('--ink'),muted:read('--ink-2'),brand:read('--brand'),highContrast:document.documentElement.dataset.palette==='high-contrast'}})()}})()");
     assert.ok(m.width>0&&m.height>0&&m.width<=m.canvas+1,JSON.stringify({size,theme,m}));
-    assert.match(m.ink,/^rgb/);assert.ok(m.text.includes('Java source'));assert.equal(m.script,0);colors.add(m.ink);
-    if(size[0]===1100&&theme==='coatcard-dark'&&process.env.AIMAGIC_STATIC_VECTOR_SNAPSHOT_DIR){
+    assert.match(m.ink,/^rgb/);assert.ok(m.text.includes('Thread stack')&&m.text.includes('Shared heap'));assert.equal(m.script,0);colors.add(m.ink);
+    const roles=['neutral','neutral','primary','primary','storage','storage'];
+    const expected=makeDiagramPalette(m.raw);
+    for(let i=0;i<roles.length;i++){
+      const role=roles[i],fill=rgbToHex(m.rects[i].fill),border=rgbToHex(m.rects[i].stroke),ink=rgbToHex(m.ink);
+      assert.equal(fill,expected[role],theme+' '+role);assert.equal(border,expected[role+'Border'],theme+' '+role+' border');
+      assert.ok(contrast(ink,fill)>=4.5&&contrast(border,fill)>=3,JSON.stringify({theme,role,fill,border,ink}));
+    }
+    if(size[0]===1100&&['coatcard-dark','coatcard-light'].includes(theme)&&process.env.AIMAGIC_STATIC_VECTOR_SNAPSHOT_DIR){
       const dir=fs.realpathSync.native(process.env.AIMAGIC_STATIC_VECTOR_SNAPSHOT_DIR),tmp=fs.realpathSync.native(os.tmpdir());
       assert.ok(path.dirname(dir).toLowerCase()===tmp.toLowerCase()&&path.basename(dir).startsWith('flow-vector-snapshot-'));
       const painted=new Promise(resolve=>win.webContents.once('paint',(_e,_d,img)=>resolve(img)));win.webContents.invalidate();
-      const img=await Promise.race([painted,delay(1000).then(()=>win.webContents.capturePage())]);assert.ok(!img.isEmpty());fs.writeFileSync(path.join(dir,'java-compilation-vector.png'),img.toPNG());
+      const img=await Promise.race([painted,delay(1000).then(()=>win.webContents.capturePage())]);assert.ok(!img.isEmpty());fs.writeFileSync(path.join(dir,'jvm-stack-heap-'+theme+'.png'),img.toPNG());
     }
    }
   }
@@ -47,16 +67,34 @@ if(!process.versions.electron){
   await wait("!!document.querySelector('.flow-diagram-viewport svg')");
   await run("document.querySelector('.flow-diagram-dialog .flow-diagram-download').click()");
   await wait("savedVectors.length===1");const expanded=await run("savedVectors[0]");
-  const {parseAsset}=require('../chat-asset-download');assert.ok(parseAsset(expanded));assert.equal(expanded.kind,'diagram');assert.match(expanded.content,/Java source/);
+  const {parseAsset}=require('../chat-asset-download');assert.ok(parseAsset(expanded));assert.equal(expanded.kind,'diagram');assert.match(expanded.content,/Thread stack/);assert.match(expanded.content,/Shared heap/);
   await run("document.querySelector('.flow-diagram-close').click()");await wait("!document.querySelector('.flow-diagram-dialog')");
   await run("document.querySelector('[data-kind=flow-svg] .flow-diagram-download').click()");await wait("savedVectors.length===2");assert.ok(parseAsset(await run('savedVectors[1]')));
+  // Exercise all semantic pairs on every theme, including decision/terminal,
+  // and confirm the expanded viewer refreshes the same opaque palette.
+  const roleNames=['primary','decision','storage','terminal','neutral'];
+  const roleProbe=svg('<title>Semantic palette fixture</title>'+roleNames.map((role,i)=>'<rect x="'+(12+i*124)+'" y="20" width="110" height="60" rx="8" fill="'+role+'" stroke="'+role+'-border" stroke-width="2"/>').join('')+'<rect x="12" y="100" width="60" height="35" fill="#336699"/><text x="20" y="157" fill="ink">Fixture</text>');
+  await render(fence('flow-svg',roleProbe));
+  await run("document.querySelector('[data-kind=flow-svg] .flow-diagram-expand').click()");
+  await wait("!!document.querySelector('.flow-diagram-viewport svg')");
+  for(const theme of palettes){
+    await run(`(()=>{const r=document.documentElement,t=${JSON.stringify(theme)};r.classList.remove('theme-dark','theme-light');delete r.dataset.palette;if(['dark','light'].includes(t))r.classList.add('theme-'+t);else if(t!=='system'){r.dataset.palette=t;r.classList.add(t==='coatcard-light'?'theme-light':'theme-dark')}})()`);
+    await delay(140);
+    const pair=await run("(()=>{const inSvg=document.querySelector('[data-kind=flow-svg] svg'),exSvg=document.querySelector('.flow-diagram-viewport svg');const read=s=>[...s.querySelectorAll('rect')].map(x=>({fill:x.getAttribute('fill'),stroke:x.getAttribute('stroke')}));return {inline:read(inSvg),expanded:read(exSvg),ink:inSvg.querySelector('text').getAttribute('fill')}})()");
+    assert.deepEqual(pair.inline,pair.expanded,theme+' expanded theme matches inline');
+    for(const p of pair.inline.slice(0,5)){const fill=rgbToHex(p.fill),border=rgbToHex(p.stroke),ink=rgbToHex(pair.ink);assert.ok(contrast(ink,fill)>=4.5&&contrast(border,fill)>=3,JSON.stringify({theme,p}));}
+    assert.equal(pair.inline[5].fill,'#336699',theme+' explicit hex remains unchanged');
+  }
+  await run("document.querySelector('.flow-diagram-dialog .flow-diagram-download').click()");
+  await wait("savedVectors.length===3");assert.ok(parseAsset(await run('savedVectors[2]')));
+  await run("document.querySelector('.flow-diagram-close').click()");await wait("!document.querySelector('.flow-diagram-dialog')");
   const attacks=[
     svg('<script>window.__pwned=1</script>'),svg('<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">evil</div></foreignObject>'),
     svg('<image href="https://example.invalid/x"/>'),svg('<a href="javascript:alert(1)"><text>bad</text></a>'),
     svg('<rect onload="alert(1)" width="50" height="20"/>'),svg('<rect style="fill:url(https://example.invalid/x)"/>'),
     svg('<style>@import "https://example.invalid/x";</style>'),svg('<rect fill="url(&#x68;ttps://example.invalid/x)"/>'),
     svg('<use href="#foo"/>'),svg('<rect xml:base="https://example.invalid/"/>'),svg('<animate attributeName="x"/>'),
-    svg('<g xmlns="http://www.w3.org/1999/xhtml"><div/></g>'),svg('<rect id="bad"/>'),svg('<rect fill="var(--bad)"/>'),
+    svg('<g xmlns="http://www.w3.org/1999/xhtml"><div/></g>'),svg('<rect id="bad"/>'),svg('<rect fill="var(--bad)"/>'),svg('<rect fill="primary-border url(https://example.invalid/x)"/>'),svg('<rect stroke="decision-border;stroke:url(https://example.invalid/x)"/>'),
     '<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]>'+svg('<text>&x;</text>'),
     '<?xml-stylesheet href="https://example.invalid/x"?>'+svg('<text>bad</text>'),
     svg('<path d="M0 0 L1e309 3"/>'),svg('<g>'.repeat(14)+'</g>'.repeat(14)),svg('<rect/>'.repeat(301)),svg('<text>'+'a'.repeat(70000)+'</text>'),
@@ -69,7 +107,7 @@ if(!process.versions.electron){
   assert.equal(await run("document.querySelectorAll('#out .aiMagic-rich-pending[role=status]').length"),attacks.length);
   assert.ok(await run("!document.querySelector('#out img,#out iframe,#out script,#out foreignObject')"));
   assert.equal(await run("window.__pwned||0"),0);
-  assert.equal(external,0);console.log('18 theme/viewport fits, two native-validated SVG exports, '+attacks.length+' hostile cases safely shown as source.');
+  assert.equal(external,0);console.log('18 theme/viewport fits, 9 expanded semantic palettes, three native-validated SVG exports, '+attacks.length+' hostile cases safely shown as source.');
   win.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
 }
