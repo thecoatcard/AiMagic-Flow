@@ -42,7 +42,11 @@ function codeDeliverable(phrase,formats){
 
 // Strip only recognized design-skill preambles before creation commands.
 function normalizeFileCommand(prompt){
- const s=String(prompt||'').trim().replace(/[\u2018\u2019]/g,"'");
+ let s=String(prompt||'').trim().replace(/[\u2018\u2019]/g,"'");
+ // Markdown headings and a role-only preamble are presentation syntax, not
+ // different user intents. Keep actual task prose intact for the planner.
+ s=s.replace(/^#{1,6}\s+(?=(?:please\s+)?(?:create|make|generate|prepare|produce|write|build|design|draft|export|give|save|convert)\b)/i,'');
+ s=s.replace(/^(?:Act as|You are) [^\r\n]{1,180}[.!]\s*\n+\s*(?:#{1,6}\s+)?(?=(?:please\s+)?(?:create|make|generate|prepare|produce|write|build|design|draft|export|give|save|convert)\b)/i,'');
  const named='(?:visual[ -]presentation|powerpoint(?:\\s*[\\u00b7+/]\\s*pptx)?|pptx)';
  const names='(?:the\\s+|your\\s+)?'+named+'(?:\\s+skill)?(?:\\s*(?:,|and|\\+)\\s*(?:the\\s+|your\\s+)?'+named+'(?:\\s+skill)?){0,2}\\s*(?:skills?)?';
  const lead=new RegExp('^(?:please\\s+)?(?:use|using|apply|applying)\\s+'+names+'\\s*(?:to\\s+|[,.:;]\\s*|and\\s+|\\n\\s*)(?=(?:please\\s+)?(?:create|make|generate|prepare|produce|build|design|draft|export|give)\\b)','i');
@@ -71,9 +75,45 @@ function stagedArtifact(prompt){
  if(before.length<4||!after)return null;
  return {before,after};
 }
+// Topic bullets such as 'Streams from files' are educational concepts. Mask
+// only bare resource mentions inside descriptive bullets, never an explicit
+// retrieval, ownership, attached-source, or authorization instruction.
+function sourceTextForRouting(text){
+ return text.replace(/^([^\S\r\n]*[-*+]\s+)([^\r\n]{1,240})$/gm,(line,lead,body)=>{
+  if(/\b(?:create|make|generate|prepare|read|retrieve|fetch|extract|analy[sz]e|check|export|review|summari[sz]e|search|use|upload|download|access|inspect|attached|uploaded|my|our|personal|private|connected|actual|saved|existing|the)\b/i.test(body))return line;
+  return lead+body.replace(/\b(?:from|using|based on)\s+(?:files?|messages?)\b/gi,v=>' '.repeat(v.length));
+ });
+}
+function structuredDeliverables(text,formats){
+ // A declared final-deliverables section is an output contract. Do not infer
+ // separate files from device names, sample code, or reference sections.
+ const lines=String(text).split(/\r?\n/);
+ const start=lines.findIndex(line=>/^\s*#{1,6}\s*(?:\d+[.)]\s*)?(?:final\s+)?(?:deliverables|output files|requested outputs)\s*:?\s*$/i.test(line));
+ if(start<0)return null;
+ const end=lines.findIndex((line,i)=>i>start&&/^\s*#{1,6}\s+/.test(line));
+ const rows=lines.slice(start+1,end<0?lines.length:end).map(line=>line.match(/^\s*(?:[-*+]|\d+[.)])\s+(.+)$/)?.[1]).filter(Boolean);
+ if(!rows.length)return null;
+ const items=[];const append=(kind,role,relationship)=>{if(!items.some(x=>x.kind===kind))items.push({kind,role,...(relationship&&{relationship})});};
+ for(const row of rows){
+  let kind=null;
+  if(/\b(?:powerpoint|pptx|presentation|slide deck)\b/i.test(row))kind='pptx';
+  else if(/\bpdf\b/i.test(row))kind='pdf';
+  else if(/\b(?:docx|word document)\b/i.test(row))kind='docx';
+  else if(/\b(?:xlsx|excel workbook|spreadsheet)\b/i.test(row))kind='xlsx';
+  else if(/\bjava source files?\b|\.java\b/i.test(row))kind='java';
+  else if(/\b(?:practice exercises|exercises and solutions)\b/i.test(row))kind='exercises';
+  else if(/\bcheat sheet\b|\bquick[- ]reference\b/i.test(row))kind='cheat-sheet';
+  else if(/\b(?:quality verification report|verification report)\b/i.test(row))kind='verification';
+  if(!kind)continue;
+  append(kind,kind===formats[0]?'primary':'dependent',kind==='pdf'&&formats[0]==='pptx'&&/\b(?:version|copy|mirror)\b/i.test(row)?'mirror':undefined);
+ }
+ if(!items.some(x=>x.role==='primary'))return null;
+ return items;
+}
 function routeFiles(prompt){
   const s=normalizeFileCommand(prompt);
   const routingText=maskQuotedTitle(s);
+  const sourceRoutingText=sourceTextForRouting(routingText);
   const restrictions=sourceRestrictions(routingText);
   // Do not turn an explicit code/specification-only request into a file.
   if(/\b(?:do not|don't|never)\s+(?:actually\s+)?(?:create|generate|produce|export|save)\s+(?:an?\s+|the\s+|any\s+)?(?:actual\s+)?(?:pdf|docx|word document|pptx?|powerpoint|file|presentation|slide deck|xlsx|excel workbook|csv|txt|json)\b/i.test(routingText)||/\b(?:only (?:give|provide|write|show)|give|provide|write|show)\s+(?:me\s+)?(?:the\s+)?(?:source\s+)?(?:code|script|instructions|outline|specification)\s+only\b/i.test(routingText))return null;
@@ -126,6 +166,7 @@ function routeFiles(prompt){
   if(codeDeliverable(primary,primaryFormats))return null;
   const target=suffix?primaryPhrase(suffix):primary;
   const formats=formatsIn(target);
+  const deliverables=structuredDeliverables(s,formats);
   if(unsupportedFormats.test(target))
     return {formats:[],error:'That export format is unavailable. Choose PDF, DOCX, PPTX, XLSX, CSV, JSON or TXT.'};
   if(!formats.length)return null;
@@ -138,6 +179,10 @@ function routeFiles(prompt){
     return {formats,source:'web',app:null,query:explicitSource.query,research:explicitSource,synthesize:true};
   }
 
+  const explicitAttachment=/\b(?:from|using|based on|read(?:ing)?|analy[sz](?:e|ing)|review(?:ing)?|extract(?:ing)?|inspect(?:ing)?)\s+(?:(?:my|our|the|this|that)\s+)?(?:uploaded|attached|provided|saved)\s+(?:[A-Za-z0-9_-]+\s+){0,3}(?:files?|documents?|pdf|spreadsheet|csv)\b/i.test(sourceRoutingText);
+  const previousAnswer=/\b(?:based on|using|from)\s+(?:the\s+)?(?:above|previous|earlier|last)\s+(?:answer|response|results?|analysis|notes?)\b/i.test(sourceRoutingText);
+  if(explicitAttachment&&!previousAnswer)return {formats:[],error:'Read or attach the exact source file first, then request a local file of the verified results.'};
+
   // Ownership and explicit input-source grammar establish a private source.
   // "About Slack" and "how to use Notion" are public subjects, not sources.
   const hits=new Set();
@@ -145,14 +190,14 @@ function routeFiles(prompt){
     const owned=new RegExp('\\b(?:my|our|connected|personal|private|company|workspace)\\s+(?:(?:recent|latest|unread|sent|work|actual|existing|saved)\\s+){0,3}'+re.source,'i');
     const explicit=new RegExp('\\b(?:from|using|based on|fetch(?:ing)?|retrieve|read|check|export|summari[sz](?:e|ing)|review)\\s+(?:(?:my|our|the|connected|personal|recent|latest|unread|sent|actual|existing|saved)\\s+){0,4}'+re.source,'i');
     const actualData=/\b(?:using|based on)\s+(?:my|our)\s+(?:actual|existing|saved)\s+(?:gmail|emails?|inbox|mailbox|notion|google sheets?|slack|github|outlook|calendar|messages?|files?|google drive|google docs)\b/i.test(s);
-    if((!tutorial&&owned.test(routingText))||(explicit.test(routingText)&&(!tutorial||actualData)))hits.add(app);
+    if((!tutorial&&owned.test(sourceRoutingText))||(explicit.test(sourceRoutingText)&&(!tutorial||actualData)))hits.add(app);
   }
   // Coordinated private requests can omit a second ownership/source prefix.
   // A connector following "and"/"plus" is treated as a second source only
   // once the user has established a first private source.
   if(hits.size)for(const [app,re] of APP_TARGETS){
     const coordinated=new RegExp('\\b(?:and|plus|along with)\\s+(?:(?:my|our|the|connected|recent|latest)\\s+){0,3}'+re.source,'i');
-    if(coordinated.test(routingText))hits.add(app);
+    if(coordinated.test(sourceRoutingText))hits.add(app);
   }
   const web=!restrictions.noWeb&&/\b(?:today|yesterday|news|latest|current|recent|this week|web search|online research|search the web|live prices?)\b/i.test(routingText);
   const publicSource=!restrictions.noWeb&&/\b(?:web search|search the web|online research|public (?:web|sources?|research)|(?:today(?:'s)?|latest|current)\s+(?:[a-z]+\s+){0,3}(?:news|headlines))\b/i.test(routingText);
@@ -172,7 +217,7 @@ function routeFiles(prompt){
   const synthesize=/\b(?:summari[sz](?:e|ing)|summary|digest|analysis|analy[sz]e|compare|comparison|findings|overview|brief(?:ing)?|recommendations?|research report|report)\b/i.test(s);
   const query=source==='web'?(suffix?s.slice(0,s.lastIndexOf(suffix)).replace(/\b(?:as|in|into|to)\s*$/i,'').replace(/^(?:(?:please|can you|could you|would you)\s+)*(?:create|make|generate|prepare|produce|write|build|draft|export|give(?: me)?|save|convert|download)\s+(?:an?\s+|the\s+)?(?:report|summary|brief|document|file)?\s*/i,''):s.slice(prefix.length))
     .replace(/^(?:of|on|about|for|from|with|using|based on|explaining|summari[sz]ing|describing|regarding)\s+/i,'').trim():undefined;
-  return {formats,source,app,...(query!==undefined&&{query}),...((synthesize&&source!=='model'||source==='history'&&formats.some(f=>f==='pptx')&&!/\b(?:verbatim|as[ -]is|exactly as (?:written|shown)|without (?:changes|summari[sz]ing)|raw export)\b/i.test(s))&&{synthesize:true})};
+  return {formats,source,app,...(deliverables&&{deliverables}),...(query!==undefined&&{query}),...((synthesize&&source!=='model'||source==='history'&&formats.some(f=>f==='pptx')&&!/\b(?:verbatim|as[ -]is|exactly as (?:written|shown)|without (?:changes|summari[sz]ing)|raw export)\b/i.test(s))&&{synthesize:true})};
 }
 function artifactIntent(prompt){return routeFiles(prompt)?.formats[0]||null;}
 function xlsxLimitations(prompt){

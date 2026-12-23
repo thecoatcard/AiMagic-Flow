@@ -85,6 +85,7 @@ const {searchBingRss}=require('./chat-public-rss');
 const { publicQueryAllowed, searchStatusMessage } = require('./chat-query-plan');
 const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsVisibleSourceSlides,newsCoverageError,shouldComposeNewsLocally}=require('./chat-artifact-news');
 const {collectResearchArtifact,validateResearchArtifact}=require('./chat-research-artifact');
+const {artifactIntentCandidate,classifySemanticArtifact}=require('./chat-artifact-semantic-intent');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -1366,7 +1367,16 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     const controlDeclarations = documentAttachments ? [] : controlTool.declarations();
     const directNews = !documentAttachments && !images.length && publicQueryAllowed(prompt) && planNewsSearch(prompt, normalizedHistory);
     const plainGreeting = !documentAttachments && isBareChatGreeting({ text: prompt, history: normalizedHistory, images });
-    const format = !quick && !documentAttachments && !images.length && !continuation && files.routeFiles(prompt);
+    let format = !quick && !documentAttachments && !images.length && !continuation && files.routeFiles(prompt);
+    if(!format&&!quick&&!documentAttachments&&!images.length&&!continuation&&!controller.signal.aborted){
+      const candidate=artifactIntentCandidate(prompt);
+      if(candidate){
+        const result=await telemetry.trackTool('Identify artifact intent',()=>classifySemanticArtifact({prompt,candidate,stream:measuredStream,auth,signal:controller.signal}),controller.signal);
+        if(result?.aborted||controller.signal.aborted){send('chat:done',null);return;}
+        const usage=normalizeUsage(result?.usage);if(usage)flowEngine.recordUsage(usage);
+        format=result?.route||null;
+      }
+    }
     // An explicit, fully specified simple label chain has no missing facts and
     // needs no model, file planner, web lookup or connected-app action. The
     // actual renderer still validates this canonical flow-svg and owns export.
