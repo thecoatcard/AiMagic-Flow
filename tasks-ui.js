@@ -10,7 +10,7 @@
   const zone = localZone === 'Asia/Calcutta' ? 'Asia/Kolkata' : localZone;
   const EXAMPLE = 'Check my job application emails every day at 8 PM';
   $('tasks-zone').textContent = zone + ' (local time)';
-  const state = { epoch:0, authenticated:false, identity:null, listPhase:'idle', listError:'', listManual:false, seq:0, runSeq:0, list:[], selected:null, runs:[], busy:new Set(), preview:null, previewSeq:0, createRequest:null, runRequests:new Map(), draft:null };
+  const state = { epoch:0, authenticated:false, identity:null, listPhase:'idle', listError:'', listManual:false, seq:0, runSeq:0, list:[], deleted:[], archiveOpen:false, supportsDelete:false, selected:null, runs:[], busy:new Set(), preview:null, previewSeq:0, createRequest:null, runRequests:new Map(), draft:null };
   const visible = () => !page.hidden && $('settings-main').contains(page);
   const active = e => e === state.epoch && state.authenticated;
   const node = (tag, cls, text) => {
@@ -66,7 +66,7 @@
     for (const [k,v] of entries) { dl.append(node('dt','',k),node('dd','',v||'Not available')); }
     return dl;
   };
-  const states = {active:'Active',paused:'Paused',completed:'Completed',pending:'Pending',queued:'Queued',running:'Running',waiting_device:'Waiting for device',succeeded:'Succeeded',failed:'Failed',cancelled:'Cancelled',unknown:'Outcome unknown',handed_off:'Handed off · not executed'};
+  const states = {active:'Active',paused:'Paused',completed:'Completed',deleted:'Deleted',pending:'Pending',queued:'Queued',running:'Running',waiting_device:'Waiting for device',succeeded:'Succeeded',failed:'Failed',cancelled:'Cancelled',unknown:'Outcome unknown',handed_off:'Handed off · not executed'};
   const badge = (status) => {const b=node('span','tasks-badge',states[status]||'Unknown');b.dataset.state=status;return b;};
 
   function syncControls() {
@@ -97,15 +97,15 @@
       const text=state.listPhase==='loading'||state.listPhase==='idle'?'Loading scheduled tasks…':
         state.listPhase==='error'?state.listError+' Refresh to try again.':
         'No scheduled tasks yet. Create your first check above.';
-      list.append(node('div','tasks-empty',text));return;
+      list.append(node('div','tasks-empty',text));
     }
-    for (const task of state.list) {
-      if (!task?.id) continue;
+    const renderCard=(task,target)=>{
+      if (!task?.id) return;
       const card=node('article','tasks-card');
       const header=node('div','tasks-card-heading');
       header.append(node('h3','',task.title||'Scheduled task'),badge(task.status));
       card.append(header,details([
-        ['Schedule',schedule(task.schedule)],['Next run',task.status==='paused'?'Paused':when(task.nextRunAt,task.timezone)],['Access',scope(task.scope)],...(task.deviceBound?[['Device','Creating Flow installation']]:[])
+        ['Schedule',schedule(task.schedule)],['Next run',task.status==='paused'?'Paused':task.status==='deleted'?'Not scheduled':when(task.nextRunAt,task.timezone)],['Access',scope(task.scope)],...(task.deviceBound?[['Device','Creating Flow installation']]:[])
       ]));
       if (task.unreadCount>0) card.append(node('p','tasks-unread-label',task.unreadCount+' unread result'+(task.unreadCount===1?'':'s')));
       const actions=node('div','tasks-actions');
@@ -113,7 +113,18 @@
       if (task.status==='active'||task.status==='paused') actions.append(button(task.status==='active'?'Pause':'Resume',()=>mutate(task,task.status==='active'?'pause':'resume'),mutating));
       if (task.status==='active') actions.append(button('Run now',()=>mutate(task,'runNow'),mutating));
       actions.append(button('View history',()=>openHistory(task),false));
-      card.append(actions);list.append(card);
+      if(state.supportsDelete&&task.status!=='deleted'){
+        const remove=button('Delete',()=>deleteTask(task),mutating);remove.classList.add('tasks-delete');actions.append(remove);
+      }
+      card.append(actions);target.append(card);
+    };
+    for(const task of state.list)renderCard(task,list);
+    if(state.deleted.length){
+      const archive=node('details','tasks-deleted');archive.open=state.archiveOpen;
+      const summary=node('summary','tasks-deleted-summary',`Deleted schedules (${state.deleted.length})`);
+      const items=node('div','tasks-deleted-list');archive.append(summary,items);
+      for(const task of state.deleted)renderCard(task,items);
+      archive.addEventListener('toggle',()=>{if(archive.isConnected)state.archiveOpen=archive.open;});list.append(archive);
     }
   }
   async function loadList({quiet=false,force=false,manual=false}={}) {
@@ -130,8 +141,10 @@
       if (visible()) renderList();
       return;
     }
-    const changed=JSON.stringify(state.list)!==JSON.stringify(result.items);
-    state.list=result.items;state.listPhase='loaded';paintBadge();
+    const deleted=Array.isArray(result.deletedItems)?result.deletedItems:[];
+    const supported=Array.isArray(result.deletedItems);
+    const changed=JSON.stringify(state.list)!==JSON.stringify(result.items)||JSON.stringify(state.deleted)!==JSON.stringify(deleted)||state.supportsDelete!==supported;
+    state.list=result.items;state.deleted=deleted;state.supportsDelete=supported;state.listPhase='loaded';paintBadge();
     // Loading -> empty is still a real visual state change, even if [] equals [].
     if (visible()&&(changed||!quiet||previousPhase!=='loaded'||!state.list.length)) renderList();
     if (!quiet || previousPhase==='error') message();
@@ -183,6 +196,24 @@
     state.busy.delete('history');
     if (!r?.ok||!Array.isArray(r.items)) { message(errorText(r,'Could not load run history.'),true);$('tasks-runs').replaceChildren(node('p','tasks-empty','Run history could not be loaded. Open history again to retry.'));return; }
     state.runs=r.items;renderHistory();
+  }
+  async function deleteTask(task){
+    const e=state.epoch,key='task:'+task.id;
+    if(!state.supportsDelete||state.busy.has(key)||!state.list.some(t=>t.id===task.id))return;
+    state.busy.add(key);renderList();
+    let confirmed=false;
+    try{confirmed=await window.confirmFlowAction('Delete this schedule?','Future runs stop. An already-started run may finish. Run history stays available.','Delete');}catch{}
+    if(!active(e))return;
+    if(!confirmed||!state.list.some(t=>t.id===task.id)){state.busy.delete(key);renderList();return;}
+    message('Deleting schedule.');
+    const r=await call('deleteTask',{id:task.id,confirmed:true});
+    if(!active(e))return;
+    state.busy.delete(key);
+    if(!r?.ok||r.item?.status!=='deleted'||r.item?.id!==task.id){message(errorText(r,'Could not confirm schedule deletion. Refresh before retrying.'),true);renderList();return;}
+    state.runRequests.delete(task.id);state.list=state.list.filter(t=>t.id!==task.id);state.deleted=[r.item,...state.deleted.filter(t=>t.id!==task.id)];
+    if(state.selected?.id===task.id){state.selected=r.item;void openHistory(r.item,{scroll:false});}
+    paintBadge();renderList();message('Schedule deleted. Run history is under Deleted schedules.');
+    await loadList({quiet:true,force:true});
   }
   async function mutate(task,method) {
     const e=state.epoch,key='task:'+task.id;if(state.busy.has(key))return;
@@ -249,7 +280,7 @@
     state.busy.delete('create');
     if(!r?.ok){if(r?.previewChanged)closePreview();message(errorText(r,'Task creation could not be confirmed. Retry to check the same request.'),true);syncControls();return;}
     if(r.item){state.list=[r.item,...state.list.filter(t=>t.id!==r.item.id)];paintBadge();renderList();}
-    closePreview();input.value='';syncControls();message('Task created. You can pause it or view its history at any time.');await loadList({quiet:true,force:true});
+    closePreview();input.value='';syncControls();message('Task created. You can manage it or view its history at any time.');await loadList({quiet:true,force:true});
   }
   function reset(session) {
     const authenticated=session?.authenticated===true;
@@ -258,7 +289,7 @@
     if(authenticated && state.authenticated && state.identity===identity)return;
     state.epoch++;state.authenticated=authenticated;state.identity=identity;state.seq++;state.runSeq++;state.previewSeq++;
     state.listPhase='idle';state.listError='';state.listManual=false;
-    state.list=[];state.runs=[];state.selected=null;state.draft=null;state.busy.clear();state.runRequests.clear();
+    state.list=[];state.deleted=[];state.archiveOpen=false;state.supportsDelete=false;state.runs=[];state.selected=null;state.draft=null;state.busy.clear();state.runRequests.clear();
     input.value='';closePreview();$('tasks-runs').replaceChildren();$('tasks-history-name').textContent='';$('tasks-history').hidden=true;paintBadge();renderList();syncControls();
     if(!state.authenticated) {message('Sign in to use scheduled tasks.');$('tasks-list').replaceChildren(node('div','tasks-empty','Sign in to see your tasks.'));}
     else if(!bridge()) {message('Scheduled tasks are not available in this version.',true);$('tasks-list').replaceChildren(node('div','tasks-empty','Tasks are currently unavailable.'));}

@@ -60,3 +60,7 @@
   box-shadow:inset 3px 0 0 var(--brand);
 }
 .aimagic-frame #nav > #tasks-nav { min-height:34px; }
+.tasks-deleted { margin: 16px 0 0; min-width:0; }
+.tasks-deleted-summary { cursor:pointer; font-weight:600; color:var(--ink-2); padding:8px 0; overflow-wrap:anywhere; }
+.tasks-deleted-list { display:grid; gap:10px; margin-top:8px; }
+.tasks-actions .tasks-delete { color:var(--rec); }

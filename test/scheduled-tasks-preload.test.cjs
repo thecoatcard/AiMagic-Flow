@@ -46,6 +46,8 @@ if(!process.versions.electron){
     assert.deepEqual(review,{ok:true,manualReview:true,instruction:'Review report',status:'succeeded'});
     assert.equal(JSON.parse(calls[4].req.body).leaseToken,'private-lease');
     assert.equal(JSON.parse(calls[4].req.body).status,'succeeded');
+    const beforeDelete=calls.length;assert.equal((await other.webContents.executeJavaScript('api.tasks.deleteTask({id:"t1",confirmed:true})')).ok,false);assert.equal((await run('api.tasks.deleteTask({id:"t1"})')).ok,false);assert.equal(calls.length,beforeDelete);
+    assert.equal((await run('api.tasks.deleteTask({id:"t1",confirmed:true,account:"attacker"})')).ok,true);assert.equal(calls.at(-1).url,'https://fixture.invalid/v1/flow/tasks/t1/delete');assert.deepEqual(JSON.parse(calls.at(-1).req.body),{confirmed:true});
     win.destroy();other.destroy();app.exit(0);
   }).catch(error=>{console.error(error);app.exit(1)});
 }

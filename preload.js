@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('api', {
     runs: (p) => ipcRenderer.invoke('tasks:runs', {id:p?.id}),
     pause: (p) => ipcRenderer.invoke('tasks:pause', {id:p?.id}),
     resume: (p) => ipcRenderer.invoke('tasks:resume', {id:p?.id}),
+    deleteTask: (p) => ipcRenderer.invoke('tasks:delete', {id:p?.id,confirmed:p?.confirmed===true}),
     runNow: (p) => ipcRenderer.invoke('tasks:run-now', {id:p?.id,clientRequestId:p?.clientRequestId}),
     markRead: (p) => ipcRenderer.invoke('tasks:mark-read', {id:p?.id,runId:p?.runId}),
     reviewDevice: (p) => ipcRenderer.invoke('tasks:review-device', {id:p?.id,runId:p?.runId}),

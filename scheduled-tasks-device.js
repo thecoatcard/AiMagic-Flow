@@ -17,9 +17,10 @@ function operation(name, params = {}) {
   switch(name) {
     case 'preview': return schedule ? ['POST', '/preview', { instruction, timezone }, true] : null;
     case 'create': return schedule && previewTime && confirmed === true && requestId(clientRequestId) ? ['POST', '', { instruction, timezone, confirmed:true, clientRequestId, ...(expectedNextRunAt!==undefined&&{expectedNextRunAt}) }] : null;
-    case 'list': return ['GET', '', undefined, true];
+    case 'list': return ['GET', '?includeDeleted=1', undefined, true];
     case 'runs': return item && ['GET', item+'/runs', undefined, true];
     case 'pause': case 'resume': return item && ['POST', item+'/'+name, {}];
+    case 'deleteTask': return item && confirmed===true ? ['POST',item+'/delete',{confirmed:true}]:null;
     case 'runNow': return item && requestId(clientRequestId) && ['POST', item+'/run-now', {clientRequestId}];
     case 'markRead': return item && isId(runId) && ['POST', item+'/runs/'+runId+'/read', {}];
     default:return null;
@@ -86,7 +87,7 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
         if(next){token=typeof next==='string'?next:next.accessToken; if(token)continue;}
       }
       if([502,503,504].includes(response.status) && retrySafe && attempt<2){await delay(250*(attempt+1));continue;}
-      if((response.status===404 && (route==='' || route==='/preview' || route==='/device/heartbeat')) || response.status===501) {
+      if((response.status===404 && (route==='' || route==='?includeDeleted=1' || route==='/preview' || route==='/device/heartbeat')) || response.status===501) {
         return ERROR(UNAVAILABLE,{unavailable:true});
       }
       let data;
@@ -96,6 +97,7 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
         if(response.status===400 && data?.code==='INVALID_SCHEDULE' && bounded(data.error,300)) return ERROR(data.error);
         if(response.status===409 && data?.code==='PRIVATE_CONNECTION_REQUIRED') return ERROR('Connect one verified personal Gmail account before scheduling this check.');
         if(response.status===409 && data?.code==='TASK_PREVIEW_CHANGED') return ERROR('The next run time changed. Preview the schedule again before confirming.',{previewChanged:true});
+        if(response.status===409 && data?.code==='TASK_DELETED')return ERROR('This schedule was deleted and cannot run or resume.');
         if(response.status===409 && data?.code==='DEVICE_OFFLINE') return ERROR('The scheduled device is offline. Reconnect and refresh.');
         // Backend messages may contain technical internals; expose only known status.
         return ERROR(response.status===409?'This task changed or is already being reviewed. Refresh and try again.':response.status===401||response.status===403?'Scheduled tasks are not authorized for this account.':'Scheduled task request could not be completed.');
@@ -160,8 +162,8 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
     } finally {reviewBusy=false;}
   }
   function register(ipcMain) {
-    for(const name of ['preview','create','list','runs','pause','resume','runNow','markRead']) {
-      ipcMain.handle('tasks:'+({runNow:'run-now',markRead:'mark-read'}[name]||name),(e,p)=>trusted(e)?api(name,p):ERROR('Not allowed.'));
+    for(const name of ['preview','create','list','runs','pause','resume','deleteTask','runNow','markRead']) {
+      ipcMain.handle('tasks:'+({runNow:'run-now',markRead:'mark-read',deleteTask:'delete'}[name]||name),(e,p)=>trusted(e)?api(name,p):ERROR('Not allowed.'));
     }
     ipcMain.handle('tasks:review-device',reviewDevice);
   }

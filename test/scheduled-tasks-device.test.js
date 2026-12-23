@@ -17,7 +17,7 @@ const claim={ok:true,claim:{task:{id:'t1',scope:{kind:'device',app:'device',oper
 test('allowlisted paths, bodies, strict IDs and confirmation; no arbitrary path or account fields',async()=>{
  const f=fixture();const handlers={};
  f.tasks.register({handle:(n,fn)=>handlers[n]=fn});
- assert.equal(Object.keys(handlers).length,9);
+ assert.equal(Object.keys(handlers).length,10);
  assert.equal((await handlers['tasks:list']({sender:f.e.sender,senderFrame:{}})).ok,false);
  assert.equal((await handlers['tasks:create'](f.e,{instruction:'Remind me',timezone:'Asia/Kolkata',clientRequestId:'c1'})).ok,false);
  assert.equal((await handlers['tasks:runs'](f.e,{id:'../user'})).ok,false);
@@ -148,4 +148,12 @@ test('Gmail creation has a distinct bounded deadline for ownership verification'
  const h=fixture({requestTimeoutMs:20,createTimeoutMs:30,fetch:()=>new Promise(()=>{})});
  assert.match((await h.tasks.api('create',{instruction:'Check my Gmail',timezone:'Asia/Kolkata',confirmed:true,clientRequestId:'timeout'})).error,/timed out/);
  assert.equal(h.calls.length,1);
+});
+
+test('confirmed task deletion is strictly scoped, never retried, and archive capability is explicit',async()=>{
+ const f=fixture();const handlers={};f.tasks.register({handle:(n,fn)=>handlers[n]=fn});
+ assert.equal((await handlers['tasks:delete'](f.e,{id:'task-1'})).ok,false);assert.equal((await handlers['tasks:delete'](f.e,{id:'../bad',confirmed:true})).ok,false);assert.equal((await handlers['tasks:delete']({sender:f.e.sender,senderFrame:{}},{id:'task-1',confirmed:true})).ok,false);assert.equal(f.calls.length,0);
+ assert.equal((await handlers['tasks:delete'](f.e,{id:'task-1',confirmed:true,account:'other'})).ok,true);assert.equal(f.calls[0].url,'https://test.invalid/v1/flow/tasks/task-1/delete');assert.deepEqual(JSON.parse(f.calls[0].body),{confirmed:true});
+ assert.equal((await f.tasks.api('list')).ok,true);assert.match(f.calls[1].url,/\?includeDeleted=1$/);
+ const g=fixture({fetch:async()=>json({ok:false},503)});assert.equal((await g.tasks.api('deleteTask',{id:'task-1',confirmed:true})).ok,false);assert.equal(g.calls.length,1);
 });

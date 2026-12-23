@@ -36,19 +36,20 @@ if (!process.versions.electron) {
     const win=new BrowserWindow({show:false,width:1100,height:800,useContentSize:true,webPreferences:{preload,sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
     let auth={authenticated:true,phase:'authenticated',email:'fixture@example.invalid'};
     const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
-    const calls=[],tasks=[],runs=[];
+    const calls=[],tasks=[],runs=[],deleted=[];
     const preview={title:'Job application email check',instruction:'Check my job application emails every day at 8 PM',timezone:'Asia/Kolkata',
       schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'search',resource:'Job application emails'},nextRunAt:'2026-12-24T14:30:00.000Z',warnings:['Only read-only checks are permitted.']};
-    let offline=false,delayPreview=null;
+    let offline=false,delayPreview=null,archiveSupported=true;
     const handlers={
       'auth:session-status':()=>auth,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:[]}),
       'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
       'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false,expiresAt:null}),
-      'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>offline?{ok:false,error:'Tasks temporarily unavailable'}:{ok:true,items:tasks},
+      'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>offline?{ok:false,error:'Tasks temporarily unavailable'}:{ok:true,items:tasks,...(archiveSupported&&{deletedItems:deleted})},
       'tasks:preview':async p=>{if(delayPreview)await delayPreview;return offline?{ok:false,error:'Tasks temporarily unavailable'}:{ok:true,preview:{...preview,instruction:p.instruction}};},
       'tasks:create':p=>{assert.equal(p.confirmed,true);assert.ok(p.clientRequestId);tasks.push({...preview,id:'task-1',status:'active',unreadCount:0});return {ok:true,item:tasks[0]};},
       'tasks:pause':p=>{assert.equal(p.id,'task-1');tasks[0].status='paused';return {ok:true,item:tasks[0]};},
       'tasks:resume':p=>{assert.equal(p.id,'task-1');tasks[0].status='active';return {ok:true,item:tasks[0]};},
+      'tasks:delete':p=>{assert.deepEqual(p,{id:'task-1',confirmed:true});const [item]=tasks.splice(tasks.findIndex(t=>t.id===p.id),1);item.status='deleted';item.nextRunAt=null;deleted.push(item);return {ok:true,item};},
       'tasks:runs':p=>({ok:true,items:runs.filter(r=>r.taskId===p.id)}),
       'tasks:run-now':p=>{assert.equal(p.id,'task-1');assert.ok(p.clientRequestId);runs.push({id:'run-1',taskId:'task-1',scheduledAt:preview.nextRunAt,status:'succeeded',summary:'Synthetic result: no application updates',unread:true,finishedAt:preview.nextRunAt});tasks[0].unreadCount=1;return {ok:true,run:runs[0]};},
       'tasks:mark-read':p=>{assert.deepEqual(p,{id:'task-1',runId:'run-1'});runs[0].unread=false;tasks[0].unreadCount=0;return {ok:true};},
@@ -114,6 +115,18 @@ if (!process.versions.electron) {
         if(['coatcard-dark','coatcard-light','high-contrast'].includes(palette))await shot(width+'-'+palette);
       }
     }
+    // Cancel is nondestructive; confirm removes the schedule from the active
+    // list but retains its exact old results in an expandable archive.
+    await run(()=>{window.confirmFlowAction=async()=>false;[...document.querySelectorAll('.tasks-card button')].find(b=>b.textContent==='Delete').click();});
+    await delay(40);assert.equal(calls.filter(x=>x.ch==='tasks:delete').length,0);assert.equal(tasks.length,1);
+    await run(()=>{window.confirmFlowAction=async()=>true;[...document.querySelectorAll('.tasks-card button')].find(b=>b.textContent==='Delete').click();});
+    await waitFor(()=>document.querySelector('.tasks-deleted-summary')?.textContent.includes('Deleted schedules (1)'));
+    assert.equal(calls.filter(x=>x.ch==='tasks:delete').length,1);assert.equal(tasks.length,0);
+    await run(()=>document.querySelector('.tasks-deleted-summary').click());
+    await waitFor(()=>document.querySelector('.tasks-deleted[open] .tasks-card')?.checkVisibility());
+    assert.deepEqual(await run(()=>[...document.querySelectorAll('.tasks-deleted .tasks-card button')].map(b=>b.textContent)),['View history']);
+    await run(()=>document.querySelector('.tasks-deleted .tasks-card button').click());
+    await waitFor(()=>document.getElementById('tasks-runs').textContent.includes('Synthetic result'));
     tasks.push({...preview,id:'device-1',title:'Desktop review',scope:{kind:'device',app:'device',operation:'review_handoff'},status:'active',unreadCount:0});
     runs.push({id:'run-device',taskId:'device-1',scheduledAt:preview.nextRunAt,status:'waiting_device',unread:false});
     win.webContents.send('tasks:updated',{});
@@ -126,13 +139,17 @@ if (!process.versions.electron) {
     await waitFor(()=>document.getElementById('aiMagic-chat-input').value==='Review synthetic desktop checklist');
     assert.equal(normalChat,0);
     await run(()=>document.getElementById('tasks-nav').click());
+    archiveSupported=false;await run(()=>document.getElementById('tasks-refresh').click());await waitFor(()=>!document.querySelector('.tasks-delete'));
+    archiveSupported=true;await run(()=>document.getElementById('tasks-refresh').click());await waitFor(()=>document.querySelector('.tasks-delete')?.checkVisibility());
     offline=true;
     await run(()=>document.getElementById('tasks-refresh').click());await waitFor(()=>document.getElementById('tasks-status').textContent.includes('temporarily unavailable'));
     offline=false;let release;delayPreview=new Promise(resolve=>release=resolve);
     await run(()=>{document.getElementById('tasks-example').click();document.getElementById('tasks-preview-button').click()});
+    await run(()=>{window.confirmFlowAction=()=>new Promise(resolve=>{window.releaseDelete=resolve});document.querySelector('.tasks-delete').click();});
+    await waitFor(()=>typeof window.releaseDelete==='function');
     auth={authenticated:false,phase:'signed-out'};win.webContents.send('auth:session-changed',auth);
     await waitFor(()=>document.getElementById('tasks-instruction').disabled&&!document.getElementById('tasks-list').textContent.includes('Job application'));
-    release();await delay(200);
+    await run(()=>window.releaseDelete(true));release();await delay(200);assert.equal(calls.filter(x=>x.ch==='tasks:delete').length,1);
     assert.ok(await run(()=>document.getElementById('tasks-preview').hidden&&document.getElementById('tasks-history').hidden&&document.getElementById('tasks-nav-unread').hidden));
     assert.equal(external,0);assert.equal(normalChat,0);
     console.log('Verified 18 actual Electron layout/theme combinations, preview confirmation, mutations, notifications, offline, account reset.');
