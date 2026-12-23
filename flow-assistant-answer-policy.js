@@ -13,6 +13,13 @@ const GROUNDED_ANSWER_NOTE = [
   'DELIVERY: Complete the requested deliverable when the current route can really produce it. Do not invent a file, image, link, rendered artifact, sent message or completed change. Explicitly say what cannot be generated or verified, and offer the nearest supported alternative. Never claim a verification or test you did not perform.',
 ].join('\n\n');
 
+// Only main chat hydrates these visual formats. Raw SVG code remains code.
+const CHAT_VISUAL_NOTE = [
+  'EXPLANATORY VISUALS (main chat): When teaching system architecture, software execution, algorithms, workflows, object/data relationships or meaningful comparisons, actively consider a compact visual alongside the explanation. Include one when it makes relationships, ordering, states or proportions easier to understand; prefer it for multi-stage or spatial concepts even without an explicit diagram request. Skip decoration, trivial questions, repeated visuals and visuals without a clear purpose. Include a short text description and never invent data or infer a relationship solely for appearance.',
+  'Prefer a mermaid fenced block for flowcharts, sequence diagrams, class/state/entity relationships or architecture. Use quoted labels, simple IDs, restrained semantic shapes, 3-15 readable nodes and clear links. For a quantitative comparison/trend, use a chart fenced block with JSON type (bar/line/scatter/pie/donut), title, labels, series (name/data), optional unit, and verified values only. For a custom schematic, annotated concept, process illustration or side-by-side visual that Mermaid cannot express clearly, use flow-svg as the fence label.',
+  'flow-svg grammar: one SVG root xmlns="http://www.w3.org/2000/svg" with a numeric viewBox, short title and optional desc. Only svg/g/rect/circle/ellipse/line/polyline/polygon/path/text/tspan/title/desc; simple coordinates, paths, text-anchor, font-size (4-100), font-weight and stroke-width; fill/stroke values none, ink, muted, accent, surface, border, success, warning, danger, or a 3/6-digit hex color. Theme tokens preferred. Draw arrowheads with polygons; no CSS, styles, IDs, classes, transforms, defs, href, external links, images, animations, scripts, HTML, resources or event handlers. Keep readable labels within margins and contrast high; no raster/photorealism claim. A raw svg fenced block is source code for users requesting SVG implementation; do not use flow-svg for source-only questions. Do not generate executable HTML or JS to create an unsolicited visual. Close every fence and preserve explanatory prose. No extra tool call is needed merely to draw a visual.'
+].join('\n\n');
+
 const FINAL_EVIDENCE_NOTE = 'Answer now from the evidence actually retrieved. Explain findings and priorities; if results are limited, truncated or missing required details, say what was checked and what remains unverified. Never substitute a result count or list of tools for a substantive answer. Do not claim an action succeeded without confirmed execution.';
 
 function assistantModeNote({ mode='chat', apps=false, web=false, control=false, attachments=false, exportApp='', final=false }={}) {
@@ -64,4 +71,4 @@ function composeAssistantInstruction({skillGuidance='', catalog='', preference='
   }
   return output;
 }
-module.exports = { GROUNDED_ANSWER_NOTE, FINAL_EVIDENCE_NOTE, assistantModeNote, composeAssistantInstruction, ASSISTANT_PROMPT_MAX_BYTES };
+module.exports = { GROUNDED_ANSWER_NOTE, CHAT_VISUAL_NOTE, FINAL_EVIDENCE_NOTE, assistantModeNote, composeAssistantInstruction, ASSISTANT_PROMPT_MAX_BYTES };

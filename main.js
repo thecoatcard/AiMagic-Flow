@@ -6,7 +6,7 @@ const { createArtifactOpener } = require('./chat-artifact-open');
 const { createScheduledTasks } = require('./scheduled-tasks-device');
 const { showTaskReviewDialog } = require('./flow-task-review-dialog');
 const { FOLLOWUP_RESEARCH_NOTE } = require('./flow-progress-policy');
-const { composeAssistantInstruction, assistantModeNote, FINAL_EVIDENCE_NOTE } = require('./flow-assistant-answer-policy');
+const { composeAssistantInstruction, assistantModeNote, CHAT_VISUAL_NOTE, FINAL_EVIDENCE_NOTE } = require('./flow-assistant-answer-policy');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -1152,7 +1152,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   // Stay inside the backend caps: last 40 turns and 256 KiB of history, 16 KiB system, 48 KiB text.
   const prompt = clipUtf8(rawPrompt, CHAT_LIMITS.text);
   const promptPolicy = {skillGuidance:skillReceipts.remember(skills.guidanceDetails(prompt)),catalog:skills.catalogNote(prompt),preference:rawSystemInstruction ? clipUtf8(rawSystemInstruction, 4096) : ''};
-  const buildSystemInstruction = (...notes) => composeAssistantInstruction({...promptPolicy,notes});
+  const buildSystemInstruction = (...notes) => composeAssistantInstruction({...promptPolicy,notes:quick||notes.some(n=>typeof n==='string'&&n.startsWith('READ-ONLY EXPORT:'))?notes:[CHAT_VISUAL_NOTE,...notes]});
   const allTurns = [];
   if (Array.isArray(history)) {
     for (const item of history) {

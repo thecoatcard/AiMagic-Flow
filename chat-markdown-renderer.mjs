@@ -29,6 +29,7 @@ import dockerfile from 'highlight.js/lib/languages/dockerfile';
 import markdown from 'highlight.js/lib/languages/markdown';
 import { parseChartSpec, renderChartHtml, attachChartTooltip, mountWidget, loadMermaid } from './chat-rich.mjs';
 import { mountStaticDiagram, refreshDiagramViewer } from './chat-diagram-viewer.mjs';
+import { renderStaticVector } from './chat-static-vector.mjs';
 
 const languages = {
   javascript, js: javascript, jsx: javascript,
@@ -78,10 +79,10 @@ function decodeCode(encoded) {
   return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
 }
 
-const RICH_KINDS = new Set(['chart', 'widget', 'mermaid']);
-const RICH_LABEL = { chart: 'Chart', widget: 'Interactive content', mermaid: 'Diagram' };
+const RICH_KINDS = new Set(['chart', 'widget', 'mermaid', 'flow-svg']);
+const RICH_LABEL = { chart: 'Chart', widget: 'Interactive content', mermaid: 'Diagram', 'flow-svg': 'Vector diagram' };
 
-const PLAIN_LANGUAGE = { chart: 'json', widget: 'html' };
+const PLAIN_LANGUAGE = { chart: 'json', widget: 'html', 'flow-svg': 'svg' };
 const CODE_FILE_TYPES = Object.freeze({ javascript:'js',js:'js',jsx:'jsx',typescript:'ts',ts:'ts',tsx:'tsx',python:'py',py:'py',java:'java',html:'html',xml:'xml',css:'css',scss:'scss',json:'json',jsonc:'jsonc',yaml:'yaml',yml:'yaml',sql:'sql',bash:'sh',sh:'sh',shell:'sh',zsh:'zsh',powershell:'ps1',ps1:'ps1',pwsh:'ps1',c:'c',cpp:'cpp','c++':'cpp',cc:'cpp',cxx:'cpp',csharp:'cs','c#':'cs',cs:'cs',go:'go',golang:'go',rust:'rs',rs:'rs',php:'php',ruby:'rb',rb:'rb',kotlin:'kt',kt:'kt',swift:'swift',graphql:'graphql',gql:'graphql',dockerfile:'dockerfile',docker:'dockerfile',markdown:'md',md:'md' });
 function codeDownloadName(language) {
   const key=normalizedLanguage(language);
@@ -256,6 +257,10 @@ function refreshHydratedDiagrams() {
     for (const host of document.querySelectorAll('.aiMagic-rich[data-kind="mermaid"][data-ready]')) {
       try { renderDiagram(host, decodeCode(host.dataset.src)); } catch {}
     }
+    for (const host of document.querySelectorAll('.aiMagic-rich[data-kind="flow-svg"][data-ready]')) {
+      try { renderVector(host,decodeCode(host.dataset.src)); }
+      catch { host.outerHTML=vectorFallback(decodeCode(host.dataset.src)); }
+    }
   });
 }
 function watchDiagramTheme() {
@@ -285,6 +290,16 @@ function renderDiagram(host, code) {
     });
 }
 
+function vectorFallback(code) {
+  return '<div class="aiMagic-rich-pending" role="status">Vector diagram could not be rendered safely. Source shown below.</div>'+renderPlainCode(code,'flow-svg');
+}
+function renderVector(host, code) {
+  const render=()=>renderStaticVector(code);
+  const svg=render();
+  watchDiagramTheme();
+  mountStaticDiagram(host,svg,render);
+}
+
 // Replaces the placeholders in a finished answer with charts, widgets and diagrams. A block that cannot be drawn stays as code.
 function hydrate(container) {
   const selector = '.aiMagic-rich[data-kind]';
@@ -303,6 +318,8 @@ function hydrate(container) {
       attachChartTooltip(host.firstElementChild);
     } else if (kind === 'widget') {
       mountWidget(host, code, window.AiMagicWidgetFrameUrl || FRAME_URL);
+    } else if (kind === 'flow-svg') {
+      try { renderVector(host,code); } catch { host.outerHTML=vectorFallback(code); }
     } else if (kind === 'mermaid') {
       renderDiagram(host, code);
     }

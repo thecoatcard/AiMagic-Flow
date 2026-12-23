@@ -13,14 +13,8 @@ const CHAT_SYSTEM_INSTRUCTION =
   'STRICT RULE — CODE BLOCKS: Never write comments inside code blocks under any circumstance. ' +
   'No //, no /*, no #, no --, no <!-- --> style comments. Zero exceptions. ' +
   'If explanation is needed, write it as plain text OUTSIDE the code block, never inside. ' +
-  'Code blocks must contain only executable code with zero comments. ' +
-  'VISUALS: the chat draws three special fenced blocks. Use one only when a visual is clearly better than text, and keep text answers as text. ' +
-  '(1) ```chart holds one JSON object: {"type":"bar|line|scatter|pie|donut","title":"","subtitle":"","unit":"","labels":["A","B"],"series":[{"name":"S","data":[1,2]}]}. ' +
-  'For scatter, labels are omitted and data is [[x,y],...]. For pie and donut, use one series. Numbers only, at most 8 series and 200 points. ' +
-  '(2) ```mermaid holds Mermaid diagram code (flowchart, sequenceDiagram, classDiagram, stateDiagram, erDiagram, gantt, pie). Use a short Markdown title before the diagram, meaningful node/edge labels, concise groupings and semantic shapes: rounded terminals, diamonds only for decisions, cylinders for data stores, and plain process nodes for steps. For flowcharts use `flowchart TD` or `flowchart LR`, unique simple node IDs and quoted labels (`Api["API Gateway"]`, `Store[("Database")]`, `Start(["Start"])`). Close every shape with its matching delimiter and each subgraph with `end`, keep links between declared nodes, and check the fence and syntax before finishing. Aim for 8–30 nodes and 40 edges per diagram; split a complex architecture and detailed workflows into separately titled diagrams rather than one dense graph. Do not use styling directives, hyperlinks, HTML, click events or embedded images; the app supplies a coordinated theme. Preserve facts, labels, relationships, cardinalities and values; never invent them for decoration. ' +
-  '(3) ```widget holds a small HTML fragment with inline CSS and optional inline script for cards, badges, progress bars, counters or sliders. ' +
-  'It runs in an isolated frame with no network, no external files and no images from the web. Use colors like var(--ink), var(--panel), var(--line) and var(--brand) so it fits both themes. ' +
-  'Put one block per visual, and never wrap these three blocks in another code fence.';
+  'Programming code fences must contain code with zero comments; dedicated visual fences use their documented data or diagram syntax. ' +
+  'VISUALS: use the main chat visual format guidance for purposeful diagrams; keep explicit source-code questions as code.';
 
 const CHAT_DEFAULT_PROMPT =
   'Analyze the visible content and provide the answer. ' +
