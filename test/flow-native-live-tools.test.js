@@ -8,12 +8,16 @@ const {createComposioTools}=require('../flow-composio-tools');
 const {createAutoApprovalPolicy}=require('../flow-auto-approval');
 const settle=async()=>{for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r));};
 const READ='GMAIL_FETCH_EMAILS', THREAD='GMAIL_GET_THREAD', SEARCH='NOTION_SEARCH', BLOCK='NOTION_LIST_BLOCK_CHILDREN', SEND='GMAIL_REPLY_TO_THREAD';
+const GITHUB='GITHUB_GET_REPOSITORY_CONTENT',GIT_LIST='GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER',GIT_GET='GITHUB_GET_REPOSITORY';
 const SHEET='GOOGLESHEETS_GET_VALUES', DRIVE='GOOGLEDRIVE_LIST_FILES', SHEET_ID='fixture-sheet-id';
 const SHEET_SEARCH='GOOGLESHEETS_SEARCH_SPREADSHEETS', SHEET_NAMES='GOOGLESHEETS_GET_SHEET_NAMES', SHEET_VALUES='GOOGLESHEETS_VALUES_GET';
 const SHARING='GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE', FOLDER='GOOGLEDRIVE_FIND_FOLDER', GMAIL_PEOPLE='GMAIL_SEARCH_PEOPLE';
 const CANONICAL_SHEET_QUERY='google sheets get spreadsheet rows find values search sheet';
 const THREAD_ID='19aa12bb34cc56de', MESSAGE_ID='19aa12bb34cc56dd', PAGE_ID='12345678-1234-1234-1234-123456789abc', MARKER='a'.repeat(64);
 const schemas={
+ [GIT_LIST]:{type:'object',properties:{}},
+ [GIT_GET]:{type:'object',properties:{owner:{type:'string'},repo:{type:'string'}},required:['owner','repo']},
+ [GITHUB]:{type:'object',properties:{owner:{type:'string'},repo:{type:'string'},path:{type:'string'},ref:{type:'string'}},required:['owner','repo','path']},
  [READ]:{type:'object',properties:{query:{type:'string'}},required:['query']},
  [THREAD]:{type:'object',properties:{thread_id:{type:'string'}},required:['thread_id']},
  [SEARCH]:{type:'object',properties:{query:{type:'string'}},required:['query']},
@@ -36,7 +40,7 @@ function fixture(opts={}){
    if(opts.beforeRequest) await opts.beforeRequest(path,request);
    if(path.startsWith('/v1/composio/search')){
     if(opts.searchOverride)return opts.searchOverride(new URL(path,'https://fixture.invalid').searchParams.get('q'));
-    const notion=path.toLowerCase().includes('notion'),sheets=path.toLowerCase().includes('sheets');const slugs=sheets?[READ,SHEET,DRIVE]:notion?[SEARCH,BLOCK]:[READ,THREAD,SEND];
+    const notion=path.toLowerCase().includes('notion'),sheets=path.toLowerCase().includes('sheets');const slugs=path.toLowerCase().includes('github')?[GITHUB,GIT_LIST,GIT_GET]:sheets?[READ,SHEET,DRIVE]:notion?[SEARCH,BLOCK]:[READ,THREAD,SEND];
     if(opts.compact)return {status:'available',items:slugs.map(tool=>({tool,summary:tool.toLowerCase()})),resultCount:slugs.length,matchCount:slugs.length,truncated:false};
     return {results:[{primaryToolSlugs:slugs}],toolSchemas:Object.fromEntries(slugs.map(tool=>[tool,{inputSchema:schemas[tool]}]))};
    }
@@ -48,6 +52,9 @@ function fixture(opts={}){
     executes.push(request.body);
     if(opts.execute)return opts.execute(request.body,request.signal);
     const data=({
+     [GITHUB]:{content:'fixture docs'},
+     [GIT_LIST]:[{full_name:'thecoatcard/AiMagicBackend',private:true},{full_name:'thecoatcard/OtherRepo',private:true}],
+     [GIT_GET]:{full_name:'thecoatcard/AiMagicBackend',private:true},
      [READ]:{messages:[{messageId:MESSAGE_ID,threadId:THREAD_ID,subject:'Interview schedule',sender:'Alice',snippet:'Next round'}]},
      [THREAD]:{thread:{id:THREAD_ID,messages:[{sender:'Alice',body:'Please attend on Friday at 10 AM.'}]}},
      [SEARCH]:{object:'list',results:[{object:'page',id:PAGE_ID,title:'Project Atlas'}]},
@@ -60,7 +67,7 @@ function fixture(opts={}){
      [SHEET_VALUES]:{range:'Applications!A1:B3',values:[['Company','Status'],['Fixture Co','Applied'],['Sample Co','Interview']]},
 
     })[request.body.tool];
-    return {successful:true,resultType:'completed',data,...(([READ,THREAD,SEARCH,BLOCK].includes(request.body.tool)||opts.googleProof&&[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES].includes(request.body.tool))&&{readConnectionMarker:MARKER})};
+    return {successful:true,resultType:'completed',data,...(([READ,THREAD,SEARCH,BLOCK,GITHUB,GIT_LIST,GIT_GET].includes(request.body.tool)||opts.googleProof&&[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES].includes(request.body.tool))&&{readConnectionMarker:MARKER})};
    }
    throw Error('unexpected fixture request');
   }});
@@ -752,4 +759,20 @@ test('native Gmail current metadata-only scope projects omitted payload flag on 
   const result=await h.action('gmail-safe',READ,{query:'WANotifier',max_results:2});assert.equal(result?.status,'done');assert.equal(h.cards.length,0);assert.equal(h.executes.length,1);assert.deepEqual(h.executes[0].arguments,{query:'WANotifier',max_results:2,include_payload:false});
   await h.action('gmail-excess',READ,{query:'WANotifier',max_results:3});assert.equal(h.cards.length,1);assert.equal(h.executes.length,1);h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();
  }finally{await h.svc.end();}
+});
+test('native GitHub named repo read and explicit next-turn file read need no cards; secrets and different path remain manual',async()=>{
+ const args={owner:'thecoatcard',repo:'AiMagicBackend',path:'docs.md'},prior='Read docs.md from GitHub thecoatcard/AiMagicBackend repository';
+ const h=fixture({compact:true});await h.svc.start();h.speak(prior);const found=await h.discover('github-discover','GitHub repository content');assert.equal(found.tools[0].tool,GITHUB);
+ const one=await h.action('github-docs',GITHUB,args);assert.equal(one.status,'done');assert.equal(h.cards.length,0);assert.equal(h.executes[0].readConnectionMarker,MARKER);
+ h.session().h.onTurnComplete();h.speak('Read README.md');await h.discover('github-followup','GitHub repository content');const two=await h.action('github-readme',GITHUB,{...args,path:'README.md'});assert.equal(two.status,'done');assert.equal(h.cards.length,0);assert.equal(h.executes.length,2);
+ h.session().h.onTurnComplete();h.speak('Read .env from GitHub thecoatcard/AiMagicBackend repository');await h.discover('github-secret-discover','GitHub repository content');await h.action('github-secret',GITHUB,{...args,path:'.env'});assert.equal(h.cards.length,1);h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();assert.equal(h.session().frames.find(x=>x.id==='github-secret').response.status,'not_run');assert.equal(h.executes.length,2);await h.svc.end();
+});
+
+test('exact reported native turn: named GitHub repo receipt grounds feature follow-up implicit docs.md only on same owner and repo',async()=>{
+ const h=fixture({compact:true});await h.svc.start();h.speak('check my GitHub for AiMagic backend. And explain me what it is.');await h.discover('repo-find','GitHub repository search');
+ const list=await h.action('repo-list',GIT_LIST,{});assert.equal(list.status,'done');assert.equal(h.cards.length,0);
+ const details=await h.action('repo-details',GIT_GET,{owner:'thecoatcard',repo:'AiMagicBackend'});assert.equal(details.status,'done');assert.equal(h.cards.length,0);
+ h.session().h.onTurnComplete();h.speak('Can you tell me what all feature it has?');await h.discover('repo-features','GitHub repository content');
+ const read=await h.action('repo-docs',GITHUB,{owner:'thecoatcard',repo:'AiMagicBackend',path:'docs.md'});assert.equal(read.status,'done');assert.equal(h.cards.length,0);assert.equal(h.executes.length,3);assert.ok(h.executes.every(x=>x.readConnectionMarker===MARKER));
+ await h.action('repo-other',GITHUB,{owner:'thecoatcard',repo:'OtherRepo',path:'README.md'});assert.equal(h.cards.length,1);h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();assert.equal(h.executes.length,3);await h.svc.end();
 });

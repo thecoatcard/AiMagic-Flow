@@ -53,7 +53,7 @@ if(!process.versions.electron){
   await wait("document.querySelectorAll('#aiMagic-chat-messages > .aiMagic-chat-message').length===2");
   await start();assert.equal(await run('voiceBinding.conversationId'),voiceId);
   caption('input','1','What should I check next?');caption('output','2','Check the app at compact and wide window sizes.');
-  send({type:'notice',chatId:callId,message:'Checking release notes'});
+  send({type:'tool-activity',chatId:callId,turnId:'1:1',id:'t1',phase:'start',label:'Read release notes'});
   state('speaking');
   await wait("document.querySelectorAll('.flow-live-conversation .flow-voice-caption').length===2&&document.querySelector('.flow-voice-activity')");
   const measure=()=>run(`(()=>{
@@ -82,6 +82,19 @@ if(!process.versions.electron){
   }
   console.log('Maximum persisted/live column displacement:',maxDisplacement,'px; exceptions:',JSON.stringify(exceptions.map(({label,theme,parity,composer,horizontal})=>({label,theme,parity,composer,horizontal}))));
   if(process.env.AIMAGIC_LIVE_COLUMN_BASELINE!=='1')assert.deepEqual(exceptions,[]);
+  // With the rail closed, the page and composer share a centered 70% width.
+  w.setContentSize(1440,900);await delay(300);
+  await run("setRailCollapsed(false)");await delay(300);
+  const open=await measure();
+  await run("setRailCollapsed(true)");await delay(350);
+  const closed=await measure();
+  const page=await run("(()=>{const r=document.querySelector('.aimagic-chat-page').getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,transition:getComputedStyle(document.querySelector('.aimagic-composer-inner')).transitionDuration}})()");
+  assert.ok(Math.abs(closed.composer.width/page.width-.7)<.015,JSON.stringify({closed,page}));
+  assert.ok(Math.abs((closed.composer.left-page.left)-(page.right-closed.composer.right))<3);
+  assert.ok(closed.composer.width>open.composer.width);
+  assert.ok(Math.abs(closed.host.width-closed.composer.width)<7,JSON.stringify(closed));
+  assert.ok(parseFloat(page.transition)>0);
+  await run("setRailCollapsed(false)");await delay(350);
   // Replacing interim text with final text must not shift either column.
   caption('input','1','What should I check next, specifically?',true);commit('input','1','What should I check next, specifically?');
   caption('output','2','Check the app at compact and wide window sizes. Then test each theme.',true);commit('output','2','Check the app at compact and wide window sizes. Then test each theme.');

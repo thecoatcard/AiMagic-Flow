@@ -1343,3 +1343,10 @@ test('typed Gmail metadata-only projection is narrow and requires authoritative 
   else {assert.equal(t.cards().length,1,kind);assert.equal(t.executes().length,0,kind);t.click('declined');await p;}
  }
 });
+test('typed GitHub repository content uses exact personal read proof without approval and guards wrong path',async()=>{
+ const G='GITHUB_GET_REPOSITORY_CONTENT',marker='a'.repeat(64),args={owner:'thecoatcard',repo:'AiMagicBackend',path:'docs.md'};
+ const schema={type:'object',properties:{owner:{type:'string'},repo:{type:'string'},path:{type:'string'},ref:{type:'string'}},required:['owner','repo','path']};
+ const t=setup({auto:true,userRequest:'Read docs.md from GitHub thecoatcard/AiMagicBackend repository',search:{results:[{primaryToolSlugs:[G]}],toolSchemas:{[G]:{inputSchema:schema}}},meta:{[G]:{version:'v1',readOnly:true}},statusFn:async()=>({toolkit:'github',connectionState:'connected',readConnectionMarker:marker}),executeFn:()=>({resultType:'completed',data:{content:'fixture'},readConnectionMarker:marker})});
+ await search(t,'GitHub repository content');const result=await propose(t,'github-read',G,args);assert.equal(result.status,'done');assert.equal(t.cards().length,0);assert.equal(t.executes()[0].body.readConnectionMarker,marker);assert.ok(t.calls.some(c=>c.path.includes('toolkit=github&readProof=1')));
+ const pending=propose(t,'wrong',G,{...args,path:'other.md'});await t.flush();assert.equal(t.cards().length,1);t.click('declined');assert.equal((await pending).status,'not_run');assert.equal(t.executes().length,1);
+});

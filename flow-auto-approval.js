@@ -15,7 +15,7 @@ const READ_OPERATIONS = new Set([
   'GOOGLEDOCS_GET_DOCUMENT',
   'NOTION_SEARCH','NOTION_SEARCH_NOTION_PAGE','NOTION_RETRIEVE_PAGE','NOTION_GET_PAGE_MARKDOWN','NOTION_FETCH_BLOCK_CONTENTS','NOTION_FETCH_BLOCK_METADATA','NOTION_GET_PAGE','NOTION_GET_BLOCK','NOTION_LIST_BLOCK_CHILDREN','NOTION_QUERY_DATABASE','NOTION_GET_DATABASE',
   'GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER','GITHUB_GET_REPOSITORY','GITHUB_LIST_ISSUES','GITHUB_GET_ISSUE',
-  'GITHUB_LIST_PULL_REQUESTS','GITHUB_GET_PULL_REQUEST','SLACK_LIST_CHANNELS','SLACK_FETCH_CONVERSATION_HISTORY','SLACK_GET_THREAD_REPLIES',
+  'GITHUB_GET_REPOSITORY_CONTENT','GITHUB_LIST_PULL_REQUESTS','GITHUB_GET_PULL_REQUEST','SLACK_LIST_CHANNELS','SLACK_FETCH_CONVERSATION_HISTORY','SLACK_GET_THREAD_REPLIES',
 ]);
 // These operations only create a new otherwise empty personal item, not edit
 // existing/shared resources. The argument shape is also checked independently.
@@ -34,6 +34,8 @@ const APP_TERMS = Object.freeze({
   github: /\b(?:github|repositories|repository|repos?|pull requests?)\b/i,
   slack: /\bslack\b/i,
 });
+const GITHUB_CONTENT='GITHUB_GET_REPOSITORY_CONTENT';
+const GITHUB_READS=new Set([GITHUB_CONTENT,'GITHUB_GET_REPOSITORY','GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER']);
 const READ_INTENT = /\b(?:read|fetch|retrieve|find|search|show|list|get|check|look(?:\s+up)?|review|view|summari[sz]e|count|what|which|how many|tell me)\b/i;
 const CREATE_INTENT = /\b(?:create|make|add|start|prepare)\b/i;
 const NEGATION = /\b(?:not|don['’]t|never|avoid|cancel|stop|ignore|without|except|exclude|excluding|rather than|instead of)\b/i;
@@ -171,10 +173,44 @@ function gmailContextMatches(args, text, previous) {
   return literal.length >= 2 && !/^(?:it|that|them|this|these|those|same|again|all|everything|inbox|mail|mails|email|emails|messages|gmail|unread|is:unread|in:inbox)$/i.test(literal) &&
     (' '+current+' ').includes(' '+literal+' ');
 }
+// Repo content is a read only for the exact path in an explicitly identified
+// owner/repository. Never trust the model's inferred owner, branch, or path.
+function githubSafeContentArgs(args){
+ if(!args||typeof args!=='object'||Array.isArray(args)||!Object.keys(args).every(k=>['owner','repo','path','ref'].includes(k)))return false;
+ const {owner,repo,path,ref}=args;
+ if(typeof owner!=='string'||!/^[a-z0-9][a-z0-9-]{0,99}$/i.test(owner)||typeof repo!=='string'||!/^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(repo)||typeof path!=='string'||path.length>240||!path.split('/').every(seg=>/^[a-z0-9_][a-z0-9_.-]{0,119}$/i.test(seg)))return false;
+ // Only explicitly named ordinary source or documentation files; directories,
+ // dotfiles, key/config material, logs, archives and account data stay manual.
+ if(!/\.(?:md|mdx|rst|txt|adoc|js|mjs|cjs|jsx|ts|tsx|java|kt|py|go|rs|cs|cpp|c|h|rb|php|swift|html|css|scss|sql)$/i.test(path)||/(?:^|[/_.-])(?:env|vault|auth|keystore|keychain|config|settings|backup|account)(?:$|[/_.-])/i.test(path)||/secret|credential|password|token|private[-_]?key|api[-_]?key|id[-_]rsa|id[-_]ed25519/i.test(path))return false;
+ return true;
+}
+function githubContentScope(args,text,previous){
+ if(!githubSafeContentArgs(args))return false;
+ const {owner,repo,path,ref}=args;
+ const spoken=value=>String(value||'').replace(/\s+dot\s+/gi,'.').replace(/\s+slash\s+/gi,'/');
+ const esc=value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ const named=(statement,value,caseInsensitive=true)=>new RegExp('(?:^|[^a-z0-9_.-])'+esc(value)+'(?=$|[^a-z0-9_.-])',caseInsensitive?'i':'').test(spoken(statement));
+ const namedPath=statement=>new RegExp('(?:^|[^a-z0-9_./-])'+esc(path)+'(?=$|[^a-z0-9_./-])').test(spoken(statement));
+ const target=statement=>named(statement,owner)&&named(statement,repo);
+ const currentRead=safeRequestText(text)&&READ_INTENT.test(text)&&!WRITE_INTENT.test(text)&&! /\b(?:gmail|notion|slack|google drive|google docs|google sheets|calendar|outlook)\b/i.test(text);
+ if(!currentRead||!namedPath(text))return false;
+ if(ref!==undefined&&(!/^[a-z0-9][a-z0-9_./-]{0,99}$/i.test(ref)||ref.includes('..')||!named(text,ref)))return false;
+ if(target(text))return true;
+ // Only carry a genuine previous owner/repo read into a fresh named-file read.
+ // The current request must not point at a different repo or external app.
+ if(!safeRequestText(previous)||!READ_INTENT.test(previous)||WRITE_INTENT.test(previous)||!APP_TERMS.github.test(previous)||!target(previous))return false;
+ if(/\b(?:github|repos?|repositor(?:y|ies))\b/i.test(text)&&!named(text,repo)&&!/\b(?:same|that|the)\s+repo(?:sitory)?\b/i.test(text))return false;
+ // A new owner/repo pair, URL, or branch cannot silently reuse the old one.
+ if(/\b[a-z0-9_.-]+\/[a-z0-9_.-]+\b/i.test(spoken(text).replace(path,''))&&!target(text))return false;
+ // Require a simple follow-up with no unrelated destination modifiers.
+ const follow=new RegExp('^(?:please\\s+)?(?:read|check|show(?: me)?|open|fetch|view|review|summari[sz]e|get)\\s+(?:the file\\s+)?'+esc(path)+'(?:\\s+(?:in|from)\\s+(?:that repo(?:sitory)?|the same repo(?:sitory)?|the repo(?:sitory)?|'+esc(repo)+'))?(?:\\s+please)?[.!?]*$','i');
+ return follow.test(spoken(text).trim());
+}
 function withinUserRequest(operation, args, text, risk, previousUserRequest='') {
   if (risk === 'read') {
     if (!safeReadName(operation) || !safeRequestText(text) || hasSensitiveValue(args,operation)) return false;
     if (GOOGLE_READS.has(operation)) return googleDirectScope(operation,args,text);
+    if(operation===GITHUB_CONTENT)return githubContentScope(args,text,previousUserRequest);
     // A direct export of the user's own recent inbox is a bounded read.
     if(operation==='GMAIL_FETCH_EMAILS'&&
        /^(?:please )?(?:create|make|generate) (?:an? )?(?:pdf|docx|xlsx|pptx?|txt|csv) (?:using|from|of) my (?:recent |latest )?(?:emails|gmail|inbox)[.!?]*$/i.test(text.trim())){
@@ -235,7 +271,7 @@ function preApprovalKind(request) {
       typeof request.operation !== 'string' || !/^[A-Z][A-Z0-9_]{1,119}$/.test(request.operation) ||
       request.operation.startsWith('COMPOSIO_') || hasSensitiveValue(request.exactArgs, request.operation)) return null;
   if (request.details?.risk === 'read' && request.verifiedRead === true && safeReadName(request.operation) &&
-      (!GOOGLE_READS.has(request.operation) || request.verifiedReadConnection === true)) return 'verified_read';
+      (!(GOOGLE_READS.has(request.operation)||GITHUB_READS.has(request.operation)) || request.verifiedReadConnection === true)) return 'verified_read';
   if (request.details?.risk === 'write' && request.verifiedWrite === true &&
       Object.hasOwn(ROUTINE_WRITES, request.operation) && !HIGH_IMPACT.test(request.operation)) {
     const keys = Object.keys(request.exactArgs || {});
@@ -268,4 +304,4 @@ function createAutoApprovalPolicy({ getAccount, isAvailable = () => true, now = 
   }
   return { status, enable, disable, shouldApprove };
 }
-module.exports = { AUTO_APPROVAL_TTL_MS, createAutoApprovalPolicy, withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection };
+module.exports = { AUTO_APPROVAL_TTL_MS, createAutoApprovalPolicy, withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection, githubSafeContentArgs, GITHUB_READS, safeRequestText };
