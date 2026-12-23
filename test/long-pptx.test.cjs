@@ -221,3 +221,27 @@ test('known precommit render failure retains completed deck; unknown storage fai
  await assert.rejects(a.generateArtifact({...opts,stream:async p=>fixture(p),store:{create:async()=>{assert.equal(disk.size,0,'checkpoint cleared before uncertain publish');throw Object.assign(Error('storage uncertainty'),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});}}}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
  assert.equal(disk.size,0);a.clearLongCheckpoints();
 });
+test('planner instruction UTF-8 cap never clips mandatory schema, safety or retry clauses',async()=>{
+ const {CHAT_LIMITS}=require('../gateway-client');
+ const prompt='Create a two-slide PowerPoint on Java.';
+ const model={filename:'fixture.pptx',title:'Java',theme:'forest',slides:[{title:'One',body:'First example'},{title:'Two',body:'Second example'}]};
+ let baseline,dispatches=0,saves=0;
+ const store={create:async(raw,fmt)=>{saves++;return a.parsePlan(raw,fmt)}};
+ const stream=async params=>{dispatches++;baseline=params.systemInstruction;return {text:JSON.stringify(model)}};
+ await a.generateArtifact({format:'pptx',prompt,guidance:'x',stream,store});
+ const room=CHAT_LIMITS.systemInstruction-Buffer.byteLength(baseline,'utf8')+1;
+ assert.ok(room>2);
+ const guidance='é'.repeat(Math.floor(room/2))+'x'.repeat(room%2);
+ dispatches=0;saves=0;
+ await a.generateArtifact({format:'pptx',prompt,guidance,stream,store});
+ assert.equal(dispatches,1);assert.equal(saves,1);assert.equal(Buffer.byteLength(baseline,'utf8'),CHAT_LIMITS.systemInstruction);
+ assert.match(baseline,/MANDATORY DECK LENGTH: Exactly 2 slides/);assert.match(baseline,/Close every array and object\.$/);assert.match(baseline,/Do not claim a file was produced/);
+ dispatches=0;saves=0;
+ await assert.rejects(a.generateArtifact({format:'pptx',prompt,guidance:guidance+'é',stream,store}),err=>err.code==='FLOW_ARTIFACT_SOURCE_LIMIT'&&err.documentReason==='guidanceLimit'&&/Shorten the selected skill guidance/.test(a.artifactExportError(err)));
+ assert.equal(dispatches,0);assert.equal(saves,0);
+ // Even a first response validated as malformed cannot trigger a retry whose
+ // added recovery contract no longer fits the exact UTF-8 limit.
+ dispatches=0;saves=0;
+ await assert.rejects(a.generateArtifact({format:'pptx',prompt,guidance,stream:async()=>{dispatches++;return {text:'malformed fixture'};},store}),err=>err.documentReason==='guidanceLimit');
+ assert.equal(dispatches,1);assert.equal(saves,0);
+});

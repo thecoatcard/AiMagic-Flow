@@ -441,6 +441,7 @@ const DOCUMENT_REASONS=Object.freeze({
   deckCount:'assigned slide count mismatch',deckModule:'assigned module heading missing',
   deckTopic:'assigned topic coverage missing',deckDuplicate:'duplicate slide content',
   deckSchema:'presentation schema or field limits',deckLayout:'slide layout or visual limits',
+  guidanceLimit:'model instruction size limit',
 });
 function documentReason(error){
   return Object.hasOwn(DOCUMENT_REASONS,error?.documentReason)?DOCUMENT_REASONS[error.documentReason]:'';
@@ -456,6 +457,7 @@ function schemaAt(reason,fn){
 }
 function artifactExportError(error){
   const reason=documentReason(error),detail=reason?' Last validation issue: '+reason+'.':'';
+  if(error?.documentReason==='guidanceLimit')return 'The document instructions exceed the safe model input limit. Shorten the selected skill guidance or simplify the request, then retry. No file was created.';
   if(error?.deckRecovery){
     const saved=Number.isInteger(error.resumeParts)?error.resumeParts:0;
     const retained=' '+saved+' validated slide group(s) are retained for up to two hours. No PPTX was published.';
@@ -940,13 +942,14 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
   for(let attempt=0;attempt<2;attempt++){
     if(signal?.aborted)return null;
     const retryNote=attempt?'\n\nRECOVERY: '+(format==='pptx'?'The previous deck failed '+(planReason||'completion')+' validation. Use a simpler valid presentation: prefer compact title/body/bullets; preserve topic coverage, add a visual only when its exact fields and size fit. Never include extra keys or arbitrary SVG/HTML. ':docReason?'Validation issue: '+docReason+'. ':'')+'The previous response was interrupted or was not a valid complete plan. Regenerate the requested document from scratch using the exact schema. Return one complete JSON object only; do not append to the previous response. Avoid malformed code strings, keep sections focused, and preserve every requested topic. If the full requested depth cannot fit, explicitly label the scope.':'';
-    const {CHAT_LIMITS,clipUtf8}=require('./gateway-client');
-    const coreBytes=Buffer.byteLength(instruction+retryNote,'utf8');
-    const boundedExtra=extra&&coreBytes+Buffer.byteLength(extra,'utf8')>CHAT_LIMITS.systemInstruction
-      ?clipUtf8(extra,Math.max(0,CHAT_LIMITS.systemInstruction-coreBytes))
-      :extra;
+    const {CHAT_LIMITS}=require('./gateway-client');
+    const systemInstruction=instruction+extra+retryNote;
+    // The trailing validation/schema clauses and retry directions are
+    // mandatory. Never send a silently clipped planner instruction.
+    if(Buffer.byteLength(systemInstruction,'utf8')>CHAT_LIMITS.systemInstruction)
+      throw Object.assign(artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Document guidance exceeds the model instruction limit.'),{documentReason:'guidanceLimit'});
     let out;
-    try{out=await stream({...auth,model:'text_fast',text:prompt,history,systemInstruction:instruction+boundedExtra+retryNote,tools:[],signal,temperature:0.2,continuationRetry:true,responseFormat:'json'});}
+    try{out=await stream({...auth,model:'text_fast',text:prompt,history,systemInstruction,tools:[],signal,temperature:0.2,continuationRetry:true,responseFormat:'json'});}
     catch(error){
       if(signal?.aborted)return null;
       if(error?.code==='PROVIDER_INTERRUPTED'&&attempt===0&&!manualRecovery)continue;
@@ -1500,7 +1503,7 @@ async function generateLongPptx(options,spec){
     const stagePrompt=JSON.stringify({wholeDeckTitle:title,globalLearningAndDesignBrief:globalBrief,slideRange:[slides.length+1,slides.length+part.count],totalSlides:spec.target,group:part.heading,groupBrief:deckGroupBrief(part),assignedTopics:part.topics||[],segment:part.segment,segments:part.segments,previousTitles:slides.slice(-40).map(s=>s.title)})+'\nGenerate only this assigned slide group. The slideRange, not the whole deck total, is the output count. Global brief gives styling and teaching guidance only: apply its examples and diagrams only when relevant to the assigned topics. Module-wide counts, introductory and recap elements span its groups; do not repeat them or generate other modules, deliverables, reports, source files or separate covers. Use the exact named group heading visibly or in speaker notes. Cover each assignedTopics phrase substantively; use its exact phrase as a heading or label in the relevant visible slide text or explanatory notes next to its actual explanation, code, or use case, not a bare checklist. Avoid repeating previous titles/content. Return exactly the assigned slide count. Include practical explanations and examples; use the native code visual for editable code when it fits, otherwise readable speaker notes. Do not claim external research, code execution or verification you did not perform. Do not include unsupported animations or arbitrary markup.';
 
     if(Buffer.byteLength(stagePrompt,'utf8')>CHAT_LIMITS.text)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Large deck group exceeds gateway input limits.');
-    if(Buffer.byteLength(artifactInstruction('pptx',guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Presentation guidance exceeds gateway limits.');
+    if(Buffer.byteLength(artifactInstruction('pptx',guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)throw Object.assign(artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Presentation guidance exceeds gateway limits.'),{documentReason:'guidanceLimit'});
     const capture={create:async(raw,fmt)=>parsePlan(raw,fmt,{trustedPalette:true})};
     let result;
     // The durable pre-dispatch marker prevents a crash from making an
