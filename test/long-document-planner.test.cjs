@@ -156,7 +156,7 @@ test('checkpoint never created for unknown, auth/quota, cancelled or stale scope
 
 test('checkpointed 8-10 page study guide retains explicit whole-document title, removes only scaffold headings and writes one actual PDF', {skip:process.platform!=='win32'},async()=>{
   a.clearLongCheckpoints();
-  const prompt='Create a downloadable 8–10 page PDF titled “Software Testing Study Guide”. Write substantive, non-repetitive beginner-friendly sections covering test planning, unit tests, integration tests, end-to-end tests, test data, regression testing, accessibility testing, and reporting defects. Include one small comparison table and one short example code block. Use readable formatting, page numbers, and keep headings with their following text.';
+  const prompt='Create a downloadable 8–10 page PDF titled “Software Testing Study Guide”. Write substantive, non-repetitive beginner-friendly sections on test planning, unit tests, integration tests, end-to-end tests, test data, regression testing, accessibility testing, and reporting defects. Include one small comparison table and one short example code block. Use readable formatting, page numbers, and keep headings with their following text.';
   const scope='pdf-qa-account';
   const store=a.makeStore({owner:()=>scope});
   let fail=true,calls=0,saves=0,finalPlan;
@@ -212,4 +212,116 @@ test('untitled Java final document cannot inherit a draft part title when each g
   assert.doesNotMatch(pdf.toString('latin1'),/\(Part 1: core Java & OOP\)/);
   const pages=[...pdf.toString('latin1').matchAll(/\/Count\s+(\d+)/g)].map(m=>Number(m[1]));
   assert.ok(Math.max(...pages)>=10&&Math.max(...pages)<=25);
+});
+
+// The exact signed-in QA wording matters: "sections on", not "covering".
+const softwareGuidePrompt='Create a downloadable 8–10 page PDF titled “Software Testing Study Guide”. Write substantive, non-repetitive beginner-friendly sections on test planning, unit tests, integration tests, end-to-end tests, test data, regression testing, accessibility testing, and reporting defects. Include one small comparison table and one short example code block. Use readable formatting, page numbers, and keep headings with their following text.';
+const guideTopics=['test planning','unit tests','integration tests','end-to-end tests','test data','regression testing','accessibility testing','reporting defects'];
+function guidePlan(args){
+  const task=JSON.parse(args.text.split('\n')[0]);
+  const sections=task.assignedTopics.map(topic=>{
+    const body=Array.from({length:Math.ceil(task.approximateWordTarget/task.assignedTopics.length/17)},(_,i)=>topic+' case '+i+' evaluates the software behavior through a specific input, expected result, and observed result.').join(' ');
+    const blocks=[{kind:'prose',text:body},{kind:'bullet',text:'Review the expected and actual outcomes.'}];
+    if(topic===guideTopics[0])blocks.push({kind:'table',headers:['Method','Purpose'],rows:[['Unit test','Single unit'],['Integration test','Collaborating units']]});
+    if(topic===guideTopics.at(-1))blocks.push({kind:'code',language:'python',text:'def test_add():\n    assert 1 + 1 == 2'});
+    return {heading:topic,blocks};
+  });
+  return {filename:'Guide.pdf',title:'Software Testing Study Guide',sections};
+}
+test('exact signed-in QA prompt recognizes all eight subject topics and does not promote the formatting checklist',()=>{
+  const spec=a.longDocumentSpec('pdf',softwareGuidePrompt);
+  assert.deepEqual(spec.topics,guideTopics);
+  assert.equal(spec.parts,2);assert.deepEqual([spec.min,spec.max],[8,10]);
+  assert.deepEqual(a.longDocumentSpec('pdf','Create a 10-page guide covering collections, exceptions, concurrency. Include one small comparison table and one short example code block.').topics,['collections','exceptions','concurrency']);
+  assert.deepEqual(a.longDocumentSpec('pdf','Create a 10-page PDF on Java. Include one small comparison table and one short example code block.').topics,[]);
+  assert.deepEqual(a.longDocumentSpec('pdf','Create a 10-page PDF about database design. Include table normalization, indexing, and transaction isolation.').topics,['table normalization','indexing','transaction isolation']);
+  assert.deepEqual(a.longDocumentSpec('pdf','Create a 10-page PDF about Java. Topics: core Java, OOP, collections.').topics,['core Java','OOP','collections']);
+  assert.deepEqual(a.longDocumentSpec('pdf','Create a 10-page PDF about Markdown. Sections on tables, code blocks, headings.').topics,['tables','code blocks','headings']);
+});
+test('failed first group recovers with one proportional split and emits a complete real study-guide PDF', {skip:process.platform!=='win32'},async()=>{
+  for(const failure of ['truncated','heading']){
+    const calls=[],stages=[],scope='guide-fixture-'+failure,store=a.makeStore({owner:()=>scope});
+    let saves=0,finalPlan;
+    const result=await a.generateArtifact({format:'pdf',prompt:softwareGuidePrompt,resumeScope:scope,currentScope:()=>scope,
+      guidance:'Use concise educational explanations.',stream:async args=>{
+        const task=JSON.parse(args.text.split('\n')[0]);calls.push(task);
+        if(task.currentPart===1&&task.assignedTopics.length===4){
+          if(failure==='truncated')return {truncated:true,text:'DO NOT DISCLOSE PARTIAL PRIVATE MATERIAL'};
+          if(calls.length===2)assert.match(args.systemInstruction,/Validation issue: required topic heading missing/);
+          const plan=guidePlan(args);plan.sections[0].heading='A DIFFERENT HEADING';
+          return {text:JSON.stringify(plan)};
+        }
+        return {text:JSON.stringify(guidePlan(args)),usage:{input_tokens:100,output_tokens:100}};
+      },store:{create:async(raw,ext,opts)=>{saves++;finalPlan=a.parsePlan(raw,ext);return store.create(raw,ext,opts)}},
+      runStage:async(label,fn)=>{stages.push(label);return fn()}});
+    assert.equal(saves,1);assert.equal(result.usage,null,'discarded failed group usage cannot be assumed');
+    assert.deepEqual(finalPlan.sections.map(s=>s.heading),guideTopics);
+    assert.equal(finalPlan.title,'Software Testing Study Guide');
+    assert.equal(result.card.name,'Document-Software Testing Study Guide.pdf');
+    assert.ok(stages.includes('Recover first document part in two smaller groups'));
+    const firstAttempts=failure==='truncated'?1:2;
+    assert.equal(calls.length,firstAttempts+3);
+    assert.deepEqual(calls.slice(firstAttempts).map(t=>t.assignedTopics),[guideTopics.slice(0,2),guideTopics.slice(2,4),guideTopics.slice(4)]);
+    assert.equal(calls[firstAttempts].minimumWords+calls[firstAttempts+1].minimumWords,calls[0].minimumWords);
+    const file=await store.read(result.card.id),pdf=file.bytes;
+    assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
+    const pages=[...pdf.toString('latin1').matchAll(/\/Count\s+(\d+)/g)].map(m=>Number(m[1]));
+    assert.ok(Math.max(...pages)>=3&&Math.max(...pages)<=15);
+    if(process.env.FLOW_TEST9_GUIDE_FIXTURE&&failure==='truncated')await fs.writeFile(process.env.FLOW_TEST9_GUIDE_FIXTURE,pdf);
+  }
+});
+test('permanent first-part schema failure has a bounded split budget and only static diagnostics',async()=>{
+  a.clearLongCheckpoints();
+  let calls=0,saves=0;const stages=[];
+  const base={format:'pdf',prompt:softwareGuidePrompt,resumeScope:'A',currentScope:()=> 'A',stream:async args=>{
+    calls++;
+    if(calls===2||calls===4){
+      assert.match(args.systemInstruction,/Validation issue: schema sections\[\]\.blocks\[\]\.table/);
+      assert.doesNotMatch(args.systemInstruction,/PRIVATE-FIELD/);
+    }
+    const plan=guidePlan(args);plan.sections[0].blocks.push({kind:'table',headers:['x','y'],rows:[['x']], 'PRIVATE-FIELD':'PRIVATE-MATERIAL'});
+    return {text:JSON.stringify(plan)};
+  },store:{create:async()=>{saves++;}},runStage:async(label,fn)=>{stages.push(label);return fn()}};
+  await assert.rejects(a.generateArtifact(base),error=>{
+    assert.equal(error.code,'FLOW_ARTIFACT_PLAN_INVALID');
+    const msg=a.artifactExportError(error);
+    assert.match(msg,/schema sections\[\]\.blocks\[\]\.table/);
+    assert.doesNotMatch(msg,/PRIVATE-FIELD|PRIVATE-MATERIAL/);
+    assert.equal(error.resumeParts,undefined);return true;
+  });
+  assert.equal(calls,4);assert.equal(saves,0);
+  assert.equal(stages.filter(s=>s==='Recover first document part in two smaller groups').length,1);
+  a.clearLongCheckpoints();
+});
+test('first-part unknown outcomes, auth and quota do not trigger split or retry; stale scope does not split',async()=>{
+  for(const kind of ['unknown','auth','quota','stale','cancel']){
+    let calls=0,saves=0,active='A';const ctl=new AbortController(),stages=[];
+    const work=a.generateArtifact({format:'pdf',prompt:softwareGuidePrompt,resumeScope:'A',currentScope:()=>active,signal:ctl.signal,stream:async()=>{
+      calls++;
+      if(kind==='cancel'){ctl.abort();return{aborted:true};}
+      if(kind==='stale'){active='B';return{truncated:true,text:'partial'};}
+      throw Object.assign(Error('fixture'),kind==='auth'?{status:401}:kind==='quota'?{status:429}:{code:'OUTCOME_UNKNOWN'});
+    },store:{create:async()=>{saves++;}},runStage:async(label,fn)=>{stages.push(label);return fn()}});
+    if(kind==='cancel')assert.equal(await work,null);else await assert.rejects(work);
+    assert.equal(calls,1,kind);assert.equal(saves,0);assert.equal(stages.length,1);
+  }
+});
+test('a validated split group checkpoints across later failure and resumes without splitting twice',{skip:process.platform!=='win32'},async()=>{
+  a.clearLongCheckpoints();
+  const scope='guide-checkpoint',store=a.makeStore({owner:()=>scope});
+  let fail=true,calls=[],saves=0;
+  const base={format:'pdf',prompt:softwareGuidePrompt,resumeScope:scope,currentScope:()=>scope,stream:async args=>{
+    const task=JSON.parse(args.text.split('\n')[0]);calls.push(task.assignedTopics);
+    if(fail&&task.currentPart===1&&task.assignedTopics.length===4)return{truncated:true,text:'partial'};
+    if(fail&&task.assignedTopics.includes('integration tests'))return{text:'invalid JSON'};
+    return{text:JSON.stringify(guidePlan(args))};
+  },store:{create:async(raw,ext,opts)=>{saves++;assert.deepEqual(a.parsePlan(raw,ext).sections.map(s=>s.heading),guideTopics);return store.create(raw,ext,opts)}}};
+  await assert.rejects(a.generateArtifact(base),error=>error.resumeParts===1);
+  assert.equal(saves,0);assert.equal(calls.length,4);
+  fail=false;calls=[];
+  const result=await a.generateArtifact(base);
+  assert.equal(result.longDocument.resumedParts,1);assert.equal(saves,1);
+  assert.deepEqual(calls,[guideTopics.slice(2,4),guideTopics.slice(4)]);
+  assert.equal((await store.read(result.card.id)).bytes.subarray(0,5).toString(),'%PDF-');
+  a.clearLongCheckpoints();
 });
