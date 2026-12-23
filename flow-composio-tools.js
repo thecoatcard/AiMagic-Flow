@@ -594,6 +594,9 @@ function createComposioTools({
       if (meta.schemaStatus && meta.schemaStatus !== 'available') return finish(envelope({ status: 'error', message: 'The action schema could not be verified. No action was taken. Search for a different suitable action.' }), 'schema_unavailable', toolkit);
       if(ctx.readOnlyExport && (!meta.verifiedRead || !tool.startsWith(ctx.readOnlyExport+'_')))
         return finish(notRun('scope_mismatch'),'scope_mismatch',toolkit);
+      // Scope/risk comes from fresh authoritative metadata, not model text.
+      // The continuation ledger never grants approval or dispatch authority.
+      try { ctx.onContinuationRead?.(meta.verifiedRead===true); } catch {}
       const schema = meta.inputSchema || found.schema;
       // Narrow payload projection before schema validation, approval hash and
       // execution, but only when fresh authoritative metadata verifies this
@@ -665,14 +668,13 @@ function createComposioTools({
         const timeout = AbortSignal.timeout(EXECUTE_TIMEOUT_MS);
         // Proven server-side metadata, never the model's description, decides
         // whether a chat failure after dispatch should prevent easy replay.
-        if (!meta.verifiedRead) {
-          if(ctx.beforeWrite && !ctx.beforeWrite())return finish(notRun('cancelled'),'cancelled',toolkit);
-          try { ctx.onPotentialWrite?.(); } catch {}
-        }
-        // Re-check a new automatic write immediately before dispatch. Disabling
-        // consent never changes an independently reviewed manual approval.
+        if (!meta.verifiedRead && ctx.beforeWrite && !ctx.beforeWrite())
+          return finish(notRun('cancelled'),'cancelled',toolkit);
+        // Check again after checkpoint persistence; revoked consent means the
+        // action never left Flow, not an uncertain dispatch.
         if(decision.automatic===true && !meta.verifiedRead && canAutoApprove?.(proof)!==true)
           return finish(notRun('cancelled','Routine write approval was turned off before dispatch. Nothing was changed.'),'cancelled',toolkit);
+        if (!meta.verifiedRead) try { ctx.onPotentialWrite?.(); } catch {}
         const res = await request('/v1/composio/execute', {
           method: 'POST',
           body: { tool, arguments: exactArgs, ...(decision.automatic===true&&readConnectionMarker&&{readConnectionMarker}) },
@@ -854,13 +856,14 @@ async function runToolLoop({
   // An explicitly supplied liveness predicate may keep a reviewed legacy test
   // workflow alive without certifying unfinalized speech as read authority.
   const active=()=>!signal?.aborted&&isWorkflowCurrent();
-  const checkpoint=()=>({originalPrompt,batches:[...batches],toolTurns:toolTurns.slice(-28),attempted:[...attempted].slice(-512).map(([key,result])=>[key,{status:result.status,message:'Previously attempted; consult the verified receipt.'}]),receipts:retainedReceipts(receipts),blocked:stopReason==='unknown'||stopReason==='declined'});
+  const checkpoint=()=>({originalPrompt,batches:[...batches],toolTurns:toolTurns.slice(-28),attempted:[...attempted].slice(-512).map(([key,result])=>[key,{status:result.status,message:'Previously attempted; consult the verified receipt.'}]),receipts:retainedReceipts(receipts),blocked:stopReason==='unknown'||stopReason==='declined',...(stopReason==='read_unavailable'&&{readUnavailable:true})});
   const emitStop=()=>{
     const writes=receipts.filter(r=>r.tool.startsWith('NOTION_')&&/^(?:NOTION_)(?:CREATE|APPEND|UPDATE|INSERT|ADD)/.test(r.tool)&&r.status==='done');
     const targetIds=[...new Set(writes.flatMap(r=>r.ids||[]))].slice(0,3);
     const tail=targetIds.length?' Confirmed Notion object ID(s): '+targetIds.join(', ')+'.':'';
     const note=stopReason==='unknown'?'An action may already have completed. Check the destination before requesting any further changes; I will not automatically repeat it.':
       stopReason==='declined'?'An action was not approved or was blocked. No further tool actions were run.':
+      stopReason==='read_unavailable'?'A read could not be confirmed or was not approved. No further tool calls were made. You can continue the explanation using the available evidence.':
       stopReason==='stalled'?'I stopped after repeated tool requests failed or made no new progress. Check the completed work before trying again.':
       'The bounded tool budget is reached. Any remaining sections are incomplete; continue only from verified saved progress.';
     const prefix=allText.trim()?'\n\n':'';
@@ -936,14 +939,15 @@ async function runToolLoop({
       }else{
         totalCalls++;
         onActivity(toolActivityLabel(call));
-        try{result=await handle(call,{chatId,signal,userRequest,previousUserRequest:prior,readScopeId,isUserRequestCurrent});}
+        let verifiedContinuationRead=call.name==='composio_search'||call.name==='web_search';
+        try{result=await handle(call,{chatId,signal,userRequest,previousUserRequest:prior,readScopeId,isUserRequestCurrent,onContinuationRead:value=>{verifiedContinuationRead=value===true;}});}
         catch{result=envelope({status:call.name==='composio_propose_action'||call.name==='control_start'?'unknown':'error',message:'The tool request failed before a result could be verified.'});}
         if(!result||typeof result!=='object')result=envelope({status:'error',message:'No confirmed tool response.'});
         attempted.set(key,result);
         if(result.status==='done'&&batchKey(call))batches.add(batchKey(call));
         receipts.push(safeReceipt(call,result));
-        if(result.status==='unknown')stopReason='unknown';
-        else if(result.status==='not_run'||['scope_mismatch','connection_required','access_denied','session_unconfirmed'].includes(result.reason))stopReason='declined';
+        if(result.status==='unknown')stopReason=verifiedContinuationRead?'read_unavailable':'unknown';
+        else if(result.status==='not_run'||['scope_mismatch','connection_required','access_denied','session_unconfirmed'].includes(result.reason))stopReason=verifiedContinuationRead?'read_unavailable':'declined';
         else if(['done','started'].includes(result.status)||result.status==='ok'&&(call.name!=='composio_search'||Array.isArray(result.tools)&&result.tools.length)||Array.isArray(result.results)&&result.results.length)progressed=true;
       }
       onActivity(toolActivityLabel(call,result??null));

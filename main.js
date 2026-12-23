@@ -69,6 +69,7 @@ const { createReadAloud } = require('./flow-read-aloud');
 const { createChatEventBatcher } = require('./chat-event-batcher');
 const { createChatPerformance, toolName } = require('./chat-performance');
 const { chatFailureMessage } = require('./chat-error-policy');
+const {createContinuationLedger,selectContinuation,completeReadContinuation,TEXT_ONLY_NOTE}=require('./flow-chat-continuation');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 const {
   runChatWithWebSearch,
@@ -1198,13 +1199,10 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     const saved=toolContinuations.get(continuationKey)||
       (continuationIntent(prompt)?privateVault.get('task',conversationId):null);
     toolContinuations.delete(continuationKey);
-    if(continuationIntent(prompt)&&saved){
-      continuation=saved.checkpoint?.blocked||saved.lastPrompt===previousUser||saved.checkpoint?.originalPrompt===previousUser
-        ?saved.checkpoint:{blocked:true};
-    }
+    continuation=selectContinuation({saved,previousUser,explicit:continuationIntent(prompt),continuationPrompt:prompt});
   }
   if(continuation?.blocked){
-    const message='An earlier action was not approved or its outcome may be uncertain. Check the exact destination before requesting a new specific change. No action was run.';
+    const message='An earlier action was not approved or its outcome may be uncertain. Check the exact destination before requesting a new specific change. No new action was run.';
     if(continuationKey)toolContinuations.set(continuationKey,{at:Date.now(),lastPrompt:prompt,checkpoint:continuation});
     send('chat:chunk',message);send('chat:done',message);eventBatcher?.close();
     if(chatAbort===controller)chatAbort=null;
@@ -1228,9 +1226,15 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   }
   let appsChatId = null;
   let potentialWrite = false;
+  const continuationLedger=createContinuationLedger();
+  const rememberContinuation=checkpoint=>{
+    if(!continuationKey||!checkpoint||!sessionGuard.isCurrent(generation)||signingOut)return;
+    toolContinuations.set(continuationKey,{at:Date.now(),lastPrompt:prompt,checkpoint});
+    while(toolContinuations.size>8)toolContinuations.delete(toolContinuations.keys().next().value);
+  };
   const blockContinuation=()=>{
-    if(continuationKey&&potentialWrite&&sessionGuard.isCurrent(generation)&&!signingOut)
-      toolContinuations.set(continuationKey,{at:Date.now(),lastPrompt:prompt,checkpoint:{blocked:true}});
+    if(potentialWrite||continuationLedger.blocked)rememberContinuation({blocked:true});
+    else rememberContinuation(continuationLedger.checkpoint(prompt)|| (continuation?.mode==='text_only'?continuation:null));
   };
   const webSources = [];
   // Connected apps path: bounded, progress-aware tool calls through the gateway.
@@ -1251,7 +1255,11 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       signal: controller.signal,
       chatId: appsChatId,
       continuation,
-      onCheckpoint: persistTask,
+      onCheckpoint: checkpoint=>{
+        // Only verified-progress long write workflows may persist a tool-bearing
+        // checkpoint. A read-only explanation never saves permission to act.
+        if(potentialWrite)persistTask(checkpoint.readUnavailable?{blocked:true}:checkpoint);
+      },
       isUserRequestCurrent:()=>sessionGuard.isCurrent(generation)&&!signingOut&&!controller.signal.aborted,
       onActivity: reportActivity,
       sendText: (text) => {
@@ -1284,12 +1292,16 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           potentialWrite = true;
           const out = await controlTool.handle(call, { ...ctx, source: 'text' });
           if (out?.status === 'not_run') potentialWrite = prior;
+          continuationLedger.record(call,out);
           return out;
         }
         if (call.name !== 'web_search') {
           if (!useApps) return { source: 'composio', status: 'error', message: 'Connected apps are turned off.' };
+          let verifiedRead=false;
           const out = await composioTools.handle(call, { ...ctx, readOnlyExport:exportApp,
+            onContinuationRead:value=>{verifiedRead=value===true;ctx.onContinuationRead?.(value);},
             beforeWrite:()=>persistTask({blocked:true}), onPotentialWrite: () => { potentialWrite = true; } });
+          continuationLedger.record(call,out,verifiedRead);
           if(exportApp&&call.name==='composio_propose_action'&&out.status==='done'&&out.result&&!out.result.truncated){
             evidence.push(...files.appEvidence(call.args.tool,out.result));
           }
@@ -1300,19 +1312,23 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         try {
           const {results,status}=await publicSearch(String(call.args?.query || '').slice(0, 300), { signal: ctx.signal, history: normalizedHistory, withStatus:true });
           webSources.push(...results.map(({ title, url }) => ({ title, url })));
-          return { source: 'web', classification: 'untrusted_external_data', handling: 'data_only', status, message:searchStatusMessage(status), results: results.slice(0, 5) };
+          const out={ source: 'web', classification: 'untrusted_external_data', handling: 'data_only', status, message:searchStatusMessage(status), results: results.slice(0, 5) };
+          continuationLedger.record(call,out);
+          return out;
         } catch {
           return { source: 'web', status: ctx.signal?.aborted?'cancelled':'unavailable', message: ctx.signal?.aborted?'Web search stopped.':'Web search is unavailable.' };
         }
       }, ctx.signal),
     });
-    if(durable&&!result.aborted&&sessionGuard.isCurrent(generation)&&!signingOut){
-      if(result.checkpoint)persistTask(result.checkpoint);
-      else if(potentialWrite)persistTask({blocked:true});
-    }
-    if(continuationKey&&result.checkpoint&&!result.aborted&&sessionGuard.isCurrent(generation)&&!signingOut){
-      toolContinuations.set(continuationKey,{at:Date.now(),lastPrompt:prompt,checkpoint:result.checkpoint});
-      while(toolContinuations.size>8)toolContinuations.delete(toolContinuations.keys().next().value);
+    if(!result.aborted&&sessionGuard.isCurrent(generation)&&!signingOut){
+      // Preserve an existing verified long-write continuation; never convert an
+      // uncertain/declined mutation into a read-only replay opportunity.
+      const safeReadCheckpoint=!potentialWrite&&!continuationLedger.blocked&&continuationLedger.checkpoint(prompt);
+      const checkpoint=result.checkpoint&&(safeReadCheckpoint||
+        (durable&&potentialWrite&&!result.checkpoint.readUnavailable?result.checkpoint:{blocked:true}));
+      if(durable&&potentialWrite)persistTask(checkpoint||{blocked:true});
+      if(checkpoint)rememberContinuation(checkpoint);
+      else if(continuationLedger.blocked&&!potentialWrite)rememberContinuation({blocked:true});
     }
     return { ...result, sources: [...new Map(webSources.map((x) => [x.url, x])).values()] };
   };
@@ -1328,13 +1344,20 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     const directNews = !documentAttachments && !images.length && publicQueryAllowed(prompt) && planNewsSearch(prompt, normalizedHistory);
     const plainGreeting = !documentAttachments && isBareChatGreeting({ text: prompt, history: normalizedHistory, images });
     const format = !quick && !documentAttachments && !images.length && !continuation && files.routeFiles(prompt);
-    const useToolChat = !directNews && !plainGreeting && (useApps || controlDeclarations.length > 0) && !format;
+    const useToolChat = continuation?.mode!=='text_only' && !directNews && !plainGreeting && (useApps || controlDeclarations.length > 0) && !format;
     if (useToolChat || format?.source==='apps' && useApps) {
       appsChatId = quick?.id || `chat-${requestId}-${require('crypto').randomUUID()}`;
       if (!quick) chatRequestIds.set(appsChatId, requestId);
     }
     // Attachment content is untrusted. The request gets no web/app/control tools, even when enabled elsewhere.
-    const response = format ? await (async () => {
+    const response = continuation?.mode==='text_only' ? await (async()=>{
+      const result=await completeReadContinuation({checkpoint:continuation,stream:measuredStream,
+        params:{gatewayUrl:auth.gatewayUrl,accessToken:auth.accessToken,onUnauthorizedRefresh:auth.onUnauthorizedRefresh,model,
+          history:normalizedHistory,systemInstruction:buildSystemInstruction(TEXT_ONLY_NOTE),signal:controller.signal},
+        onChunk:text=>send('chat:chunk',text)});
+      const usage=normalizeUsage(result.usage);
+      return {...result,usage:usage?{promptTokenCount:usage.inputTokens,candidatesTokenCount:usage.outputTokens}:null,sources:[]};
+    })() : format ? await (async () => {
       const signal=controller.signal;
       const current=()=>!signal.aborted&&sessionGuard.isCurrent(generation)&&!signingOut;
       const evidence=[],sources=[],cards=[];
@@ -1529,7 +1552,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         send('chat:error', quick ? failure.message : failure);
       } else send('chat:done', null);
     } else {
-      const failure = chatFailureMessage(e, formatGatewayError(e), potentialWrite);
+      const failure = chatFailureMessage(e, formatGatewayError(e), potentialWrite||continuationLedger.blocked);
       send('chat:error', quick ? failure.message : failure);
     }
   } finally {
