@@ -37,10 +37,10 @@ const entries=[
   'Map user tasks to focused tools with typed inputs, bounded outputs and actionable errors. Cover authentication, least privilege, cancellation, pagination and realistic end-to-end evaluations.'],
  ['pdf','PDF','Documents',/\bpdfs?\b/i,
   'Organize paginated documents and preserve readable tables.',
-  'Plan page flow, Unicode typography, section hierarchy, wrapping and repeated table headers. Check rendered pages and extracted text before claiming validation.'],
+  'Plan page flow, Unicode typography, section hierarchy, wrapping and repeated table headers. Select a coherent topic- and audience-appropriate theme from supported presets, honoring the requested palette first. Do not habitually choose blue and white. Check rendered pages and extracted text before claiming validation.'],
  ['pptx','PowerPoint · PPTX','Documents',/\b(?:pptx?|powerpoint|slide deck|presentation|(?:make|create|design|prepare|build|turn)\b[^.!?\n]{0,80}\bslides\b)\b/i,
   'Turn material into a coherent slide deck with speaker notes.',
-  'Give each slide one takeaway. Use concise titles and at most four short bullets. Put detail in speaker notes, use a consistent visual theme and check for clipping.'],
+  'Give each slide one takeaway. Use concise titles and at most four short bullets. Put detail in speaker notes. Select a consistent supported theme for the subject and audience, honoring requested brand colors first rather than defaulting to blue and white; check for clipping.'],
  ['skill-creator','Skill Creator','Development',/\b(?:skill creator|(?:create|design|build|write|evaluate|improve) (?:a |an |my )?(?:agent |new )?skill)\b/i,
   'Draft reusable skill instructions and test cases.',
   'Define intended triggers, exclusions, inputs and measurable outcomes. Draft concise guidance with examples and compare representative tasks with and without the skill. Drafting does not install or execute a skill.'],
@@ -49,7 +49,7 @@ const entries=[
   'Identify whether the target is an emoji or message. Plan a short seamless loop, strong silhouettes and limited colors. Explain frame timing and file size checks. Do not claim a GIF was rendered or uploaded.'],
  ['theme-factory','Theme Factory','Design',/\b(?:theme factory|color palette|design tokens|visual theme|theme for|theme my)\b/i,
   'Build a reusable palette and typography system.',
-  'Choose a palette that supports the purpose and existing brand. Define background, surface, text, accent and semantic colors with accessible contrast, pair complementary type styles and show consistent usage. If the renderer supports only preset themes, choose the closest supported preset rather than invent unsupported tokens.'],
+  'Choose a palette that supports the purpose and existing brand. Avoid arbitrary or repetitive blue-white choices; prioritize explicit brand or user palette. Define background, surface, text, accent and semantic colors with accessible contrast, pair complementary type styles and show consistent usage. If the renderer supports only preset themes, choose the closest supported preset rather than invent unsupported tokens.'],
  ['web-artifacts-builder','Web Artifacts Builder','Development',/\b(?:web artifact|interactive (?:dashboard|web|prototype|widget|website|tool|calculator)|single[ -]page app)\b/i,
   'Plan interactive web components, state and navigation.',
   'Break the interface into components and state transitions. Prefer the simplest architecture that fits. Include functional controls, responsive layout, accessible interaction and a verification plan.'],
@@ -58,7 +58,7 @@ const entries=[
   'Define user-visible assertions, inspect rendered state before choosing locators, use stable roles and explicit readiness checks. Cover failed requests, keyboard interaction and narrow layouts. Distinguish suggested tests from executed tests.'],
  ['xlsx','Excel Workbooks · XLSX','Documents',/\b(?:xlsx|excel (?:sheet|workbook|spreadsheet|file)|(?:spreadsheet|tracker|table)\b[^.!?\n]{0,60}\b(?:in|as|for)\s+excel)\b/i,
   'Organize spreadsheet data, column types and readable formatting.',
-  'Use descriptive sheet names, unique headers and typed values. Preserve source precision, separate assumptions from results and verify totals. Follow the local renderer restrictions on formulas and links.']
+  'Use descriptive sheet names, unique headers, typed values and a consistent topic-appropriate supported palette, honoring user colors first. Preserve source precision, separate assumptions from results and verify totals. Follow the local renderer restrictions on formulas and links.']
 ];
 const anthropicSkills=Object.freeze(entries.map(([slug,name,category,trigger,description,note])=>Object.freeze({
  id:'anthropic-'+slug,name,category,description,note,trigger,toolkit:'anthropic',version:'1.0.0',

@@ -1,4 +1,5 @@
 'use strict';
+const {explicitArtifactTheme}=require('./chat-artifact-palettes');
 // This route only handles explicitly requested public news documents. It
 // never follows arbitrary publisher URLs or sends private conversation data.
 const {NEWS_INTENT,planNewsSearch,publicUrl,isArticleUrl,filterSearchArticles}=require('./chat-news-search');
@@ -144,7 +145,7 @@ function splitExcerpt(text,limit){
 // Local evidence-only composition: source excerpts never become a fabricated
 // full article or a new opinion. The optional curated PowerPoint guidance
 // adds a concise regional overview and structured speaker notes.
-function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false,requestedSlides=null}={}){
+function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false,requestedSlides=null,prompt}={}){
   const slides=[{title:'Verified news briefing',body:'Dated public excerpts, not full article bodies.',bullets:missing.length?['Limited coverage: '+missing.join(', ')]:['Source-linked reporting; coverage is not exhaustive.'],notes:'Prepared locally from retrieved article-specific search excerpts. No outside claims are added.'}];
   const references=[],regions=new Map();
   for(const [i,item] of evidence.entries()){
@@ -188,7 +189,7 @@ function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false,requ
   if(requestedSlides!==null&&slides.length!==requestedSlides){
     throw Object.assign(Error('Verified stories and visible source details do not fit the requested exact slide count without padding or omitting content.'),{code:'FLOW_NEWS_EXACT_COUNT',availableSlides:slides.length,requestedSlides});
   }
-  return {filename:'Verified News Briefing.pptx',title:'Verified news briefing',theme:presentationGuidance?'teal':'navy',slides};
+  return {filename:'Verified News Briefing.pptx',title:'Verified news briefing',theme:explicitArtifactTheme(prompt)||(presentationGuidance?'teal':'charcoal'),slides};
 }
 function newsCoverageError(plan,evidence,prompt,formats){
   if(!formats?.includes('pptx')||!plan?.requestedStories||evidence.length>=plan.requestedStories)return null;

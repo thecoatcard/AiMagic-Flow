@@ -152,10 +152,10 @@ test('invalid visual and truncated PPTX retry once with private-data-free specif
  await assert.rejects(a.generateArtifact({format:'pptx',prompt:'create a ppt on java',stream:async()=>{calls++;return{text:'{"filename":"Java.pptx"',truncated:true}},store:{create:async()=>{saves++}}}),{code:'FLOW_ARTIFACT_PLAN_INVALID'});
  assert.equal(calls,2);assert.equal(saves,0);
 });
-test('safe omitted theme defaults to navy but an untrusted unsupported theme does not silently normalize',async()=>{
+test('safe omitted theme defaults to neutral charcoal but an untrusted unsupported theme does not silently normalize',async()=>{
  const raw={filename:'Java.pptx',title:'Java',slides:[{title:'Java',body:'Java uses classes.'}]};
  let calls=0;
- const result=await a.generateArtifact({format:'pptx',prompt:'create a ppt on java',stream:async()=>{calls++;return{text:JSON.stringify(raw)}},store:{create:async text=>{assert.equal(JSON.parse(text).theme,'navy');return{id:'ok'}}}});
+ const result=await a.generateArtifact({format:'pptx',prompt:'create a ppt on java',stream:async()=>{calls++;return{text:JSON.stringify(raw)}},store:{create:async text=>{assert.equal(JSON.parse(text).theme,'charcoal');return{id:'ok'}}}});
  assert.equal(calls,1);assert.equal(result.layoutRepaired,true);
 });
 

@@ -1392,7 +1392,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       let detailedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[];
       const localNewsPlan=()=>{
         const selected=skills.guidanceDetails(prompt,'pptx').entries.find(x=>x.id==='anthropic-pptx');
-        const plan=newsExcerptPptPlan(evidence,missingNews,{presentationGuidance:!!selected,requestedSlides:files.exactPptxSlideCount(prompt)});
+        const plan=newsExcerptPptPlan(evidence,missingNews,{presentationGuidance:!!selected,requestedSlides:files.exactPptxSlideCount(prompt),prompt});
         if(selected)telemetry.appliedSkill(selected.id,selected.name);
         return plan;
       };
@@ -1470,7 +1470,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             if(usage)flowEngine.recordUsage(usage);
             cards.push(result.card);
           }else if(evidence.length){
-            const raw=JSON.stringify(files.evidencePlan(ext,evidence));
+            const raw=JSON.stringify(files.evidencePlan(ext,evidence,{prompt}));
             cards.push(await documentStore.create(raw,ext,{signal}));
           }else{
             const resumeScope=()=>current()&&approvalAccount()&&continuationKey?JSON.stringify([gatewayAuth.baseUrl,approvalAccount(),generation,conversationId]):null;

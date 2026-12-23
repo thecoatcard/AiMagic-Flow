@@ -5,7 +5,7 @@
 // Windows system fonts; model data cannot name paths, scripts, or resources.
 const path=require('node:path');
 const PDFDocument=require('pdfkit');
-const P={ink:'#243447',heading:'#163553',muted:'#52667A',rule:'#DCE5EE',code:'#EFF4F8',codeInk:'#1C3850',stripe:'#F4F7FA',white:'#FFFFFF'};
+const {pdfPalette}=require('./chat-artifact-palettes');
 const display=value=>value===null?'':String(value);
 const fontError=()=>Object.assign(Error('A required Unicode font is unavailable on this PC.'),{code:'FLOW_ARTIFACT_FONT_UNAVAILABLE'});
 
@@ -76,6 +76,7 @@ async function renderPdf(plan,{maxBytes=12*1024*1024,targetPages}={}){
 }
 
 async function renderPdfProfile(plan,{maxBytes,profile}){
+  const P=pdfPalette(plan.theme);
   const doc=new PDFDocument({size:'A4',margin:0,bufferPages:true,info:{Title:plan.title,Producer:'AiMagic Flow'}});
   let total=0;const chunks=[];
   const output=new Promise((resolve,reject)=>{

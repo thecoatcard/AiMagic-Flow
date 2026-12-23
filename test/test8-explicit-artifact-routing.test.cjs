@@ -64,7 +64,7 @@ test('exact signed-in short multilingual titled PDF prompt uses JSON planner and
   {kind:'table',headers:['Choice','Result'],rows:[['Alpha','1'],['Beta','2']]},
   {kind:'code',language:'python',text:'print("Hello")'}
  ];
- const plan={filename:'Unicode-Code-QA.pdf',title:'Unicode and Code QA',sections:[{heading:'Fixture',blocks}]};
+ const plan={filename:'Unicode-Code-QA.pdf',title:'Unicode and Code QA',theme:'navy',sections:[{heading:'Fixture',blocks}]};
  const store=makeStore({owner:()=> 'fixture'});let calls=0;
  const result=await generateArtifact({format:route.formats[0],prompt,store,stream:params=>streamFlowChat({...params,gatewayUrl:'https://fixture.example',accessToken:'fixture',fetchImpl:async(_url,opts)=>{
   calls++;

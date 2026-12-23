@@ -3,13 +3,7 @@
 // One deterministic slide scene drives both the local SVG thumbnail and the
 // editable PowerPoint shapes/text. Never interpret model markup or resources.
 const W=1280,H=720,SCALE=96;
-const themes={
- navy:{dark:'17365D',accent:'4776BA',soft:'E5EFFB',paper:'F4F7FB',ink:'213147'},
- forest:{dark:'214F3D',accent:'418A64',soft:'E4F2E8',paper:'F4F8F5',ink:'223B30'},
- teal:{dark:'085B65',accent:'178B91',soft:'DDF4F2',paper:'F3F8F8',ink:'153A42'},
- charcoal:{dark:'293440',accent:'678395',soft:'E7EDF2',paper:'F5F7FA',ink:'24313F'},
- berry:{dark:'62334F',accent:'B35D89',soft:'F5E7F0',paper:'FBF6F8',ink:'46283C'}
-};
+const {THEMES:themes,isTheme}=require('./chat-artifact-palettes');
 const esc=v=>String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
 const hex=v=>'#'+v;
 const seg=new Intl.Segmenter(undefined,{granularity:'grapheme'});
@@ -47,7 +41,7 @@ function wrap(text,width,size){
 }
 function sceneFor(plan,index){
  const slide=plan.slides[index];if(!slide)throw Error('Unknown slide.');
- const palette=themes[plan.theme]||themes.navy,items=[];
+ const palette=isTheme(plan.theme)?themes[plan.theme]:themes.navy,items=[];
  const cover=index===0&&!slide.visual;
  const bg=cover?palette.dark:palette.paper,ink=cover?'FFFFFF':palette.ink;
  const muted=cover?palette.soft:palette.dark;
