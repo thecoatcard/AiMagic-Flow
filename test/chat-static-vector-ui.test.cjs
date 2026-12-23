@@ -104,7 +104,42 @@ if(!process.versions.electron){
   await render(fence('svg',painted),false,true);assert.equal(await run("document.querySelectorAll('.aiMagic-code-container').length"),1);
   assert.equal(await run("document.querySelector('.aiMagic-download-btn').dataset.fileName"),'code.txt');
   assert.equal(await run("document.querySelectorAll('.flow-diagram-card').length"),0);
+  // Regression: Test4 emitted a fenced XML org chart with percentage root size
+  // and comments in defs. The renderer must recognize the content, not its fence label.
+  const hierarchy='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="100%" height="100%">\n'
+    +'<defs><!-- Background Gradient --><linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e293b"/></linearGradient></defs>\n\n'
+    +'<rect width="100%" height="100%" fill="url(#bgGrad)"/><text x="600" y="80" text-anchor="middle" fill="#fff" font-size="30" font-weight="bold">Illustrative organizational hierarchy</text>\n'
+    +'<g fill="#1a365d" stroke="#2b6cb0" stroke-width="2"><rect x="450" y="140" width="300" height="95" rx="12"/><rect x="140" y="420" width="370" height="130" rx="12"/><rect x="690" y="420" width="370" height="130" rx="12"/></g>\n'
+    +'<g stroke="#94a3b8" stroke-width="4" fill="none"><path d="M600 235 V330 H325 V420"/><path d="M600 330 H875 V420"/></g><g fill="#fff" text-anchor="middle" font-size="28"><text x="600" y="198">Executive team</text><text x="325" y="490">Engineering</text><text x="875" y="490">Operations</text></g>\n</svg>';
+  for(const lang of ['xml','html','','text','plaintext','markup']){
+    const source=fence(lang,hierarchy);
+    await render(source.slice(0,230),true);
+    assert.equal(await run("document.querySelectorAll('#out .aiMagic-rich-pending').length"),1,lang+' streaming');
+    assert.doesNotMatch(await run("document.getElementById('out').textContent"),/<svg|linearGradient|viewBox/);
+    await render(source);
+    assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card').length"),1,lang+' hierarchy');
+    assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),0);
+    assert.ok(await run("document.querySelector('#out .flow-diagram-card svg').textContent.includes('Executive team')"));
+    assert.ok(await run("!document.querySelector('#out .flow-diagram-card svg').innerHTML.includes('Background Gradient')"));
+  }
+  const prefixed='<?xml version="1.0" encoding="UTF-8"?>\n<!-- chart -->\n'+hierarchy;
+  await render('A hierarchy.\n\n'+prefixed+'\n\nMore context.');
+  assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card').length"),1,'raw multiline with XML declaration and comments');
+  assert.match(await run("document.getElementById('out').textContent"),/More context/);
+  await render(fence('xml','<config><theme>dark</theme></config>')+'\n\n'+fence('html','<div><svg>example</svg></div>'));
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),2,'non-vector code');
+  await render(fence('xml',hierarchy),false,true);
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),1,'explicit SVG source');
+  assert.equal(await run("document.querySelector('#out .aiMagic-download-btn').dataset.fileName"),'code.txt');
+  await render(fence('xml',hierarchy));
+  await run("document.querySelector('#out .flow-diagram-card .flow-diagram-download').click()");await wait("savedVectors.length===5");assert.ok(parseAsset(await run('savedVectors[4]')));
+  if(process.env.AIMAGIC_SVG_XML_SNAPSHOT){win.setContentSize(1100,900);await delay(180);const painted=new Promise(resolve=>win.webContents.once('paint',(_e,_d,img)=>resolve(img)));win.webContents.invalidate();const img=await Promise.race([painted,delay(1000).then(()=>win.webContents.capturePage())]);assert.ok(!img.isEmpty());fs.writeFileSync(path.join(__dirname,'svg-xml-preview.png'),img.toPNG());}
   const attacks=[
+    svg('<!-- inert comment with <script>bad</script> --><script>window.__pwned=1</script>'),
+    svg('<!-- broken -- comment --><rect/>'),
+    hierarchy.replace('width="100%"','width="999999%"'),
+    hierarchy.replace('<!-- Background Gradient -->','<?xml-stylesheet href="https://example.invalid/x"?>'),
+
     svg('<script>window.__pwned=1</script>'),svg('<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">evil</div></foreignObject>'),
     svg('<image href="https://example.invalid/x"/>'),svg('<a href="javascript:alert(1)"><text>bad</text></a>'),
     svg('<rect onload="alert(1)" width="50" height="20"/>'),svg('<rect style="fill:url(https://example.invalid/x)"/>'),

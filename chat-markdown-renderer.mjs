@@ -98,7 +98,7 @@ function renderPlainCode(text, kind) {
 function startsWithSvg(text) { return /^\s*(?:<\?xml[^>]*>\s*|<!--[\s\S]*?-->\s*)*(?:<svg\b|<!DOCTYPE\s+svg\b)/i.test(text); }
 function renderCode({ text, lang = '', label: forcedLabel, forceCode = false }) {
   let language = normalizedLanguage(lang);
-  const isVector = language === 'svg' || language === 'flow-svg' || ((!language || ['xml','html'].includes(language)) && startsWithSvg(text));
+  const isVector = language === 'svg' || language === 'flow-svg' || ((!language || ['xml','html','xhtml','markup','text','txt','plaintext','plain'].includes(language)) && startsWithSvg(text));
   if (!forceCode && isVector) {
     if (svgSourceRender) language = 'svg';
     else language = 'flow-svg';
@@ -173,6 +173,23 @@ const renderer = {
   },
 };
 
+// Markdown HTML blocks stop at blank lines and split declaration/comment prefixes.
+// Recognize only an SVG-looking block at the cursor; its contents are held as
+// escaped data, then the static-vector sanitizer validates/rebuilds the entire XML.
+const rawSvgExtension = {
+  name: 'rawSvg', level: 'block',
+  start(source) { const match=/(?:^|\n)[ \t]*(?:<svg\b|<\?xml\b|<!--|<!DOCTYPE\s+svg\b)/i.exec(source); return match?.index; },
+  tokenizer(source) {
+    if(!startsWithSvg(source))return undefined;
+    const close=/<!--(?:(?!--)[\s\S])*-->|<\/svg\s*>/gi;
+    let match,end;
+    while((match=close.exec(source))){if(match[0].startsWith('</')){end=close.lastIndex;break;}}
+    const raw=source.slice(0,end??source.length);
+    return {type:'rawSvg',raw,text:raw};
+  },
+  renderer(token){return renderCode({text:token.text,lang:'svg'});},
+};
+
 const latexBracketExtension = {
   name: 'latexBracket',
   level: 'inline',
@@ -224,7 +241,7 @@ const latexDisplayExtension = {
   },
 };
 
-marked.use({ renderer, gfm: true, breaks: false, extensions: [latexBracketExtension, latexDisplayExtension] });
+marked.use({ renderer, gfm: true, breaks: false, extensions: [latexBracketExtension, latexDisplayExtension, rawSvgExtension] });
 // Math markup creates dozens of DOM nodes per formula. Like code highlighting,
 // defer KaTeX expansion until the final answer; render the exact escaped source
 // while streaming, so long answers never rebuild every completed formula per chunk.

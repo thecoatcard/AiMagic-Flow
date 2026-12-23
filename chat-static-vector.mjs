@@ -85,6 +85,12 @@ function attribute(name,value,tag,doc,cache,defs,inDefinitions){
   if(name==='patternUnits'||name==='patternContentUnits'){if(s!=='userSpaceOnUse')fail();return s;}
   if(name==='offset'){const percent=s.endsWith('%'),n=percent?s.slice(0,-1):s;if(!finite(n)||Number(n)<0||Number(n)>(percent?100:1))fail();return s;}
   if(PAINTS.has(tag)&&tag!=='pattern'&&s.endsWith('%')){const n=s.slice(0,-1);if(!finite(n)||Math.abs(Number(n))>1000||(['r','fr'].includes(name)&&Number(n)<0))fail();return s;}
+  // Responsive root dimensions and background rectangles are common in XML SVGs.
+  // The viewer anchors root sizing to the verified viewBox. Keep only bounded
+  // percentages on ordinary rectangles; paint-definition geometry stays numeric.
+  if(s.endsWith('%')&&((tag==='svg'&&['width','height'].includes(name))||(tag==='rect'&&!inDefinitions&&['x','y','width','height'].includes(name)))){
+    const n=s.slice(0,-1);if(!finite(n)||Number(n)<0||Number(n)>100)fail();return String(Number(n))+'%';
+  }
   if(name==='viewBox'){const [x,y,w,h]=values(s,4,4);if(w<1||h<1||w>4096||h>4096)fail();return [x,y,w,h].join(' ');}
   if(name==='points'){const p=values(s,4,512);if(p.length%2)fail();return p.join(' ');}
   if(name==='d'){
@@ -116,11 +122,16 @@ function attribute(name,value,tag,doc,cache,defs,inDefinitions){
   return s;
 }
 export function renderStaticVector(code,doc=document){
-  if(typeof code!=='string'||new TextEncoder().encode(code).length>65536||!code.trim()||/<\s*[!?]/.test(code))fail();
-  const parsed=new DOMParser().parseFromString(code,'image/svg+xml');
+  if(typeof code!=='string'||new TextEncoder().encode(code).length>65536||!code.trim())fail();
+  // Remove a conventional XML declaration only; no stylesheet PI or DOCTYPE.
+  const xml=code.trim().replace(/^<\?xml\s+version=(?:"1\.0"|'1\.0')(?:\s+encoding=(?:"UTF-8"|'UTF-8'))?(?:\s+standalone=(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\?>\s*/i,'');
+  // Valid XML comments are inert and are never copied to the rebuilt document.
+  // Exclude comments from the declaration precheck, but let XML parser prove their syntax.
+  if(/<\s*[!?]/.test(xml.replace(/<!--(?:(?!--)[\s\S])*-->/g,'')))fail();
+  const parsed=new DOMParser().parseFromString(xml,'image/svg+xml');
   if(parsed.querySelector('parsererror')||parsed.doctype||parsed.documentElement?.localName!=='svg')fail();
-  // Reject anything outside the root, including processing instructions.
-  if([...parsed.childNodes].some(n=>n!==parsed.documentElement&&(n.nodeType!==3||n.textContent.trim())))fail();
+  // Only whitespace and inert comments may surround the root; no processing instructions.
+  if([...parsed.childNodes].some(n=>n!==parsed.documentElement&&n.nodeType!==8&&(n.nodeType!==3||n.textContent.trim())))fail();
   const rawRoot=parsed.documentElement;
   const viewBox=values(rawRoot.getAttribute('viewBox')||'',4,4);
   if(viewBox[2]<1||viewBox[3]<1||viewBox[2]>4096||viewBox[3]>4096)fail();
@@ -161,6 +172,8 @@ export function renderStaticVector(code,doc=document){
       if(child.nodeType===3){
         if(!TEXT.has(tag)&&child.textContent.trim())fail();
         if(TEXT.has(tag)){if(child.textContent.length>1500)fail();out.appendChild(safe.createTextNode(child.textContent));}
+      }else if(child.nodeType===8){
+        // Discard comments entirely; no source markup survives.
       }else if(child.nodeType===1){
         if((TEXT.has(tag)&&!(tag==='text'&&child.localName==='tspan'))||(!['svg','g','text','defs','linearGradient','radialGradient','pattern'].includes(tag)))fail();
         visit(child,out,depth+1,isDefinition);
