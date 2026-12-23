@@ -33,7 +33,8 @@ function responseFor(raw,name){
  const discovery=name==='composio_search'&&status==='ok';
  const outcome=discovery?({ready:'actions_discovered',needs_narrower_search:'discovery_incomplete',exact_schema_unavailable:'discovery_incomplete',empty:'no_actions_found',connection_required:'connection_required',connection_unverified:'connection_unverified'})[raw.discoveryStatus]||'actions_discovered':
    ({done:'done',started:'started',not_run:'not_done',unknown:'unknown',failed:'failed',ok:'answered'})[status]||'error';
- const candidate={...raw,status,outcome,confirmed:status==='done',classification:'untrusted_external_data',handling:'data_only'};
+ const {localWorkflow:_discardExternalWorkflow,...provider}=raw;
+ const candidate={...provider,status,outcome,confirmed:status==='done',classification:'untrusted_external_data',handling:'data_only'};
  const serialized=JSON.stringify(candidate);
  if(Buffer.byteLength(serialized,'utf8')>MAX_RESULT_BYTES){
    return {...BASE,status,outcome,confirmed:status==='done',truncated:true,preview:clipUtf8(serialized,8*1024),message:'Tool result exceeded the bounded response size. Use a narrower query and do not claim complete coverage.'};
@@ -44,7 +45,7 @@ const PRIVATE_APP_INTENT=/\b(?:my|our)\s+(?:notion|slack|teams|github|calendar|c
 
 // New desktop calls never use a text model/delegate. Tools run inside the same
 // existing verified Composio + control modules, and return data by Live call ID.
-function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,getGeneration=()=>0,onActivity=()=>{},searchPublic,newsResearch=collectNewsEvidence,stockQuote=fetchYahooStockQuote,deadlines=CALL_DEADLINES}){
+function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,getAccount,getGeneration=()=>0,onActivity=()=>{},searchPublic,skillHint=()=>undefined,newsResearch=collectNewsEvidence,stockQuote=fetchYahooStockQuote,deadlines=CALL_DEADLINES}){
  let chatId='',account='',generation=0,authGeneration=0,ledger=new Map(),actions=new Map(),searchScope=null,searchByTurn=new Map(),declinedTurns=new Set();
  const enabledNames=()=>[
    ...(gates.isOn('apps')?NAMES.slice(0,2):[]),
@@ -123,6 +124,13 @@ function createNativeVoiceTools({gates,approvals,composioTools,control,hasAuth,g
      return errors('The request was interrupted. No current result is available.','not_run');
    }
    const response=responseFor(raw,call.name);
+   // This top-level hint is local static guidance, never provider content,
+   // never a new read/write or approval grant. Only a finalized current user
+   // transcript can choose a skill, never tool arguments or output.
+   if(call.name==='composio_search'&&response.status==='ok'&&authorization?.text&&authorization.isCurrent?.()){
+     const hint=skillHint(authorization.text);
+     if(hint&&ctx.isUserRequestCurrent()&&Buffer.byteLength(JSON.stringify({...response,localWorkflow:hint}),'utf8')<=MAX_RESULT_BYTES)response.localWorkflow=hint;
+   }
    progress(owner,call,response);
    return response;
  }

@@ -31,6 +31,7 @@ function createLiveVoiceService({
   progressSpeech = null,
   progressTiming = {},
   newsResearch,
+  skillHint,
 }) {
   const engine = () => getEngine?.() || null;
   const progressSynthesizer = progressSpeech || ((phrase,signal) => synthesizeProgress(phrase,signal,{
@@ -40,7 +41,7 @@ function createLiveVoiceService({
   // model-generated request string is used to authorize local actions.
   const control = controlTool || createControlStartTool({ gates, controlStart, getAccount, requestApproval: (r) => approvals.request(r) });
   const delegate = createNativeVoiceTools({
-    gates, approvals, composioTools, control, hasAuth, getAccount, getGeneration, searchPublic, newsResearch,
+    gates, approvals, composioTools, control, hasAuth, getAccount, getGeneration, searchPublic, newsResearch, skillHint,
     onActivity: (chatId,message) => service.reportProgress(chatId,message),
   });
   const service = createLiveVoice({

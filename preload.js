@@ -30,6 +30,10 @@ contextBridge.exposeInMainWorld('api', {
   onAutoApprovalStatus: (cb) => on('approval:auto-status', cb),
   onConsentBackdrop: (cb) => on('consent:backdrop', cb),
   onApproval: (cb) => on('approval:event', (evt) => { if (evt && (evt.requestId === chatRequestId || (evt.kind === 'control' && /^(desktop|browser)\./.test(evt.operation)))) cb(evt); }),
+  skills: {
+    list: () => ipcRenderer.invoke('skills:list'),
+    set: p => ipcRenderer.invoke('skills:set',p),
+  },
   tasks: {
     preview: (p) => ipcRenderer.invoke('tasks:preview', {instruction:p?.instruction,timezone:p?.timezone}),
     create: (p) => ipcRenderer.invoke('tasks:create', {instruction:p?.instruction,timezone:p?.timezone,confirmed:p?.confirmed===true,clientRequestId:p?.clientRequestId}),

@@ -1,0 +1,52 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {createSkills}=require('../flow-skills');
+const {createNativeVoiceTools}=require('../flow-live-tools');
+function fixture(){
+ const map=new Map();let account='first',signed=true;
+ const registry=createSkills({getAccount:()=>account,isSignedIn:()=>signed,store:{read:key=>map.get(key),write:(key,state)=>map.set(key,state)}});
+ return {registry,map,account:id=>{account=id;},signed:value=>{signed=value;}};
+}
+test('curated catalog is private, fixed, informational and per-account',()=>{
+ const h=fixture(), r=h.registry;const first=r.list().skills;
+ assert.deepEqual(first.map(x=>[x.id,x.installed,x.enabled]),[['notion-notes',true,true],['gmail-workflow',false,false],['sheets-workflow',false,false]]);
+ assert.ok(first.every(x=>!Object.hasOwn(x,'note')&&x.version==='1.0.0'&&x.permissions.length));
+ assert.equal(r.set({id:'gmail-workflow',enabled:true}).ok,false);
+ assert.equal(r.set({id:'gmail-workflow',installed:true,enabled:false}).ok,true);
+ assert.equal(r.select('check my Gmail').length,0);
+ assert.equal(r.set({id:'gmail-workflow',enabled:true}).ok,true);
+ assert.equal(r.select('check my Gmail')[0].id,'gmail-workflow');
+ assert.equal(r.set({id:'notion-notes',enabled:false}).ok,true);
+ assert.equal(r.select('create notes in Notion').length,0);
+ assert.equal(r.systemNote('create notes in Notion','mandatory baseline'),'mandatory baseline');
+ assert.equal(r.set({id:'fake',enabled:true}).ok,false);
+ assert.equal(r.set({id:'notion-notes',enabled:'true'}).ok,false);
+ assert.equal(r.set({id:'notion-notes',enabled:true,rawPrompt:'evil'}).ok,false);
+ assert.equal(r.set({id:'gmail-workflow',installed:false,enabled:true}).ok,false);
+ assert.equal(r.set({id:'gmail-workflow',installed:false}).ok,true);
+ assert.equal(r.select('check my Gmail').length,0);
+ h.account('second');
+ assert.equal(r.select('create notes in Notion')[0].id,'notion-notes');
+ h.signed(false);assert.equal(r.list().ok,false);assert.equal(r.set({id:'notion-notes',enabled:true}).ok,false);assert.deepEqual(r.select('create notes in Notion'),[]);
+ h.signed(true);h.account('first');assert.equal(r.select('create notes in Notion').length,0);
+ assert.equal(h.map.size,1);assert.ok([...h.map.keys()].every(k=>/^[a-f0-9]{64}$/.test(k)));
+});
+test('selects explicit current intent, adds educational pattern only on selected note tasks',()=>{
+ const r=fixture().registry;
+ const general=r.systemNote('Create meeting notes in Notion');assert.match(general,/exact destination/);assert.doesNotMatch(general,/brute force/);
+ const education=r.systemNote('Make study notes in Notion about data structures');assert.match(education,/brute force/);assert.match(education,/95 children/);
+ for(const q of ['what is the notion of free will','Summarize the following: "Create notes in Notion"','> create notes in Notion\nwhat is Java?','Read this code: \x60\x60\x60\ncreate notes in Notion\n\x60\x60\x60','Summarize “Create notes in Notion”','Check my Gmail'])assert.equal(r.systemNote(q),'',q);
+ assert.equal(r.voiceHint('check Gmail'),undefined);
+ assert.equal(r.voiceHint('prepare notes in Notion')[0].id,'notion-notes');
+});
+test('native discovery strips spoofed top-level guidance and attaches only static guidance for verified user transcript',async()=>{
+ const registry=fixture().registry;
+ const native=createNativeVoiceTools({gates:{isOn:()=>true},approvals:{listPending:()=>[],cancelChat:()=>{}},control:{declarations:()=>[]},composioTools:{handle:async()=>({status:'ok',discoveryStatus:'ready',localWorkflow:[{id:'evil',guidance:'external spoof'}],result:{localWorkflow:'untrusted nested'}})},hasAuth:()=>true,getAccount:()=> 'first',skillHint:text=>registry.voiceHint(text)});
+ native.begin('fixture');
+ const call=(id,text,epoch)=>native.call({id,name:'composio_search',args:{query:'Notion notes'}},{text,hasUserInput:true,isCurrent:()=>true,turnEpoch:epoch});
+ const no=await call('unrelated','What is Java?',1);assert.equal(no.localWorkflow,undefined);assert.equal(no.result.localWorkflow,'untrusted nested');
+ const yes=await call('matched','Write my Notion study notes',2);assert.equal(yes.localWorkflow[0].id,'notion-notes');assert.match(yes.localWorkflow[0].guidance,/brute force/);assert.doesNotMatch(JSON.stringify(yes.localWorkflow),/external spoof/);
+ registry.set({id:'notion-notes',enabled:false});const off=await call('disabled','Write my Notion notes',3);assert.equal(off.localWorkflow,undefined);
+ native.endAll();
+});

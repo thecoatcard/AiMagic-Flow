@@ -57,6 +57,7 @@ const { registerNativeHost } = require('./control/browser-host-registration');
 const { registerBrowserIpc } = require('./control/browser-ipc');
 const { flowGates } = require('./flow-gates');
 const { createApprovals } = require('./flow-approvals');
+const { createSkills } = require('./flow-skills');
 const { createAutoApprovalPolicy } = require('./flow-auto-approval');
 const { createComposioTools, runToolLoop } = require('./flow-composio-tools');
 const { createQuickAsk } = require('./quick-ask');
@@ -324,6 +325,22 @@ let scheduledTasks = null;
 let quickAsk = null;
 let quickAskPanel = null;
 const approvalAccount = () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '';
+const skillsFile = () => path.join(app.getPath('userData'), 'aimagic-flow-skills.json');
+function readSkillSettings() {
+  try { const all=JSON.parse(fs.readFileSync(skillsFile(),'utf8')); if(!all||typeof all!=='object'||Array.isArray(all))throw Error('Invalid skill preferences'); return all; }
+  catch(error) { if(error?.code==='ENOENT')return {}; throw error; }
+}
+const skills = createSkills({
+  getAccount: () => String(approvalAccount()||''),
+  isSignedIn: () => hasGatewayAuth() && !signingOut,
+  store: {
+    read: key => readSkillSettings()[key],
+    write: (key,value) => {
+      const all=readSkillSettings(); all[key]=value; const tmp=skillsFile()+'.tmp';
+      fs.writeFileSync(tmp,JSON.stringify(all)); fs.renameSync(tmp,skillsFile());
+    },
+  },
+});
 let autoConsentGeneration = 0;
 const autoApproval = createAutoApprovalPolicy({
   getAccount: approvalAccount,
@@ -1069,6 +1086,7 @@ async function* streamFlowChatChunks(params, stream = streamFlowChat) {
 
 // Live Voice (plan phase 3). Spoken app requests use the same tools and approvals as text chat. Gate: liveVoice.
 liveVoiceService = createLiveVoiceService({
+  skillHint: text => skills.voiceHint(text),
   ipcMain,
   fromMainWindow: (e) => !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame,
   getEngine: () => flowEngine,
@@ -1190,7 +1208,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
           model: 'text_fast',
           text,
-          systemInstruction: [systemInstruction, FOLLOWUP_RESEARCH_NOTE, useApps ? APPS_SYSTEM_NOTE : '', useApps&&/\bnotion\b/i.test(continuation?.originalPrompt||prompt)?NOTION_LONG_WRITE_NOTE:'', continuationIntent(prompt)?'On a continuation, verify the existing destination before any new write, never recreate a page or repeat earlier changes, and ask for confirmation if prior execution is uncertain.':'', controlDeclarations.length ? CONTROL_ROUTING_NOTE : '', final ? APPS_FINAL_NOTE : ''].filter(Boolean).join('\n\n'),
+          systemInstruction: [systemInstruction, FOLLOWUP_RESEARCH_NOTE, useApps ? APPS_SYSTEM_NOTE : '', useApps ? skills.systemNote(continuation?.originalPrompt || prompt, NOTION_LONG_WRITE_NOTE) : '', continuationIntent(prompt)?'On a continuation, verify the existing destination before any new write, never recreate a page or repeat earlier changes, and ask for confirmation if prior execution is uncertain.':'', controlDeclarations.length ? CONTROL_ROUTING_NOTE : '', final ? APPS_FINAL_NOTE : ''].filter(Boolean).join('\n\n'),
           history: turnHistory,
           images: turnImages || [],
           tools: [],
@@ -1632,6 +1650,9 @@ app.whenReady().then(() => {
     try { return { ok: true, ...(await fn()) }; } catch (err) { return { ok: false, error: formatGatewayError(err) }; }
   };
   const fromMainWindow = (e) => !!win && e.sender === win.webContents;
+  const fromSkillsWindow = e => fromMainWindow(e) && e.senderFrame === win.webContents.mainFrame;
+  ipcMain.handle('skills:list', e => fromSkillsWindow(e) ? skills.list() : {ok:false,error:'Not allowed.'});
+  ipcMain.handle('skills:set', (e,p) => fromSkillsWindow(e) ? skills.set(p) : {ok:false,error:'Not allowed.'});
   ipcMain.handle('chat:download-asset', createChatAssetDownload({
     getWindow: () => win, getGeneration: () => sessionGuard.current(),
     getDownloadsPath: () => app.getPath('downloads'),
