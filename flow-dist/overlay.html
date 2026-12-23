@@ -88,7 +88,7 @@
       }
       #icon.listening .pill {
         box-shadow:
-          inset 0 0 0 1px var(--flow-red),
+          inset 0 0 0 1px var(--flow-accent),
           var(--flow-shadow);
       }
       #icon.listening.mic-silent .pill {
@@ -192,9 +192,9 @@
         animation: none;
         opacity: 0.38;
       }
-      /* listening: a red ring that swells with your voice (--level is set from the mic) and breathes when quiet */
+      /* listening: a theme-accent ring that swells with your voice (--level is set from the mic) and breathes when quiet */
       .listening .halo {
-        border-color: var(--flow-red);
+        border-color: var(--flow-accent);
         opacity: calc(0.14 + 0.6 * var(--level, 0));
         transform: scale(calc(1 + 0.14 * var(--level, 0) * var(--motion-distance)));
         animation: breathe 1.8s ease-in-out infinite;

@@ -186,3 +186,20 @@
   .aimagic-frame .flow-composer-tools .aimagic-tool-btn:not(:disabled):active { transform:none; }
   .qa-panel *, .dlg * { scroll-behavior:auto !important; }
 }
+
+/* Sidebar collapse expands the same reading/composer column; no layout jump. */
+.aimagic-shell .aimagic-chat-messages > :is(.aiMagic-chat-message, .flow-live-conversation),
+.aimagic-shell .aimagic-composer-inner {
+  width: 100%;
+  max-width: var(--flow-chat-column);
+  transition: max-width var(--motion-base) var(--ease-enter);
+}
+@media (min-width: 761px) {
+  .aimagic-shell.rail-collapsed .aimagic-chat-page {
+    /* Inner box excludes two gutters, so add 70% of both back. */
+    --flow-chat-column: calc(70% + 1.4 * var(--flow-chat-gutter));
+  }
+}
+@media (max-width: 760px) {
+  .aimagic-shell.rail-collapsed .aimagic-chat-page { --flow-chat-column: 100%; }
+}
