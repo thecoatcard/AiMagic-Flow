@@ -182,7 +182,7 @@ function createPublicSearchSession({search=searchDuckDuckGo,maxQueries=3}={}) {
     const plan=planNewsSearch(query,options.history||[]);
     const generic=plan?null:planPublicSearch(query,options.history||[],{force:true});
     if(!plan&&!generic)throw Error('Only public search queries are allowed.');
-    const key=plan?'news:'+plan.region+':'+plan.day+':'+plan.exactToday+':'+plan.topics.map(t=>t.query).join('|'):generic.query.toLowerCase();
+    const key=plan?'news:'+plan.region+':'+plan.day+':'+plan.exactToday+':'+JSON.stringify(plan.range||plan.recentDays)+':'+plan.topics.map(t=>t.query).join('|'):generic.query.toLowerCase();
     if(cache.has(key))return cache.get(key);
     if(cache.size>=maxQueries||(!plan&&genericCalls>=maxQueries))throw Error('Public web search limit reached for this request.');
     const boundedSearch=(text,opts)=>{if(genericCalls>=maxQueries)throw Error('Public web search limit reached for this request.');genericCalls++;return search(text,opts);};

@@ -5,14 +5,16 @@ const {planNewsSearch,publicUrl,isArticleUrl,filterSearchArticles}=require('./ch
 const {publicQueryAllowed}=require('./chat-query-plan');
 const {publicEvidence}=require('./chat-artifacts');
 const clean=(text,max=300)=>String(text||'').replace(/\s+/g,' ').trim().slice(0,max);
-const DETAIL=/\b(?:detailed|in.depth|comprehensive|proper news|full (?:news|articles?|details)|not (?:only|just) headlines|more than headlines|news details|article details|article summaries)\b/i;
+const DETAIL=/\b(?:detailed|in.depth|comprehensive|proper news|full (?:news|articles?|details)|not (?:only|just) headlines|more than headlines|news details|article details|article summaries|with dates? and (?:urls?|sources?)|with (?:urls?|sources?) and dates?)\b/i;
 function planArtifactNews(query,prompt){
   if(!publicQueryAllowed(query)||!publicQueryAllowed(prompt))return null;
-  const subject=clean(query.replace(/[’‘]/g,"'").replace(/\s+(?:and\s+)?(?:make sure|ensure)(?=\s)[\s\S]*$/i,'').replace(/\s+(?:and\s+)?(?:not (?:only|just) headlines|(?:with|including|containing) (?:proper |full |detailed )?(?:news|article) (?:details|summaries)(?: and sources)?)\s*[.!?]*$/i,''),300);
+  const subject=clean(query.replace(/[’‘]/g,"'").replace(/\s+(?:and\s+)?(?:make sure|ensure)(?=\s)[\s\S]*$/i,'').replace(/\s+(?:and\s+)?(?:not (?:only|just) headlines|(?:with|including|containing) (?:proper |full |detailed )?(?:news|article) (?:details|summaries)(?: and sources)?|with (?:dates? and (?:urls?|sources?)|(?:urls?|sources?) and dates?))\s*[.!?]*$/i,''),300);
   if(!subject||!planNewsSearch(subject,[]))return null;
   const broad=/\b(?:india(?:n)?\s+(?:and|to|plus|as well as|&|through)\s+(?:the\s+)?(?:world|international|global)|(?:world|international|global)\s+(?:and|plus|&|as well as)\s+india(?:n)?)\b/i.test(subject);
+  const datePlan=planNewsSearch(subject,[]);
   const fresh=/\b(?:today(?:['’]s|s)?|this morning|this evening)\b/i.test(subject)?"today's":"latest";
-  const regions=broad?[{name:'India',query:fresh+' India news'},{name:'World',query:fresh+' world news'}]:[{name:planNewsSearch(subject,[]).region,query:subject}];
+  const window=datePlan.range?' in '+datePlan.range.start.slice(0,4)+'–'+String(Number(datePlan.range.end.slice(0,4))-1):'';
+  const regions=broad?[{name:'India',query:fresh+' India news'+window},{name:'World',query:fresh+' world news'+window}]:[{name:planNewsSearch(subject,[]).region,query:subject}];
   return {detailed:DETAIL.test(prompt),regions};
 }
 const words=x=>new Set(clean(x,350).toLowerCase().match(/[a-z0-9]{3,}/g)?.filter(w=>!['the','and','for','from','with','news','today','latest','live','updates','says','said','this','that'].includes(w))||[]);
@@ -75,7 +77,7 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
         if(!regionPlan)return null;
         const query=clean(story.title+' '+story.publisher,240);
         if(!publicQueryAllowed(query))return null;
-        const hits=await Promise.resolve().then(()=>lookup(query,{signal:controller.signal,timeFilter:regionPlan.exactToday?'d':'w',region:regionPlan.gl==='IN'?'in-en':undefined,limit:6,timeoutMs:4500})).catch(()=>[]);
+        const hits=await Promise.resolve().then(()=>lookup(query,{signal:controller.signal,timeFilter:regionPlan.range?undefined:regionPlan.exactToday?'d':'w',region:regionPlan.gl==='IN'?'in-en':undefined,limit:6,timeoutMs:4500})).catch(()=>[]);
         if(controller.signal.aborted)return null;
         const detail=matchingDetail(story,hits,regionPlan);
         return detail?{region,story,detail}:null;

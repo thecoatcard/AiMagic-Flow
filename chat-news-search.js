@@ -13,7 +13,17 @@ const COUNTRIES = [
   { name:'Australia', re:/\b(?:australia|australian)\b/i, zone:'Australia/Sydney', hl:'en-AU', gl:'AU', ceid:'AU:en' },
 ];
 const DEFAULT_COUNTRY = { name:'World', zone:'UTC', hl:'en-US', gl:'US', ceid:'US:en' };
-const NEWS_INTENT = /\b(?:news|headlines|current affairs|news roundup|national politics|news briefing|news coverage|top stories|daily briefing)\b/i;
+const NEWS_INTENT = /\b(?:news|headlines|current affairs|news roundup|national politics|news briefing|news coverage|top stories|daily briefing|(?:recent|latest|top|major|dated)\s+(?:[a-z0-9-]+\s+){0,4}stories)\b/i;
+const YEAR_RANGE=/\b(20\d{2})\s*(?:[-–—]|to|through|and)\s*(20\d{2})\b/i;
+const SINGLE_YEAR=/\b(?:in|during|from|of|for)\s+(20\d{2})\b/i;
+function newsDateRange(text,now,zone){
+  const pair=text.match(YEAR_RANGE),single=text.match(SINGLE_YEAR);
+  if(!pair&&!single)return null;
+  const start=Number((pair||single)[1]),end=pair?Number(pair[2]):start;
+  const currentYear=Number(calendarDay(now,zone).slice(0,4));
+  if(start>end||end>currentYear||end-start>4)return null;
+  return {start:start+'-01-01',end:(end+1)+'-01-01'};
+}
 const TODAY = /\b(?:today(?:['’]s|s)?|this morning|this evening)\b/i;
 const FRESH = /\b(?:today(?:['’]s|s)?|latest|current|currently|breaking|recent|now|this morning|this evening)\b/i;
 const PRIVATE_OR_ACTION = /\b(?:gmail|outlook|inbox|my emails?|my mails?|my messages?|my files?|my notes?|my documents?|my drafts?|attached|attachment|uploaded|screenshot|my company|my account|my contacts?|send|reply|forward|post|publish|draft|schedule|delete|edit|write (?:a|an|the) (?:mail|email|message)|subscribe|book|buy)\b/i;
@@ -31,20 +41,23 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   const text=clean(prompt,600);
   // Only public information requests. Never hijack a connected-app/write request,
   // uploaded document, screenshot, or a request about an older named date.
-  if (!NEWS_INTENT.test(text) || PRIVATE_OR_ACTION.test(text) || HISTORICAL.test(text)) return null;
+  if (!NEWS_INTENT.test(text) || PRIVATE_OR_ACTION.test(text) || (HISTORICAL.test(text)&&!YEAR_RANGE.test(text)&&!SINGLE_YEAR.test(text))) return null;
   const prior = [...(Array.isArray(history)?history:[])].reverse().find(x=>x?.role==='user'&&NEWS_INTENT.test(String(x.text||''))&&!PRIVATE_OR_ACTION.test(String(x.text||'')));
   const explicitRegion=/\b(?:news|headlines|current affairs)\s+(?:in|of|from|about|for)\s+\w+/i.test(text);
   const globalExplicit=/\b(?:world|global|international)\s+(?:news|headlines|current affairs|briefing|top stories)\b/i.test(text);
   const country=COUNTRIES.find(x=>x.re.test(text)) || (!explicitRegion&&!globalExplicit&&prior&&COUNTRIES.find(x=>x.re.test(String(prior.text)))) || DEFAULT_COUNTRY;
-  const exactToday=TODAY.test(text);
+  const range=newsDateRange(text,now,country.zone);
+  if((YEAR_RANGE.test(text)||SINGLE_YEAR.test(text))&&!range)return null;
+  const exactToday=!range&&TODAY.test(text);
+  const recentDays=/\brecent\b/i.test(text)?7:2;
   // Generic "news" can also mean what is current. "Explain national politics"
   // alone is a stable question and should not run a latest-headlines search.
-  if (!FRESH.test(text) && !/\b(?:news|headlines|current affairs|top stories|daily briefing)\b/i.test(text)) return null;
+  if (!FRESH.test(text) && !/\b(?:news|headlines|current affairs|top stories|daily briefing|stories)\b/i.test(text)) return null;
   const national=/\b(?:national politics|policy|policies|current affairs|political|government)\b/i.test(text);
   // Preserve named subjects instead of forcing every country query into
   // generic politics/policy buckets. Exclude only the words used to request
   // a broad briefing, not the actual news topic.
-  const subject = text.replace(country.re || /$^/g,' ').toLowerCase()
+  const subject = text.replace(YEAR_RANGE,' ').replace(SINGLE_YEAR,' ').replace(/\b(?:20\d{2}|slide[s]?|pptx?|story|sources?|urls?|dates?|articles?|dated|major|recent|latest|presentation|requested|create|five|three|two|one|[0-9]+)\b/gi,' ').replace(country.re || /$^/g,' ').toLowerCase()
     .match(/[a-z0-9][a-z0-9-]{1,}/g)?.filter(w=>!NEWS_FILLER.has(w))||[];
   const topicTerms=[...new Set(subject)];
   const explicitTopic=topicTerms.length>0;
@@ -58,10 +71,10 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
     { name:'National politics', query:queryScope+' national politics parliament', terms:/\b(?:politic|political|parliament|election|government|minist(?:er|ry)|cabinet|congress|bjp|senate|president|prime minister|modi|party|assembly|opposition|vote|coalition|court)\b/i },
     { name:'Policy and economy', query:queryScope+' government policy economy', terms:/\b(?:policy|policies|economy|economic|budget|tax|regulation|bill|legislation|law|court|scheme|cabinet|minist(?:er|ry)|government|rbi|trade|finance|inflation|jobs|investment)\b/i },
     { name:'National current affairs', query:queryScope+' latest national news', terms:null },
-  ]:[{ name: national?'Politics and current affairs':'Top stories', query:clean(text.replace(/\b(?:i want you to|get me|please|comprehensive coverage of|today(?:['’]s|s)?|latest)\b/gi,' '),160)||queryScope+' top news', terms:null, topicTerms }];
+  ]:[{ name: national?'Politics and current affairs':'Top stories', query:explicitTopic?clean((country===DEFAULT_COUNTRY?'':queryScope+' ')+topicTerms.join(' ')+' news',160):queryScope+' top news', terms:null, topicTerms }];
   const day=calendarDay(now,country.zone);
   return { topic:clean(text,180), region:country.name, zone:country.zone, hl:country.hl, gl:country.gl, ceid:country.ceid,
-    day, dateLabel:dateLabel(now,country.zone), exactToday, now, topics:topics.slice(0,MAX_SEARCHES) };
+    day, dateLabel:dateLabel(now,country.zone), exactToday, range, recentDays, now, topics:topics.slice(0,MAX_SEARCHES) };
 }
 
 function xmlText(value) {
@@ -103,8 +116,9 @@ function sourceKey(source, url) {
 }
 function dateIsValid(ms,plan) {
   if(!Number.isFinite(ms)||ms>plan.now+60000)return false;
+  if(plan.range){const day=calendarDay(ms,plan.zone);return day>=plan.range.start&&day<plan.range.end;}
   if(plan.exactToday)return calendarDay(ms,plan.zone)===plan.day;
-  return ms>=plan.now-48*3600000;
+  return ms>=plan.now-(plan.recentDays||2)*86400000;
 }
 function relevantStory(title, snippet, topic, plan, publisher) {
   const text=title+' '+snippet;
@@ -113,6 +127,7 @@ function relevantStory(title, snippet, topic, plan, publisher) {
     const stem=w=>w.replace(/(?:ies)$/,'y').replace(/(?:s)$/,'');
     const words=new Set(text.toLowerCase().match(/[a-z0-9][a-z0-9-]{1,}/g)?.map(stem)||[]);
     const required=topic.topicTerms.map(stem);
+    if(required.includes('ai')&&/\bartificial intelligence\b/i.test(text))words.add('ai');
     if(!required.some(w=>words.has(w)))return false;
   }
   // A national India briefing requires explicit Indian context in the article
@@ -216,7 +231,7 @@ async function boundedResponseText(response,limit=MAX_FEED_BYTES){
 }
 async function getFeed(topic,plan,{fetchImpl,signal}){
   const url=new URL(NEWS_ENDPOINT);
-  url.searchParams.set('q',topic.query+' when:'+(plan.exactToday?'1d':'2d'));
+  url.searchParams.set('q',topic.query+(plan.range?' after:'+plan.range.start+' before:'+plan.range.end:' when:'+(plan.exactToday?'1d':String(plan.recentDays||2)+'d')));
   url.searchParams.set('hl',plan.hl);url.searchParams.set('gl',plan.gl);url.searchParams.set('ceid',plan.ceid);
   const response=await fetchImpl(url.href,{signal,redirect:'error',headers:{accept:'application/rss+xml, application/xml;q=0.9,text/xml;q=0.8','user-agent':'AiMagicFlow/1.0 (public news headlines)'}});
   if(!response.ok)throw Error('News feed is unavailable');
@@ -235,7 +250,7 @@ async function collectNewsEvidence(plan,{fetchImpl=globalThis.fetch,searchFallba
     if((stories.length<3||plan.topics.some(t=>!stories.some(s=>s.topic===t.name)))&&searchFallback&&!controller.signal.aborted){
       const index=plan.topics.findIndex(t=>!stories.some(s=>s.topic===t.name)),topic=plan.topics[index<0?0:index];
       try{
-        const fallback=await searchFallback(topic.query+' '+plan.dateLabel,{signal:controller.signal,timeFilter:plan.exactToday?'d':'w',region:plan.gl==='IN'?'in-en':undefined,limit:12});
+        const fallback=await searchFallback(topic.query+' '+(plan.range?'after:'+plan.range.start+' before:'+plan.range.end:plan.dateLabel),{signal:controller.signal,timeFilter:plan.range?undefined:plan.exactToday?'d':'w',region:plan.gl==='IN'?'in-en':undefined,limit:12});
         buckets[index<0?0:index].push(...filterSearchArticles(fallback,plan,topic));
         stories=diversify(buckets);
       }catch{}
@@ -248,7 +263,7 @@ async function collectNewsEvidence(plan,{fetchImpl=globalThis.fetch,searchFallba
 const md=s=>clean(s,650).replace(/[\\`*_{}\[\]<>]/g,'\\$&');
 const mdUrl=s=>s.replace(/\(/g,'%28').replace(/\)/g,'%29');
 function renderNewsDigest(plan,stories,{voice=false}={}){
-  const headline=plan.exactToday?'news published '+plan.dateLabel:'latest news as of '+plan.dateLabel;
+  const headline=plan.range?'news from '+plan.range.start.slice(0,4)+' through '+String(Number(plan.range.end.slice(0,4))-1):plan.exactToday?'news published '+plan.dateLabel:'latest news as of '+plan.dateLabel;
   const scope=plan.region==='World'?'':plan.region+' ';
   if(!stories.length)return 'I could not verify '+(plan.exactToday?'today\'s':'recent')+' '+(scope?scope.trim()+' ':'')+'headlines for '+plan.dateLabel+'. The available search results did not contain enough dated, article-specific evidence. I won\'t substitute publisher homepages or guess the news.';
   if(voice){

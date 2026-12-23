@@ -1,0 +1,32 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {routeFiles,parsePlan,renderBuffer,verifyMagic}=require('../chat-artifacts');
+const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan}=require('../chat-artifact-news');
+const {planNewsSearch,collectNewsEvidence,filterSearchArticles}=require('../chat-news-search');
+const now=Date.UTC(2026,11,23,12);
+function hit(title,date,n){return {title,url:'https://example'+n+'.org/news/artificial-intelligence-research-release-'+(123456+n),snippet:date+' - Researchers published evaluation details, improved language processing capabilities, reviewed benchmarks and announced public availability for developers across multiple regions.'};}
+const prompt='Create a 5-slide PPT for 3 recent AI stories with dates and URLs';
+test('recent AI stories use clean news topic and 7-day bound, not 48h',()=>{
+ const r=routeFiles(prompt),a=planArtifactNews(r.query,prompt);assert.equal(a.detailed,true);
+ const p=planNewsSearch(a.regions[0].query,[],{now});assert.equal(p.recentDays,7);
+ assert.equal(p.topics[0].query,'ai news');assert.deepEqual(p.topics[0].topicTerms,['ai']);
+ const hits=[hit('Artificial intelligence researchers publish benchmark findings','December 20, 2026',1),hit('AI developers announce new language model','December 15, 2026',2)];
+ assert.equal(filterSearchArticles(hits,p,p.topics[0]).length,1);
+});
+test('historical sources strictly match inclusive requested years with bounded public search and real cited PPT',async()=>{
+ const q='Create a 5-slide PPT of 3 AI news stories in 2024–2025 with dates and URLs';
+ const a=planArtifactNews(routeFiles(q).query,q),p=planNewsSearch(a.regions[0].query,[],{now});assert.equal(a.detailed,true);assert.deepEqual(p.range,{start:'2024-01-01',end:'2026-01-01'});
+ const hits=[hit('AI researchers announce new language model','January 20, 2024',1),hit('Artificial intelligence developers publish new benchmark','November 17, 2025',2),hit('AI laboratory releases additional safety evaluations','December 19, 2025',3),hit('AI laboratory announces unrelated current story','December 20, 2026',4)];
+ let queries=0;
+ const collected=await collectNewsEvidence(p,{fetchImpl:async raw=>{const u=new URL(raw);assert.equal(u.hostname,'news.google.com');assert.match(u.searchParams.get('q'),/after:2024-01-01 before:2026-01-01/);return {ok:true,text:async()=>'<rss></rss>'};},searchFallback:async(raw,opts)=>{queries++;assert.match(raw,/after:2024-01-01 before:2026-01-01/);assert.equal(opts.timeFilter,undefined);return hits;}});
+ assert.equal(queries,1);assert.equal(collected.length,3);
+ const evidence=await collectArtifactNews(a,{search:async()=>collected,lookup:async()=>{throw Error('already detailed')}});assert.equal(evidence.evidence.length,3);assert.deepEqual(evidence.missing,[]);
+ const out=parsePlan(JSON.stringify(newsExcerptPptPlan(evidence.evidence,evidence.missing)),'pptx');assert.equal(out.slides.length,5);
+ const bytes=await renderBuffer(out,'pptx');verifyMagic(bytes,'pptx');
+ assert.match(out.slides.at(-1).notes,/example1\.org/);assert.match(out.slides.at(-1).notes,/example2\.org/);assert.match(out.slides.at(-1).notes,/example3\.org/);
+});
+test('an unrelated historical query cannot use current news or a private prompt',()=>{
+ assert.equal(planNewsSearch('recent AI stories from 2025 to 2024',[],{now}),null);
+ assert.equal(planNewsSearch('recent AI stories from 2026 to 2030',[],{now}),null);
+ assert.equal(planNewsSearch('recent AI stories and my email',[],{now}),null);
+});
