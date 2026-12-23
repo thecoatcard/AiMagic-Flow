@@ -56,57 +56,116 @@ export function makeDiagramPalette(raw) {
     neutralBorder:border(legible(muted,surface,3),neutral),pieText,pieColors,
   };
 }
-// Source directives/front matter, action links, HTML and custom styles are not rendered.
-// Invalid or unsupported code is shown as plain text instead of silently changing its meaning.
-export function isSafeDiagramSource(code) {
-  if(typeof code!=='string'||!code.trim()||code.length>20000) return false;
-  if(/^\s*---\s*$/m.test(code)||/%%\s*\{/.test(code)) return false;
-  if(/(?:^|[\n;])\s*(?:click|style|classDef|linkStyle)\b/i.test(code)) return false;
-  if(/<\s*\/?\s*(?:script|style|a|img|svg|iframe|foreignObject|object|embed|video|audio|link|meta)\b/i.test(code)) return false;
-  if(/@\s*\{[^}]*\b(?:img|icon|href|url|style|css)\s*:/is.test(code)) return false;
-  return true;
+// Source directives/front matter, action links, HTML resources and custom
+// CSS are never passed to Mermaid. Recovery below only removes known static
+// presentation statements; graph nodes, edges, class assignments and labels
+// are never rewritten.
+function forbiddenDiagramSource(code) {
+  return /^\s*---\s*$/m.test(code)||/%%\s*\{/.test(code)||
+    /<\s*\/?\s*(?:script|style|a|img|svg|iframe|foreignObject|object|embed|video|audio|link|meta)\b/i.test(code)||
+    /@\s*\{[^}]*\b(?:img|icon|href|url|style|css)\s*:/is.test(code);
 }
-// Only standalone flowchart presentation directives whose entire syntax is
-// recognized can be discarded. Never send source CSS to Mermaid. Deny unknown
-// values, functions, URLs, directives, mixed statements, and multiline labels.
-function removableFlowStyle(line) {
-  const match = line.match(/^\s*(classDef|style|linkStyle)\s+([A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*)\s+(.+?)\s*;?\s*$/);
-  if (!match) return false;
-  const [,,targets,body] = match;
-  if (match[1] === 'linkStyle' ? !/^(?:default|\d+(?:,\d+)*)$/.test(targets) : !/^[A-Za-z_][\w-]*(?:,[A-Za-z_][\w-]*)*$/.test(targets)) return false;
-  const declarations = body.split(',');
-  if (!declarations.length || declarations.length > 16) return false;
-  const colors = /^(?:#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|black|white|gray|grey|red|green|blue|yellow|orange|purple|pink|brown|cyan|magenta|navy|teal|silver|lime|gold|none|transparent)$/i;
-  return declarations.every(raw => {
-    const pair = raw.trim().match(/^([a-z-]+)\s*:\s*([^;]+)$/i);
-    if (!pair) return false;
-    const [,key,value] = pair;
-    if (['fill','stroke','color'].includes(key)) return colors.test(value);
-    if (['stroke-width','font-size','rx','ry'].includes(key)) return /^\d{1,3}(?:\.\d{1,2})?(?:px|pt)?$/.test(value);
-    if (['opacity','fill-opacity','stroke-opacity'].includes(key)) return /^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(value);
-    if (key==='font-weight') return /^(?:normal|bold|[1-9]00)$/.test(value);
-    if (key==='stroke-dasharray') return /^(?:none|\d{1,3}(?:[ ]+\d{1,3}){0,5})$/.test(value);
+export function isSafeDiagramSource(code) {
+  if(typeof code!=='string'||!code.trim()||code.length>20000||forbiddenDiagramSource(code)) return false;
+  return !/(?:^|[\n;])\s*(?:click|style|classDef|linkStyle)\b/i.test(code);
+}
+
+// Mermaid escapes commas within CSS values (e.g. stroke-dasharray:5\,5).
+// Split only declaration separators, not escaped commas or numeric color
+// arguments. No other escapes, nesting, CSS functions or semicolons are legal.
+function splitStaticDeclarations(body) {
+  const result=[];let part='',depth=0;
+  for(let i=0;i<body.length;i++){
+    const c=body[i];
+    if(c==='\\'){
+      if(body[i+1]!==',')return null;
+      part+=',';i++;continue;
+    }
+    if(c==='('){if(depth)return null;depth++;part+=c;continue;}
+    if(c===')'){if(!depth)return null;depth--;part+=c;continue;}
+    if(c===','&&!depth){result.push(part);part='';continue;}
+    if(c===';'||c==='{'||c==='}'||c==='\n'||c==='\r')return null;
+    part+=c;
+  }
+  if(depth)return null;
+  result.push(part);
+  return result.length<=16?result:null;
+}
+const staticColors=/^(?:#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|black|white|gray|grey|red|green|blue|yellow|orange|purple|pink|brown|cyan|magenta|navy|teal|silver|lime|gold|none|transparent)$/i;
+function staticColor(value) {
+  if(staticColors.test(value))return true;
+  const m=/^(rgb|rgba)\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0(?:\.\d{1,3})?|1(?:\.0{1,3})?|\.\d{1,3}))?\s*\)$/i.exec(value);
+  return !!m&&m.slice(2,5).every(v=>Number(v)<=255)&&(m[1].toLowerCase()==='rgba')===(m[5]!==undefined);
+}
+function removableFlowStyle(statement) {
+  const match=statement.match(/^\s*(classDef|style|linkStyle)\s+([A-Za-z0-9_-]+(?:\s*,\s*[A-Za-z0-9_-]+)*)\s+(.+?)\s*$/i);
+  if(!match)return false;
+  const kind=match[1].toLowerCase(),targets=match[2].split(',').map(x=>x.trim());
+  if(targets.length>64||targets.some(t=>kind==='linkstyle'?!/^(?:default|\d{1,5})$/.test(t):!/^[A-Za-z0-9_][\w-]{0,80}$/.test(t)))return false;
+  const declarations=splitStaticDeclarations(match[3]);
+  if(!declarations?.length)return false;
+  return declarations.every(raw=>{
+    const pair=raw.trim().match(/^([a-z-]+)\s*:\s*(.+)$/i);
+    if(!pair)return false;
+    const key=pair[1].toLowerCase(),value=pair[2].trim();
+    if(['fill','stroke','color'].includes(key))return staticColor(value);
+    if(['stroke-width','font-size','rx','ry'].includes(key))return /^\d{1,3}(?:\.\d{1,2})?(?:px|pt)?$/.test(value);
+    if(['opacity','fill-opacity','stroke-opacity'].includes(key))return /^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?|\.\d{1,3})$/.test(value);
+    if(key==='font-weight')return /^(?:normal|bold|[1-9]00)$/i.test(value);
+    if(key==='font-style')return /^(?:normal|italic|oblique)$/i.test(value);
+    if(key==='stroke-linecap')return /^(?:butt|round|square)$/i.test(value);
+    if(key==='stroke-linejoin')return /^(?:miter|round|bevel)$/i.test(value);
+    if(key==='stroke-dasharray')return /^(?:none|\d{1,3}(?:(?:\s+|\s*,\s*)\d{1,3}){0,5})$/i.test(value);
     return false;
   });
 }
-export function prepareDiagramSource(code) {
-  if (typeof code !== 'string' || code.length > 20000) return null;
-  if (isSafeDiagramSource(code)) return code;
-  // Other Mermaid diagram grammars use class/style-like words structurally.
-  // Restrict recovery to explicitly recognized flowchart declarations only.
-  if (!/^\s*(?:flowchart|graph)\s+(?:TB|TD|BT|LR|RL)\b/i.test(code)) return null;
-  let quoted=false, depth=0, removed=0;
-  const normalized=code.split(/\r?\n/).map(line=>{
-    if(!quoted&&depth===0&&removableFlowStyle(line)){removed++;return '';}
-    for(let i=0;i<line.length;i++){
-      if(line[i]==='\\'){i++;continue;}
-      if(line[i]==='"'){quoted=!quoted;continue;}
-      if(quoted)continue;
-      if('([{'.includes(line[i]))depth++;
-      else if(')]}'.includes(line[i]))depth=Math.max(0,depth-1);
+
+// Split Mermaid flowchart statements at a top-level semicolon or newline.
+// Quoted labels, node shapes and |edge labels| may contain arbitrary
+// punctuation; preserve them verbatim, including multiline labels. Ordinary
+// comments are ignored for lexical state, not interpreted as graph syntax.
+function flowStatements(code) {
+  let quote=false,depth=0,edge=false,start=0;
+  const result=[];
+  const push=(end,separator)=>{result.push({text:code.slice(start,end),separator});start=end+separator.length;};
+  for(let i=0;i<code.length;i++){
+    const c=code[i];
+    if(c==='\\'){i++;continue;}
+    if(!quote&&!depth&&!edge&&c==='%'&&code[i+1]==='%'&&code.slice(start,i).trim()===''){
+      const newline=code.indexOf('\n',i);
+      if(newline<0){push(code.length,'');return result;}
+      push(newline,'\n');i=newline;continue;
     }
-    return line;
-  }).join('\n');
+    if(c==='"'){quote=!quote;continue;}
+    if(quote)continue;
+    if(!depth&&c==='|'){edge=!edge;continue;}
+    if(edge)continue;
+    if('([{'.includes(c)){depth++;continue;}
+    if(')]}'.includes(c)){depth=Math.max(0,depth-1);continue;}
+    if(!depth&&(c===';'||c==='\n'))push(i,c);
+  }
+  if(start<code.length)push(code.length,'');
+  // Unclosed structural labels cannot be normalized safely.
+  return quote||depth||edge?null:result;
+}
+export function prepareDiagramSource(code) {
+  if(typeof code!=='string'||!code.trim()||code.length>20000||forbiddenDiagramSource(code))return null;
+  if(isSafeDiagramSource(code))return code;
+  if(!/^\s*(?:flowchart|graph)\s+(?:TB|TD|BT|LR|RL)\b/i.test(code))return null;
+  const statements=flowStatements(code.replace(/\r\n?/g,'\n'));
+  if(!statements)return null;
+  let removed=0;
+  const normalized=statements.map(({text,separator})=>{
+    if(/^\s*(?:classDef|style|linkStyle)\b/i.test(text)){
+      if(!removableFlowStyle(text))return text+separator;
+      removed++;
+      // A retained statement separator is harmless and preserves source
+      // line boundaries; a removed inline style need not generate syntax.
+      return separator==='\n'?'\n':'';
+    }
+    if(/^\s*%%/.test(text))return separator==='\n'?'\n':'';
+    return text+separator;
+  }).join('');
   return removed>0&&isSafeDiagramSource(normalized)?normalized:null;
 }
 export function makeThemeVariables(p) {

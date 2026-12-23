@@ -14,6 +14,7 @@ if(!process.versions.electron){
       require('esbuild').buildSync({entryPoints:[path.resolve(__dirname,'../chat-mermaid.mjs')],bundle:true,minify:true,format:'iife',platform:'browser',outfile:bundle});
       const r=require('node:child_process').spawnSync(require('electron'),[__filename,profile,bundle],{env,encoding:'utf8',windowsHide:true,timeout:120000});
       if(r.error)throw r.error;assert.equal(r.status,0,r.stdout+r.stderr);console.log(r.stdout);
+      if(process.env.AIMAGIC_HIERARCHY_SNAPSHOT==='1')fs.copyFileSync(path.join(profile,'corporate-hierarchy.png'),path.join(__dirname,'corporate-hierarchy-preview.png'));
     }finally{
       if(path.dirname(fs.realpathSync(profile))===temp&&path.basename(profile).startsWith('flow-diagram-fixture-'))fs.rmSync(profile,{recursive:true,force:true,maxRetries:5});
     }
@@ -85,6 +86,19 @@ if(!process.versions.electron){
     assert.ok(graph[0].nodes>=12&&graph[0].clusters>=4&&graph[0].edges>=12);
     assert.deepEqual(graph.map(({nodes,clusters,edges,unsafe})=>({nodes,clusters,edges,unsafe})),[...Array(2)].map(()=>(({nodes,clusters,edges,unsafe})=>({nodes,clusters,edges,unsafe}))(graph[0])));
     for(const g of graph){assert.ok(g.text.includes('Third-Party Marketplaces')&&g.text.includes('Reserve inventory'));assert.equal(g.unsafe,0);}
+    // Corporate hierarchy screenshot starts with this exact safe classDef.
+    // Exercise inline classes, role labels and a legitimate escaped dash array.
+    const hierarchy='flowchart TD\n%% Styling classes\nclassDef executive fill:#1a365d,stroke:#2b6cb0,stroke-width:2px,color:#fff;\nclassDef department fill:#dbeafe,stroke:#2b6cb0,stroke-width:1.5px,color:#1a365d,stroke-dasharray:5\\,5;\nCEO["Chief Executive Officer"]:::executive --> COO["Chief Operating Officer"]:::executive\nCEO --> CTO["Chief Technology Officer"]:::executive\nCOO --> OPS["Operations Department"]:::department\nCTO --> ENG["Engineering Department"]:::department\nclass OPS,ENG department;';
+    const plainHierarchy=hierarchy.split('\n').filter(line=>!line.startsWith('classDef department')).join('\n');
+    await render([fence(hierarchy),fence(plainHierarchy)]);
+    await waitFor(()=>!document.querySelector('[aria-busy=true]'));
+    const hierarchical=await run(()=>[...document.querySelectorAll('.aiMagic-mermaid svg')].map(s=>({nodes:s.querySelectorAll('.node').length,edges:s.querySelectorAll('.flowchart-link').length,text:s.textContent})));
+    console.log('Corporate hierarchy rendered count',hierarchical.length);
+    assert.equal(hierarchical.length,2,'valid styled corporate hierarchy should render');
+    for(const h of hierarchical){assert.equal(h.nodes,5);assert.equal(h.edges,4);assert.match(h.text,/Chief Executive Officer/);assert.match(h.text,/Engineering Department/);}
+    assert.equal(await run(()=>document.querySelectorAll('.aiMagic-mermaid :is(script,a,image,foreignObject,[onclick])').length),0);
+    if(process.env.AIMAGIC_HIERARCHY_SNAPSHOT==='1')await saveSnapshot(process.argv[2],'corporate-hierarchy.png');
+
     await render([overview]);
     await waitFor(()=>!!document.querySelector('.aiMagic-mermaid svg')&&!document.querySelector('[aria-busy=true]'));
     const geometry=await run(()=>{

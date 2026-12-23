@@ -42,3 +42,35 @@ test('only recognized standalone static flowchart presentation is removed before
  assert.equal(prepareDiagramSource('classDiagram\n class Animal\n classDef thing fill:red'),null);
  assert.equal(prepareDiagramSource('graph TD\n'+ 'A'.repeat(20000)),null);
 });
+
+
+test('ordinary hierarchy style variants normalize without changing nodes, edge labels or class assignment',()=>{
+  const header='flowchart TD\n%% Styling classes (quote " is merely a comment)\n';
+  const style='classDef executive fill:#1a365d,stroke:#2b6cb0,stroke-width:2px,color:#fff; classDef department fill:rgb(219,234,254),stroke:rgba(43,108,176,.8),stroke-dasharray:5\\,5; %% comments follow styles\n';
+  const graph='CEO["Chief Executive\nOfficer"]:::executive -->|Reports to (directly)| CTO["Chief Technology Officer"]:::department\nclass CEO, CTO executive;';
+  const normalized=prepareDiagramSource(header+style+graph);
+  assert.ok(normalized);
+  assert.ok(normalized.includes(graph),'graph structure and multiline labels remain byte-for-byte');
+  assert.doesNotMatch(normalized,/classDef|stroke-dasharray|rgb\(/);
+  assert.equal(isSafeDiagramSource(normalized),true);
+  const numeric=prepareDiagramSource('graph TD; 1 --> 2; style 1 fill:#fff; linkStyle 0, 1 stroke:#aaa,stroke-width:2px;');
+  assert.ok(numeric);
+  assert.match(numeric,/1 --> 2/);
+  assert.doesNotMatch(numeric,/style 1|linkStyle/);
+});
+test('style recovery rejects mixed unsafe declarations, script directives and HTML resources',()=>{
+  const safe='flowchart TD\nA["Executive"] --> B["Operations"]\nclassDef executive fill:#fff;';
+  for(const malicious of [
+    ' classDef department stroke-dasharray:5\\,5,fill:url(https://bad.invalid/x);',
+    ' classDef department fill:rgb(10,20,300);',
+    ' classDef department fill:rgba(10,20,30,2);',
+    ' classDef department fill:rgb(10,20,30),filter:blur(2px);',
+    ' classDef department fill:rgb(10,20,30); click A "https://bad.invalid";',
+    ' classDef department stroke:#fff; %%{init: {"securityLevel":"loose"}}%%',
+    '\n classDef department fill:#fff;\n A@{img:"https://bad.invalid/x"}',
+    '\n classDef department fill:#fff;\n A["<script>alert(1)</script>"]',
+    ' classDef department fill:var(--evil);',
+    ' classDef department fill:#fff,stroke-dasharray:5\\;5;',
+    '\n A["unfinished\n style A fill:red',
+  ])assert.equal(prepareDiagramSource(safe+malicious),null,malicious);
+});
