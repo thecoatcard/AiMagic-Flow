@@ -1554,7 +1554,7 @@ nav .sidebar-chat-delete {
 #voice-attach {display:inline-grid;place-items:center;padding:0 10px;}
 #voice-attach[hidden],#voice-file-exit[hidden],.flow-live-attachment-panel[hidden]{display:none;}
 .flow-live-attachment-panel {display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 12px;border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--panel);min-width:0;}
-.flow-live-attachment-panel .flow-attachment-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:80px;}
+.flow-live-attachment-panel .flow-live-attachment-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:80px;}
 .flow-live-attachment-panel small{flex-basis:100%;color:var(--ink-2);font-size:12px;}
 
 /* Completed code blocks: preserve Copy and add a compact native Save As action. */
