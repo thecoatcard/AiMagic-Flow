@@ -438,6 +438,9 @@ const DOCUMENT_REASONS=Object.freeze({
   heading:'required topic heading missing',minWords:'minimum word count not reached',
   maxWords:'maximum word count exceeded',truncated:'provider output truncated',
   endingCode:'required final code block missing',outline:'outline schema or topic coverage',
+  deckCount:'assigned slide count mismatch',deckModule:'assigned module heading missing',
+  deckTopic:'assigned topic coverage missing',deckDuplicate:'duplicate slide content',
+  deckSchema:'presentation schema or field limits',deckLayout:'slide layout or visual limits',
 });
 function documentReason(error){
   return Object.hasOwn(DOCUMENT_REASONS,error?.documentReason)?DOCUMENT_REASONS[error.documentReason]:'';
@@ -465,7 +468,7 @@ function artifactExportError(error){
       case 'quota':return 'The document planner reached a request limit.'+retained+' Repeat the exact request when capacity returns.';
       case 'auth':return 'The document planner could not authenticate.'+retained+' Sign in again, then repeat the exact request.';
       case 'ambiguous':return 'The earlier slide group could not be confirmed.'+retained+' Repeat the exact request to check its read-only status before any further generation.';
-      default:return 'The slide group could not be completed.'+retained+' Repeat the exact request to resume from the validated groups.';
+      default:return 'The slide group could not be completed.'+detail+retained+' Repeat the exact request to resume from the validated groups.';
     }
   }
   if(error?.resumeParts>0)return 'The document planner did not finish. No file was created.'+detail+' Repeat the exact request soon (checkpoint expires after 15 minutes) to resume '+error.resumeParts+' validated section group(s), rather than start over.';
@@ -705,7 +708,7 @@ function parsePlan(raw,format,{assembledDeck=false,trustedPalette=false}={}){
     const plan={filename:name,title,theme:o.theme,slides,...(customPalette&&{customPalette})};
     // Layout is part of validation, allowing the existing one safe planner
     // recovery to repair an unreadable/overflowing composition before render.
-    try{for(let i=0;i<slides.length;i++)require('./chat-pptx-renderer').sceneFor(plan,i);}catch{bad();}
+    try{for(let i=0;i<slides.length;i++)require('./chat-pptx-renderer').sceneFor(plan,i);}catch{bad('deckLayout');}
     return plan;
   }
   return schemaAt('sections',()=>{
@@ -951,19 +954,28 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
       try{parsed=parsePlan(raw,format);}
       catch(error){
         if(format!=='pptx'||error?.code!=='FLOW_ARTIFACT_PLAN_INVALID')throw error;
-        parsed=repairPptxPlan(raw);raw=JSON.stringify(parsed);layoutRepaired=true;
+        try{parsed=repairPptxPlan(raw);}catch(repairError){
+          if(repairError?.code==='FLOW_ARTIFACT_PLAN_INVALID'){
+            const known=repairError.planReason;
+            repairError.documentReason=error.documentReason||(
+              known==='JSON structure'?'json':known==='slide count'?'deckCount':
+              ['visual fields or visual limits','visual does not fit a standalone slide'].includes(known)?'deckLayout':'deckSchema');
+          }
+          throw repairError;
+        }
+        raw=JSON.stringify(parsed);layoutRepaired=true;
       }
-      if(requestedCount!==null&&parsed.slides.length!==requestedCount)throw Object.assign(artifactError('FLOW_ARTIFACT_PLAN_INVALID','The presentation did not match the requested exact slide count.'),{planReason:'exact slide count ('+requestedCount+' required)'});
+      if(requestedCount!==null&&parsed.slides.length!==requestedCount)throw Object.assign(artifactError('FLOW_ARTIFACT_PLAN_INVALID','The presentation did not match the requested exact slide count.'),{planReason:'exact slide count ('+requestedCount+' required)',documentReason:'deckCount'});
       if(themedFormat(format)){const styled=applyArtifactTheme(parsed,format,prompt,chosen,customPalette);if(styled.theme!==parsed.theme||styled.customPalette){raw=JSON.stringify(styled);parsed=parsePlan(raw,format,{trustedPalette:true});}}
       validatePlan?.(parsed);
       if(format==='pdf'&&!validatePlan&&requiresEndingCode(prompt)&&!endsWithCode(parsed))bad('endingCode');
     }catch(e){
       if(e?.code!=='FLOW_ARTIFACT_PLAN_INVALID')throw e;
-      if(['pdf','docx'].includes(format)&&!documentReason(e))e.documentReason='schema';
+      if(!documentReason(e))e.documentReason=format==='pptx'?'deckSchema':'schema';
       // A truncated or oversized first part is unlikely to fit at the same
       // group size. Split rather than spending another full-sized request.
-      if(attempt!==0||splitEarly&&['truncated','size','maxWords'].includes(e.documentReason))throw e;
-      docReason=documentReason(e);planReason=e.planReason||planReason;previousUsage=out.usage;continue;
+      if(attempt!==0||splitEarly&&(format==='pptx'||['truncated','size','maxWords'].includes(e.documentReason)))throw e;
+      docReason=documentReason(e);planReason=e.planReason||docReason||planReason;previousUsage=out.usage;continue;
     }
     if(signal?.aborted)return null;
     const card=await store.create(raw,format,{signal,...(format==='pptx'&&customPalette&&{trustedPalette:true})});
@@ -1309,14 +1321,36 @@ async function planLongPptxOutline({prompt,spec,signal,stream,auth}){
 const slideIdentity=slide=>normTopic([slide.title,slide.body,...slide.bullets,JSON.stringify(slide.visual||'')].join(' '));
 const slideCoverage=slide=>normTopic([slideIdentity(slide),slide.notes].join(' '));
 function validateDeckPart(plan,part,seen){
-  if(plan.slides.length!==part.count)bad();
+  if(plan.slides.length!==part.count)bad('deckCount');
   const texts=plan.slides.map(slideIdentity),all=plan.slides.map(slideCoverage).join(' ');
-  if(new Set(texts).size!==texts.length||texts.some(x=>!x||seen.has(x)))bad();
+  if(new Set(texts).size!==texts.length||texts.some(x=>!x||seen.has(x)))bad('deckDuplicate');
   // Require the assigned module/group heading as visible slide text or notes.
   // This is only a structural check, never claim technical correctness.
   const topic=normTopic(part.heading.replace(/^(?:module|chapter|unit|lesson)\s+\d+\s*[:.\-–]\s*/i,''));
-  if(topic&&!(' '+all+' ').includes(' '+topic+' '))bad();
-  if(part.topics?.some(t=>!(' '+all+' ').includes(' '+normTopic(t)+' ')))bad();
+  if(topic&&!(' '+all+' ').includes(' '+topic+' '))bad('deckModule');
+  if(part.topics?.some(t=>!(' '+all+' ').includes(' '+normTopic(t)+' ')))bad('deckTopic');
+}
+// Keep the complete request for identity and routing, but don't repeat the
+// whole syllabus/deliverable list in every small provider JSON request.
+function deckGlobalBrief(prompt,spec){
+  const raw=String(prompt||'').replace(/\r\n/g,'\n');
+  if(!spec.modules.length)return raw.slice(0,2500);
+  // Remove all explicit module blocks, even when no surrounding level-2
+  // curriculum heading exists (some clients provide only module headings).
+  const outsideModules=raw.replace(/^\s*#{1,6}\s+(?:module|chapter|unit|lesson)\s+\d+\s*[:.\--][^\n]*(?:\n(?!\s*#{1,6}\s+)[^\n]*)*/gmi,'');
+  const sections=outsideModules.split(/(?=^## (?!#))/m);
+  const introductory=sections.shift()||'';
+  const selected=sections.filter(block=>{
+    const heading=block.split('\n')[0];
+    return !/curriculum|module|chapter|unit|lesson|final deliverables|quality assurance/i.test(heading)&&!/^\s*### (?:Module|Chapter|Unit|Lesson)\s+\d+/mi.test(block);
+  });
+  return [introductory,...selected].join('\n').split('\n').filter(line=>!/^\s*Target\b[^\n]*\bslides?\b/i.test(line)).join('\n').slice(0,6500);
+}
+function deckGroupBrief(part){
+  // A split subgroup retains module-specific prose but leaves the original
+  // sibling topic lists out; assignedTopics is the sole local topic list.
+  const detail=String(part.detail||'').split(/\r?\n/).filter(line=>!/^\s*[-*]\s+/.test(line)).join('\n').trim();
+  return [detail,...(part.topics||[]).map(topic=>'- '+topic)].filter(Boolean).join('\n');
 }
 // Optional secure adapter belongs to the caller's immutable account namespace.
 const validCheckpointInteger=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
@@ -1330,7 +1364,8 @@ function validateLongDeckCheckpoint(record,key,spec){
     if(!record||record.version!==1||record.key!==key||!Number.isSafeInteger(record.expires)||record.expires<=Date.now()||record.expires>Date.now()+LONG_DECK_TTL)return null;
     if(Buffer.byteLength(JSON.stringify(record),'utf8')>MAX_ASSEMBLED_PPTX_BYTES)return null;
     const v=record.value;
-    fields(v,['kind','title','theme','slides','queue','completed','resumes','expires','paused']);
+    fields(v,['kind','title','theme','slides','queue','completed','resumes','expires','paused','splitUsed']);
+    if(v.splitUsed!==undefined&&typeof v.splitUsed!=='boolean')return null;
     if(v.kind!=='long-pptx'||v.expires!==record.expires||!validCheckpointInteger(v.completed,0,40)||!validCheckpointInteger(v.resumes,0,MAX_LONG_RESUMES))return null;
     str(v.title,180);
     if(!Array.isArray(v.slides))return null;
@@ -1442,16 +1477,19 @@ async function generateLongPptx(options,spec){
     }
     if(queue.length>40)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Large deck requires too many independent planning groups.');
   }
-  let completed=saved?.completed||0,totalParts=completed+queue.length;
+  let completed=saved?.completed||0,totalParts=completed+queue.length,splitUsed=saved?.splitUsed===true;
+  const globalBrief=deckGlobalBrief(prompt,spec);
   const seen=new Set(slides.map(slideIdentity));
   const expiry=()=> (!expires||expires>Date.now())&&options.currentScope?.()===options.resumeScope;
-  const snapshot=(paused)=>({kind:'long-pptx',title,theme:theme||null,slides,queue,completed,resumes,expires,...(paused&&{paused})});
+  const snapshot=(paused)=>({kind:'long-pptx',title,theme:theme||null,slides,queue,completed,resumes,expires,splitUsed,...(paused&&{paused})});
   let allowRecovery=false;
   try{
   while(queue.length){
     if(signal?.aborted||!scopeCurrent())return cancel();
     const part=queue[0];
-    const stagePrompt=JSON.stringify({originalRequest:prompt,wholeDeckTitle:title,slideRange:[slides.length+1,slides.length+part.count],totalSlides:spec.target,group:part.heading,groupBrief:part.detail,assignedTopics:part.topics||[],segment:part.segment,segments:part.segments,previousTitles:slides.map(s=>s.title)})+'\nGenerate only this assigned slide group. Use the exact named group heading visibly or in speaker notes, distribute its assignedTopics across the group; include each exact assigned phrase in visible text or meaningful speaker notes, not a bare checklist. Avoid repeating previous titles/content. Use exactly the assigned slide count; no separate cover for every group. Include practical explanations and examples as requested. Do not claim external research, code execution or verification you did not perform. Leave full code in readable speaker notes when a code panel cannot fit. Do not use unsupported animation, arbitrary markup, or scripts.';
+    const canSplit=completed===0&&!splitUsed&&part.count>=2&&totalParts<40;
+    const stagePrompt=JSON.stringify({wholeDeckTitle:title,globalLearningAndDesignBrief:globalBrief,slideRange:[slides.length+1,slides.length+part.count],totalSlides:spec.target,group:part.heading,groupBrief:deckGroupBrief(part),assignedTopics:part.topics||[],segment:part.segment,segments:part.segments,previousTitles:slides.slice(-40).map(s=>s.title)})+'\nGenerate only this assigned slide group. The slideRange, not the whole deck total, is the output count. Global brief gives styling and teaching guidance only: apply its examples and diagrams only when relevant to the assigned topics. Module-wide counts, introductory and recap elements span its groups; do not repeat them or generate other modules, deliverables, reports, source files or separate covers. Use the exact named group heading visibly or in speaker notes. Cover each assignedTopics phrase substantively; use its exact phrase as a heading or label in the relevant visible slide text or explanatory notes next to its actual explanation, code, or use case, not a bare checklist. Avoid repeating previous titles/content. Return exactly the assigned slide count. Include practical explanations and examples; use the native code visual for editable code when it fits, otherwise readable speaker notes. Do not claim external research, code execution or verification you did not perform. Do not include unsupported animations or arbitrary markup.';
+
     if(Buffer.byteLength(stagePrompt,'utf8')>CHAT_LIMITS.text)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Large deck group exceeds gateway input limits.');
     if(Buffer.byteLength(artifactInstruction('pptx',guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Presentation guidance exceeds gateway limits.');
     const capture={create:async(raw,fmt)=>parsePlan(raw,fmt,{trustedPalette:true})};
@@ -1463,9 +1501,22 @@ async function generateLongPptx(options,spec){
       await preserve(snapshot(unknownDeckPause(null)));
       if(signal?.aborted||!scopeCurrent())return cancel();
     }
-    try{result=await stage('Write slide group '+(completed+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedSlideCount:part.count,manualRecovery:true,validatePlan:plan=>validateDeckPart(plan,part,seen)}));}
+    try{result=await stage('Write slide group '+(completed+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedSlideCount:part.count,manualRecovery:true,splitEarly:canSplit,validatePlan:plan=>validateDeckPart(plan,part,seen)}));}
     catch(error){
       if(signal?.aborted||!scopeCurrent())return cancel();
+      // Split once, only after a completed provider result failed local
+      // plan validation. Quota/auth/interruption/unknown never take this path.
+      if(canSplit&&error?.code==='FLOW_ARTIFACT_PLAN_INVALID'){
+        const firstCount=Math.floor(part.count/2),topics=part.topics||[],cut=Math.floor(topics.length/2);
+        queue.splice(0,1,{...part,count:firstCount,topics:topics.slice(0,cut)},{...part,count:part.count-firstCount,topics:topics.slice(cut)});
+        splitUsed=true;totalParts++;usageKnown=false;
+        if(adapter&&key&&expiry()){
+          expires=expires||Date.now()+LONG_DECK_TTL;
+          await preserve(snapshot());
+        }
+        await stage('Recover first slide group in two smaller groups',async()=>{});
+        continue;
+      }
       const reason=error?.code==='FLOW_ARTIFACT_GATEWAY_QUOTA'?'quota':error?.code==='FLOW_ARTIFACT_GATEWAY_AUTH'?'auth':
         ['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED'].includes(error?.code)?'retry':'ambiguous';
       if(expiry()){

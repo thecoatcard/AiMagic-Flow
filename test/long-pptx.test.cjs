@@ -6,7 +6,7 @@ function fixture(params,{wrong=false,omit=false,omitTopics=false,duplicate=false
  const context=JSON.parse(params.text.split('\nGenerate only this assigned slide group.')[0]);
  const [first,last]=context.slideRange,count=last-first+1;
  assert.equal(params.responseFormat,'json');assert.deepEqual(params.tools,[]);assert.deepEqual(params.history,[]);assert.ok(count<=10);assert.match(params.systemInstruction,new RegExp('Exactly '+count+' slides'));
- assert.ok(context.groupBrief.includes('Specific methods'));
+ assert.ok(context.assignedTopics.every(topic=>context.groupBrief.includes(topic)));
  return {text:JSON.stringify({filename:'ignored.pptx',title:'Technical Course',theme:'navy',slides:Array.from({length:wrong?count-1:count},(_,i)=>({title:duplicate?'Repeated slide':'Topic '+(first+i),body:duplicate?'Repeated explanation':omit?'Unrelated topic '+(first+i):context.group+' explanation '+(first+i),notes:duplicate?'': 'Worked fixture '+(first+i)+(i===0&&!omitTopics?' '+context.assignedTopics.join(' '):'')}))}),usage:{inputTokens:1,outputTokens:2}};
 }
 test('large deck supports bounded ranges and preserves existing small model caps',()=>{
@@ -35,7 +35,7 @@ test('failed part retains only validated groups and can resume exact same accoun
  assert.equal(firsts[0],21);assert.equal(firsts.length,10);assert.equal(result.card.slides.length,120);assert.equal(result.longPptx.resumedParts,2);assert.equal(saves,1);a.clearLongCheckpoints();
 });
 test('rejects duplicated or unrelated group and never persists an incomplete deck',async()=>{
- for(const opt of [{omit:true},{omitTopics:true},{duplicate:true}]){let saves=0,calls=0;await assert.rejects(a.generateArtifact({format:'pptx',prompt,stream:async p=>{calls++;return fixture(p,opt);},store:{create:()=>{saves++;}}}),{code:'FLOW_ARTIFACT_PLAN_INVALID'});assert.equal(calls,2);assert.equal(saves,0);}
+ for(const opt of [{omit:true},{omitTopics:true},{duplicate:true}]){let saves=0,calls=0;await assert.rejects(a.generateArtifact({format:'pptx',prompt,stream:async p=>{calls++;return fixture(p,opt);},store:{create:()=>{saves++;}}}),{code:'FLOW_ARTIFACT_PLAN_INVALID'});assert.equal(calls,3);assert.equal(saves,0);}
 });
 
 test('scope mismatch or cancel does not publish a partial file',async()=>{
@@ -149,4 +149,44 @@ test('in-flight durable checkpoint after abrupt process loss is blocked without 
  disk.set(...snapshot);a.clearLongCheckpoints();
  await assert.rejects(a.generateArtifact({...opts,lookupRequestStatus:async()=>assert.fail('no valid ID'),stream:async()=>assert.fail('no provider dispatch')}),e=>e.deckRecovery==='no-id');
  assert.equal(disk.size,1);
+});
+test('exact masterclass first invalid plan splits once without repeating the full brief, preserves exact topics and count',async()=>{
+ const original=require('node:fs').readFileSync(require('node:path').join(__dirname,'fixtures','java-streams-masterclass-user-prompt.txt'),'utf8');
+ const spec=a.longPptxSpec('pptx',original),stages=[],successful=[],calls=[];
+ const store={create:async(raw,fmt,opts)=>a.parsePlan(raw,fmt,{...opts,trustedPalette:true})};
+ const result=await a.generateArtifact({format:'pptx',prompt:original,store,runStage:(label,fn)=>{stages.push(label);return fn();},stream:async p=>{
+   const c=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]);calls.push(c);
+   assert.equal(c.originalRequest,undefined);assert.ok(c.globalLearningAndDesignBrief.includes('Teaching Methodology'));assert.ok(c.globalLearningAndDesignBrief.includes('Code Presentation'));
+   assert.ok(c.globalLearningAndDesignBrief.includes('Technical Accuracy'));assert.ok(!c.globalLearningAndDesignBrief.includes('Final Deliverables'));
+   assert.ok(!c.globalLearningAndDesignBrief.includes('Module 12: Hands-On Practice'));
+   assert.ok(c.assignedTopics.every(t=>c.groupBrief.includes(t)));
+   const [first,last]=c.slideRange;
+   if(calls.length===1)return {text:'{"truncated fixture'};
+   successful.push(c);
+   return {text:JSON.stringify({filename:'fixture.pptx',title:'Java Streams Course',theme:'charcoal',slides:Array.from({length:last-first+1},(_,i)=>({title:'Lesson '+(first+i),body:c.group+' explanation '+(first+i),notes:i===0?c.assignedTopics.join(' '):'Fixture'}))})};
+ }});
+ assert.equal(result.card.slides.length,125);assert.equal(successful[0].slideRange[0],1);assert.ok(successful[0].slideRange[1]<calls[0].slideRange[1]);
+ assert.equal(successful[1].slideRange[1],calls[0].slideRange[1]);assert.equal(stages.filter(n=>n==='Recover first slide group in two smaller groups').length,1);
+ assert.deepEqual(successful.flatMap(c=>c.assignedTopics),spec.modules.flatMap(m=>m.topics));
+});
+test('allowlisted validation diagnostics distinguish missing module, topic, duplicates, count and invalid JSON without raw model text',async()=>{
+ for(const [kind,reason] of [[{omit:true},'assigned module heading missing'],[{omitTopics:true},'assigned topic coverage missing'],[{duplicate:true},'duplicate slide content'],[{wrong:true},'assigned slide count mismatch'],[null,'invalid JSON syntax']]){
+   const scope='diag/'+reason;let calls=0,saves=0;a.clearLongCheckpoints();
+   await assert.rejects(a.generateArtifact({format:'pptx',prompt,resumeScope:scope,currentScope:()=>scope,stream:async p=>{calls++;return kind?fixture(p,kind):{text:'private invalid fixture content'};},store:{create:()=>{saves++;}}}),error=>{
+      assert.match(a.artifactExportError(error),new RegExp(reason));assert.ok(!a.artifactExportError(error).includes('private invalid fixture content'));return true;
+   });
+   assert.equal(calls,3);assert.equal(saves,0);
+ }
+ a.clearLongCheckpoints();
+});
+test('a failed split subgroup retains the split budget and validated first half across restart',async()=>{
+ a.clearLongCheckpoints();const disk=new Map(),checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const scope='owner/split';const opts={format:'pptx',prompt,resumeScope:scope,currentScope:()=>scope,checkpointStore,store:{create:async(raw,fmt,opts)=>a.parsePlan(raw,fmt,opts)}};
+ let calls=0;const stages=[];
+ await assert.rejects(a.generateArtifact({...opts,runStage:(label,fn)=>{stages.push(label);return fn();},stream:async p=>fixture(p,{wrong:++calls!==2})}),e=>e.resumeParts===1);
+ assert.equal(stages.filter(n=>n==='Recover first slide group in two smaller groups').length,1);
+ const saved=[...disk.values()][0].value;assert.equal(saved.splitUsed,true);assert.equal(saved.slides.length,5);assert.equal(saved.queue[0].count,5);
+ a.clearLongCheckpoints();let first;
+ const result=await a.generateArtifact({...opts,runStage:(label,fn)=>{assert.notEqual(label,'Recover first slide group in two smaller groups');return fn();},stream:async p=>{const c=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]);first??=c.slideRange[0];return fixture(p);}});
+ assert.equal(first,6);assert.equal(result.card.slides.length,120);assert.equal(disk.size,0);
 });
