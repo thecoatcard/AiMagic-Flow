@@ -211,7 +211,7 @@ function createPublicSearchSession({search=searchPublicWeb,maxQueries=3}={}) {
     const original=options.originalPrompt&&planPublicSearch(options.originalPrompt,options.history||[]);
     const generic=plan?null:original?.exactDate?original:planPublicSearch(query,options.history||[],{force:true});
     if(!plan&&!generic)throw Error('Only public search queries are allowed.');
-    const key=plan?'news:'+plan.region+':'+plan.day+':'+plan.exactToday+':'+JSON.stringify(plan.range||plan.recentDays)+':'+plan.topics.map(t=>t.query).join('|'):generic.query.toLowerCase();
+    const key=plan?'news:'+plan.region+':'+plan.day+':'+plan.exactToday+':'+plan.worldScope+':'+JSON.stringify(plan.range||plan.recentDays)+':'+plan.topics.map(t=>t.query).join('|'):generic.query.toLowerCase();
     if(cache.has(key)){const existing=await cache.get(key);return options.withStatus?existing:existing.results;}
     if(cache.size>=maxQueries||(!plan&&genericCalls>=maxQueries))throw Error('Public web search limit reached for this request.');
     const boundedSearch=(text,opts)=>{if(genericCalls>=maxQueries)throw Error('Public web search limit reached for this request.');genericCalls++;return search(text,{...opts,exactDate:generic?.exactDate,withStatus:true,reserveAdditional:()=>{if(genericCalls>=maxQueries)return false;genericCalls++;return true;}});};

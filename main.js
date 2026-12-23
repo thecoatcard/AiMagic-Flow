@@ -83,7 +83,7 @@ const {
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
 const {searchBingRss}=require('./chat-public-rss');
 const { publicQueryAllowed, searchStatusMessage } = require('./chat-query-plan');
-const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsCoverageError,shouldComposeNewsLocally}=require('./chat-artifact-news');
+const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsVisibleSourceSlides,newsCoverageError,shouldComposeNewsLocally}=require('./chat-artifact-news');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -1440,7 +1440,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         for(const ext of format.formats){
           if(!current())return {aborted:true,sources:[]};
           reportActivity('Creating '+ext.toUpperCase()+' file');
-          if(shouldComposeNewsLocally(ext,detailedNews,format.synthesize)){
+          if(shouldComposeNewsLocally(ext,detailedNews,format.synthesize,prompt)){
             cards.push(await documentStore.create(JSON.stringify(localNewsPlan()),ext,{signal}));
             newsLocalCopy=true;
           }else if(format.source==='history'){
@@ -1456,7 +1456,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           }else if(evidence.length&&(format.synthesize||detailedNews)){
             let result;
             try{
-              result=await files.generateEvidenceArtifact({format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt:detailedNews?prompt+'\nUse only verified search excerpts; do not claim full articles were read. '+(missingNews.length?'Coverage unavailable for: '+missingNews.join(', ')+'. State that limitation explicitly.':'Organize coverage by region when possible.'):prompt,evidence,signal,auth,store:documentStore,
+              result=await files.generateEvidenceArtifact({format:ext,...(detailedNews&&ext==='pptx'&&{pptxSourceSlides:items=>newsVisibleSourceSlides(items,missingNews)}),guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt:detailedNews?prompt+'\nUse only verified search excerpts; do not claim full articles were read. '+(missingNews.length?'Coverage unavailable for: '+missingNews.join(', ')+'. State that limitation explicitly.':'Organize coverage by region when possible.'):prompt,evidence,signal,auth,store:documentStore,
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             }catch(error){
               const safeFallback=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_EVIDENCE_INVALID','FLOW_ARTIFACT_SOURCE_LIMIT','FLOW_ARTIFACT_GATEWAY_FAILED','FLOW_ARTIFACT_GATEWAY_AUTH','FLOW_ARTIFACT_GATEWAY_QUOTA'].includes(error?.code);

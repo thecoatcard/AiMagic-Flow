@@ -2,13 +2,14 @@
 const {explicitArtifactTheme}=require('./chat-artifact-palettes');
 // This route only handles explicitly requested public news documents. It
 // never follows arbitrary publisher URLs or sends private conversation data.
-const {NEWS_INTENT,planNewsSearch,publicUrl,isArticleUrl,filterSearchArticles}=require('./chat-news-search');
+const {NEWS_INTENT,planNewsSearch,publicUrl,isArticleUrl,filterSearchArticles,filterBingNews,worldStoryMatches}=require('./chat-news-search');
 const {publicQueryAllowed}=require('./chat-query-plan');
 const {publicEvidence}=require('./chat-artifacts');
 const clean=(text,max=300)=>String(text||'').replace(/\s+/g,' ').trim().slice(0,max);
 const DETAIL=/\b(?:detailed|in.depth|comprehensive|proper news|full (?:news|articles?|details)|not (?:only|just) headlines|more than headlines|news details|article details|article summaries|with dates? and (?:urls?|sources?)|with (?:urls?|sources?) and dates?)\b/i;
 function planArtifactNews(query,prompt){
   if(!publicQueryAllowed(query)||!publicQueryAllowed(prompt))return null;
+  query=query.replace(/\u2019/g,"'");prompt=prompt.replace(/\u2019/g,"'");
   let subject=clean(query.replace(/[’‘]/g,"'").replace(/\s+(?:and\s+)?(?:make sure|ensure)(?=\s)[\s\S]*$/i,'').replace(/\s+(?:and\s+)?(?:not (?:only|just) headlines|(?:with|including|containing) (?:proper |full |detailed )?(?:news|article) (?:details|summaries)(?: and sources)?|with (?:dates? and (?:urls?|sources?)|(?:urls?|sources?) and dates?))\s*[.!?]*$/i,''),300);
   if(!subject)return null;
   // Output-prefix routing can consume 'daily news presentation' and leave only
@@ -33,7 +34,7 @@ function planArtifactNews(query,prompt){
   const headlinesOnly=/\b(?:headlines only|only (?:the )?headlines|just (?:the )?headlines)\b/i.test(prompt)&&!DETAIL.test(prompt);
   const count=prompt.match(/\b([1-9]|one|two|three|four|five|six|seven|eight|nine)\s+(?:(?:recent|latest|top|major|dated|technology|IT|AI|news)\s+){0,4}(?:stories|articles|headlines)\b/i)?.[1];
   const requested=count?(Number(count)||({one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9}[count.toLowerCase()])):null;
-  return {detailed:DETAIL.test(prompt)||(presentation&&!headlinesOnly),regions,...(requested&&{requestedStories:requested})};
+  return {detailed:DETAIL.test(prompt)||(presentation&&!headlinesOnly),regions,...(broad&&!requested&&/\b(?:brief(?:ing)?|roundup)\b/i.test(prompt)&&{minRegionalStories:2}),...(requested&&{requestedStories:requested})};
 }
 const words=x=>new Set(clean(x,350).toLowerCase().match(/[a-z0-9]{3,}/g)?.filter(w=>!['the','and','for','from','with','news','today','latest','live','updates','says','said','this','that'].includes(w))||[]);
 function similarity(a,b){
@@ -55,7 +56,14 @@ function matchingDetail(story,hits,regionPlan){
     const {overlap,score}=similarity(story.title,title);
     if(overlap<3||score<.7)continue;
     const samePublisher=host(url)===story.publisherHost;
-    const independentlyDated=filterSearchArticles([hit],regionPlan,{name:'Detail',terms:null}).length>0;
+    if(!samePublisher)continue; // Cite the same publisher/date as the excerpt instead of misattributing another outlet.
+    // News RSS detail hits carry their own publication timestamps. Reject
+    // a stale detail even if its headline and publisher match the feed.
+    const directlyDated=typeof hit?.publishedAt==='string';
+    const checked=directlyDated?filterBingNews([hit],regionPlan,{name:'Detail',terms:null,query:regionPlan.topic}):filterSearchArticles([hit],regionPlan,{name:'Detail',terms:null});
+    if(directlyDated&&!checked.length)continue;
+    const independentlyDated=checked.length>0;
+    if(independentlyDated&&story.publishedDate&&checked[0].publishedDate!==story.publishedDate)continue;
     // A search result without a verified date can only corroborate a close
     // headline match from the *same* publisher as the dated RSS record.
     if(!independentlyDated&&(!samePublisher||score<.8))continue;
@@ -67,10 +75,15 @@ function matchingDetail(story,hits,regionPlan){
 }
 async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}){
   if(!plan||signal?.aborted)return {evidence:[],missing:[],aborted:!!signal?.aborted};
+  // Pass through the explicit World evidence gate even for a future search
+  // provider that supplies candidates without the shared planner's filtering.
+  const worldScoped=region=>region.name==='World'&&(plan.regions.length>1||planNewsSearch(region.query,[])?.worldScope===true);
+  const eligible=(region,story)=>!worldScoped(region)||worldStoryMatches(story?.title,story?.snippet,story?.url,story?.publisherHost);
   const groups=await Promise.all(plan.regions.map(async region=>{
     const result=await Promise.resolve().then(()=>search(region.query,{signal,history:[],withStatus:true})).catch(()=>({status:'unavailable',results:[]}));
     const rows=Array.isArray(result)?result:result?.results||[];
-    return {region,rows,status:Array.isArray(result)?(rows.length?'ok':'no_results'):(result?.status||'unavailable')};
+    const accepted=rows.filter(story=>eligible(region,story));
+    return {region,rows:accepted,status:rows.length&&!accepted.length?'insufficient':Array.isArray(result)?(rows.length?'ok':'no_results'):(result?.status||'unavailable')};
   }));
   if(signal?.aborted)return {evidence:[],missing:[],aborted:true};
   const evidence=[],missing=[];
@@ -86,10 +99,19 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
   signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   try{
     const perRegion=Math.floor(12/Math.max(1,groups.length));
-    const jobs=groups.flatMap(({region,rows})=>rows.filter(story=>!isEditorialHeadline(story?.title)).slice(0,perRegion).map(story=>({region,story})));
-    const resolved=[];let detailBlocked=false,lookups=0,alternateUsed=false;
-    for(let i=0;i<jobs.length&&!controller.signal.aborted&&!detailBlocked&&(!plan.requestedStories||resolved.length<plan.requestedStories);i+=3){
-      const batch=await Promise.all(jobs.slice(i,i+3).map(async({region,story})=>{
+    const queues=groups.map(({region,rows})=>rows.filter(story=>!isEditorialSource(story)).slice(0,perRegion).map(story=>({region,story})));
+    // Alternate category candidates instead of spending the full lookup or
+    // story budget on the first region. Already verified publisher excerpts
+    // remain useful even if a later detail lookup is throttled.
+    const jobs=[];
+    for(let index=0;queues.some(queue=>index<queue.length);index++)for(const queue of queues)if(queue[index])jobs.push(queue[index]);
+    const verified=jobs.filter(({story})=>story?.title&&story.publisher&&story.publishedAt&&isArticleUrl(story.url));
+    const resolved=verified.filter(({story})=>providesDetail(story.snippet,story.title)).map(({region,story})=>({region,story,detail:{title:story.title,url:story.url,snippet:clean(story.snippet,700)}}));
+    const pending=verified.filter(({story})=>!providesDetail(story.snippet,story.title));
+    let detailBlocked=false,lookups=0,alternateUsed=false;
+    const missingRegion=()=>groups.some(({region,rows})=>rows.length>0&&!resolved.some(entry=>entry.region===region));
+    for(let i=0;i<pending.length&&!controller.signal.aborted&&!detailBlocked&&(!plan.requestedStories||new Set(resolved.map(entry=>entry.detail.url)).size<plan.requestedStories||missingRegion());i+=3){
+      const batch=await Promise.all(pending.slice(i,i+3).map(async({region,story})=>{
         if(!story?.title||!story.publisher||!story.publishedAt||!isArticleUrl(story.url))return null;
         if(providesDetail(story.snippet,story.title))return {region,story,detail:{title:story.title,url:story.url,snippet:clean(story.snippet,700)}};
         if(!lookup)return null;
@@ -97,7 +119,8 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
         if(!regionPlan)return null;
         const query=clean(story.title+' '+story.publisher,240);
         if(!publicQueryAllowed(query))return null;
-        const retrieve=async q=>{if(lookups>=12||detailBlocked||controller.signal.aborted)return [];lookups++;return Promise.resolve().then(()=>lookup(q,{signal:controller.signal,timeFilter:regionPlan.range?undefined:regionPlan.exactToday?'d':'w',region:regionPlan.gl==='IN'?'in-en':undefined,limit:6,timeoutMs:4500})).catch(error=>{if(/limiting automated searches|HTTP (?:429|403)|challenge/i.test(String(error?.message||'')))detailBlocked=true;return [];});};
+        const currentWorldBrief=worldScoped(region)&&regionPlan.worldScope&&regionPlan.exactToday&&regionPlan.topics.length>1;
+        const retrieve=async q=>{if(lookups>=12||detailBlocked||controller.signal.aborted)return [];lookups++;return Promise.resolve().then(()=>lookup(q,{signal:controller.signal,timeFilter:regionPlan.range?undefined:regionPlan.exactToday?'d':'w',region:regionPlan.gl==='IN'?'in-en':currentWorldBrief?'us-en':undefined,...(currentWorldBrief&&{news:true}),limit:6,timeoutMs:4500})).catch(error=>{if(/limiting automated searches|HTTP (?:429|403)|challenge/i.test(String(error?.message||'')))detailBlocked=true;return [];});};
         const hits=await retrieve(query);
         if(controller.signal.aborted)return null;
         let detail=matchingDetail(story,hits,regionPlan);
@@ -107,19 +130,27 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
           const alternate=clean('"'+story.title+'" '+story.publisher,240);
           if(publicQueryAllowed(alternate)){alternateUsed=true;detail=matchingDetail(story,await retrieve(alternate),regionPlan);}
         }
-        return detail?{region,story,detail}:null;
+        return detail&&!isEditorialSource(detail)&&eligible(region,{...story,title:story.title,snippet:detail.snippet,url:detail.url})?{region,story,detail}:null;
       }));
       resolved.push(...batch.filter(Boolean));
     }
     if(signal?.aborted)return {evidence:[],missing:[],aborted:true};
     const used=new Set();
-    for(const {region,story,detail} of resolved){
+    // Restore category fairness after detail lookups completed in batches.
+    const perGroup=groups.map(({region})=>resolved.filter(entry=>entry.region===region));
+    const interleaved=[];for(let index=0;perGroup.some(queue=>index<queue.length);index++)for(const queue of perGroup)if(queue[index])interleaved.push(queue[index]);
+    for(const {region,story,detail} of interleaved){
       if(plan.requestedStories&&evidence.length>=plan.requestedStories)break;
       if(used.has(detail.url))continue;used.add(detail.url);
       // Preserve both the timestamp provenance and the exact excerpt link.
       evidence.push({heading:clean(region.name+': '+story.title,150),url:detail.url,publishedAt:story.publishedAt,text:[region.name,story.title,'Reported by '+story.publisher+'; dated news feed '+(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(story.publishedDate||'')?story.publishedDate:story.publishedAt),'Date source: '+story.url,'Public search excerpt (not full article): '+detail.snippet,'Excerpt source: '+detail.url].join('\n')});
     }
-    for(const {region} of groups)if(!evidence.some(item=>item.text.startsWith(region.name+'\n')))missing.push(region.name);
+    evidence.sort((a,b)=>groups.findIndex(({region})=>a.text.startsWith(region.name+'\n'))-groups.findIndex(({region})=>b.text.startsWith(region.name+'\n')));
+    for(const {region} of groups){
+      const count=evidence.filter(item=>item.text.startsWith(region.name+'\n')).length;
+      if(!count)missing.push(region.name);
+      else if(plan.minRegionalStories&&count<plan.minRegionalStories)missing.push(region.name+': only '+count+' verified '+(count===1?'story':'stories'));
+    }
     if(plan.requestedStories&&evidence.length>0&&evidence.length<plan.requestedStories)missing.push('Only '+evidence.length+' of '+plan.requestedStories+' requested stories verified');
     else if(!plan.requestedStories&&groups.length===1&&evidence.length>0&&evidence.length<3)missing.push('Only '+evidence.length+' verified '+(evidence.length===1?'story':'stories')+' available');
     if(detailBlocked&&evidence.length)missing.push('Additional article lookups unavailable');
@@ -129,7 +160,12 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
 // Broad news decks prioritize reported developments, rather than editorial
 // advice, horoscopes or promotional opinion pieces.
 function isEditorialHeadline(title){
-  return /^(?:opinion|editorial|commentary|letters to the editor|horoscope|today's horoscope|the world needs|media alert|press release|sponsored|advertorial|brand spotlight|technology transforms businesses)\b|\b(?:opinion|editorial|horoscope)\s*[:|]/i.test(String(title||'').trim());
+  return /^(?:opinion|editorial|commentary|letters to the editor|horoscope|today's horoscope|the world needs|year ender|media alert|press release|sponsored|advertorial|brand spotlight|technology transforms businesses|(?:today(?:['']s)?\s+)?school assembly news|(?:latest )?news bulletin|(?:world|global)\s+20\d{2}\s+in review|news headlines in)\b|\b(?:opinion|editorial|horoscope)\s*[:|]|\b(?:market strategy report|revenue to reach)\b/i.test(String(title||'').trim());
+}
+function isEditorialSource(story){
+  if(isEditorialHeadline(story?.title))return true;
+  let path='';try{path=new URL(story?.url).pathname;}catch{}
+  return /\/(?:opinion|editorial|advertorial|sponsored|press-releases?|news-releases?|traders-blog)(?:\/|$)/i.test(path);
 }
 function splitExcerpt(text,limit){
   const out=[];let rest=String(text||'').trim();
@@ -174,7 +210,17 @@ function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false,requ
     // An intact URL is a single editable line of text (the renderer can wrap
     // it visually). Do not turn a trailing URL character into its own bullet.
     // Use the larger body field for long links; keep the full URL in notes.
-    const group=combined.length<=150?{bullets:[combined],body:''}:x.url.length<=150?{bullets:[attribution,x.url],body:''}:x.label.length+1+x.url.length<=230?{bullets:[attribution],body:x.label+' '+x.url}:{bullets:[attribution,'Full exact article URL in the speaker notes.'],body:''};
+    if(x.label.length+1+x.url.length>230){
+      // The existing editable body has a 230-character cap. Keep the whole
+      // exceptionally long URL visible as balanced numbered segments instead
+      // of silently hiding the rest in notes. The exact intact URL also stays
+      // in speaker notes for copying; no shortener or invented destination.
+      const chars=[...x.url],total=Math.ceil(chars.length/120),width=Math.ceil(chars.length/total),parts=[];
+      for(let j=0;j<total;j++)parts.push(x.label+' URL '+(j+1)+'/'+total+': '+chars.slice(j*width,(j+1)*width).join(''));
+      for(let j=0;j<parts.length;j+=4)sourceSlides.push({title:'Sources '+(sourceSlides.length+1),body:attribution+' | Exact full URL in notes; segments below.',bullets:parts.slice(j,j+4),notes:note});
+      continue;
+    }
+    const group=combined.length<=150?{bullets:[combined],body:''}:x.url.length<=150?{bullets:[attribution,x.url],body:''}:{bullets:[attribution],body:x.label+' '+x.url};
     const prev=sourceSlides.at(-1);
     if(prev&&!(group.body&&prev.body)&&prev.bullets.length+group.bullets.length<=4&&prev.notes.length+note.length+1<=2500){prev.bullets.push(...group.bullets);if(group.body)prev.body=group.body;prev.notes+='\n'+note;}
     else sourceSlides.push({title:'Sources '+(sourceSlides.length+1),body:group.body,bullets:[...group.bullets],notes:note});
@@ -191,6 +237,13 @@ function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false,requ
   }
   return {filename:'Verified News Briefing.pptx',title:'Verified news briefing',theme:explicitArtifactTheme(prompt)||(presentationGuidance?'teal':'charcoal'),slides};
 }
+// Explicit analytical decks still use the same native, source-visible
+// provenance appendix, built only from deduplicated retrieved evidence.
+function newsVisibleSourceSlides(evidence,missing=[]){
+  const sourceSlides=newsExcerptPptPlan(evidence,[],{}).slides.filter(slide=>/^Sources \d+$/.test(slide.title));
+  if(missing.length)sourceSlides.unshift({title:'Verified coverage limits',body:'These requested categories or article details were not verified.',bullets:missing.slice(0,4).map(item=>clean(item,150)),notes:'No unavailable story was used as an analytical source.'});
+  return sourceSlides;
+}
 function newsCoverageError(plan,evidence,prompt,formats){
   if(!formats?.includes('pptx')||!plan?.requestedStories||evidence.length>=plan.requestedStories)return null;
   if(/\b(?:partial briefing|partial deck|as many as (?:you can|available)|whatever (?:you can|is available))\b/i.test(prompt))return null;
@@ -198,7 +251,14 @@ function newsCoverageError(plan,evidence,prompt,formats){
 }
 // Factual reported-news decks already have verified evidence. Do not require
 // a second expensive model request unless the user asks for an AI analysis.
-function shouldComposeNewsLocally(format,detailed,synthesize){
-  return format==='pptx'&&detailed===true&&!synthesize;
+function explicitNewsAnalysis(prompt){
+  // A brief, digest, summary or a request to make news useful is still a
+  // factual briefing. Only an actual request to analyze or compare verified
+  // evidence opts into model synthesis.
+  return /\b(?:analy[sz](?:e|ing)|analysis|compare|comparison|evaluate|assessment|recommend(?:ations?)?|implications?|interpret(?:ation)?|explain (?:the )?(?:impact|significance|implications|why (?:it|this|they) matters?)|what (?:it|this|they) means?)\b/i.test(String(prompt||''));
 }
-module.exports={planArtifactNews,collectArtifactNews,matchingDetail,providesDetail,isEditorialHeadline,newsExcerptPptPlan,newsCoverageError,shouldComposeNewsLocally};
+function shouldComposeNewsLocally(format,detailed,synthesize,prompt){
+  const analysis=typeof prompt==='string'?explicitNewsAnalysis(prompt):!!synthesize;
+  return format==='pptx'&&detailed===true&&!analysis;
+}
+module.exports={planArtifactNews,collectArtifactNews,matchingDetail,providesDetail,isEditorialHeadline,newsExcerptPptPlan,newsVisibleSourceSlides,newsCoverageError,explicitNewsAnalysis,shouldComposeNewsLocally};

@@ -156,7 +156,7 @@ test('global briefing plans distinct serious topics and never inherits India or 
  const p=planNewsSearch("today's world news",[{role:'user',text:"today's India news"}],{now:NOW});
  assert.equal(p.region,'World');
  assert.deepEqual(p.topics.map(x=>x.name),['International affairs','Global economy','World current affairs']);
- const rows=[item({title:'Central bank cuts interest rates after inflation report',url:link(11)})];
+ const rows=[item({title:'European Central Bank cuts interest rates after inflation report',url:link(11)}),item({title:'Central bank cuts interest rates after inflation report',url:link(12)})];
  assert.equal(parseNewsFeed(rss(rows),p,p.topics[1]).length,1);
  const specific=planNewsSearch('latest World Cup news',[],{now:NOW});
  assert.ok(specific.topics[0].topicTerms.includes('cup'));

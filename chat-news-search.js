@@ -43,7 +43,7 @@ function dateLabel(time,zone) {
   return new Intl.DateTimeFormat('en-GB',{timeZone:zone,day:'numeric',month:'short',year:'numeric'}).format(new Date(time));
 }
 function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
-  const text=clean(prompt,600);
+  const text=clean(prompt,600).replace(/\u2019/g,"'");
   // Only public information requests. Never hijack a connected-app/write request,
   // uploaded document, screenshot, or a request about an older named date.
   if (!(NEWS_INTENT.test(text)||DATED_STORIES.test(text)&&(/\b(?:news|dates?|sources?|urls?)\b/i.test(text)||YEAR_RANGE.test(text)||SINGLE_YEAR.test(text))) || PRIVATE_OR_ACTION.test(text) || (HISTORICAL.test(text)&&!YEAR_RANGE.test(text)&&!SINGLE_YEAR.test(text))) return null;
@@ -70,6 +70,10 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   const topicQuery=topicTerms.map(t=>t==='ai'?'artificial intelligence':t).join(' ');
   const queryScope=country.name==='World'?'world':country.name;
   const globalBriefing=country===DEFAULT_COUNTRY&&topicTerms.every(w=>['world','global','international'].includes(w));
+  // A World section is a geographic editorial request, distinct from generic
+  // topic research whose default locale is US English. Do not treat a query
+  // such as "AI news" or "World Cup news" as an exclusive regional section.
+  const worldScope=country===DEFAULT_COUNTRY&&(globalExplicit||/\b(?:world|global|international)\s+(?:technology|tech|IT)(?:\s+(?:technology|tech|IT|industry|sector)){0,3}\s+news\b/i.test(text));
   const topics=techScope?[{name:'Technology and IT',query:clean((country===DEFAULT_COUNTRY?'':queryScope+' ')+(topicTerms.length?topicQuery+' ':'')+'technology IT industry news',160),terms:null,topicTerms,technology:true}]:globalBriefing?[
     {name:'International affairs',query:'international diplomacy government news',terms:/\b(?:government|minist(?:er|ry)|president|prime minister|diplomat|diplomatic|diplomacy|summit|election|parliament|legislation|united nations|senate|cabinet|treaty|agreement|sanction|coalition)\b/i},
     {name:'Global economy',query:'global economy markets trade news',terms:/\b(?:economy|economic|markets?|trade|finance|inflation|central bank|budget|investment|shares|stocks|currency|rates|tariffs|oil|growth)\b/i},
@@ -81,7 +85,7 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   ]:[{ name: national?'Politics and current affairs':'Top stories', query:explicitTopic?clean((country===DEFAULT_COUNTRY?'':queryScope+' ')+topicQuery+' news',160):queryScope+' top news', terms:null, topicTerms }];
   const day=calendarDay(now,country.zone);
   return { topic:clean(text,180), region:country.name, zone:country.zone, hl:country.hl, gl:country.gl, ceid:country.ceid,
-    day, dateLabel:dateLabel(now,country.zone), exactToday, range, recentDays, now, topics:topics.slice(0,MAX_SEARCHES) };
+    day, dateLabel:dateLabel(now,country.zone), exactToday, range, recentDays, now,worldScope, topics:topics.slice(0,MAX_SEARCHES) };
 }
 
 function xmlText(value) {
@@ -127,7 +131,29 @@ function dateIsValid(ms,plan) {
   if(plan.exactToday)return calendarDay(ms,plan.zone)===plan.day;
   return ms>=plan.now-(plan.recentDays||2)*86400000;
 }
-function relevantStory(title, snippet, topic, plan, publisher) {
+// Geography is supported by the story itself, never the search query label
+// or the publisher's country. India-based publishers can report world news.
+const INDIA_CUE=/\b(?:India|Indian|Delhi|Mumbai|Bengaluru|Bangalore|Chennai|Kolkata|Modi|BJP|AAP|Lok Sabha|Rajya Sabha|RBI|NITI Aayog|Maharashtra|Karnataka|Kerala|Tamil Nadu|Gujarat|Punjab|Uttar Pradesh|Bihar|Rajasthan|West Bengal|Jammu|Kashmir|Telangana|Odisha|Assam|Haryana|Madhya Pradesh|Chhattisgarh|Jharkhand|Uttarakhand|Himachal Pradesh|Goa|Andhra Pradesh|Arunachal Pradesh|Manipur|Meghalaya|Mizoram|Nagaland|Sikkim|Tripura|Puducherry|Ladakh|UP government|Election Commission of India|Union Cabinet|Union Minister|Union Budget|Supreme Court of India|Derek O'Brien)\b/i;
+const FOREIGN_ACTOR=/\b(?:United States|USA|United Kingdom|Britain|British|American|Canada|Canadian|Mexico|Mexican|Brazil|Brazilian|Argentina|Argentine|Chile|Colombia|Peru|France|French|Germany|German|Italy|Italian|Spain|Spanish|Portugal|Poland|Dutch|Netherlands|Belgium|Switzerland|Swiss|Sweden|Swedish|Norway|Norwegian|Finland|Denmark|Danish|Ireland|Irish|Scotland|Scottish|Austria|Greece|Greek|Czech|Hungary|Romania|European Union|Europe|European|European Central Bank|Eurozone|Bank of England|Federal Reserve|Wall Street|Washington|White House|New York|London|Paris|Berlin|Brussels|Moscow|Kremlin|Russia|Russian|Ukraine|Ukrainian|Kyiv|China|Chinese|Beijing|Taiwan|Taiwanese|Hong Kong|Japan|Japanese|Tokyo|Korea|Korean|Seoul|Singapore|Malaysia|Indonesia|Philippines|Vietnam|Thailand|Myanmar|Bangladesh|Pakistan|Afghanistan|Nepal|Sri Lanka|Maldives|Bhutan|Australia|Australian|New Zealand|Pacific Islands|Israel|Israeli|Gaza|Palestinian|Palestine|Lebanon|Syria|Iraq|Iran|Iranian|Tehran|Saudi Arabia|Qatar|Kuwait|Bahrain|Oman|Yemen|United Arab Emirates|Turkey|Turkish|Egypt|Egyptian|Sudan|South Africa|Kenya|Nigeria|Ethiopia|Somalia|Congo|Morocco|Algeria|Tunisia|Libya|Zimbabwe|Ghana|Venezuela|Cuba|Haiti|Panama|Greenland|United Nations|UN Security Council|NATO|ASEAN|African Union|International Monetary Fund|IMF|World Bank|World Trade Organization|WTO|G7|G20|OPEC|world leaders|global leaders|global markets|international summit|international treaty|international agreement|international coalition)\b/i;
+const FOREIGN_ABBR=/\b(?:US|U\.S\.|UK|U\.K\.|EU|UN)\b/;
+function worldStoryMatches(title,snippet='',url='',publisherHost=''){
+ const head=clean(title,240),body=clean(snippet,700);
+ // A publisher's explicit India desk is positive evidence of the domestic
+ // subject. Do not re-label it merely because it mentions a global backdrop.
+ let path='',host='';try{const parsed=new URL(url);path=parsed.pathname;host=parsed.hostname;}catch{}
+ const indiaDesk=/\/(?:india|india-news)(?:\/|$)/i.test(path)||(/\/(?:national|national-news|states)(?:\/|$)/i.test(path)&&/(?:\.in$|(?:^|\.)(?:thehindu|indianexpress|hindustantimes|ndtv)\.com$)/i.test(host));
+ const foreignHead=FOREIGN_ACTOR.test(head)||FOREIGN_ABBR.test(head)||/\b(?:worldwide|global rollout|international rollout)\b/i.test(head);
+ if(indiaDesk||INDIA_CUE.test(head.replace(/\b(?:Punjab|Kashmir)\b/gi,' '))||(!foreignHead&&INDIA_CUE.test(head)))return false;
+ const indianPublisher=/(?:\.in$|(?:^|\.)(?:thehindu|indianexpress|hindustantimes|ndtv)\.com$)/i.test(String(publisherHost||host));
+ if(!foreignHead&&indianPublisher&&/\b(?:central government|union government|state government|national parliament|chief minister|central bank|supreme court)\b/i.test(head))return false;
+ // A clear foreign actor may coexist with an incidental India mention in
+ // the excerpt. Without one, do not turn an India-local story into World.
+ if(!foreignHead&&INDIA_CUE.test(body))return false;
+ const foreignBody=FOREIGN_ACTOR.test(body)||FOREIGN_ABBR.test(body);
+ const foreignDesk=/\/(?:world|world-news|international|international-news|global-news)(?:\/|$)/i.test(path);
+ return foreignHead||foreignBody||foreignDesk;
+}
+function relevantStory(title, snippet, topic, plan, publisher, url) {
   const text=title+' '+snippet;
   if(topic.technology&&(!TECH_ARTICLE.test(text)||NON_NEWS_TECH.test(title)||/\b(?:dictionary|glossary)\b/i.test(title)))return false;
   if(topic.terms&&!topic.terms.test(text))return false;
@@ -142,11 +168,12 @@ function relevantStory(title, snippet, topic, plan, publisher) {
   // A national India briefing requires explicit Indian context in the article
   // evidence. A locally based publisher may also cover unrelated foreign news.
   if(plan.region==='India'){
-    const india=/\b(?:India|Indian|Delhi|Mumbai|Bengaluru|Bangalore|Chennai|Kolkata|Modi|BJP|AAP|Lok Sabha|Rajya Sabha|RBI|NITI Aayog|Maharashtra|Karnataka|Kerala|Tamil Nadu|Gujarat|Punjab|Uttar Pradesh|Bihar|Rajasthan|West Bengal|Jammu|Kashmir|Telangana|Odisha|Assam|Haryana|Madhya Pradesh|Chhattisgarh|Jharkhand|Uttarakhand|Himachal Pradesh|Goa|Andhra Pradesh|Arunachal Pradesh|Manipur|Meghalaya|Mizoram|Nagaland|Sikkim|Tripura|Puducherry|Ladakh|UP government|Election Commission of India|Union Cabinet|Union Minister|Union Budget|Supreme Court of India|Derek O'Brien)\b/i.test(text);
+    const india=INDIA_CUE.test(title)||(/\/(?:india|india-news)(?:\/|$)/i.test(new URL(url).pathname))||(!FOREIGN_ACTOR.test(title)&&!FOREIGN_ABBR.test(title)&&INDIA_CUE.test(snippet));
     // A local publisher is not enough: it may cover a foreign-only story.
     // Ambiguous national institutions need an explicitly Indian cue.
     if(!india) return false;
   }
+  if(plan.worldScope&&!worldStoryMatches(title,snippet,url,publisher))return false;
   return true;
 }
 function parseNewsFeed(xml, plan, topic) {
@@ -161,7 +188,7 @@ function parseNewsFeed(xml, plan, topic) {
     if(title.endsWith(' - '+publisher))title=title.slice(0,-publisher.length-3).trim();
     const ms=Date.parse(xmlText(tag(item,'pubDate')));
     const host=sourceKey(sourceUrl,url);
-    if(!dateIsValid(ms,plan)||!storyTitle(title)||!relevantStory(title,'',topic,plan,host))continue;
+    if(!dateIsValid(ms,plan)||!storyTitle(title)||!relevantStory(title,'',topic,plan,host,url))continue;
     result.push({title,url,publisher,publisherHost:host,publishedAt:new Date(ms).toISOString(),publishedDate:calendarDay(ms,plan.zone),topic:topic.name,source:'Google News RSS'});
   }
   return result;
@@ -184,14 +211,14 @@ function filterSearchArticles(results,plan,topic){
     const inWindow=publishedDate?(publishedDate<=plan.day&&(plan.range?publishedDate>=plan.range.start&&publishedDate<plan.range.end:plan.exactToday?publishedDate===plan.day:publishedDate>=calendarDay(plan.now-(plan.recentDays||2)*86400000,plan.zone))):dateIsValid(ms,plan);
     if(!url||!isArticleUrl(url)||!storyTitle(title)||!inWindow)return [];
     const publisher=sourceKey('',url);
-    if(!relevantStory(title,snippet,topic,plan,publisher))return [];
+    if(!relevantStory(title,snippet,topic,plan,publisher,url))return [];
     return [{title,url,publisher,publisherHost:publisher,publishedAt:new Date(ms).toISOString(),publishedDate:publishedDate||calendarDay(ms,plan.zone),topic:topic.name,source:'DuckDuckGo',snippet}];
   });
 }
 function filterBingNews(results,plan,topic){
   return (Array.isArray(results)?results:[]).flatMap(row=>{
     const title=clean(row?.title,240),url=publicUrl(row?.url),snippet=clean(row?.snippet,700),publisher=clean(row?.publisher,100),ms=Date.parse(row?.publishedAt);
-    if(!url||!isArticleUrl(url)||!publisher||!storyTitle(title)||!dateIsValid(ms,plan)||!relevantStory(title,snippet,topic,plan,publisher))return [];
+    if(!url||!isArticleUrl(url)||!publisher||!storyTitle(title)||!dateIsValid(ms,plan)||!relevantStory(title,snippet,topic,plan,publisher,url))return [];
     if(!/\b(?:stocks?|markets?|invest(?:ment|ing)?|finance)\b/i.test(topic.query)&&/\b(?:stock[s]? to buy|stock[s]? under|buy hand over fist|stock that.s a better buy|prediction:|want to make a fortune|investment advice)\b/i.test(title))return [];
     return [{title,url,snippet,publisher,publisherHost:sourceKey('',url),publishedAt:new Date(ms).toISOString(),publishedDate:calendarDay(ms,plan.zone),topic:topic.name,source:'Bing News RSS'}];
   });
@@ -274,8 +301,8 @@ async function collectNewsEvidence(plan,{fetchImpl=globalThis.fetch,searchFallba
         if(!newsRss||controller.signal.aborted)return null;
         try{const topicText=preferExcerpts&&!plan.range&&topic.topicTerms?.length?topic.topicTerms.map(t=>t==='ai'?'AI technology':t).join(' ')+' announcements companies research':topic.query;
           // News RSS does not reliably honor web-search after:/before: syntax. Query the literal years, then apply the existing strict range filter locally.
-          const text=topicText+(plan.range?' '+plan.range.start.slice(0,4)+' '+String(Number(plan.range.end.slice(0,4))-1):'');
-          const raw=await newsRss(text,{news:true,signal:controller.signal,region:plan.region==='World'?undefined:plan.gl.toLowerCase()+'-en',limit:15,withStatus:true});
+          const text=topicText+(plan.range?' '+plan.range.start.slice(0,4)+' '+String(Number(plan.range.end.slice(0,4))-1):plan.worldScope&&plan.exactToday&&plan.topics.length>1?' '+plan.dateLabel:'');
+          const raw=await newsRss(text,{news:true,signal:controller.signal,region:plan.region==='World'?(plan.worldScope&&plan.exactToday&&plan.topics.length>1?'us-en':undefined):plan.gl.toLowerCase()+'-en',limit:15,withStatus:true});
           return {stories:filterBingNews(raw?.results,plan,topic),rawCount:raw?.results?.length||0,status:raw?.status};
         }catch{return null;}
       };
@@ -338,4 +365,4 @@ async function runPublicNewsRequest({plan,signal,onActivity=()=>{},sendText=()=>
   onActivity('Writing the response');sendText(text);
   return {text,usage:null,sources:stories.map(x=>({title:x.title,url:x.url})),aborted:false,searchProvider:stories.length?'Public news search':null};
 }
-module.exports={NEWS_INTENT,IT_NEWS_CONTEXT,planNewsSearch,publicUrl,isArticleUrl,parseNewsFeed,filterSearchArticles,filterBingNews,diversify,collectNewsEvidence,renderNewsDigest,runPublicNewsRequest,boundedResponseText};
+module.exports={NEWS_INTENT,IT_NEWS_CONTEXT,worldStoryMatches,planNewsSearch,publicUrl,isArticleUrl,parseNewsFeed,filterSearchArticles,filterBingNews,diversify,collectNewsEvidence,renderNewsDigest,runPublicNewsRequest,boundedResponseText};
