@@ -1795,6 +1795,7 @@ app.whenReady().then(() => {
   const fromMainWindow = (e) => !!win && e.sender === win.webContents;
   const fromSkillsWindow = e => fromMainWindow(e) && e.senderFrame === win.webContents.mainFrame;
   ipcMain.handle('chat:file-info',(e,id)=>fromSkillsWindow(e)?generatedFiles.card(id):null);
+  ipcMain.handle('chat:preview-slide',(e,id,index)=>fromSkillsWindow(e)?generatedFiles.preview(id,index):null);
   ipcMain.handle('chat:delete-file',(e,id)=>{if(!fromSkillsWindow(e)||!generatedFiles.remove(id))return false;artifactOpener.revoke(id);return true;});
   ipcMain.handle('chat:open-file', artifactOpener.handle);
   ipcMain.handle('chat:download-file', files.downloadHandler({

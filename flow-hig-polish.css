@@ -292,3 +292,17 @@
 .aiMagic-vector-fallback details { margin-top:5px; }
 .aiMagic-vector-fallback summary { cursor:pointer; color:var(--ink); width:fit-content; max-width:100%; font-size:12px; }
 .aiMagic-vector-fallback summary:focus-visible { outline:2px solid var(--brand); outline-offset:2px; }
+
+/* Presentation preview chrome follows the active app palette; the slide
+   itself uses its independently chosen, authored presentation theme. */
+.aimagic-chat-page .generated-file.generated-presentation { width:min(100%,760px); max-width:100%; }
+.aimagic-chat-page .slide-preview { flex:0 0 100%; min-width:0; padding-top:3px; display:grid; gap:8px; }
+.aimagic-chat-page .slide-preview-frame { position:relative; aspect-ratio:16/9; width:100%; background:var(--bg); border:1px solid var(--line); border-radius:9px; overflow:hidden; display:grid; place-items:center; }
+.aimagic-chat-page .slide-preview-image { display:block; width:100%; height:100%; object-fit:contain; }
+.aimagic-chat-page .slide-preview-image[hidden],.aimagic-chat-page .slide-preview-placeholder[hidden] { display:none; }
+.aimagic-chat-page .slide-preview-placeholder { color:var(--ink-soft,var(--ink)); padding:12px; text-align:center; font-size:.85rem; }
+.aimagic-chat-page .slide-preview-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.aimagic-chat-page .slide-preview-toolbar .btn { min-height:34px; padding:5px 10px; border-radius:7px; font-size:.8rem; }
+.aimagic-chat-page .slide-preview-count { font-size:.8rem; color:var(--ink-soft,var(--ink)); font-variant-numeric:tabular-nums; }
+.aimagic-chat-page .slide-preview-note { color:var(--ink-soft,var(--ink)); font-size:.72rem; }
+.aimagic-chat-page .slide-preview:focus-visible { outline:2px solid var(--brand,var(--ink)); outline-offset:3px; border-radius:8px; }

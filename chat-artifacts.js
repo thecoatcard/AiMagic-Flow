@@ -219,7 +219,7 @@ function historyExportPlan(format,items){
 const schemas={
   pdf:'{"filename":"name.pdf","title":"Title","sections":[{"heading":"Section","paragraphs":["Text"],"bullets":["Item"],"tables":[{"headers":["A","B"],"rows":[["1","2"]]}],"diagrams":[{"title":"Process","steps":["Input","Processing","Output"]}]}]}',
   docx:'{"filename":"name.docx","title":"Title","sections":[{"heading":"Section","paragraphs":["Text"],"bullets":["Item"],"tables":[{"headers":["A","B"],"rows":[["1","2"]]}]}]}',
-  pptx:'{"filename":"name.pptx","title":"Title","theme":"navy","slides":[{"title":"Slide title","body":"One key idea","bullets":["Item A","Item B"],"notes":"Optional speaker notes"}]}',
+  pptx:'{"filename":"name.pptx","title":"Title","theme":"navy","slides":[{"title":"Slide title","body":"One key idea","bullets":["Item A"],"notes":"Optional speaker notes","visual":{"kind":"hierarchy","root":"Main concept","groups":[{"title":"Group A","items":["Example A"]},{"title":"Group B","items":["Example B"]}]}}]}',
   xlsx:'{"filename":"name.xlsx","title":"Title","sheets":[{"name":"Sheet 1","headers":["A","B"],"rows":[["Example",1]]}]}',
   csv:'{"filename":"name.csv","headers":["A","B"],"rows":[["Example",1]]}',
   txt:'{"filename":"name.txt","text":"Complete text"}',
@@ -230,7 +230,7 @@ const schemas={
 const skills={
   docx:'Use a self-contained title, meaningful hierarchy, complete paragraphs, genuine bullets and tables only where comparison or structured data helps. Match the layout to the intended reader. Use consistent labels and concise headings; do not simulate layout with whitespace or duplicate paragraphs.',
   pdf:'Structure paginated content with readable hierarchy, full paragraphs, lists and tables when useful. Keep table columns few and meaningful; split exceptionally wide comparisons into related tables rather than shrink text or drop facts. Write complete Unicode text; the local renderer controls fonts and pagination.',
-  pptx:'Tell a coherent story around one takeaway per slide. Use a descriptive title (75 characters max), body (230 max), at most four bullets (150 characters each), and speaker notes for supporting detail (2,500 max). Choose exactly one of navy, forest, teal, charcoal or berry for a purposeful, consistent theme. Use up to 40 slides. Do not use filler, fake visuals, or unsupported schema fields.',
+  pptx:'Tell a coherent story around one takeaway per slide. Use a descriptive title (75 characters max), body (230 max), at most four bullets (150 characters each), and speaker notes for supporting detail (2,500 max). Choose exactly one of navy, forest, teal, charcoal or berry for a purposeful, consistent theme. Use up to 40 slides. Do not use filler, fake visuals, or unsupported schema fields. A visual is optional, selected per slide for the actual topic: hierarchy {kind,root,groups:[{title,items}]}, 2-3 groups with 1-3 items each; process {kind,steps:[{title,detail}]} with 3-6 steps; comparison {kind,columns:[{title,points}]} with 2-3 columns and 1-4 points each; table {kind,headers,rows} with 2-4 columns and 1-4 rows; or canvas {kind,elements} for user-directed composition. Canvas uses normalized coordinates 0-1000 relative to its slide content area: rect/ellipse {kind,x,y,w,h,fill}, text {kind,x,y,w,h,text,size,color,bold,align}, line {kind,x1,y1,x2,y2,color} horizontal or vertical only. Colors must be semantic tokens dark, accent, soft, paper, ink, white; text size 14-40; all geometry must fit inside the content area. 1-30 canvas elements, no markup, paths or external resources. With any visual, body <=125 characters and at most two takeaway bullets <=72 characters each. Choose a meaningful visual composition, never require a visual on all slides.',
   xlsx:'Create meaningful uniquely named sheets, clear unique headers, consistent columns, correctly typed numeric values and units. Separate assumptions from results when relevant, preserve source precision, and check totals. This renderer supports literal values only; no formulas, external references, macros or live calculations.',
   csv:'Use a consistent table, meaningful unique headers, typed literal values, and a complete row for each item. Formulas are unsupported.',
   txt:'Use readable plain text and provide the complete requested content. Prefer useful headings and bullets where the user asks for structure.',
@@ -282,6 +282,65 @@ function table(o,{headers=30,rows=1000}={}){
   return {headers:h,rows:r};
 }
 function jsonValue(v,depth=0){if(depth>14)bad();if(Array.isArray(v))return list(v,2000).map(x=>jsonValue(x,depth+1));if(plain(v)){const entries=Object.entries(v);if(entries.length>1000)bad();const out={};for(const[k,value]of entries){str(k,250,{empty:true});if(['__proto__','prototype','constructor'].includes(k))bad();out[k]=jsonValue(value,depth+1);}return out;}return scalar(v);}
+function slideVisual(value){
+  if(value==null)return undefined;
+  const text=(v,n)=>{const clean=str(v,n);if(!clean.isWellFormed()||/[\uFFFE\uFFFF]/u.test(clean))bad();return clean;};
+  if(value.kind==='hierarchy'){
+    fields(value,['kind','root','groups']);
+    const groups=list(value.groups,3).map(g=>{fields(g,['title','items']);const items=list(g.items,3).map(x=>text(x,44));if(!items.length)bad();return{title:text(g.title,60),items};});
+    if(groups.length<2)bad();
+    return {kind:'hierarchy',root:text(value.root,70),groups};
+  }
+  if(value.kind==='process'){
+    fields(value,['kind','steps']);
+    const steps=list(value.steps,6).map(v=>{fields(v,['title','detail']);return{title:text(v.title,60),detail:v.detail==null?'':text(v.detail,90)};});
+    if(steps.length<3)bad();
+    return {kind:'process',steps};
+  }
+  if(value.kind==='comparison'){
+    fields(value,['kind','columns']);
+    const columns=list(value.columns,3).map(v=>{fields(v,['title','points']);const points=list(v.points,4).map(x=>text(x,95));if(!points.length)bad();return{title:text(v.title,60),points};});
+    if(columns.length<2)bad();
+    return {kind:'comparison',columns};
+  }
+  if(value.kind==='table'){
+    fields(value,['kind','headers','rows']);
+    const headers=list(value.headers,4).map(x=>text(x,60));
+    const rows=list(value.rows,4).map(r=>{if(!Array.isArray(r)||r.length!==headers.length)bad();return r.map(x=>{const v=String(scalar(x)??'');return v.trim()?text(v,70):'';});});
+    if(headers.length<2||!rows.length)bad();
+    return {kind:'table',headers,rows};
+  }
+  if(value.kind==='canvas'){
+    fields(value,['kind','elements']);
+    const coord=x=>{if(!Number.isInteger(x)||x<0||x>1000)bad();return x;};
+    const color=x=>{if(!['dark','accent','soft','paper','ink','white'].includes(x))bad();return x;};
+    const elements=list(value.elements,30).map(e=>{
+      if(!plain(e))bad();
+      if(e.kind==='line'){
+        fields(e,['kind','x1','y1','x2','y2','color']);const x1=coord(e.x1),y1=coord(e.y1),x2=coord(e.x2),y2=coord(e.y2);
+        if((x1!==x2&&y1!==y2)||(x1===x2&&y1===y2))bad();
+        return {kind:e.kind,x1,y1,x2,y2,color:color(e.color)};
+      }
+      const allowed=e.kind==='text'?['kind','x','y','w','h','text','size','color','bold','align']:['kind','x','y','w','h','fill'];
+      if(!['text','rect','ellipse'].includes(e.kind))bad();
+      fields(e,allowed);const x=coord(e.x),y=coord(e.y),w=coord(e.w),h=coord(e.h);
+      if(w<40||h<40||x+w>1000||y+h>1000)bad();
+      if(e.kind==='text'){
+        if(!Number.isInteger(e.size)||e.size<14||e.size>40||typeof e.bold!=='boolean'||!['left','center','right'].includes(e.align))bad();
+        return{kind:e.kind,x,y,w,h,text:text(e.text,150),size:e.size,color:color(e.color),bold:e.bold,align:e.align};
+      }
+      return{kind:e.kind,x,y,w,h,fill:color(e.fill)};
+    });
+    if(!elements.length||!elements.some(e=>e.kind==='text'))bad();
+    const labels=elements.filter(e=>e.kind==='text');
+    for(let i=0;i<labels.length;i++)for(let j=0;j<i;j++){
+      const a=labels[i],b=labels[j];
+      if(Math.min(a.x+a.w,b.x+b.w)>Math.max(a.x,b.x)&&Math.min(a.y+a.h,b.y+b.h)>Math.max(a.y,b.y))bad();
+    }
+    return {kind:'canvas',elements};
+  }
+  bad();
+}
 function parsePlan(raw,format){
   if(!FORMATS[format]||typeof raw!=='string'||Buffer.byteLength(raw)>MAX_PLAN_BYTES)bad();
   const text=raw.trim().replace(/^\x60\x60\x60(?:json)?\s*\n([\s\S]*?)\n\x60\x60\x60$/i,'$1');let o;try{o=JSON.parse(text);}catch{bad();}
@@ -296,8 +355,21 @@ function parsePlan(raw,format){
   }
   if(format==='pptx'){
     fields(o,['filename','title','theme','slides']);if(!['navy','forest','teal','charcoal','berry'].includes(o.theme))bad();
-    const slides=list(o.slides,40).map(s=>{fields(s,['title','body','bullets','notes']);const bullets=list(s.bullets??[],4).map(v=>str(v,150));const body=str(s.body??'',230,{empty:true});if(!bullets.length&&!body)bad();return {title:str(s.title,75),body,bullets,notes:str(s.notes??'',2500,{empty:true})};});
-    if(!slides.length)bad();return {filename:name,title:str(o.title,180),theme:o.theme,slides};
+    const slides=list(o.slides,40).map(s=>{
+      fields(s,['title','body','bullets','notes','visual']);const visual=slideVisual(s.visual);
+      const bullets=list(s.bullets??[],visual?2:4).map(v=>str(v,visual?72:150));
+      const body=str(s.body??'',visual?125:230,{empty:true}),title=str(s.title,75),notes=str(s.notes??'',2500,{empty:true});
+      if(!bullets.length&&!body&&!visual)bad();
+      if([title,body,notes,...bullets].some(v=>!v.isWellFormed()||/[\uFFFE\uFFFF]/u.test(v)))bad();
+      return {title,body,bullets,notes,...(visual&&{visual})};
+    });
+    if(!slides.length)bad();
+    const title=str(o.title,180);if(!title.isWellFormed()||/[\uFFFE\uFFFF]/u.test(title))bad();
+    const plan={filename:name,title,theme:o.theme,slides};
+    // Layout is part of validation, allowing the existing one safe planner
+    // recovery to repair an unreadable/overflowing composition before render.
+    try{for(let i=0;i<slides.length;i++)require('./chat-pptx-renderer').sceneFor(plan,i);}catch{bad();}
+    return plan;
   }
   fields(o,['filename','title','sections']);
   const sections=list(o.sections,80).map(s=>{
@@ -344,22 +416,7 @@ async function renderBuffer(plan,format){
       const header=sheet.getRow(1);header.font={name:'Arial',size:11,bold:true,color:{argb:'FFFFFFFF'}};header.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF193B65'}};header.height=25;sheet.autoFilter={from:{row:1,column:1},to:{row:1,column:s.headers.length}};}
     return Buffer.from(await book.xlsx.writeBuffer());
   }
-  if(format==='pptx'){
-    const PptxGenJS=require('pptxgenjs');const deck=new PptxGenJS();deck.layout='LAYOUT_WIDE';deck.author='AiMagic Flow';deck.subject=plan.title;deck.title=plan.title;
-    const themes={navy:['193B65','DBE7F3','375D9B'],forest:['275B48','E1EEE5','428461'],teal:['0E6E76','DDF2F1','159B9D'],charcoal:['303943','E8ECF0','65788B'],berry:['68354F','F3E4EC','A75482']};
-    const [dark,light,accent]=themes[plan.theme];
-    plan.slides.forEach((s,i)=>{
-      const slide=deck.addSlide(),cover=i===0;
-      slide.background={color:cover?dark:'F7F9FC'};
-      slide.addShape(deck.ShapeType.ellipse,{x:11.6,y:.35,w:1.05,h:1.05,line:{color:accent,transparency:100},fill:{color:cover?accent:light}});
-      slide.addText(String(i+1).padStart(2,'0'),{x:11.7,y:.53,w:.84,h:.45,fontFace:'Arial',fontSize:19,bold:true,align:'center',color:cover?'FFFFFF':dark,margin:0});
-      slide.addText(s.title,{x:.68,y:.55,w:10.7,h:1.0,fontFace:'Arial',fontSize:34,bold:true,color:cover?'FFFFFF':dark,fit:'shrink',margin:0,breakLine:false});
-      if(s.body)slide.addText(s.body,{x:.72,y:1.78,w:11.8,h:1.22,fontFace:'Arial',fontSize:23,color:cover?'FFFFFF':'243244',margin:0,fit:'shrink',valign:'top'});
-      s.bullets.forEach((b,n)=>{const y=3.12+n*.86;slide.addShape(deck.ShapeType.roundRect,{x:.68,y,w:11.95,h:.68,line:{color:cover?accent:light},fill:{color:cover?accent:light},radius:.12});slide.addText(b,{x:.95,y:y+.08,w:11.35,h:.5,fontFace:'Arial',fontSize:18,color:cover?'FFFFFF':dark,margin:0,fit:'shrink',valign:'mid'});});
-      if(s.notes)slide.addNotes(s.notes);
-    });
-    const output=await deck.write({outputType:'nodebuffer'});return Buffer.from(output);
-  }
+  if(format==='pptx')return require('./chat-pptx-renderer').renderPresentation(plan);
   bad();
 }
 function verifyMagic(buffer,format){
@@ -402,16 +459,32 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     }
     const id=crypto.randomUUID();
     const createdAt=now();
-    const card=Object.freeze({id,name:plan.filename,format,bytes:bytes.length,expiresAt:createdAt+TTL_MS});
-    try{vault?.put('file',id,{card,createdAt,bytes:bytes.toString('base64')});}catch{throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','Secure document storage failed.');}
-    records.set(id,{account,card,bytes,createdAt:now()});
+    // Keep a bounded, validated, non-executable preview plan in the same
+    // encrypted account record as the actual deck. Speaker notes stay in
+    // the PPTX only and are not duplicated into preview responses.
+    const previewPlan=format==='pptx'?{...plan,slides:plan.slides.map(({notes,...slide})=>slide)}:undefined;
+    const card=Object.freeze({id,name:plan.filename,format,bytes:bytes.length,expiresAt:createdAt+TTL_MS,...(previewPlan&&{slideCount:plan.slides.length})});
+    try{vault?.put('file',id,{card,createdAt,bytes:bytes.toString('base64'),...(previewPlan&&{previewPlan})});}catch{throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','Secure document storage failed.');}
+    records.set(id,{account,card,bytes,createdAt:now(),...(previewPlan&&{previewPlan})});
     return card;
   }
   async function read(id){
     const record=find(id);
     return record ? {card:record.card,bytes:record.bytes} : null;
   }
-  return {create,read,remove(id){
+  function preview(id,index){
+    if(typeof id!=='string'||!Number.isInteger(index)||index<0||index>=40)return null;
+    try{
+      const record=find(id);
+      if(!record||record.card.format!=='pptx'||!record.previewPlan)return null;
+      const plan=parsePlan(JSON.stringify(record.previewPlan),'pptx');
+      if(index>=plan.slides.length||record.card.slideCount!==plan.slides.length)return null;
+      const svg=require('./chat-pptx-renderer').renderSlideSvg(plan,index);
+      if(Buffer.byteLength(svg,'utf8')>128*1024)return null;
+      return {index,slideCount:plan.slides.length,title:plan.slides[index].title,svgDataUrl:'data:image/svg+xml;base64,'+Buffer.from(svg).toString('base64')};
+    }catch{return null;}
+  }
+  return {create,read,preview,remove(id){
     if(!find(id))return false;
     vault?.remove('file',id);records.delete(id);return true;
   },clear:()=>records.clear(),card:id=>find(id)?.card||null};

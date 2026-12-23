@@ -129,10 +129,11 @@ test('receipt observes only fully injected, selected guidance, not catalog, clip
  const r=fixture().registry;const rows=[];const {createSkillReceiptTracker}=require('../flow-skills');
  const tracker=createSkillReceiptTracker((...v)=>rows.push(v));
  const selected=tracker.remember(r.guidanceDetails('give downloadable ppt','pptx'));assert.match(selected,/PowerPoint/);
- tracker.observe('PowerPoint is enabled');tracker.observe(selected.slice(0,-1));assert.deepEqual(rows,[]);
- tracker.observe(selected);tracker.observe(selected);assert.equal(rows.length,1);assert.equal(rows[0][0],'anthropic-pptx');
- r.set({id:'anthropic-pptx',enabled:false});const fresh=createSkillReceiptTracker((...v)=>rows.push(v));
- assert.equal(fresh.remember(r.guidanceDetails('give downloadable ppt','pptx')),'');fresh.observe(selected);assert.equal(rows.length,1);
- assert.equal(fresh.remember(r.guidanceDetails('Hello!')),'');fresh.observe('Skill selected: PowerPoint');assert.equal(rows.length,1);
- const app=fresh.remember(r.systemNoteDetails('Create notes in Notion','baseline',true));fresh.observe(app);assert.equal(rows[1][0],'notion-notes');
+ tracker.observe('PowerPoint is enabled');assert.deepEqual(rows,[]);
+ tracker.observe(selected.slice(0,-1));assert.deepEqual(rows.map(v=>v[0]),['aimagic-visual-presentation']);
+ tracker.observe(selected);tracker.observe(selected);assert.deepEqual(rows.map(v=>v[0]),['aimagic-visual-presentation','anthropic-pptx']);
+ r.set({id:'anthropic-pptx',enabled:false});r.set({id:'aimagic-visual-presentation',enabled:false});const fresh=createSkillReceiptTracker((...v)=>rows.push(v));
+ assert.equal(fresh.remember(r.guidanceDetails('give downloadable ppt','pptx')),'');fresh.observe(selected);assert.equal(rows.length,2);
+ assert.equal(fresh.remember(r.guidanceDetails('Hello!')),'');fresh.observe('Skill selected: PowerPoint');assert.equal(rows.length,2);
+ const app=fresh.remember(r.systemNoteDetails('Create notes in Notion','baseline',true));fresh.observe(app);assert.equal(rows[2][0],'notion-notes');
 });

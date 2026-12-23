@@ -84,6 +84,7 @@ contextBridge.exposeInMainWorld('api', {
   onChatMetrics: (cb) => onChat('chat:metrics', cb),
   onGeneratedFile: cb => onChat('chat:file', cb),
   fileInfo: id => ipcRenderer.invoke('chat:file-info',id),
+  previewSlide: (id,index) => ipcRenderer.invoke('chat:preview-slide',id,index),
   deleteFile: id => ipcRenderer.invoke('chat:delete-file',id),
   downloadFile: id => ipcRenderer.invoke('chat:download-file', id),
   openGeneratedFile: id => ipcRenderer.invoke('chat:open-file', id),

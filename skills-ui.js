@@ -8,7 +8,7 @@
   const visible=()=>!page.hidden&&$('settings-main').contains(page);
   const current=e=>state.authenticated&&state.epoch===e;
   const available=()=>state.authenticated&&typeof bridge()?.list==='function'&&typeof bridge()?.set==='function';
-  const apps={anthropic:{name:'Anthropic',glyph:'A'},notion:{name:'Notion',glyph:'N'},gmail:{name:'Gmail',glyph:'M'},googlesheets:{name:'Google Sheets',glyph:'▦'}};
+  const apps={aimagic:{name:'AiMagic Flow',glyph:'F'},anthropic:{name:'Anthropic',glyph:'A'},notion:{name:'Notion',glyph:'N'},gmail:{name:'Gmail',glyph:'M'},googlesheets:{name:'Google Sheets',glyph:'▦'}};
   const appFor=item=>apps[item?.toolkit]||{name:'Connected app',glyph:'◇'};
   const text=(v,max=200)=>typeof v==='string'?v.slice(0,max):'';
   function message(value='',error=false){$('skills-status').textContent=value;$('skills-status').dataset.error=String(error);}
@@ -52,7 +52,7 @@
     $('skills-detail-description').textContent=item.description||'Reviewed workflow guidance.';
     $('skills-detail-state').replaceChildren(stateTag(item));
     $('skills-detail-version').textContent=item.version?'Version '+item.version:'';
-    const bundled=item.toolkit==='anthropic';
+    const bundled=['anthropic','aimagic'].includes(item.toolkit);
     $('skills-required-app').textContent=bundled?'None':app.name;
     $('skills-manage-apps').hidden=bundled;
     $('skills-permissions').replaceChildren(...(item.permissions.length?item.permissions.map(p=>element('li','',p)):[element('li','','Uses existing app access.')]));

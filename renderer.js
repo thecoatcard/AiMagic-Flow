@@ -1216,6 +1216,56 @@ function chatChunkReceived(chunk) {
   chatStreamScheduler.request();
 }
 
+// Preview one validated local slide at a time; the download is still the
+// actual opaque PPTX artifact. SVG stays in an <img>, never injected into DOM.
+function appendSlidePreview(card,file){
+  if(file.format!=='pptx'||!Number.isInteger(file.slideCount)||file.slideCount<1||file.slideCount>40||typeof window.api.previewSlide!=='function')return;
+  card.classList.add('generated-presentation');
+  const region=document.createElement('section');region.className='slide-preview';region.setAttribute('role','region');region.setAttribute('aria-label','Presentation preview');region.tabIndex=0;
+  const frame=document.createElement('div');frame.className='slide-preview-frame';
+  const image=document.createElement('img');image.className='slide-preview-image';image.alt='';image.decoding='async';image.hidden=true;
+  const placeholder=document.createElement('div');placeholder.className='slide-preview-placeholder';placeholder.textContent='Loading slide preview...';
+  frame.append(image,placeholder);
+  const toolbar=document.createElement('div');toolbar.className='slide-preview-toolbar';
+  const previous=document.createElement('button');previous.type='button';previous.className='btn';previous.textContent='‹ Previous';previous.setAttribute('aria-label','Previous slide');
+  const next=document.createElement('button');next.type='button';next.className='btn';next.textContent='Next ›';next.setAttribute('aria-label','Next slide');
+  const count=document.createElement('span');count.className='slide-preview-count';count.setAttribute('aria-live','polite');
+  toolbar.append(previous,count,next);
+  const hint=document.createElement('small');hint.className='slide-preview-note';hint.textContent='Local slide preview. Editable PowerPoint layout may vary slightly.';
+  region.append(frame,toolbar,hint);card.append(region);
+  let index=0,serial=0;
+  function controls(loading=false){
+    previous.disabled=loading||index<=0;next.disabled=loading||index>=file.slideCount-1;
+    count.textContent='Slide '+(index+1)+' of '+file.slideCount;region.setAttribute('aria-busy',String(loading));
+  }
+  async function load(target){
+    if(!Number.isInteger(target)||target<0||target>=file.slideCount)return;
+    index=target;const request=++serial;controls(true);
+    image.hidden=true;image.removeAttribute('src');placeholder.hidden=false;placeholder.textContent='Loading slide preview...';
+    try{
+      const result=await window.api.previewSlide(file.id,target);
+      if(serial!==request||!card.isConnected)return;
+      if(!result||result.index!==target||result.slideCount!==file.slideCount||typeof result.svgDataUrl!=='string'||
+        result.svgDataUrl.length>180000||!/^data:image\/svg\+xml;base64,[A-Za-z0-9+/]+={0,2}$/.test(result.svgDataUrl))
+        throw Error('Preview unavailable.');
+      image.alt='Slide '+(target+1)+': '+String(result.title||'').slice(0,75);
+      image.src=result.svgDataUrl;image.hidden=false;placeholder.hidden=true;
+    }catch{
+      if(serial!==request||!card.isConnected)return;
+      image.hidden=true;placeholder.hidden=false;placeholder.textContent='Preview unavailable. You can still download the PowerPoint file.';
+    }finally{if(serial===request&&card.isConnected)controls();}
+  }
+  previous.onclick=()=>void load(index-1);next.onclick=()=>void load(index+1);
+  region.addEventListener('keydown',event=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+    event.preventDefault();event.stopPropagation();
+    const target=event.key==='ArrowLeft'?index-1:event.key==='ArrowRight'?index+1:event.key==='Home'?0:file.slideCount-1;
+    if(target>=0&&target<file.slideCount&&target!==index)void load(target);
+  });
+  controls(true);
+  // appendDownload attaches the card immediately after this synchronous call.
+  queueMicrotask(()=>{if(card.isConnected)void load(0);});
+}
 function appendDownload(host,file) {
       const card = document.createElement('aside');
       card.className = 'generated-file';
@@ -1225,7 +1275,7 @@ function appendDownload(host,file) {
       status.textContent = Math.ceil(file.bytes / 1024) + ' KB · Expires ' + new Date(file.expiresAt).toLocaleString();
       const button = document.createElement('button');
       button.className = 'btn primary';
-      button.textContent = 'Download';
+      button.textContent = file.format==='pptx'?'Download PPTX':'Download';
       button.onclick = async () => {
         button.disabled = true;
         try {
@@ -1267,6 +1317,7 @@ function appendDownload(host,file) {
       details.className = 'generated-file-details';
       details.append(label,status);
       card.append(icon,details,actions);
+      appendSlidePreview(card,file);
       host.append(card);
 }
 
