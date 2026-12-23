@@ -155,3 +155,30 @@ test('math streams as escaped source and expands all delimiter forms only once t
   assert.ok((complete.match(/class="katex"/g) || []).length >= 4);
   assert.match(complete, /class="katex-display"/);
 });
+
+test('raw SVG boundaries preserve trailing prose for self-closing and tag-like lexical content',()=>{
+ const candidates=[
+   '<svg viewBox="0 0 20 20"/>',
+   '<svg viewBox="0 0 20 20"><svg viewBox="0 0 5 5"/><svg><rect/></svg><rect/></svg>',
+   '<svg viewBox="0 0 20 20" data-note="fake <svg> and >"><text label=\'fake </svg>\'>ok</text></svg>',
+   '<?xml version="1.0"?><!-- fake <svg/> --><svg viewBox="0 0 20 20"><![CDATA[<svg></svg>]]><rect/></svg>',
+   '<!DOCTYPE svg [<!ENTITY fake "<svg>">]><svg><text>&fake;</text></svg>',
+   '<svg><script>window.__pwned=1</script><svg/></svg>',
+ ];
+ for(const source of candidates){
+   const html=renderChatMarkdown(source+'\n\n**Trailing prose.**');
+   const payloads=[...html.matchAll(/data-src="([^"]+)"/g)].map(m=>decodeCode(m[1]));
+   assert.deepEqual(payloads,[source],source);
+   assert.match(html,/<strong>Trailing prose\.<\/strong>/);
+   assert.doesNotMatch(html,/<script>|<svg\b/);
+ }
+ const consecutive=candidates[0]+'\n\n'+candidates[1]+'\n\nTrailing prose.';
+ const html=renderChatMarkdown(consecutive);
+ assert.deepEqual([...html.matchAll(/data-src="([^"]+)"/g)].map(m=>decodeCode(m[1]).trimStart()),candidates.slice(0,2));
+ assert.match(html,/<p>Trailing prose\.<\/p>/);
+ const partial='<svg><svg/><text label="unterminated';
+ const streaming=renderChatMarkdown(partial,{streaming:true});
+ assert.equal(decodeCode(streaming.match(/data-src="([^"]+)"/)[1]),partial);
+ assert.doesNotMatch(streaming,/<svg\b/);
+});
+

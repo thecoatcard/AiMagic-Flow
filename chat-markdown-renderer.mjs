@@ -179,22 +179,58 @@ const renderer = {
 // Markdown HTML blocks stop at blank lines and split declaration/comment prefixes.
 // Recognize only an SVG-looking block at the cursor; its contents are held as
 // escaped data, then the static-vector sanitizer validates/rebuilds the entire XML.
+// Find the boundary of the outer element, not the validity of its XML.
+// Quote-aware scanning prevents self-closing nested SVGs, comments, CDATA,
+// and tag-like attribute values from consuming the following markdown.
+// All recognized content still passes through the unchanged sanitizer.
+function rawSvgEnd(source){
+  let cursor=0,depth=0;
+  const tag=/<(\/?)([A-Za-z_:][\w:.-]*)/y;
+  while((cursor=source.indexOf('<',cursor))!==-1){
+    const special=source.startsWith('<!--',cursor)?['<!--','-->']:
+      source.startsWith('<![CDATA[',cursor)?['<![CDATA[',']]>']:
+      source.startsWith('<?',cursor)?['<?','?>']:null;
+    if(special){
+      const end=source.indexOf(special[1],cursor+special[0].length);
+      if(end<0)return undefined;
+      cursor=end+special[1].length;continue;
+    }
+    tag.lastIndex=cursor;
+    const match=tag.exec(source);
+    const declaration=source.startsWith('<!',cursor);
+    if(!match&&!declaration){cursor++;continue;}
+    // DTD internal subsets may contain further angle-bracket declarations;
+    // keep those inside the inert source block, never interpret them.
+    let quote='',brackets=0,end=cursor+1;
+    for(;end<source.length;end++){
+      const c=source[end];
+      if(quote){if(c===quote)quote='';continue;}
+      if(c==='"'||c==="'"){quote=c;continue;}
+      if(declaration&&source.startsWith('<!--',end)){
+        const close=source.indexOf('-->',end+4);if(close<0)return undefined;
+        end=close+2;continue;
+      }
+      if(declaration&&c==='['){brackets++;continue;}
+      if(declaration&&c===']'&&brackets){brackets--;continue;}
+      if(c==='>'&&!brackets)break;
+    }
+    if(end===source.length)return undefined;
+    if(match&&match[2].toLowerCase()==='svg'){
+      if(match[1]){
+        if(depth>0&&--depth===0)return end+1;
+      }else if(source[end-1]==='/'){
+        if(depth===0)return end+1;
+      }else depth++;
+    }
+    cursor=end+1;
+  }
+}
 const rawSvgExtension = {
   name: 'rawSvg', level: 'block',
   start(source) { const match=/(?:^|\n)[ \t]*(?:<svg\b|<\?xml\b|<!--|<!DOCTYPE\s+svg\b)/i.exec(source); return match?.index; },
   tokenizer(source) {
     if(!startsWithSvg(source))return undefined;
-    const tags=/<!--(?:(?!--)[\s\S])*-->|<svg\b|<\/svg\s*>/gi;
-    let match,end,depth=0;
-    while((match=tags.exec(source))){
-      const tok=match[0].toLowerCase();
-      if(tok.startsWith('<!--'))continue;
-      if(tok.startsWith('<svg'))depth++;
-      else if(tok.startsWith('</svg')){
-        if(depth>0)depth--;
-        if(depth===0){end=tags.lastIndex;break;}
-      }
-    }
+    const end=rawSvgEnd(source);
     const raw=source.slice(0,end??source.length);
     return {type:'rawSvg',raw,text:raw};
   },
