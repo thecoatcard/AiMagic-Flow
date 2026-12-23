@@ -1252,7 +1252,7 @@ async function generateLongPptx(options,spec){
   const scopeCurrent=()=>!options.currentScope||!options.resumeScope||options.currentScope()===options.resumeScope;
   if(!scopeCurrent())return null;
   const key=options.currentScope?.()===options.resumeScope?checkpointKey(options):null;
-  const saved=takeLongCheckpoint(key);const resumes=saved?saved.resumes+1:0,expires=saved?.expires||Date.now()+LONG_CHECKPOINT_TTL;
+  const saved=takeLongCheckpoint(key);const resumes=saved?saved.resumes+1:0,expires=saved?.expires||null;
   let title=saved?.title||largeDeckTitle(prompt),theme=saved?.theme||explicitArtifactTheme(prompt),slides=saved?.slides||[],queue=saved?.queue;
   let usage=null,usageKnown=!saved;
   const addUsage=u=>{if(!u)usageKnown=false;else usage=usage?combinedArtifactUsage(usage,u):u;};
@@ -1277,7 +1277,7 @@ async function generateLongPptx(options,spec){
   }
   let completed=saved?.completed||0,totalParts=completed+queue.length;
   const seen=new Set(slides.map(slideIdentity));
-  const expiry=()=>expires>Date.now()&&options.currentScope?.()===options.resumeScope;
+  const expiry=()=> (!expires||expires>Date.now())&&options.currentScope?.()===options.resumeScope;
   while(queue.length){
     if(signal?.aborted||!scopeCurrent())return null;
     const part=queue[0];
@@ -1290,7 +1290,11 @@ async function generateLongPptx(options,spec){
     catch(error){
       if(signal?.aborted||!scopeCurrent())return null;
       const safe=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED'].includes(error?.code);
-      if(safe&&completed&&resumes<MAX_LONG_RESUMES&&expiry()&&saveLongCheckpoint(key,{kind:'long-pptx',title,theme,slides,queue,completed,resumes,expires},expires))error.resumeParts=completed;
+      // Start the bounded checkpoint lifetime when a recoverable failure first
+      // happens, not when a long deck starts generating. Later resumes retain
+      // that same deadline and cannot extend a checkpoint indefinitely.
+      const deadline=expires||Date.now()+LONG_CHECKPOINT_TTL;
+      if(safe&&completed&&resumes<MAX_LONG_RESUMES&&expiry()&&saveLongCheckpoint(key,{kind:'long-pptx',title,theme,slides,queue,completed,resumes,expires:deadline},deadline))error.resumeParts=completed;
       throw error;
     }
     if(!result||signal?.aborted||!scopeCurrent())return null;

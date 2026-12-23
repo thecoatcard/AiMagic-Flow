@@ -59,3 +59,9 @@ test('large unstructured requests use a bounded outline and fail closed if a gro
 test('scope change during part planning stops without storing or publishing stale content',async()=>{
  let scope='account-a',saves=0,calls=0;const result=await a.generateArtifact({format:'pptx',prompt,resumeScope:scope,currentScope:()=>scope,stream:async p=>{calls++;scope='account-b';return fixture(p);},store:{create:()=>{saves++;}}});assert.equal(result,null);assert.equal(saves,0);assert.equal(calls,1);
 });
+
+test('actual target range 100–150 selects 125 slides and distributes every explicit module topic across bounded segments',async()=>{
+ const larger=prompt.replace('100–140','100–150'),spec=a.longPptxSpec('pptx',larger);assert.equal(spec.target,125);
+ const seen=[];const result=await a.generateArtifact({format:'pptx',prompt:larger,stream:async p=>{const context=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]);seen.push(...context.assignedTopics);return fixture(p);},store:{create:async(raw,fmt,opts)=>a.parsePlan(raw,fmt,opts)}});
+ assert.equal(result.card.slides.length,125);assert.equal(seen.length,24);assert.deepEqual(new Set(seen),new Set(spec.modules.flatMap(m=>m.topics)));
+});
