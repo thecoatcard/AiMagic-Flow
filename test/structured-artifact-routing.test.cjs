@@ -19,3 +19,11 @@ test('explicit private or attached-file reads remain fail-closed or route to the
  assert.equal(routeFiles('# Create a PDF using my Gmail inbox').source,'apps');
  assert.ok(routeFiles('Create a PDF from files')?.error);
 });
+
+test('negative styling constraints in original masterclass prompt keep real PowerPoint and visual guidance enabled',()=>{
+ const {createSkills}=require('../flow-skills');const r=createSkills({getAccount:()=> 'fixture',isSignedIn:()=>true,store:{read:()=>null,write:()=>{}}});
+ const ids=r.guidanceDetails(exact,'pptx').entries.map(x=>x.id);assert.ok(ids.includes('aimagic-visual-presentation'));assert.ok(ids.includes('anthropic-pptx'));assert.ok(ids.includes('anthropic-theme-factory'));
+ assert.ok(r.guidance('Create a PDF. Do not use a generic corporate PDF template.','pdf').includes('PDF guidance'));
+ assert.equal(r.guidance('Create a PowerPoint without using the PowerPoint skill','pptx').includes('PowerPoint · PPTX guidance:'),false);
+ assert.equal(r.guidance('Make a PDF. Do not use PDF.','pdf').includes('PDF guidance:'),false);
+});
