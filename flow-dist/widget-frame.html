@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:">
 <style>
-  html { overflow: hidden; }
-  body { margin: 0; padding: 2px; font: 13.5px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink, #e8e8e8); background: transparent; }
+  html { overflow-y: auto; overflow-x: auto; scrollbar-width: thin; }
+  body { margin: 0; padding: 8px 10px; font: 13.5px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink, #e8e8e8); background: transparent; }
+  #root { display: flow-root; min-width: 0; }
   button, input, select { font: inherit; }
   button { cursor: pointer; }
   * { box-sizing: border-box; }
@@ -17,7 +18,14 @@
   // Runs inside a sandboxed frame with its own origin. It only draws what the chat sends and reports its height.
   var root = document.getElementById('root');
   function report() {
-    parent.postMessage({ type: 'height', height: document.documentElement.scrollHeight }, '*');
+    // documentElement.scrollHeight never drops below the current frame height,
+    // so sizing from it prevents a collapsed widget from shrinking. Measure
+    // content plus its own breathing room instead, with native scrolling when
+    // the parent's bounded viewport cannot fit the whole widget.
+    var inset = parseFloat(getComputedStyle(document.body).paddingBottom) || 0;
+    var top = root.getBoundingClientRect().top + window.scrollY;
+    var height = Math.ceil(top + Math.max(root.scrollHeight, root.getBoundingClientRect().height) + inset);
+    parent.postMessage({ type: 'height', height: height }, '*');
   }
   addEventListener('message', function (event) {
     if (event.source !== parent) return;

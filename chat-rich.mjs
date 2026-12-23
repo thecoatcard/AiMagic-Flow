@@ -211,6 +211,7 @@ function onFrameMessage(event) {
     const height = Number(event.data?.height);
     if (event.data?.type === 'height' && Number.isFinite(height)) {
       frame.style.height = `${Math.min(900, Math.max(40, Math.ceil(height)))}px`;
+      frame.title = height>900 ? 'Interactive content — scroll within to see more' : 'Interactive content';
     }
   }
 }
@@ -222,6 +223,7 @@ export function mountWidget(host, html, frameUrl) {
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.setAttribute('title', 'Interactive content');
+  frame.tabIndex = 0;
   frame.src = frameUrl;
   frame.addEventListener('load', () => {
     const style = getComputedStyle(document.documentElement);

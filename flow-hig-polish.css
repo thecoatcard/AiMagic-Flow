@@ -224,7 +224,7 @@
   .flow-chat-heading { min-height:42px; }
   .flow-chat-heading h1 { font-size:1rem; }
 }
-.aimagic-chat-page .aimagic-chat-messages { gap:22px; padding-block:24px 18px; }
+.aimagic-chat-page .aimagic-chat-messages { gap:22px; padding-block:24px 24px; }
 .aimagic-chat-page .aiMagic-chat-message.user .aiMagic-chat-message-content { border-radius:12px; }
 .aimagic-frame .aimagic-chat-page .aimagic-composer,
 .aimagic-frame .aimagic-chat-page .aimagic-composer:focus-within {
@@ -253,7 +253,7 @@
 .aimagic-chat-page .generated-file-actions .btn.primary { background:var(--bg); color:var(--ink); border-color:var(--line); }
 .aimagic-chat-page .generated-file-actions .btn.primary:hover:not(:disabled) { background:var(--panel-hover); }
 @media(max-width:760px) {
-  .aimagic-chat-page .aimagic-chat-messages { gap:16px; padding-block:15px 12px; }
+  .aimagic-chat-page .aimagic-chat-messages { gap:16px; padding-block:15px 20px; }
   .aimagic-chat-page .generated-file-actions { margin-inline-start:0; }
 }
 :root[data-palette="high-contrast"] .aimagic-frame .aimagic-chat-page .aimagic-composer:focus-within { border-color:var(--brand); box-shadow:inset 0 0 0 1px var(--brand); }
