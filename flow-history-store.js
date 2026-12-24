@@ -85,8 +85,14 @@ function createHistoryStore({root,session,crypto,beforeHead=()=>{},afterHead=()=
  function appendVoice(lease,{chatId,voiceChatId,eventId,role,text,turnId,fileIds=[]}){
   current(lease);if(![chatId,voiceChatId,eventId].every(validId)||!['input','output'].includes(role)||typeof text!=='string'||!text.trim()||text.length>12000||role==='input'&&fileIds.length)throw err('FLOW_HISTORY_INVALID');
   const s=readHead(lease,chatId),h=s.head;if(h?.deleted)throw err('FLOW_HISTORY_CONFLICT');const id='voice-'+hash(JSON.stringify([voiceChatId,role,eventId]));const row={id,role:role==='input'?'user':'model',text,voiceCommit:voiceChatId+':'+role+':'+eventId,...(role==='output'&&typeof turnId==='string'&&/^\d{1,12}:\d{1,12}$/.test(turnId)&&{voiceTurn:voiceChatId+':'+turnId}),...(fileIds.length&&{fileIds})};
-  const existing=h?.entries.find(e=>e.id===id);if(existing){if(JSON.stringify(readRow(lease,s,existing))!==JSON.stringify(row))throw err('FLOW_HISTORY_CONFLICT');return {id:chatId,revision:h.revision,row};}
+  const existing=h?.entries.find(e=>e.id===id);if(existing){const prior=readRow(lease,s,existing),{activity,run,...base}=prior;if(JSON.stringify(base)!==JSON.stringify(row))throw err('FLOW_HISTORY_CONFLICT');return {id:chatId,revision:h.revision,row:prior};}
   const now=new Date().toISOString();const result=commit(lease,{chatId,opId:id,expectedRevision:h?.revision??0,metadata:h?{...h.metadata,updatedAt:now}:{title:'Live Voice',titleState:'pending',createdAt:now,updatedAt:now},messages:[row]});return {...result,row};
+ }
+ function projectVoiceActivity(lease,{chatId,voiceChatId,turnId,activity}){
+  current(lease);if(![chatId,voiceChatId].every(validId)||typeof turnId!=='string'||!/^\d{1,12}:\d{1,12}$/.test(turnId)||!activity?.steps?.length||!require('./chat-activity').parseToolSnapshot(activity))throw err('FLOW_HISTORY_INVALID');
+  const s=readHead(lease,chatId),h=s.head;if(!h||h.deleted)return null;const matches=h.entries.map(entry=>readRow(lease,s,entry)).filter(row=>row.role==='model'&&row.voiceTurn===voiceChatId+':'+turnId);
+  if(matches.length!==1)return null;const row=matches[0];if(row.activity){if(JSON.stringify(row.activity)!==JSON.stringify(activity))throw err('FLOW_HISTORY_CONFLICT');return {id:chatId,revision:h.revision,row};}
+  const value={v:2,...require('./chat-activity').parseToolSnapshot(activity)},next={...row,activity:value};const result=commit(lease,{chatId,opId:'voice-activity-'+hash(JSON.stringify([voiceChatId,turnId])),expectedRevision:h.revision,messages:[next]});return {...result,row:next};
  }
  function bindVoiceRun(lease,{chatId,voiceChatId,eventId,runId,assistantMessageId}){
   if(![chatId,voiceChatId,eventId,runId,assistantMessageId].every(validId))throw err('FLOW_HISTORY_INVALID');const s=readHead(lease,chatId),h=s.head;if(!h||h.deleted)throw err('FLOW_HISTORY_CONFLICT');const id='voice-'+hash(JSON.stringify([voiceChatId,'input',eventId]));const entry=h.entries.find(row=>row.id===id);if(!entry)throw err('FLOW_HISTORY_CONFLICT');const row=readRow(lease,s,entry);
@@ -94,6 +100,6 @@ function createHistoryStore({root,session,crypto,beforeHead=()=>{},afterHead=()=
   const next={...row,run:{id:runId,assistantMessageId,state:'running',seq:1,startedAt:new Date().toISOString()}};commit(lease,{chatId,opId:'voice-run-'+hash(runId),expectedRevision:h.revision,messages:[next]});return next;
  }
  function isTombstoned(lease,_runId,chatId){try{const {head}=readHead(lease,chatId);return !head||head.deleted;}catch{return true;}}
- return {commit,read:(lease,id)=>page(lease,id),page,list,select,validate,isCurrent:validate,isTombstoned,projectTerminal,input,appendVoice,bindVoiceRun};
+ return {commit,read:(lease,id)=>page(lease,id),page,list,select,validate,isCurrent:validate,isTombstoned,projectTerminal,input,appendVoice,projectVoiceActivity,bindVoiceRun};
 }
 module.exports={createHistoryStore};

@@ -7,6 +7,7 @@
 const { NAMES: VOICE_TOOLS, createNativeVoiceTools } = require('./flow-live-tools');
 const { createLiveVoice } = require('./flow-live-voice');
 const { synthesizeProgress } = require('./flow-progress-policy');
+const {createNativeActivityHistory}=require('./flow-native-activity');
 const { createControlStartTool } = require('./flow-control-tool');
 
 function createLiveVoiceService({
@@ -52,9 +53,10 @@ function createLiveVoiceService({
     gates, approvals, composioTools, control, hasAuth, getAccount, getGeneration, searchPublic, newsResearch, skillHint,
     onActivity: (chatId,message) => service.reportProgress(chatId,message),
     onSkill: (chatId,label) => service.reportSkill(chatId,label),
-    onToolEvent: (chatId,event) => send('voice:event',{...event,chatId}),
+    onToolEvent: (chatId,event) => {const e={...event,chatId};try{nativeActivity.observe(historyLease,service.snapshot(),e);}catch{}send('voice:event',e);},
   });
   let historyLease=null;
+  const nativeActivity=createNativeActivityHistory({isCurrent:isOwnerCurrent,persist:(lease,scope,event)=>persistHistoryEvent?.(lease,scope,event)});
   const service = createLiveVoice({
     delegate,
     generateDocument,
@@ -75,7 +77,7 @@ function createLiveVoiceService({
         if(!historyLease||!isOwnerCurrent(historyLease)||scope.chatId!==event.chatId)return;
         try{const receipt=persistHistoryEvent(historyLease,scope,event);send('voice:event',{...event,history:receipt});}
         catch{send('voice:event',{...event,historyUnavailable:true});}
-      }else send('voice:event',event);
+      }else if(event?.type==='tool-turn-complete'){try{const receipt=nativeActivity.observe(historyLease,service.snapshot(),event);send('voice:event',receipt?{...event,history:receipt}:event);}catch{send('voice:event',{...event,historyUnavailable:true});}}else{if(event?.type==='state'&&event.state==='idle')nativeActivity.reset();send('voice:event',event);}
     },
     connect: async (handlers) => {
       const auth = getAuth();
@@ -110,7 +112,7 @@ function createLiveVoiceService({
     if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     try { return fn(...args); } catch { return { ok: false, error: 'Live Voice request failed.' }; }
   };
-  const startOwned=(conversationId,history)=>{historyLease=captureOwner();return service.start(conversationId,history);};
+  const startOwned=(conversationId,history)=>{nativeActivity.reset();historyLease=captureOwner();return service.start(conversationId,history);};
   ipcMain.handle('voice:start',guard((conversationId,history,ownerRevision)=>isOwnerRevisionCurrent(ownerRevision)?startOwned(conversationId,history):{ok:false,error:'Account identity changed or is unverified. Live Voice was not started.'}));
   ipcMain.handle('voice:end', guard(async () => { await service.end('user'); return { ok: true }; }));
   ipcMain.handle('voice:mute', guard((muted) => ({ ok: service.setMuted(muted === true) })));
