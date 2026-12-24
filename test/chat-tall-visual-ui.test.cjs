@@ -22,16 +22,17 @@ if(!process.versions.electron){
    'update:get':()=>({state:'idle'}),'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,enabled:false,available:true}),
    'chat:generate-title':()=>({ok:true,title:'Roadmap'}),'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]}),'chat:download-asset':payload=>{downloads.push(payload);return{ok:true}},
   }))ipcMain.handle(ch,(_e,...args)=>fn(...args));
-  ipcMain.on('chat:start',(_e,req)=>requests.push(req));ipcMain.on('chat:stop',()=>{});
+  ipcMain.on('chat:start',(_e,req)=>requests.push(protectedGui.accept(_e,req)));ipcMain.on('chat:stop',()=>{});
   const run=code=>win.webContents.executeJavaScript(code);
   const wait=async fn=>{const end=Date.now()+10000;while(!await fn()){assert.ok(Date.now()<end,'wait for fixture');await delay(25);}};
   const fence=(type,source)=>'\x60\x60\x60'+type+'\n'+source+'\n\x60\x60\x60';
   const ask=async(text,response)=>{
    const index=requests.length;await run(`document.getElementById('aiMagic-chat-input').value=${JSON.stringify(text)};chatSend()`);
-   await wait(()=>requests.length>index);win.webContents.send('chat:done',{requestId:requests[index].requestId,value:response});await wait(()=>run('!chatStreaming'));
+   await wait(()=>requests.length>index);protectedGui.send(requests[index].requestId,'chat:done',response);await wait(()=>run('!chatStreaming'));
   };
   const last="document.querySelector('.aiMagic-chat-message.ai:last-child')";
-  await win.loadFile(path.join(root,'index.html'));await wait(()=>run("historyReady&&acctSession?.authenticated&&document.getElementById('aiMagic-chat-input').checkVisibility()"));
+  const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:win});
+  await win.loadFile(path.join(root,'index.html'));await wait(()=>run("historyReady&&privateHistoryReadable&&acctSession?.authenticated&&document.getElementById('aiMagic-chat-input').checkVisibility()"));
   assert.ok(await run('loadChatMarkdown().then(x=>!!x)'));
   const widget='<section>'+Array.from({length:6},(_,i)=>`<article style="min-height:220px;margin-bottom:12px;padding:16px;border:1px solid var(--line)"><h2>Month ${i+1}</h2><p>Study and practice milestone</p></article>`).join('')+'<button id="short" type="button" onclick="document.querySelector(\'section\').innerHTML=\'<p>Short content</p>\'">Collapse roadmap</button></section>';
   await ask('Roadmap widget',fence('widget',widget));
@@ -67,7 +68,7 @@ if(!process.versions.electron){
   assert.ok(expanded.scroll>0&&expanded.visible&&expanded.bottom>=12,JSON.stringify(expanded));
   await run("document.querySelector('.flow-diagram-dialog .flow-diagram-download').click()");await wait(()=>downloads.length===1);assert.ok(require('../chat-asset-download').parseAsset(downloads[0]));assert.match(downloads[0].content,/Month 6/);
   await run("document.querySelector('.flow-diagram-close').click()");
-  await ask('Tall Mermaid diagram',fence('mermaid','flowchart TD\n'+Array.from({length:6},(_,i)=>`A${i+1}[Month ${i+1}]`).join(' --> ')));await wait(()=>run(last+"?.querySelector('.flow-diagram-card svg')!==null"));await checkChatBottom();assert.match(await run(last+".querySelector('.flow-diagram-card svg').textContent"),/Month 6/);
+  await ask('Tall Mermaid diagram',fence('mermaid','flowchart TD\n'+Array.from({length:6},(_,i)=>`A${i+1}[Month ${i+1}]`).join(' --> ')));try{await wait(()=>run(last+"?.querySelector('.flow-diagram-card svg')!==null"));}catch(e){console.error('Tall Mermaid DOM:',await run(last+'?.outerHTML'));throw e;}await checkChatBottom();assert.match(await run(last+".querySelector('.flow-diagram-card svg').textContent"),/Month 6/);
   assert.equal(external,0);console.log('Tall widget scroll and shrink, final SVG/Mermaid card, actual chat-column margins, expanded scroll and native SVG download all passed.');win.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
 }

@@ -90,10 +90,11 @@ if (!process.versions.electron) {
       }
     };
     const requests = [];
-    ipcMain.on('chat:start', (_event, payload) => requests.push(payload));
+    ipcMain.on('chat:start', (_event, payload) => requests.push(protectedGui.accept(_event,payload)));
     const errors = [];
     win.webContents.on('console-message', ({ level, message }) => { if (level === 'error') errors.push(message); });
-    await win.loadFile(path.join(root, 'index.html'));
+    const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:win,getStatus:()=>sessionState});
+  await win.loadFile(path.join(root, 'index.html'));
     await waitFor(() => !document.getElementById('auto-approval-toggle').disabled);
     assert.equal(await run(() => document.getElementById('auto-approval-toggle').getAttribute('aria-checked')), 'false');
     assert.equal(calls.includes('approval:auto-set'), false);
@@ -129,27 +130,28 @@ if (!process.versions.electron) {
     });
     assert.equal(await run(()=>window.fileReads),0);
     assert.equal(await run(()=>document.querySelectorAll('.flow-attachment-chip').length),1);
+    const screenshot=await run(()=>{const c=document.createElement('canvas');c.width=100;c.height=100;const ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,100,100);ctx.fillStyle='black';ctx.fillRect(0,0,50,100);return c.toDataURL('image/jpeg');});
+    await win.webContents.executeJavaScript('attachScreenshot('+JSON.stringify(screenshot)+')');
     await run(()=> {
-      attachScreenshot('data:image/jpeg;base64,fixture');
       const input=document.getElementById('aiMagic-chat-input');
       input.value='Summarize my document';input.dispatchEvent(new Event('input'));
       document.getElementById('aiMagic-chat-send-btn').click();
     });
     const deadline=Date.now()+5000;
-    while(!requests.length) { assert.ok(Date.now()<deadline,'chat request was not sent'); await delay(25); }
+    while(!requests.length) { assert.ok(Date.now()<deadline,'chat request was not sent: '+await run(()=>document.getElementById('aiMagic-chat-messages').textContent)+' | '+await run(()=>document.getElementById('aiMagic-chat-mic-status').textContent)); await delay(25); }
     assert.equal(requests.length,1);
     assert.equal(requests[0].prompt,'Summarize my document');
-    assert.equal(requests[0].imageData,'data:image/jpeg;base64,fixture');
+    assert.equal(requests[0].imageData,screenshot);
     assert.deepEqual(requests[0].attachments,[{mimeType:'text/plain',data:Buffer.from('private fixture document').toString('base64')}]);
     assert.equal(await run(()=>window.fileReads),1);
     assert.ok(await run(()=>document.getElementById('chat-file-attach').disabled));
     assert.equal(await run(()=>document.querySelectorAll('.flow-attachment-chip').length),0);
     assert.ok(!(await run(()=>localStorage.getItem('aimagic_chat_conversations_v1')||'')).includes('private fixture document'));
-    assert.ok(!(await run(()=>localStorage.getItem(ownerHistoryKey(historyOwner))||'')).includes('private fixture document'));
-    assert.ok((await run(()=>localStorage.getItem(ownerHistoryKey(historyOwner))||'')).includes('"attachmentCount":1'));
+    assert.ok(!JSON.stringify(protectedGui.read(requests[0].conversationId)).includes('private fixture document'));
+    assert.equal(protectedGui.read(requests[0].conversationId).messages[0].attachmentCount,1);
     await drop('late.txt','ignored while streaming');
     assert.equal(await run(()=>document.querySelectorAll('.flow-attachment-chip').length),0);
-    win.webContents.send('chat:done',{requestId:requests[0].requestId,value:'Fixture answer'});
+    protectedGui.send(requests[0].requestId,'chat:done','Fixture answer');
     await waitFor(()=>!document.getElementById('chat-file-attach').disabled);
     let savedId;
     ipcMain.handle('chat:download-file', (_event,id) => { savedId=id; return {ok:true}; });
@@ -162,9 +164,9 @@ if (!process.versions.electron) {
     while(requests.length<2){assert.ok(Date.now()<timeout);await delay(25);}
     const requestId=requests[1].requestId;
     const card={id:'fixture-id',name:'notes.pdf',bytes:2048};
-    win.webContents.send('chat:file',{requestId,value:card});
+    protectedGui.send(requestId,'chat:file',card);
     win.webContents.send('chat:file',{requestId:requests[0].requestId,value:{...card,id:'stale'}});
-    win.webContents.send('chat:done',{requestId,value:'Created notes.pdf.'});
+    protectedGui.send(requestId,'chat:done','Created notes.pdf.');
     await waitFor(()=>!!document.querySelector('.generated-file button'));
     await run(()=>[...document.querySelectorAll('.generated-file button')].find(button=>button.textContent==='Download').click());
     await waitFor(()=>document.querySelector('.generated-file small').textContent==='Saved');

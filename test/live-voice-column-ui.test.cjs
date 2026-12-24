@@ -20,14 +20,14 @@ if(!process.versions.electron){
   const root=path.resolve(__dirname,'..'),w=new BrowserWindow({show:false,width:1440,height:900,useContentSize:true,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
   const account={authenticated:true,phase:'authenticated',email:'preview@example.invalid',user:{accountId:'fixture-preview'},privateStorageRevision:1,baseUrl:'https://fixture.invalid',baseUrl:'https://gateway.example.invalid'};
   let callId='',serial=0;
-  const send=e=>w.webContents.send('voice:event',e);
+  const send=e=>protectedGui.sendVoice(e);
   const state=(s)=>send({type:'state',state:s,chatId:callId,muted:false,busy:false});
   const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
   const handlers={
    'auth:session-status':()=>account,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
    'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
    'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,enabled:false,available:true}),
-   'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]}),'chat:generate-title':()=> 'Release Checklist','voice:start':()=>{callId='fixture-voice-'+(++serial);state('listening');return{ok:true,chatId:callId}},
+   'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]}),'chat:generate-title':()=> 'Release Checklist','voice:start':(requested,_history,revision)=>{callId='fixture-voice-'+(++serial);const result=protectedGui.voiceStart(callId,requested,revision);state('listening');return result;},
    'voice:end':()=>{state('idle');return{ok:true}},'voice:mute':()=>({ok:true}),
   };
   for(const [ch,fn] of Object.entries(handlers))ipcMain.handle(ch,(_e,...args)=>fn(...args));
@@ -43,7 +43,8 @@ if(!process.versions.electron){
     await delay(260);const painted=new Promise(resolve=>w.webContents.once('paint',(_e,_d,img)=>resolve(img)));w.webContents.invalidate();
     const img=await Promise.race([painted,delay(1000).then(()=>w.webContents.capturePage())]);assert.ok(!img.isEmpty());fs.writeFileSync(path.join(dir,name+'.png'),img.toPNG());
   };
-  await w.loadFile(path.join(root,'index.html'));await wait("acctSession?.authenticated===true&&historyReady&&document.getElementById('aiMagic-live-voice-btn').checkVisibility()");
+  const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:w,getStatus:()=>account});
+  await w.loadFile(path.join(root,'index.html'));await wait("acctSession?.authenticated===true&&historyReady&&privateHistoryReadable&&document.getElementById('aiMagic-live-voice-btn').checkVisibility()");
   await start();
   const oldUser='Can you summarize the release checklist?';
   const oldAi='Of course. Verify the installer, review permissions and inspect the results before releasing.';

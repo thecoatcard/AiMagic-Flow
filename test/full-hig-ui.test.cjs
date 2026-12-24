@@ -34,12 +34,13 @@ if(!process.versions.electron){
     const call=(win,fn)=>win.webContents.executeJavaScript('('+fn.toString()+')()');
     const wait=async (win,fn)=>{const end=Date.now()+8000;while(!await call(win,fn)){assert.ok(Date.now()<end,'Timed out '+fn);await delay(20)}};
     const shot=async(win,name)=>{if(!snapshotDir)return;const dir=fs.realpathSync(snapshotDir),tmp=fs.realpathSync(os.tmpdir());assert.ok(dir.startsWith(tmp+path.sep)&&path.basename(dir).startsWith('flow-hig-snapshots-'));await delay(300);const pending=new Promise(resolve=>win.webContents.once('paint',(_e,_dirty,img)=>resolve(img)));win.webContents.invalidate();const img=await Promise.race([pending,delay(1200).then(()=>win.webContents.capturePage())]);assert.ok(!img.isEmpty());fs.writeFileSync(path.join(dir,name+'.png'),img.toPNG());};
-    await w.loadFile(path.join(root,'index.html'));await wait(w,()=>!document.getElementById('auth-gate').checkVisibility()&&document.getElementById('aiMagic-chat-input').checkVisibility());
-    let req;ipcMain.on('chat:start',(_e,p)=>req=p);
+    const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:w,getStatus:()=>auth});
+  await w.loadFile(path.join(root,'index.html'));await wait(w,()=>!document.getElementById('auth-gate').checkVisibility()&&document.getElementById('aiMagic-chat-input').checkVisibility());
+    let req;ipcMain.on('chat:start',(_e,p)=>req=protectedGui.accept(_e,p));
     await call(w,()=>{const i=document.getElementById('aiMagic-chat-input');i.value='Summarize the launch checklist';i.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click()});
     for(let i=0;!req&&i<200;i++)await delay(20);assert.ok(req);
     w.webContents.send('chat:activity',{requestId:req.requestId,value:{message:'Reviewing the launch checklist'}});
-    w.webContents.send('chat:done',{requestId:req.requestId,value:'## Launch checklist\n\nThe candidate is ready for review.\n\n- **Test** the Windows installer.\n- **Review** the permissions and contrast.\n- **Confirm** before release.'});
+    protectedGui.send(req.requestId,'chat:done','## Launch checklist\n\nThe candidate is ready for review.\n\n- **Test** the Windows installer.\n- **Review** the permissions and contrast.\n- **Confirm** before release.');
     await wait(w,()=>document.querySelector('.aiMagic-chat-message.ai')?.textContent.includes('Launch checklist'));
     const palettes=['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast'];
     const go=async page=>{await w.webContents.executeJavaScript('navigateFlowPage('+JSON.stringify(page)+')');await delay(90)};

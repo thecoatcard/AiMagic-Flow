@@ -24,11 +24,11 @@ if(!process.versions.electron){
    'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]}),
    'chat:download-asset':payload=>{downloads.push(payload);return{ok:true}},
   }))ipcMain.handle(ch,(_e,...args)=>fn(...args));
-  ipcMain.on('chat:start',(_e,req)=>requests.push(req));
+  ipcMain.on('chat:start',(_e,req)=>requests.push(protectedGui.accept(_e,req)));
   ipcMain.on('chat:stop',()=>{});
   const run=code=>win.webContents.executeJavaScript(code);
   const wait=async code=>{const end=Date.now()+8000;while(!await run(code)){assert.ok(Date.now()<end,code);await delay(20);}};
-  const send=(id,ch,value)=>win.webContents.send(ch,{requestId:id,value});
+  const send=(id,ch,value)=>protectedGui.send(id,ch,value);
   const ask=async(text,index)=>{
    await run(`document.getElementById('aiMagic-chat-input').value=${JSON.stringify(text)};chatSend()`);
    const end=Date.now()+5000;while(requests.length<=index){assert.ok(Date.now()<end);await delay(20);}
@@ -39,7 +39,8 @@ if(!process.versions.electron){
   const unsafe='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><script>window.__pwned=1</script><filter id="unsupported"/></svg>';
   const firstAnswer='Here is a visual explanation.\n\n'+fence('svg',visual)+'\n\n'+fence('svg',unsafe);
   const lastAI="document.querySelector('.aiMagic-chat-message.ai:last-child')";
-  const ready="historyReady&&acctSession?.authenticated&&document.getElementById('aiMagic-chat-input').checkVisibility()";
+  const ready="historyReady&&privateHistoryReadable&&acctSession?.authenticated&&document.getElementById('aiMagic-chat-input').checkVisibility()";
+  const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:win});
   await win.loadFile(path.join(root,'index.html'));await wait(ready);
   assert.ok(await run('loadChatMarkdown().then(x=>!!x)'));
   const first=await ask('Explain Java using a diagram; do not show SVG code.',0),conversationId=await run('activeConversationId');
@@ -104,7 +105,7 @@ if(!process.versions.electron){
   await run("document.getElementById('aiMagic-chat-input').value='My unsent draft';"+lastAI+".querySelector('.flow-visual-regenerate').click()");assert.equal(requests.length,before,'draft preserved');assert.equal(await run("document.getElementById('aiMagic-chat-input').value"),'My unsent draft');
   await run("document.getElementById('aiMagic-chat-input').value='';"+lastAI+".querySelector('.flow-visual-regenerate').click()");
   const end=Date.now()+5000;while(requests.length<=before){assert.ok(Date.now()<end);await delay(20);}
-  const repair=requests.at(-1);assert.deepEqual(repair.visualRepair,{kind:'flow-svg',source:broken,request:'Draw another diagram and let me download it.'});assert.equal(repair.history,undefined);assert.equal(repair.systemInstruction,undefined);assert.equal(repair.attachments,undefined);assert.equal(repair.imageData,null);
+  const repair=requests.at(-1);assert.deepEqual(repair.visualRepair,{kind:'flow-svg',source:broken,request:'Draw another diagram and let me download it.'});assert.equal(repair.history,undefined);assert.equal(repair.systemInstruction,undefined);assert.equal(repair.attachments,undefined);assert.equal(repair.imageData,undefined);
   send(repair.requestId,'chat:done',fence('svg',unsafe));await wait("!chatStreaming&&!!"+lastAI+"?.querySelector('.aiMagic-vector-fallback')");
   await run(lastAI+".querySelector('.flow-visual-regenerate').click()");await delay(80);assert.equal(requests.length,before+1,'second repair refused');
   assert.equal(await run('chatHistory.at(-2).visualRepair'),true);

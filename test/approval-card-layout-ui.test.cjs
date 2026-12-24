@@ -28,13 +28,14 @@ if(!process.versions.electron){
    'voice:start':()=>{state('listening');return{ok:true,chatId:callId}},'voice:end':()=>{state('idle');return{ok:true}},
    'approval:resolve':payload=>{calls.push(payload);return{ok:true}},
   }))ipcMain.handle(channel,(_e,...args)=>fn(...args));
-  ipcMain.on('chat:start',(_e,req)=>requests.push(req));
+  ipcMain.on('chat:start',(_e,req)=>requests.push(protectedGui.accept(_e,req)));
   ipcMain.on('chat:stop',()=>{});
   const run=code=>w.webContents.executeJavaScript(code);
   const wait=async code=>{const end=Date.now()+6000;while(!await run(code)){assert.ok(Date.now()<end,code);await delay(20);}};
   const tag='<img src=x onerror="window.__malicious=1">';
   const multiline='Line one\nLine two\n{"to":"fixture@example.invalid","body":"Plain text"}';
   const payload={type:'request',kind:'composio',callId:'tool-fixture',chatId:'chat-fixture',title:'Review a fixture action '+('LongTitle'.repeat(20)),app:'example_app_'+('x'.repeat(80)),account:'fixture-'+('a'.repeat(100))+'@example.invalid',operation:'GMAIL_SEND_EMAIL_'+('OPERATION'.repeat(35)),details:{risk:'write',reviewReason:tag,fields:[{label:'Body',value:multiline},{label:'HTML literal',value:tag},{label:'Long unbroken '+('label'.repeat(20)),value:'x'.repeat(450)},...Array.from({length:9},(_v,i)=>({label:'Field '+i,value:'Fixture value '+i+' '+('word '.repeat(35))}))]}};
+  const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:w});
   await w.loadFile(path.join(root,'index.html'));await wait("acctSession?.authenticated===true&&document.getElementById('aiMagic-live-voice-btn').checkVisibility()");
   const themes=['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast'];
   const check=async(mode,selector)=>{
@@ -67,7 +68,7 @@ if(!process.versions.electron){
   await wait("!document.querySelector('[data-approval-id=chat-card]')");
   // Switching chats must not implicitly stop an active request. Supply the
   // original request's actual terminal event before testing Live Voice.
-  w.webContents.send('chat:done',{requestId:req,value:'Review declined.'});
+  protectedGui.send(req,'chat:done','Review declined.');
   await wait("!chatStreaming");
   await run("startNewChat()");
   await run("document.getElementById('aiMagic-live-voice-btn').click()");await wait("liveVoiceChatId==='voice-approval-fixture'");

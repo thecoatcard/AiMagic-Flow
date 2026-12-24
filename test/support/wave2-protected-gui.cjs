@@ -10,6 +10,8 @@ const {createPrivateWorkflowScope}=require('../../flow-private-workflows');
 const {createPreparedChat}=require('../../flow-prepared-chat');
 const {prepareAiImagePayload}=require('../../image-validator');
 const {prepareVisualRegeneration}=require('../../chat-visual-regeneration');
+const {ToolActivityModel}=require('../../chat-activity');
+const {createNativeActivityHistory}=require('../../flow-native-activity');
 function installProtectedGui({ipcMain,win,profile=process.argv[2],getStatus=()=>({authenticated:true,phase:'authenticated',email:'fixture@example.invalid',user:{accountId:'fixture-fixture'},baseUrl:'https://fixture.invalid'})}){
   const owner=createOwnerSession({identity:()=>{const s=getStatus();return s?.authenticated&&s.user?.accountId?{issuer:s.baseUrl,accountId:s.user.accountId,installationId:'fixture-'+s.user.accountId}:null;}});
   const status=()=>{const s=getStatus();owner.sync();return {...s,privateStorageRevision:owner.revision()};};
@@ -20,6 +22,7 @@ function installProtectedGui({ipcMain,win,profile=process.argv[2],getStatus=()=>
   const fromMainWindow=e=>e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame;
   ipcMain.removeHandler('owner:revision');ipcMain.handle('owner:revision',()=>{owner.sync();return owner.revision();});
   ipcMain.removeHandler('auth:session-status');ipcMain.handle('auth:session-status',status);
+  for(const [channel,fn] of Object.entries({'approval:pending':()=>({ok:true,items:[]}),'tasks:list':()=>({ok:true,items:[]}),'chat:generate-title':()=>null,'voice:end':()=>({ok:true})}))try{ipcMain.handle(channel,fn);}catch(error){if(!String(error.message).includes('second handler'))throw error;}
   const activeRuns=new Map();
   const main=fs.readFileSync(path.resolve(__dirname,'../../main.js'),'utf8');
   vm.runInNewContext(main.slice(main.indexOf('  const historyCall='),main.indexOf('  const privateArtifactCall=')),{ipcMain,fromMainWindow,engineOwnerSession:owner,historyStore,preparedChat,activeRuns,sessionGuard:{current:()=>owner.revision()},abortRun:()=>{},artifactStoreFor:()=>({card:()=>null}),hasActiveRun:()=>activeRuns.size>0,protectedHostWorkflow:{resume:async()=>({state:'unknown'})}});
@@ -28,29 +31,51 @@ function installProtectedGui({ipcMain,win,profile=process.argv[2],getStatus=()=>
     assert.deepEqual(Object.keys(wire).sort(),['ownerRevision','preparedId','requestId']);
     const lease=owner.capture(),{request,bindingDigest}=preparedChat.consume(lease,wire.preparedId),req={...request,requestId:wire.requestId};
     assert.equal(historyStore.input(lease,req.conversationId,req.historyUserMessageId,req.historyRunId,req.historyAssistantMessageId).text,req.prompt);
-    activeRuns.set(wire.requestId,{lease,req,bindingDigest,conversationId:req.conversationId,generation:lease.epoch,text:'',fileIds:[],sources:undefined,quote:undefined});return req;
+    activeRuns.set(wire.requestId,{lease,req,bindingDigest,conversationId:req.conversationId,generation:lease.epoch,text:'',fileIds:[],sources:undefined,quote:undefined,activity:new ToolActivityModel()});return req;
   }
   function send(requestId,channel,value){
     const r=activeRuns.get(requestId);if(r&&owner.isCurrent(r.lease)&&!historyStore.isTombstoned(r.lease,r.req.historyRunId,r.req.conversationId)){
       if(channel==='chat:chunk')r.text+=String(value??'');
+      else if(channel==='chat:tool-activity')r.activity.tool(value);
+      else if(channel==='chat:metrics')r.activity.setMetrics(value);
+      else if(channel==='chat:artifact-recovery')r.artifactRecovery=value;
       else if(channel==='chat:file'&&value?.id)r.fileIds.push(value.id);
       else if(channel==='chat:sources')r.sources=value;
       else if(channel==='chat:quote')r.quote=value;
       else if(channel==='chat:done'||channel==='chat:error'){
-        const terminalState=channel==='chat:done'?'completed':'failed',text=channel==='chat:done'?String(value??r.text):r.text;
+        const terminalState=channel==='chat:done'?(value===null?'stopped':'completed'):'unknown',text=channel==='chat:done'?String(value??r.text):String(typeof value==='string'?value:value?.message??r.text);
+        r.activity.finish(terminalState==='completed'?'done':terminalState==='stopped'?'cancelled':'failed');const activity=r.activity.toJSON();
         // The test explicitly supplies a synthetic terminal provider result;
         // the actual main-only projector persists it before renderer delivery.
         const receipt={version:1,bindingDigest:r.bindingDigest,terminalState,text};
         privateWorkflows.bind(r.lease).put('workflow-output',r.req.historyRunId+'-fixture-terminal',receipt);
-        historyStore.projectTerminal(r.lease,{chatId:r.req.conversationId,runId:r.req.historyRunId,userMessageId:r.req.historyUserMessageId,assistantMessageId:r.req.historyAssistantMessageId,seq:2,terminalState,text,fileIds:[...new Set(r.fileIds)]});
+        historyStore.projectTerminal(r.lease,{chatId:r.req.conversationId,runId:r.req.historyRunId,userMessageId:r.req.historyUserMessageId,assistantMessageId:r.req.historyAssistantMessageId,seq:2,terminalState,text,fileIds:[...new Set(r.fileIds)],...(r.sources&&{sources:r.sources}),...(r.quote&&{quote:r.quote}),...(r.artifactRecovery&&{artifactRecovery:r.artifactRecovery}),...(activity?.steps?.length||activity?.metrics?{activity}:{})});
         activeRuns.delete(requestId);
       }
     }
     win.webContents.send(channel,{requestId,value});
   }
+  let voice=null;
+  const nativeActivity=createNativeActivityHistory({isCurrent:lease=>owner.isCurrent(lease),persist:(lease,scope,event)=>historyStore.projectVoiceActivity(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,turnId:event.turnId,eventId:event.eventId,activity:event.activity})});
+  function voiceStart(chatId,requested,revision=owner.revision()){assert.ok(owner.matchesRevision(revision));voice={lease:owner.capture(),chatId,conversationId:requested||randomUUID(),workflows:new Map()};nativeActivity.reset();return {ok:true,chatId,conversationId:voice.conversationId};}
+  function sendVoice(e){
+    if(voice&&voice.chatId===e.chatId&&owner.isCurrent(voice.lease)){
+      const {lease,chatId,conversationId}=voice;e={conversationId,...e};
+      if(e.type==='transcript-committed'||e.type==='document-ready'){
+        try{const receipt=historyStore.appendVoice(lease,{chatId:conversationId,voiceChatId:chatId,eventId:e.id,role:e.type==='document-ready'?'output':e.role,text:e.text,turnId:e.turnId,fileIds:e.type==='document-ready'?[e.card.id]:[]});if(e.type==='transcript-committed')nativeActivity.observe(lease,voice,e);e={...e,history:receipt};}catch{e={...e,historyUnavailable:true};}
+      }else if(e.type==='tool-activity'||e.type==='tool-turn-complete'){const receipt=nativeActivity.observe(lease,voice,e);if(receipt)e={...e,history:receipt};}
+      else if(e.type==='workflow-start'){
+        const assistantMessageId=randomUUID(),runId=randomUUID(),row=historyStore.bindVoiceRun(lease,{chatId:conversationId,voiceChatId:chatId,eventId:e.entryId,runId,assistantMessageId});voice.workflows.set(e.id,{runId,assistantMessageId,userMessageId:row.id,activity:new ToolActivityModel(),fileIds:[]});
+      }else if(e.type==='workflow-event'){
+        const wf=voice.workflows.get(e.id),v=e.value;if(wf){if(e.channel==='chat:tool-activity')wf.activity.tool(v);if(e.channel==='chat:file'&&v?.id)wf.fileIds.push(v.id);if(e.channel==='chat:done'){wf.activity.finish('done');historyStore.projectTerminal(lease,{chatId:conversationId,runId:wf.runId,userMessageId:wf.userMessageId,assistantMessageId:wf.assistantMessageId,seq:2,terminalState:'completed',text:v,fileIds:wf.fileIds,activity:wf.activity.toJSON()});voice.workflows.delete(e.id);}}
+      }
+      if(e.type==='state'&&e.state==='idle'){voice=null;nativeActivity.reset();}
+    }
+    win.webContents.send('voice:event',e);
+  }
   const read=id=>historyStore.read(owner.capture(),id);
   const list=()=>historyStore.list(owner.capture()).items.map(row=>read(row.id));
   const seed=({id=randomUUID(),title='Synthetic fixture',messages=[],titleState='generated'})=>{const now=new Date().toISOString();historyStore.commit(owner.capture(),{chatId:id,opId:randomUUID(),expectedRevision:0,metadata:{title,titleState,createdAt:now,updatedAt:now},messages:messages.map(m=>({id:randomUUID(),...m}))});return id;};
-  status();return {owner,status,historyStore,privateWorkflows,preparedChat,accept,send,read,list,seed,activeRuns};
+  status();return {owner,status,historyStore,privateWorkflows,preparedChat,accept,send,voiceStart,sendVoice,read,list,seed,activeRuns};
 }
 module.exports={installProtectedGui};

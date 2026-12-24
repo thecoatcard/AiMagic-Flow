@@ -50,13 +50,14 @@ if (!process.versions.electron) {
     ipcMain.handle('clipboard:write',(_e,text,revision)=>{assert.equal(revision,1);copies.push(text);return true;});
     ipcMain.handle('chat:download-asset',(_e,request)=>{downloads.push(request);return {ok:true};});
     const requests=[]; let stops=0;
-    ipcMain.on('chat:start',(_e, req)=>requests.push(req));
+    ipcMain.on('chat:start',(_e, req)=>requests.push(protectedGui.accept(_e,req)));
     ipcMain.on('chat:stop',()=>stops++);
-    await win.loadFile(path.join(root,'index.html'));
+    const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:win});
+  await win.loadFile(path.join(root,'index.html'));
     const run=async source=>{try{return await win.webContents.executeJavaScript(source);}catch(err){console.error('Fixture script failed:',source);throw err;}};
     const wait=async source=>{const end=Date.now()+5000;while(!await run(source)){assert.ok(Date.now()<end,source);await delay(15);}};
     const waitRequest=async count=>{const end=Date.now()+5000;while(requests.length<count){assert.ok(Date.now()<end,'chat:start');await delay(10);}return requests[count-1].requestId;};
-    const send=(requestId,channel,value)=>win.webContents.send(channel,{requestId,value});
+    const send=(requestId,channel,value)=>protectedGui.send(requestId,channel,value);
     await wait("document.getElementById('aiMagic-chat-input').checkVisibility()");
     assert.equal(await run('loadChatMarkdown().then(value=>!!value)'),true);
     const fence='\x60\x60\x60';

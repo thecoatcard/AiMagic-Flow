@@ -48,19 +48,20 @@ if (!process.versions.electron) {
     };
     for(const [channel,handler] of Object.entries(handlers))ipcMain.handle(channel,(_e,...args)=>{calls.push(channel);return handler(...args);});
     let request;
-    ipcMain.on('chat:start',(_e,p)=>{request=p});
+    ipcMain.on('chat:start',(_e,p)=>{request=protectedGui.accept(_e,p)});
     const run=fn=>win.webContents.executeJavaScript('('+fn.toString()+')()');
     const waitFor=async fn=>{const end=Date.now()+8000;while(!await run(fn)){assert.ok(Date.now()<end,'Timed out: '+fn);await delay(20)}};
     const errors=[];
     win.webContents.on('console-message',({level,message})=>{if(level==='error')errors.push(message)});
-    await win.loadFile(path.join(root,'index.html'));
+    const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:win,getStatus:()=>state});
+  await win.loadFile(path.join(root,'index.html'));
     await waitFor(()=>document.getElementById('aiMagic-chat-input').checkVisibility()&&!document.getElementById('auth-gate').checkVisibility());
     await waitFor(()=>document.getElementById('aiMagic-live-voice-btn').checkVisibility());
     await run(()=>{const i=document.getElementById('aiMagic-chat-input');i.value='Summarize the release checklist';i.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click();});
     const deadline=Date.now()+5000;while(!request){assert.ok(Date.now()<deadline,'No chat request');await delay(20)}
     win.webContents.send('chat:activity',{requestId:request.requestId,value:{message:'Reviewing the checklist'}});
     win.webContents.send('chat:activity',{requestId:request.requestId,value:{message:'Preparing the summary'}});
-    win.webContents.send('chat:done',{requestId:request.requestId,value:'## Release checklist\n\nThe candidate is ready for validation.\n\n- **Verify:** run the Windows smoke tests.\n- **Review:** check keyboard access and contrast.\n- **Approve:** only then publish the release.'});
+    protectedGui.send(request.requestId,'chat:done','## Release checklist\n\nThe candidate is ready for validation.\n\n- **Verify:** run the Windows smoke tests.\n- **Review:** check keyboard access and contrast.\n- **Approve:** only then publish the release.');
     await waitFor(()=>document.querySelector('.aiMagic-chat-message.ai')?.textContent.includes('Release checklist'));
     await run(()=>{const input=document.getElementById('chat-file-picker'),dt=new DataTransfer();dt.items.add(new File(['Synthetic fixture'],'release-notes.txt'));input.files=dt.files;input.dispatchEvent(new Event('change'));const chat=document.getElementById('aiMagic-chat-input');chat.value='What should I verify next?';chat.dispatchEvent(new Event('input'));});
     await waitFor(()=>document.querySelector('.flow-attachment-chip'));
