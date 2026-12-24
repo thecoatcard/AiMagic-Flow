@@ -1,0 +1,150 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
+const {vault}=require('../flow-vault');
+const {createComposioTools,createWriteAttemptFence,createReviewedDraftStore}=require('../flow-composio-tools');
+const DRAFT='GMAIL_CREATE_EMAIL_DRAFT',SEND='GMAIL_SEND_EMAIL',SEND_DRAFT='GMAIL_SEND_DRAFT';
+const args={recipient_email:'recipient@example.test',subject:'Synthetic',body:'Fixture',extra_recipients:['cc@example.test'],is_html:false,include_signature:false};
+const str={type:'string'},bool={type:'boolean'};
+const inputSchema={type:'object',properties:{recipient_email:str,subject:str,body:str,extra_recipients:{type:'array',items:str},is_html:bool,include_signature:bool},required:['recipient_email','subject','body']};
+const draftSchema={type:'object',properties:{draft_id:str,user_id:str},required:['draft_id']};
+const adapter=()=>{const map=new Map();return {map,get:key=>map.get(key)??null,put:(key,val)=>map.set(key,JSON.parse(JSON.stringify(val))),remove:key=>map.delete(key)};};
+function fixture({draftStore,writeFence,approval,execute,version='v1'}={}){
+ const calls=[],cards=[];
+ const tools=createComposioTools({apps:{isDisabled:()=>false},getAccount:()=> 'owner-a',draftStore,writeFence,
+  requestApproval:async proof=>{cards.push(proof);return approval?approval(proof):{decision:'approved'};},
+  request:async (url,opts)=>{
+   if(url.startsWith('/v1/composio/search'))return {results:[{primaryToolSlugs:[DRAFT,SEND,SEND_DRAFT]}],toolSchemas:{[DRAFT]:{inputSchema},[SEND]:{inputSchema},[SEND_DRAFT]:{inputSchema:draftSchema}}};
+   if(url.startsWith('/v1/composio/tool-meta')){
+    const tool=new URL('http://local'+url).searchParams.get('tool');
+    return {tool,readOnly:false,version:typeof version==='function'?version(tool):version,schemaStatus:'available',inputSchema:tool===SEND_DRAFT?draftSchema:inputSchema};
+   }
+   if(url==='/v1/composio/execute'){calls.push(opts.body);return execute?execute(opts.body):{successful:true,resultType:'completed',data:{id:'draft-fixture-id'}};}
+   throw Error('Unexpected fixture route');
+  }});
+ const ctx=(chatId,userRequest='Send an email to recipient@example.test with subject Synthetic and body Fixture.',conversationId=chatId)=>({chatId,userRequest,conversationId,signal:new AbortController().signal});
+ const search=()=>tools.handle({id:'search',name:'composio_search',args:{query:'Gmail send email'}},ctx('search'));
+ const run=(tool,fields,context)=>tools.handle({id:crypto.randomUUID(),name:'composio_propose_action',args:{tool,arguments:fields}},context);
+ return {calls,cards,ctx,search,run};
+}
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('two approved chats cannot both dispatch even when the first completes before the second review resolves',async()=>{
+ for(const firstCompletes of [false,true]){
+  const shared=adapter(),approvals=[],pendingExecute=[];
+  const f=fixture({writeFence:createWriteAttemptFence({store:shared}),approval:()=>new Promise(resolve=>approvals.push(resolve)),
+   execute:()=>new Promise(resolve=>pendingExecute.push(resolve))});
+  await f.search();
+  const p1=f.run(SEND,args,f.ctx('one')),p2=f.run(SEND,args,f.ctx('two'));
+  await flush();assert.equal(approvals.length,2);
+  approvals[0]({decision:'approved'});await flush();assert.equal(f.calls.length,1);
+  if(firstCompletes){pendingExecute[0]({successful:true,resultType:'completed'});assert.equal((await p1).status,'done');}
+  approvals[1]({decision:'approved'});const second=await p2;
+  assert.equal(second.reason,'write_fenced');assert.equal(f.calls.length,1);
+  if(!firstCompletes){pendingExecute[0]({successful:true,resultType:'completed'});assert.equal((await p1).status,'done');}
+  const third=await f.run(SEND,args,f.ctx('three'));assert.equal(third.reason,'write_fenced');assert.equal(approvals.length,2);
+ }
+});
+
+test('failed or silently dropped storage claim and malformed records prevent dispatch',async()=>{
+ for(const mutate of [
+  store=>{store.get=()=>{throw Error('unavailable');};},
+  store=>{store.get=()=>({checkpoint:{blocked:true}});},
+  store=>{store.put=()=>{throw Error('disk full');};},
+  store=>{store.put=()=>{};},
+  store=>{const prior=store.put;store.put=(k,v)=>prior(k,{...v,claimId:'wrong'});},
+ ]){
+  const store=adapter();mutate(store);
+  const f=fixture({writeFence:createWriteAttemptFence({store})});
+  await f.search();const result=await f.run(SEND,args,f.ctx('one'));
+  assert.equal(result.status,'not_run');assert.equal(result.reason,'secure_storage_unavailable');assert.equal(f.calls.length,0);
+ }
+});
+
+test('actual strict vault read distinguishes absent/unavailable/corrupt and retains pending across new instances',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'send-fence-fixture-'));
+ let enabled=true,owner='owner-a';
+ const key=crypto.randomBytes(32);
+ const codec={isEncryptionAvailable:()=>enabled,encryptString:value=>{const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv);return Buffer.concat([iv,c.update(value,'utf8'),c.final(),c.getAuthTag()]);},
+  decryptString:data=>{const d=crypto.createDecipheriv('aes-256-gcm',key,data.subarray(0,12));d.setAuthTag(data.subarray(data.length-16));return Buffer.concat([d.update(data.subarray(12,data.length-16)),d.final()]).toString('utf8');}};
+ const makeStore=()=>{const v=vault({root,owner:()=>owner,crypto:codec});return {
+  get:k=>v.get('task','wf:'+k,{strict:true}),put:(k,val)=>v.put('task','wf:'+k,val,{strict:true}),remove:k=>v.remove('task','wf:'+k,{strict:true})};};
+ try{
+  const info={account:'owner-a',tool:SEND,chatId:'first',exactArgs:args};
+  const first=createWriteAttemptFence({store:makeStore()});assert.equal(first.check(info),null);
+  const claim=first.claim(info);assert.equal(claim.ok,true);
+  const restarted=createWriteAttemptFence({store:makeStore()});assert.equal(restarted.check(info).status,'pending');
+  assert.equal(restarted.claim(info).ok,false);
+  enabled=false;assert.throws(()=>restarted.check(info),/storage/i);enabled=true;
+  owner='owner-b';assert.equal(createWriteAttemptFence({store:makeStore()}).check({...info,account:'owner-b'}),null);owner='owner-a';
+  const record=fs.readdirSync(root,{recursive:true}).find(name=>String(name).endsWith('.bin'));
+  fs.writeFileSync(path.join(root,record),Buffer.from('corrupt fixture'));
+  const f=fixture({writeFence:createWriteAttemptFence({store:makeStore()})});
+  await f.search();const result=await f.run(SEND,args,f.ctx('restart'));
+  assert.equal(result.reason,'secure_storage_unavailable');assert.equal(f.calls.length,0);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('reviewed draft binds every relevant field and provider ID/version, blocks vague unbound send and cross-route replay',async()=>{
+ const draft=createReviewedDraftStore({store:adapter()}),fence=createWriteAttemptFence({store:adapter()});
+ const f=fixture({draftStore:draft,writeFence:fence});
+ await f.search();
+ const create=await f.run(DRAFT,args,f.ctx('draft','Prepare a draft.','conv'));assert.equal(create.status,'done');
+ assert.equal(draft.get('owner-a','conv').draftId,'draft-fixture-id');
+ for(const [changed,field] of [[{...args,extra_recipients:['other@example.test']},'extra_recipients'],[{...args,is_html:true},'is_html'],[{...args,include_signature:true},'include_signature']]){
+  const r=await f.run(SEND,changed,f.ctx('drift','Fine send it','conv'));assert.equal(r.reason,'draft_mismatch');assert.ok(r.mismatchedFields.includes(field));
+ }
+ const wrong=await f.run(SEND_DRAFT,{draft_id:'arbitrary-id'},f.ctx('draft-send','Fine send it','conv'));assert.equal(wrong.reason,'draft_mismatch');
+ const stale=fixture({draftStore:draft,writeFence:fence,version:'v2'});await stale.search();
+ assert.ok((await stale.run(SEND,args,stale.ctx('stale','Fine send it','conv'))).mismatchedFields.includes('schemaVersion'));
+ const noBinding=await f.run(SEND,args,f.ctx('missing','Fine send it','unbound'));assert.equal(noBinding.reason,'draft_unverified');
+ const noId=createReviewedDraftStore({store:adapter()});noId.save({account:'owner-a',conversationId:'conv',args,schemaVersion:'v1'});
+ const absent=fixture({draftStore:noId});await absent.search();
+ assert.equal((await absent.run(SEND_DRAFT,{draft_id:'arbitrary-id'},absent.ctx('missing-id','Fine send it','conv'))).reason,'draft_mismatch');
+ const exact=await f.run(SEND_DRAFT,{draft_id:'draft-fixture-id'},f.ctx('approved','Fine send it','conv'));assert.equal(exact.status,'done');
+ assert.equal(f.cards.at(-1).forceManual,true);
+ const replay=await f.run(SEND,args,f.ctx('alternate','Fine send it','conv'));assert.equal(replay.reason,'write_fenced');
+ const other=await f.run(SEND,args,f.ctx('separate'));assert.equal(other.reason,'write_fenced');
+ assert.equal(f.calls.length,2);
+ const fresh={...args,subject:'Distinct subject',body:'Distinct content'};
+ const explicit=await f.run(SEND,fresh,f.ctx('fresh-distinct','Send a new email to recipient@example.test with subject Distinct subject and body Distinct content.','conv'));
+ assert.equal(explicit.status,'done');assert.equal(f.cards.at(-1).forceManual,true);assert.equal(f.calls.length,3);
+});
+
+test('reviewed draft changes while approval is open and post-dispatch storage failure stays fenced',async()=>{
+ const drafts=createReviewedDraftStore({store:adapter()}),store=adapter(),writeFence=createWriteAttemptFence({store});
+ drafts.save({account:'owner-a',conversationId:'conv',args,draftId:'id-a',schemaVersion:'v1'});
+ let approve;
+ const f=fixture({draftStore:drafts,writeFence,approval:()=>new Promise(resolve=>approve=resolve)});
+ await f.search();const sending=f.run(SEND,args,f.ctx('send','Fine send it','conv'));await flush();
+ drafts.save({account:'owner-a',conversationId:'conv',args:{...args,body:'Different'},draftId:'id-b',schemaVersion:'v1'});
+ approve({decision:'approved'});assert.equal((await sending).reason,'draft_mismatch');assert.equal(f.calls.length,0);
+ const broken=fixture({writeFence,execute:()=>{store.put=()=>{throw Error('write failed after dispatch');};throw new TypeError('network lost');}});
+ await broken.search();const result=await broken.run(SEND,args,broken.ctx('fresh'));
+ assert.equal(result.status,'unknown');assert.equal(result.verification.autoReplayAllowed,false);
+ const restarted=fixture({writeFence:createWriteAttemptFence({store})});await restarted.search();
+ assert.equal((await restarted.run(SEND,args,restarted.ctx('retry'))).reason,'write_fenced');assert.equal(restarted.calls.length,0);
+});
+
+
+test('explicit provider failure still leaves an uncertain transmission fence and default hold survives 16 minutes',async()=>{
+ let time=0;
+ const store=adapter(),f=fixture({writeFence:createWriteAttemptFence({store,now:()=>time}),execute:()=>({successful:false,resultType:'failed'})});
+ await f.search();const failed=await f.run(SEND,args,f.ctx('send'));
+ assert.equal(failed.status,'failed');assert.equal(failed.verification.autoReplayAllowed,false);
+ time=16*60_000;
+ const restarted=fixture({writeFence:createWriteAttemptFence({store,now:()=>time})});await restarted.search();
+ assert.equal((await restarted.run(SEND,args,restarted.ctx('other'))).reason,'write_fenced');
+ assert.equal(restarted.calls.length,0);
+});
+
+
+test('a superseded manual review never dispatches a send',async()=>{
+ let current=true,approve;
+ const f=fixture({approval:()=>new Promise(resolve=>approve=resolve)});
+ await f.search();
+ const context={...f.ctx('superseded'),isUserRequestCurrent:()=>current};
+ const pending=f.run(SEND,args,context);await flush();assert.equal(f.cards.length,1);
+ current=false;approve({decision:'approved'});assert.equal((await pending).reason,'cancelled');
+ assert.equal(f.calls.length,0);
+});

@@ -11,7 +11,7 @@ function vault({root,owner,crypto,now=Date.now}){
     const key=hash(JSON.stringify([account,kind,id]));
     return {key,file:path.join(folder,kind+'-'+key+'.bin'),folder};
   }
-  function put(kind,id,value){
+  function put(kind,id,value,{strict=false}={}){
     const info=locate(kind,id);
     if(!info)throw Error('Secure local storage unavailable.');
     const {key,file,folder}=info;
@@ -34,18 +34,19 @@ function vault({root,owner,crypto,now=Date.now}){
     const tmp=path.join(folder,randomUUID()+'.tmp');
     const data=crypto.encryptString(JSON.stringify({key,value,at:now()}));
     try{
-      fs.writeFileSync(tmp,data,{flag:'wx',mode:0o600});
+      if(strict){const fd=fs.openSync(tmp,'wx',0o600);try{fs.writeFileSync(fd,data);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
+      else fs.writeFileSync(tmp,data,{flag:'wx',mode:0o600});
       if(kind==='file')fs.linkSync(tmp,file);else fs.renameSync(tmp,file);
     }finally{try{fs.unlinkSync(tmp);}catch{}}
   }
-  function get(kind,id){
+  function get(kind,id,{strict=false}={}){
     try{
       const info=locate(kind,id);
       if(!info){
-        if(kind==='artifact-checkpoint')throw Error('Secure checkpoint storage unavailable.');
+        if(strict||kind==='artifact-checkpoint')throw Error('Secure checkpoint storage unavailable.');
         return null;
       }
-      const stat=fs.lstatSync(info.file);
+      let stat;try{stat=fs.lstatSync(info.file);}catch(e){if(e.code==='ENOENT')return null;throw e;}
       if(!stat.isFile()||stat.isSymbolicLink()||stat.size>40*1024*1024)throw Error();
       const data=JSON.parse(crypto.decryptString(fs.readFileSync(info.file)));
       if(data.key!==info.key)throw Error();
@@ -55,10 +56,11 @@ function vault({root,owner,crypto,now=Date.now}){
         if(data.value.expires<=now()||now()-data.at>=86400000){fs.unlinkSync(info.file);return null;}
       }
       return data.value;
-    }catch(e){if(kind==='artifact-checkpoint'&&e.code!=='ENOENT')throw Object.assign(Error('Secure checkpoint could not be read.'),{code:'FLOW_ARTIFACT_CHECKPOINT_READ_FAILED'});return kind==='task'&&e.code!=='ENOENT'?{checkpoint:{blocked:true}}:null;}
+    }catch(e){if(strict)throw Object.assign(Error('Secure local storage could not be read.'),{code:'FLOW_SECURE_STORAGE_READ_FAILED'});if(kind==='artifact-checkpoint'&&e.code!=='ENOENT')throw Object.assign(Error('Secure checkpoint could not be read.'),{code:'FLOW_ARTIFACT_CHECKPOINT_READ_FAILED'});return kind==='task'&&e.code!=='ENOENT'?{checkpoint:{blocked:true}}:null;}
   }
-  function remove(kind,id){
+  function remove(kind,id,{strict=false}={}){
     const info=locate(kind,id);
+    if(!info&&strict)throw Error('Secure local storage unavailable.');
     if(info)fs.rmSync(info.file,{force:true});
   }
   return {put,get,remove};

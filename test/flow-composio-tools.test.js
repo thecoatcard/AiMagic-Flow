@@ -1477,14 +1477,14 @@ test('fresh explicit send keeps a manual exact review and refuses missing or wro
    {version:'w1',readOnly:true,schemaStatus:'available',inputSchema:schema},
    {version:'w1',readOnly:false,schemaStatus:undefined,inputSchema:schema},
  ]){
-   const t=setup({auto:true,userRequest:'Fine, send the email.',search:{results:[{primaryToolSlugs:[SEND]}],toolSchemas:{[SEND]:{inputSchema:schema}}},meta:{[SEND]:authoritative}});
+   const t=setup({auto:true,userRequest:'Send an email to recipient@example.test with subject Synthetic and body Fixture only.',search:{results:[{primaryToolSlugs:[SEND]}],toolSchemas:{[SEND]:{inputSchema:schema}}},meta:{[SEND]:authoritative}});
    t.policy.enable('u1');
    await search(t,'Gmail send email');
    const result=await propose(t,'send',SEND,args);
    assert.equal(result.status,'not_run');assert.equal(result.reason,'schema_unverified');
    assert.equal(t.cards().length,0);assert.equal(t.executes().length,0);
  }
- const t=setup({auto:true,userRequest:'Fine, send the email.',search:{results:[{primaryToolSlugs:[SEND]}],toolSchemas:{}},meta:{[SEND]:{version:'w2',readOnly:false,schemaStatus:'available',inputSchema:schema}}});
+ const t=setup({auto:true,userRequest:'Send an email to recipient@example.test with subject Synthetic and body Fixture only.',search:{results:[{primaryToolSlugs:[SEND]}],toolSchemas:{}},meta:{[SEND]:{version:'w2',readOnly:false,schemaStatus:'available',inputSchema:schema}}});
  t.policy.enable('u1');const found=await search(t,'Gmail send email');
  assert.equal(found.tools[0].schemaStatus,'available');
  const approval=propose(t,'send',SEND,args);await t.flush();

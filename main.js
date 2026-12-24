@@ -449,9 +449,11 @@ const readAloud = createReadAloud({getEngine:()=>flowEngine,liveActive:()=>liveV
 // Timing and outcome only. No bodies, arguments or tokens.
 const composioStats = [];
 const vaultTaskAdapter = (prefix) => ({
-  get: (key) => privateVault.get('task', `${prefix}:${String(key).slice(0, 64)}`),
-  put: (key, val) => { try { privateVault.put('task', `${prefix}:${String(key).slice(0, 64)}`, val); } catch {} },
-  remove: (key) => { try { privateVault.remove('task', `${prefix}:${String(key).slice(0, 64)}`); } catch {} },
+  // The reviewed-send path must distinguish missing from unavailable or
+  // corrupt storage. Never swallow a failed durable claim or binding write.
+  get: (key) => privateVault.get('task', `${prefix}:${String(key).slice(0, 64)}`, {strict:true}),
+  put: (key, val) => privateVault.put('task', `${prefix}:${String(key).slice(0, 64)}`, val, {strict:true}),
+  remove: (key) => privateVault.remove('task', `${prefix}:${String(key).slice(0, 64)}`, {strict:true}),
 });
 const reviewedDraftStore = createReviewedDraftStore({ store: vaultTaskAdapter('rd') });
 const writeAttemptFence = createWriteAttemptFence({ store: vaultTaskAdapter('wf') });

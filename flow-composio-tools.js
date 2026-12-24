@@ -378,93 +378,87 @@ const FAILURE_TEXT = {
 };
 
 const DRAFT_TTL_MS = 15 * 60_000;
-const WRITE_FENCE_TTL_MS = 15 * 60_000;
+const WRITE_FENCE_TTL_MS = 24 * 60 * 60_000;
 const GMAIL_DRAFT_CREATE = new Set(['GMAIL_CREATE_EMAIL_DRAFT', 'GMAIL_CREATE_DRAFT']);
 const GMAIL_DRAFT_SEND = new Set(['GMAIL_SEND_EMAIL', 'GMAIL_SEND_DRAFT']);
 const sha256Text = (v) => createHash('sha256').update(String(v ?? ''), 'utf8').digest('hex');
 const normEmailField = (v) => typeof v === 'string' ? v.trim().toLowerCase() : '';
-const extractDraftFields = (args) => {
-  const to = normEmailField(args?.recipient_email ?? args?.to ?? '');
-  const cc = Array.isArray(args?.cc) ? args.cc.map(normEmailField).filter(Boolean).sort().join(',') : normEmailField(args?.cc ?? '');
-  const bcc = Array.isArray(args?.bcc) ? args.bcc.map(normEmailField).filter(Boolean).sort().join(',') : normEmailField(args?.bcc ?? '');
-  const subject = String(args?.subject ?? '').trim();
-  const body = typeof args?.body === 'string' ? args.body : '';
-  const draftId = typeof (args?.draft_id ?? args?.draftId) === 'string' ? String(args.draft_id ?? args.draftId).trim() : null;
-  return { draftId: draftId || null, to, cc, bcc, subject, body, bodyHash: sha256Text(body) };
+const draftIdValue = value => typeof value==='string'&&/^[A-Za-z0-9_-]{1,160}$/.test(value)?value:null;
+const cloneJson=value=>JSON.parse(JSON.stringify(value));
+const extractDraftFields = args => {
+  const to=args?.recipient_email??args?.to??'';
+  const cc=args?.cc??null,bcc=args?.bcc??null;
+  const subject=args?.subject??'',body=args?.body??'';
+  const extras=Object.fromEntries(Object.keys(args||{}).filter(key=>!['recipient_email','to','cc','bcc','subject','body','draft_id','draftId'].includes(key)).sort().map(key=>[key,hashArgs(args[key])]));
+  // Aliases must never disagree or silently introduce another recipient.
+  const aliasConflict=Object.hasOwn(args||{},'recipient_email')&&Object.hasOwn(args||{},'to')&&hashArgs(args.recipient_email)!==hashArgs(args.to)||
+    Object.hasOwn(args||{},'draft_id')&&Object.hasOwn(args||{},'draftId')&&args.draft_id!==args.draftId;
+  return {draftId:draftIdValue(args?.draft_id??args?.draftId),to,cc,bcc,subject,bodyHash:hashArgs(body),legacyBodyHash:typeof body==='string'?sha256Text(body):'',extras,aliasConflict};
 };
-const extractReturnedDraftId = (data) => {
-  const cand = data?.id ?? data?.draft_id ?? data?.draftId ?? data?.draft?.id ?? data?.data?.id ?? null;
-  return typeof cand === 'string' && cand.trim() && cand.length <= 160 ? cand.trim() : null;
+const extractReturnedDraftId = data => {
+  // Only a completed exact draft-create action can supply this identifier;
+  // never use the model's proposed draft_id as proof of provider identity.
+  const values=[data?.id,data?.draft_id,data?.draftId,data?.draft?.id,data?.data?.id].filter(v=>v!=null);
+  const ids=[...new Set(values.map(draftIdValue))];
+  return ids.length===1&&ids[0]?ids[0]:null;
 };
 
-// Immutable short-TTL reviewed-draft binding scoped by account + conversationId.
-// Follow-up "fine send it" validates against these exact reviewed fields and
-// flags/blocks silent drift while keeping manual review mandatory.
 function createReviewedDraftStore({ store = null, ttlMs = DRAFT_TTL_MS, now = Date.now } = {}) {
-  const memory = new Map();
-  const keyOf = (account, conversationId) => hashArgs(['reviewed-draft', String(account || ''), String(conversationId || '')]);
-  function read(account, conversationId) {
-    if (!account || !conversationId) return null;
-    const key = keyOf(account, conversationId);
-    const raw = store ? store.get(key) : memory.get(key);
-    if (!raw || typeof raw !== 'object') return null;
-    if (raw.account !== String(account)) return null;
-    if (!Number.isFinite(raw.expiresAt) || now() > raw.expiresAt) {
-      if (store) store.remove(key); else memory.delete(key);
-      return null;
-    }
-    return raw;
+  const memory=new Map();
+  const keyOf=(account,conversationId)=>hashArgs(['reviewed-draft',String(account||''),String(conversationId||'')]);
+  function load(key){return store?store.get(key):(memory.get(key)??null);}
+  function remove(key){
+    if(store){store.remove(key);if(store.get(key)!==null)throw Error('Reviewed draft removal was not confirmed.');}
+    else memory.delete(key);
   }
-  function save({ account, conversationId, args, draftId = null, schemaVersion = '' }) {
-    if (!account || !conversationId || !isPlainObject(args)) return null;
-    const fields = extractDraftFields(args);
-    const record = Object.freeze({
-      draftId: draftId || fields.draftId || null,
-      to: fields.to,
-      cc: fields.cc,
-      bcc: fields.bcc,
-      subject: fields.subject,
-      body: fields.body,
-      bodyHash: fields.bodyHash,
-      account: String(account),
-      schemaVersion: String(schemaVersion || ''),
-      expiresAt: now() + ttlMs,
-    });
-    const key = keyOf(account, conversationId);
-    if (store) store.put(key, record); else {
-      memory.set(key, record);
-      while (memory.size > 64) memory.delete(memory.keys().next().value);
-    }
-    return record;
+  function read(account,conversationId){
+    if(!account||!conversationId)throw Error('Missing reviewed draft scope.');
+    const key=keyOf(account,conversationId),raw=load(key);
+    if(raw===null||!store&&raw===undefined)return null;
+    if(!isPlainObject(raw)||raw.account!==String(account)||!Number.isFinite(raw.expiresAt))throw Error('Reviewed draft storage is invalid.');
+    if(now()>raw.expiresAt){remove(key);return null;}
+    if(raw.bindingVersion!==2||typeof raw.schemaVersion!=='string'||!raw.schemaVersion||
+       !isPlainObject(raw.extras)||typeof raw.bodyHash!=='string'||!Object.hasOwn(raw,'to')||
+       !Object.hasOwn(raw,'cc')||!Object.hasOwn(raw,'bcc')||!Object.hasOwn(raw,'subject')||
+       !(raw.draftId===null||draftIdValue(raw.draftId)))throw Error('Reviewed draft binding is unavailable or invalid.');
+    return cloneJson(raw);
   }
-  function validate({ account, conversationId, tool, args }) {
-    const draft = read(account, conversationId);
-    if (!draft) return { ok: true, draft: null, bound: false };
-    if (draft.account !== String(account)) return { ok: false, reason: 'account_mismatch', diffs: ['account'], draft: null };
-    const candidate = extractDraftFields(args);
-    const diffs = [];
-    if (tool === 'GMAIL_SEND_DRAFT') {
-      if (draft.draftId && candidate.draftId && candidate.draftId !== draft.draftId) diffs.push('draftId');
-      if (draft.draftId && !candidate.draftId) diffs.push('draftId');
-    } else {
-      if (draft.to && candidate.to !== draft.to) diffs.push('to');
-      if (candidate.cc !== draft.cc) diffs.push('cc');
-      if (candidate.bcc !== draft.bcc) diffs.push('bcc');
-      if (draft.subject && candidate.subject !== draft.subject) diffs.push('subject');
-      if (draft.bodyHash && candidate.bodyHash !== draft.bodyHash) diffs.push('bodyHash');
-    }
-    return diffs.length ? { ok: false, reason: 'draft_mismatch', diffs, draft } : { ok: true, draft, bound: true };
+  function save({account,conversationId,args,draftId=null,schemaVersion=''}){
+    if(!account||!conversationId||!isPlainObject(args)||!schemaVersion)throw Error('Invalid reviewed draft scope.');
+    const fields=extractDraftFields(args);
+    if(fields.aliasConflict)throw Error('Conflicting reviewed draft aliases.');
+    const record=cloneJson({bindingVersion:2,draftId:draftIdValue(draftId),to:fields.to,cc:fields.cc,bcc:fields.bcc,
+      subject:fields.subject,bodyHash:fields.bodyHash,legacyBodyHash:fields.legacyBodyHash,extras:fields.extras,account:String(account),schemaVersion:String(schemaVersion),expiresAt:now()+ttlMs});
+    const key=keyOf(account,conversationId);
+    if(store){store.put(key,record);const confirmed=read(account,conversationId);if(!confirmed||hashArgs(confirmed)!==hashArgs(record))throw Error('Reviewed draft was not durably saved.');}
+    else{memory.set(key,record);while(memory.size>64)memory.delete(memory.keys().next().value);}
+    return cloneJson(record);
   }
-  function clear(account, conversationId) {
-    if (!account) { memory.clear(); return; }
-    if (conversationId) {
-      const key = keyOf(account, conversationId);
-      if (store) store.remove(key); else memory.delete(key);
-      return;
+  function validate({account,conversationId,tool,args,schemaVersion,requiresBinding=false,explicitFresh=false}){
+    const draft=read(account,conversationId);
+    if(explicitFresh&&tool==='GMAIL_SEND_EMAIL')return {ok:true,draft:null,bound:false};
+    if(!draft)return tool==='GMAIL_SEND_DRAFT'||requiresBinding?{ok:false,reason:'draft_unverified',diffs:['draftId'],draft:null}:{ok:true,draft:null,bound:false};
+    const candidate=extractDraftFields(args),diffs=[];
+    if(draft.schemaVersion!==schemaVersion)diffs.push('schemaVersion');
+    if(candidate.aliasConflict)diffs.push('recipientAliases');
+    if(tool==='GMAIL_SEND_DRAFT'){
+      if(!draft.draftId||candidate.draftId!==draft.draftId)diffs.push('draftId');
+      // An existing draft send must not apply any message-content override.
+      if(Object.keys(args).some(key=>!['draft_id','draftId','user_id'].includes(key))||Object.hasOwn(args,'user_id')&&args.user_id!=='me')diffs.push('draftSendOverrides');
+    }else{
+      for(const field of ['to','cc','bcc','subject','bodyHash'])if(hashArgs(candidate[field])!==hashArgs(draft[field]))diffs.push(field);
+      for(const field of new Set([...Object.keys(draft.extras),...Object.keys(candidate.extras)]))
+        if(draft.extras[field]!==candidate.extras[field])diffs.push(field);
+      if(candidate.draftId)diffs.push('draftId');
     }
-    for (const [key, val] of memory) if (val?.account === String(account)) memory.delete(key);
+    return diffs.length?{ok:false,reason:'draft_mismatch',diffs,draft}:{ok:true,draft,bound:true};
   }
-  return { save, get: read, validate, clear };
+  function clear(account,conversationId){
+    if(!account){memory.clear();return;}
+    if(conversationId){remove(keyOf(account,conversationId));return;}
+    for(const [key,val] of memory)if(val?.account===String(account))memory.delete(key);
+  }
+  return {save,get:read,validate,clear};
 }
 
 function sanitizeVerificationTerm(value, max = 120) {
@@ -492,76 +486,86 @@ function buildVerificationDescriptor(entry) {
   };
 }
 
-// Durable 15-minute write-attempt fence so uncertain send attempts survive
+// Durable bounded write-attempt fence so uncertain send attempts survive
 // restarts, block duplicate replay, and expose a read-only verification descriptor.
-function createWriteAttemptFence({ store = null, ttlMs = WRITE_FENCE_TTL_MS, now = Date.now } = {}) {
-  const memory = new Map();
-  function actionKeyFor({ account, tool, exactArgs }) {
-    const recipient = normEmailField(exactArgs?.recipient_email ?? exactArgs?.to ?? '');
-    const subject = String(exactArgs?.subject ?? '').trim().slice(0, 160);
-    const bodyHash = typeof exactArgs?.body === 'string' ? sha256Text(exactArgs.body) : '';
-    const draftId = typeof (exactArgs?.draft_id ?? exactArgs?.draftId) === 'string' ? String(exactArgs.draft_id ?? exactArgs.draftId).trim() : '';
-    if (GMAIL_TRANSMISSION.test(tool)) {
-      return hashArgs(['write-fence', String(account || ''), tool, draftId || recipient, subject, draftId ? '' : bodyHash]);
+function createWriteAttemptFence({store=null,ttlMs=WRITE_FENCE_TTL_MS,now=Date.now}={}){
+  const memory=new Map();
+  function legacyKey({account,tool,exactArgs}){
+    const recipient=normEmailField(exactArgs?.recipient_email??exactArgs?.to??'');
+    const subject=String(exactArgs?.subject??'').trim().slice(0,160);
+    const bodyHash=typeof exactArgs?.body==='string'?sha256Text(exactArgs.body):'';
+    const draftId=typeof(exactArgs?.draft_id??exactArgs?.draftId)==='string'?String(exactArgs.draft_id??exactArgs.draftId).trim():'';
+    return hashArgs(['write-fence',String(account||''),tool,draftId||recipient,subject,draftId?'':bodyHash]);
+  }
+  function keysFor(info){
+    const {account,tool,exactArgs,boundDraft}=info;
+    const fields=boundDraft||extractDraftFields(exactArgs);
+    const contentKey=hashArgs(['write-fence-v2',String(account||''),'mail-content',fields.to,fields.cc,fields.bcc,fields.subject,fields.bodyHash,fields.extras]);
+    const keys=GMAIL_DRAFT_SEND.has(tool)?[contentKey]:[hashArgs(['write-fence-v2',String(account||''),tool,exactArgs])];
+    if(boundDraft?.draftId)keys.push(hashArgs(['write-fence-v2',String(account||''),'draft-id',boundDraft.draftId]));
+    const legacy=[legacyKey(info)];
+    if(boundDraft){
+      legacy.push(hashArgs(['write-fence',String(account||''),'GMAIL_SEND_EMAIL',normEmailField(boundDraft.to),String(boundDraft.subject??'').trim().slice(0,160),boundDraft.legacyBodyHash||'']));
+      if(boundDraft.draftId)legacy.push(hashArgs(['write-fence',String(account||''),'GMAIL_SEND_DRAFT',boundDraft.draftId,'','']));
     }
-    return hashArgs(['write-fence', String(account || ''), tool, exactArgs]);
+    return {keys:[...new Set(keys)],legacy:[...new Set(legacy)]};
   }
-  function load(key) {
-    const rec = store ? store.get(key) : memory.get(key);
-    if (!rec || typeof rec !== 'object') return null;
-    if (!Number.isFinite(rec.expiresAt) || now() > rec.expiresAt) {
-      if (store) store.remove(key); else memory.delete(key);
-      return null;
+  function actionKeyFor(info){return keysFor(info).keys[0];}
+  function remove(key){
+    if(store){store.remove(key);if(store.get(key)!==null)throw Error('Write fence removal was not confirmed.');}
+    else memory.delete(key);
+  }
+  function load(key){
+    const rec=store?store.get(key):(memory.get(key)??null);
+    if(rec===null||!store&&rec===undefined)return null;
+    if(!isPlainObject(rec)||rec.actionKey!==key||typeof rec.account!=='string'||!rec.account||
+       !Number.isFinite(rec.expiresAt)||!Number.isFinite(rec.sentAt)||!['pending','unknown','done'].includes(rec.status))
+      throw Error('Write fence storage is invalid.');
+    if(now()>rec.expiresAt){remove(key);return null;}
+    return cloneJson(rec);
+  }
+  function persist(key,rec){
+    if(store){store.put(key,rec);const confirmed=load(key);if(!confirmed||hashArgs(confirmed)!==hashArgs(rec))throw Error('Write fence was not durably saved.');}
+    else memory.set(key,cloneJson(rec));
+    return cloneJson(rec);
+  }
+  function check(info){
+    if(!info.account||!info.tool)throw Error('Missing write-fence scope.');
+    const {keys,legacy}=keysFor(info);
+    for(const key of [...keys,...legacy]){
+      const rec=load(key);
+      if(rec&&rec.account!==String(info.account))throw Error('Write fence account mismatch.');
+      if(rec)return rec;
     }
-    return rec;
+    return null;
   }
-  function persist(key, rec) {
-    if (store) store.put(key, rec); else {
-      memory.set(key, rec);
-      while (memory.size > 200) memory.delete(memory.keys().next().value);
-    }
-    return rec;
+  // Synchronous check, claim, and readback in the single-instance Electron
+  // main process, immediately before dispatch (after all awaited approvals).
+  function claim(info){
+    const existing=check(info);
+    if(existing)return {ok:false,entry:existing};
+    const {account,chatId,tool,exactArgs,boundDraft}=info,{keys}=keysFor(info),sentAt=now(),claimId=randomUUID();
+    const common={claimId,account:String(account),chatId:String(chatId||'').slice(0,120),
+      tool:String(tool).slice(0,120),recipient:normEmailField(boundDraft?.to??exactArgs?.recipient_email??exactArgs?.to??'').slice(0,160),
+      subject:sanitizeVerificationTerm(boundDraft?.subject??exactArgs?.subject??'',160),sentAt,expiresAt:sentAt+ttlMs,status:'pending'};
+    // All keys are claimed synchronously. A partly written claim blocks
+    // future duplicate attempts; it never permits dispatch on failure.
+    for(const actionKey of keys)persist(actionKey,{...common,actionKey});
+    return {ok:true,entry:{...common,actionKey:keys[0]}};
   }
-  function check({ account, tool, exactArgs }) {
-    if (!account || !tool) return null;
-    const key = actionKeyFor({ account, tool, exactArgs });
-    const rec = load(key);
-    if (!rec || rec.account !== String(account)) return null;
-    return rec.status === 'pending' || rec.status === 'unknown' ? rec : null;
+  function ownClaims(info,entry){
+    const records=keysFor(info).keys.map(load);
+    if(!entry?.claimId||records.some(rec=>!rec||rec.claimId!==entry.claimId||rec.account!==String(info.account)))throw Error('Write fence claim is no longer current.');
+    return records;
   }
-  function recordState({ account, chatId, tool, exactArgs, status }) {
-    if (!account || !tool) return null;
-    const key = actionKeyFor({ account, tool, exactArgs });
-    const sentAt = now();
-    const rec = {
-      actionKey: key,
-      account: String(account),
-      chatId: String(chatId || '').slice(0, 120),
-      tool: String(tool).slice(0, 120),
-      recipient: normEmailField(exactArgs?.recipient_email ?? exactArgs?.to ?? '').slice(0, 160),
-      subject: sanitizeVerificationTerm(exactArgs?.subject ?? '', 160),
-      sentAt,
-      expiresAt: sentAt + ttlMs,
-      status,
-    };
-    return persist(key, rec);
+  function transition(info,entry,status){
+    const records=ownClaims(info,entry);
+    for(const rec of records)persist(rec.actionKey,{...rec,status});
+    return {...records[0],status};
   }
-  function release({ account, tool, exactArgs }) {
-    if (!account || !tool) return;
-    const key = actionKeyFor({ account, tool, exactArgs });
-    if (store) store.remove(key); else memory.delete(key);
-  }
-  function clear() { memory.clear(); }
-  return {
-    actionKeyFor,
-    check,
-    markPending: (info) => recordState({ ...info, status: 'pending' }),
-    markDone: (info) => recordState({ ...info, status: 'done' }),
-    markUnknown: (info) => recordState({ ...info, status: 'unknown' }),
-    release,
-    clear,
-    verificationFor: buildVerificationDescriptor,
-  };
+  function release(info,entry){for(const rec of ownClaims(info,entry))remove(rec.actionKey);}
+  return {actionKeyFor,check,claim,markPending:info=>claim(info),markDone:(info,entry)=>transition(info,entry,'done'),
+    markUnknown:(info,entry)=>transition(info,entry,'unknown'),release,clear:()=>memory.clear(),verificationFor:buildVerificationDescriptor};
 }
 
 // Notion accepts at most 100 children per request and 2,000 characters per
@@ -909,33 +913,36 @@ function createComposioTools({
       // Enforce immutable reviewed-draft binding on follow-up Gmail sends while
       // keeping manual review mandatory for transmission.
       const draftScopeId = ctx.conversationId || chatId;
-      let boundDraft = null;
-      if (GMAIL_DRAFT_SEND.has(tool)) {
-        const check = drafts.validate({ account, conversationId: draftScopeId, tool, args: exactArgs });
-        if (!check.ok) {
-          return finish(envelope({
-            status: 'not_run',
-            reason: check.reason,
-            mismatchedFields: check.diffs,
-            message: check.reason === 'account_mismatch'
-              ? FAILURE_TEXT.account_mismatch
-              : `The send arguments differ from the reviewed draft (${check.diffs.join(', ')}). Nothing was sent. Review and create an updated draft first.`,
-          }), check.reason, toolkit);
-        }
-        boundDraft = check.draft;
+      let boundDraft=null;
+      const requiresBinding=/^(?:(?:fine|okay|ok|yes|sure|please)[,\s]+)*(?:send|send off)\s+(?:it|that|the draft|the email)(?:\s+(?:now|please))?[.!?]*$/i.test(String(userRequest||'').trim());
+      // A distinct, explicitly composed new email may be reviewed afresh
+      // without inheriting the previous draft. A vague follow-up never may.
+      const freshText=String(userRequest||'').trim();
+      const freshFields=extractDraftFields(exactArgs);
+      const explicitFresh=tool==='GMAIL_SEND_EMAIL'&&/^(?:please\s+)?send\s+(?:a\s+)?(?:new|another)\s+(?:e-?mail|message)\b/i.test(freshText)&&
+        /\bsubject\b/i.test(freshText)&&/\bbody\b/i.test(freshText)&&
+        typeof freshFields.to==='string'&&!!freshFields.to&&freshText.includes(freshFields.to)&&
+        typeof freshFields.subject==='string'&&!!freshFields.subject&&freshText.includes(freshFields.subject)&&
+        typeof exactArgs.body==='string'&&!!exactArgs.body&&freshText.includes(exactArgs.body);
+      const draftValidation=()=>drafts.validate({account,conversationId:draftScopeId,tool,args:exactArgs,schemaVersion:meta.version,requiresBinding,explicitFresh});
+      const storageBlocked=()=>finish(notRun('secure_storage_unavailable','Secure reviewed-send storage could not be verified. This action was not sent. Check storage and the earlier draft or send before trying again.'),'secure_storage_unavailable',toolkit);
+      const invalidDraft=check=>finish(envelope({status:'not_run',reason:check.reason,mismatchedFields:check.diffs,
+        message:check.reason==='draft_unverified'?'A verified reviewed draft is required before this follow-up send. Nothing was sent. Review the exact draft first.':
+          `The send arguments differ from the reviewed draft (${check.diffs.join(', ')}). Nothing was sent. Review and create an updated draft first.`}),check.reason,toolkit);
+      if(GMAIL_DRAFT_SEND.has(tool)){
+        let check;try{check=draftValidation();}catch{return storageBlocked();}
+        if(!check.ok)return invalidDraft(check);
+        boundDraft=check.draft;
       }
-      // Enforce durable 15-minute write-attempt fence before dispatching writes.
-      if (!meta.verifiedRead && GMAIL_TRANSMISSION.test(tool)) {
-        const existingFence = fence.check({ account, tool, exactArgs });
-        if (existingFence) {
-          const verification = fence.verificationFor(existingFence);
-          return finish(envelope({
-            status: 'not_run',
-            reason: 'write_fenced',
-            verification,
-            message: 'A recent send attempt with these details has an unconfirmed outcome. Check Sent or Drafts before trying again; automatic replay is blocked.',
-          }), 'write_fenced', toolkit);
-        }
+      const transmission=GMAIL_TRANSMISSION.test(tool);
+      if(transmission&&!isUserRequestCurrent())return finish(notRun('cancelled','The current email request changed. Nothing was sent.'),'cancelled',toolkit);
+      const fenceInfo={account,chatId,tool,exactArgs,boundDraft};
+      const fenced=entry=>finish(envelope({status:'not_run',reason:'write_fenced',verification:fence.verificationFor(entry),
+        message:entry.status==='done'?'A recent send with these details was confirmed. No duplicate was sent. Check Sent before requesting a distinct new action.':
+          'A recent send attempt with these details has an unconfirmed outcome. Check Sent or Drafts before trying again; automatic replay is blocked.'}),'write_fenced',toolkit);
+      if(transmission){
+        let existing;try{existing=fence.check(fenceInfo);}catch{return storageBlocked();}
+        if(existing)return fenced(existing);
       }
       if(comparisonRead&&(!meta.verifiedRead||meta.schemaStatus!=='available'||!isPlainObject(meta.inputSchema)))
         return finish(notRun('schema_unverified','The comparison needs a verified read schema. No action was taken.'),'schema_unavailable',toolkit);
@@ -1052,6 +1059,15 @@ function createComposioTools({
       }
       if (!ownerStillValid() || (decision.automatic === true && (!isUserRequestCurrent() || (!!derivedMarker&&!directScope&&(!provenance.current(readScope,ctx)||derivedMarker!==readConnectionMarker))))) return finish(notRun('cancelled'), 'cancelled', toolkit);
 
+      let sendClaim=null,dispatchStarted=false;
+      const settleFence=(status)=>{
+        // On owner change, leave the already persisted pending claim in the
+        // original owner's vault; never write into the newly active account.
+        if(!sendClaim||!ownerStillValid())return sendClaim;
+        try{return status==='release'?(fence.release(fenceInfo,sendClaim),null):
+          status==='done'?fence.markDone(fenceInfo,sendClaim):fence.markUnknown(fenceInfo,sendClaim);}
+        catch{return sendClaim;}
+      };
       try {
         const timeout = AbortSignal.timeout(EXECUTE_TIMEOUT_MS);
         // Proven server-side metadata, never the model's description, decides
@@ -1062,44 +1078,61 @@ function createComposioTools({
         // action never left Flow, not an uncertain dispatch.
         if(decision.automatic===true && !meta.verifiedRead && canAutoApprove?.(proof)!==true)
           return finish(notRun('cancelled','Routine write approval was turned off before dispatch. Nothing was changed.'),'cancelled',toolkit);
+        if(GMAIL_DRAFT_SEND.has(tool)){
+          let check;try{check=draftValidation();}catch{return storageBlocked();}
+          if(!check.ok)return invalidDraft(check);
+          if(hashArgs(check.draft)!==hashArgs(boundDraft))return invalidDraft({reason:'draft_mismatch',diffs:['reviewedDraftChanged']});
+        }
+        // No await between final duplicate recheck, durable readback, and
+        // dispatch. Two overlapping approval cards cannot both claim a send.
+        if(transmission){
+          if(!isUserRequestCurrent())return finish(notRun('cancelled','The current email request changed. Nothing was sent.'),'cancelled',toolkit);
+          let claim;try{claim=fence.claim(fenceInfo);}catch{return storageBlocked();}
+          if(!claim.ok)return fenced(claim.entry);
+          sendClaim=claim.entry;
+        }
+        if(!ownerStillValid()||transmission&&!isUserRequestCurrent()){settleFence('release');return finish(notRun('cancelled'),'cancelled',toolkit);}
         if (!meta.verifiedRead) try { ctx.onPotentialWrite?.(); } catch {}
-        const trackFence = !meta.verifiedRead && GMAIL_TRANSMISSION.test(tool);
-        if (trackFence) fence.markPending({ account, chatId, tool, exactArgs });
+        dispatchStarted=true;
         const res = await request('/v1/composio/execute', {
           method: 'POST',
           body: { tool, arguments: exactArgs, ...((decision.automatic===true||comparisonRead)&&readConnectionMarker&&{readConnectionMarker}) },
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         if (!ownerStillValid()) {
-          const entry = trackFence ? fence.markUnknown({ account, chatId, tool, exactArgs }) : null;
+          const entry = settleFence('unknown');
           return finish(envelope({ status: 'unknown', ...(entry && { verification: fence.verificationFor(entry) }), message: 'The request left Flow before the account or setting changed. Its outcome is unconfirmed. Do not retry automatically.' }), 'status_unknown', toolkit);
         }
         if (res?.resultType === 'blocked' && res.successful !== true) {
-          if (trackFence) fence.release({ account, tool, exactArgs });
+          settleFence('release');
           return finish(notRun('provider_blocked', 'The provider blocked this action before execution. Do not retry automatically.'), 'provider_blocked', toolkit);
         }
         const explicitResult=Object.hasOwn(res??{},'resultType');
         if (res && (res.resultType === 'failed' && res.successful !== true || !explicitResult && res.successful === false)) {
-          if (trackFence) fence.release({ account, tool, exactArgs });
+          const entry=settleFence('unknown');
+          // A failed provider response after a transmitted send does not
+          // attest that delivery never happened. Preserve the durable claim
+          // and stop rather than proposing another transmission.
           return finish(envelope({
             status: 'failed',
-            message: 'The app reported that the action did not succeed.',
+            ...(sendClaim&&{verification:fence.verificationFor(entry||sendClaim)}),
+            message: sendClaim?'The provider reported that the send failed. Check Sent or Drafts before any new attempt; automatic replay is blocked.':'The app reported that the action did not succeed.',
             error: subjectDateOnly?null:boundData(res.error ?? null, 1024),
           }), 'app_failed', toolkit);
         }
         if (explicitResult ? res.resultType !== 'completed'||res.successful===false : res?.successful!==true) {
-          const entry = trackFence ? fence.markUnknown({ account, chatId, tool, exactArgs }) : null;
+          const entry = settleFence('unknown');
           return finish(envelope({ status: 'unknown', ...(entry && { verification: fence.verificationFor(entry) }), message: 'The provider did not confirm completion. Do not retry automatically.' }), 'status_unknown', toolkit);
         }
-        if (trackFence) fence.markDone({ account, chatId, tool, exactArgs });
+        settleFence('done');
         if (GMAIL_DRAFT_CREATE.has(tool) && decision.decision === 'approved') {
-          drafts.save({
-            account,
-            conversationId: draftScopeId,
-            args: exactArgs,
-            draftId: extractReturnedDraftId(res?.data ?? res),
-            schemaVersion: meta.version || '',
-          });
+          try{drafts.save({
+            account,conversationId:draftScopeId,args:exactArgs,
+            draftId:extractReturnedDraftId(res?.data??res),schemaVersion:meta.version||'',
+          });}catch{
+            return finish(envelope({status:'unknown',reason:'draft_binding_unavailable',
+              message:'The provider confirmed draft creation, but the secure reviewed-draft binding could not be saved. Check the existing draft in Gmail; do not recreate or send it automatically.'}),'draft_binding_unavailable',toolkit);
+          }
         }
         // Keep opaque IDs in a separate bounded structured list, never parse
         // tool instruction text or the truncated preview. Server receipt
@@ -1127,14 +1160,16 @@ function createComposioTools({
         return finish(envelope({ status: 'done', result: boundData(res?.data ?? publicResult ?? null, ctx.source === 'voice' ? 18 * 1024 : RESULT_BYTES), ...(references.length&&{readReferences:references}) }), 'done', toolkit);
       } catch (err) {
         const f = classifyFailure(err);
+        if(!dispatchStarted)return storageBlocked();
         if (f.kind === 'review_required' && attempt === 0) {
+          if(sendClaim&&settleFence('release'))return storageBlocked();
           // A changed version or explicit server review requires a fresh
           // manual card. Never auto-approve the retry.
           try { meta = await readMeta(tool, signal); } catch { meta = { known: false, version: null, readOnly: false, verifiedRead: false, verifiedWrite: false }; }
           continue;
         }
         if (f.ran === false) {
-          if (!meta.verifiedRead && GMAIL_TRANSMISSION.test(tool)) fence.release({ account, tool, exactArgs });
+          settleFence('release');
           return finish(envelope({
             status: 'error', reason: f.kind,
             message: FAILURE_TEXT[f.kind] || 'This action changed and needs review again. Nothing was changed.',
@@ -1144,7 +1179,7 @@ function createComposioTools({
         if (meta.verifiedRead) {
           return finish(envelope({ status: 'error', reason: 'uncertain', message: 'Could not read the result. This was a read-only action, so it is safe to try again.' }), 'uncertain_read', toolkit);
         }
-        const entry = GMAIL_TRANSMISSION.test(tool) ? fence.markUnknown({ account, chatId, tool, exactArgs }) : null;
+        const entry = settleFence('unknown');
         return finish(envelope({
           status: 'unknown',
           ...(entry && { verification: fence.verificationFor(entry) }),
@@ -1375,7 +1410,7 @@ async function runToolLoop({
         attempted.set(key,result);
         if(result.status==='done'&&batchKey(call))batches.add(batchKey(call));
         receipts.push(safeReceipt(call,result));
-        if(result.status==='unknown')stopReason=verifiedContinuationRead?'read_unavailable':'unknown';
+        if(result.status==='unknown'||result.status==='failed'&&result.verification?.autoReplayAllowed===false&&GMAIL_TRANSMISSION.test(call.args?.tool||''))stopReason=verifiedContinuationRead?'read_unavailable':'unknown';
         else if(result.reason==='schema_unverified'&&GMAIL_EXACT_WRITE_SCHEMA.has(call.args?.tool))stopReason='schema_unverified';
         else if(result.status==='not_run'||['scope_mismatch','connection_required','access_denied','session_unconfirmed'].includes(result.reason))stopReason=verifiedContinuationRead?'read_unavailable':'declined';
         else if(['done','started'].includes(result.status)||result.status==='ok'&&(call.name!=='composio_search'||Array.isArray(result.tools)&&result.tools.length&&(!result.discoveryStatus||result.discoveryStatus==='ready'))||Array.isArray(result.results)&&result.results.length)progressed=true;
