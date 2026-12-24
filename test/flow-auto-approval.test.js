@@ -156,16 +156,29 @@ test('the UI never enables auto-approval on load and shows a visible way to stop
   for(const id of ids) nodes.set(id,node());
   let value={available:true,enabled:false,expiresAt:null}; const calls=[];
   const api={autoApprovalStatus:async()=>({ok:true,...value}),autoApprovalSet:async(enabled)=>{calls.push(enabled);value={available:true,enabled,expiresAt:null,configured:enabled};return {ok:true,...value}},onAutoApprovalStatus:()=>{},onSessionChanged:()=>{}};
-  const window={api,addEventListener:()=>{}};
+  const events={}, timers=new Map(), classes=new Set();
+  const window={api,addEventListener:(name,fn)=>{events[name]=fn;}};
+  nodes.get('auto-approval-banner').classList={add:k=>classes.add(k),remove:k=>classes.delete(k)};
   const document={getElementById:id=>nodes.get(id),querySelectorAll:()=>[]};
   const source=fs.readFileSync(require.resolve('../flow-auto-approval-ui'),'utf8');
-  vm.runInNewContext(source,{window,document,Date,Math,setInterval:()=>0,setTimeout:()=>0});
+  vm.runInNewContext(source,{window,document,Date,Math,setTimeout:(fn,ms)=>{timers.set(fn,ms);return fn},clearTimeout:id=>timers.delete(id)});
+  function tick(ms){const [fn]=timers.keys();assert.equal(timers.get(fn),ms);timers.delete(fn);fn();}
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
   await flush();assert.deepEqual(calls,[]);assert.equal(nodes.get('auto-approval-banner').hidden,true);
   nodes.get('auto-approval-toggle').handlers.click();await flush();
   assert.deepEqual(calls,[true]);assert.equal(nodes.get('auto-approval-banner').hidden,false);
   nodes.get('auto-approval-stop').handlers.click();await flush();
   assert.deepEqual(calls,[true,false]);assert.equal(nodes.get('auto-approval-banner').hidden,true);
+  assert.equal(timers.size,0);
+  nodes.get('auto-approval-toggle').handlers.click();await flush();
+  tick(5000);assert.ok(classes.has('fading'));tick(180);
+  await events.focus();
+  assert.equal(nodes.get('auto-approval-banner').hidden,true);
+  assert.equal(nodes.get('auto-approval-toggle').attributes['aria-checked'],'true');
+  assert.deepEqual(calls,[true,false,true]);
+  nodes.get('auto-approval-toggle').handlers.click();await flush();
+  nodes.get('auto-approval-toggle').handlers.click();await flush();
+  events.pagehide();assert.equal(timers.size,0);
 });
 
 test('exact Google reads require the fresh connection-proof flag and narrowly match requested resources',()=>{

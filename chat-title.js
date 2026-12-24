@@ -65,11 +65,23 @@
   const deliverable=artifactFallback(prompt);if(deliverable)return deliverable;
   let text=context(prompt).replace(requestPrefix,'').trim();
   if(!text||!/[\p{L}\p{N}]/u.test(text))return 'New conversation';
+  // Collect the subject of an initial read and the goal of later steps.
+  const retrieval=/^(?:look for|search for|research|find|collect|fetch|retrieve|read|gather|review)\s+(.+)/i.exec(text);
+  if(retrieval){
+   const goal=/\b(?:compare|comparison|reconcile|match against)\b/i.test(text)?'comparison':
+    /\b(?:summari[sz]e|summary|recap|briefing)\b/i.test(text)?'summary':
+    /\b(?:pptx?|slides?|presentation|deck)\b/i.test(text)?'briefing':'';
+   const topic=retrieval[1].replace(placeholder,' ').split(/\s+(?:in|from|using|with|and then|and (?:create|make|build|compare|prepare|write|produce|summari[sz]e))\s+|[.;!?](?:\s|$)/i)[0]
+    .replace(/^(?:(?:my|the|a|an|one|two|three|four|five|six|seven|eight|nine|ten|\d+|most|latest|newest|recent|genuinely|relevant|current|available)[, ]+)+/i,'')
+    .replace(/\s+(?:confirmation )?(?:emails?|messages?|stories|articles?)$/i,'').trim();
+   if(topic&&goal&&topic.length+goal.length<MAX_TITLE)return boundedTitle(topic+' '+goal);
+   if(topic)return boundedTitle(topic);
+  }
   // Extract a subject phrase before cutting length; omit privacy placeholders
   // entirely rather than exposing the label or cutting it in half.
   const subject=text.replace(/^(?:what (?:can you tell me about|is|are)|tell me about|explain|describe|create|make|build|design|write|prepare|generate|show me|check|review|find|summari[sz]e|draft)\s+(?:an?\s+|the\s+|my\s+)?/i,'').replace(/\s+(?:with|using|that|which|including|and include|so that)\s+.+$/i,'').trim();
   if(subject)text=subject;
-  return boundedTitle(text.replace(placeholder,' ').replace(/\s+/g,' ').trim().split(/\s+/).slice(0,6).join(' '))||'New conversation';
+  return boundedTitle(text.replace(placeholder,' ').replace(/\s+/g,' ').trim())||'New conversation';
  }
  function recoverSavedTitle(title,state,prompt){
   // Only repair the known malformed auto-title shape. Preserve generated,
@@ -90,6 +102,7 @@
   const digits=label.match(/\b\d+\b/g)||[];if(digits.some(n=>!String(source||'').includes(n)))return '';
   if(artifactRequest(source)&&/^(?:downloadable|editable|create|make|generate|prepare|\d{1,3}\s*(?:[-\u2013]\s*\d{1,3}\s*)?(?:[- ]?pages?|[- ]?slides?))\b/i.test(label))return '';
   const lower=String(source||'').toLocaleLowerCase();
+  if(lower.length>label.length && lower.startsWith(label.toLocaleLowerCase()) && /^(?:look for|research|please|can you|find|create|make|generate|prepare|give me)\b/i.test(label))return '';
   const topic=label.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu)||[];
   if(!topic.some(word=>!['the','and','for','new','how','about','with','this','request','conversation'].includes(word)&&lower.includes(word)))return '';
   const possessive=label.match(/(?:^|\s)([\p{L}][\p{L}.-]{1,})['\u2019]s\b/gu)||[];
@@ -104,7 +117,7 @@
    const text=context(prompt),scope=getScope?.();if(!text||scope==null)return null;
    const deferred=()=>reportDeferral&&getScope?.()===scope?{status:'deferred'}:null;
    if(!isAvailable()||active)return deferred();
-   let dispatched=false;
+   let dispatched=false,retryable=false;
    const controller=new AbortController(),entry={scope,controller};active=entry;
    const timer=setTimeout(()=>controller.abort(),timeoutMs+idleDelayMs);timer.unref?.();
    let idleTimer;
@@ -115,11 +128,13 @@
      if(active!==entry||controller.signal.aborted||!isAvailable()||getScope?.()!==scope)return null;
      dispatched=true;
      return generate({text,systemInstruction:SYSTEM,signal:controller.signal,tools:[]});
-    }).then(result=>validate(result?.text,text)||null,()=>null);
+    }).then(result=>validate(result?.text,text)||null,error=>{
+     retryable=!error?.requestId&&(error?.preAdmissionConcurrent===true||error?.preAdmissionStarting===true);
+     return null;
+    });
     const title=await Promise.race([job,stopped]);
     if(!dispatched)return deferred();
-    // Once a provider request starts, any failure, invalid text, timeout, or
-    // cancellation is terminal. Never repeat an allocated title request.
+    if(retryable&&active===entry&&!controller.signal.aborted)return deferred();
     return active===entry&&!controller.signal.aborted&&isAvailable()&&getScope?.()===scope?title:null;
    }finally{clearTimeout(idleTimer);clearTimeout(timer);controller.signal.removeEventListener('abort',abort);if(active===entry)active=null;}
   }

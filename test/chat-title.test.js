@@ -67,3 +67,20 @@ test('only proven pre-dispatch deferral is differentiated for the renderer; disp
  fail=false;const started=g.request('Create a Java roadmap',{reportDeferral:true});while(!resolveProvider)await new Promise(r=>setTimeout(r,2));g.cancel();assert.equal(await started,null);assert.equal(calls,2);resolveProvider({text:'Java Roadmap'});
  clearTimeout(keep);
 });
+
+test('retrieval and research titles identify the deliverable and reject leading fragments',()=>{
+ const mail='Look for my five most recent job application confirmation emails in Gmail. Compare them with the Job Application Tracker spreadsheet and create a downloadable PDF summary.';
+ const news='Research three recent, genuinely relevant AI industry stories and create a five-slide PPTX';
+ assert.equal(fallback(mail),'Job application comparison');
+ assert.equal(fallback(news),'AI industry briefing');
+ assert.equal(validate('Research three recent, genuinely relevant AI',news),'');
+ assert.equal(validate('Look for my five most recent',mail),'');
+ assert.equal(fallback('Find the latest sales reports and summarize them'),'Sales reports summary');
+});
+test('title retry requires a proven typed pre-admission receipt, not an HTTP proxy status',async()=>{
+ let requestId,preAdmissionStarting=false;
+ const g=createGenerator({getScope:()=>1,generate:async()=>{throw Object.assign(Error(),{status:503,requestId,preAdmissionStarting});}});
+ assert.equal(await g.request('Explain concurrency',{reportDeferral:true}),null);
+ preAdmissionStarting=true;assert.deepEqual(await g.request('Explain concurrency',{reportDeferral:true}),{status:'deferred'});
+ requestId='allocated';assert.equal(await g.request('Explain concurrency',{reportDeferral:true}),null);
+});

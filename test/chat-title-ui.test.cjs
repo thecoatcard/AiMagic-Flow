@@ -29,9 +29,17 @@ if(!process.versions.electron){require('node:test')('real Electron AI conversati
  const guide='Create a downloadable 8-10 page PDF titled \u201cSoftware Testing Study Guide\u201d. Write substantive notes and include code.';
  const firstAttempt=await start(guide);const guideId=await run('activeConversationId');
  assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Software Testing Study Guide');
+ send(firstAttempt,'chat:artifact-recovery','resume');
  await finish(firstAttempt,'Could not finish part 2. Retry the exact request to resume one validated group.');
+ await wait("document.querySelector('.flow-artifact-retry')");
+ await run('startNewChat();openConversation('+JSON.stringify(guideId)+')');
+ await wait("document.querySelector('.flow-artifact-retry')");
+ await run("document.getElementById('aiMagic-chat-input').value='draft';document.querySelector('.flow-artifact-retry').click()");
+ assert.equal(await run("document.getElementById('aiMagic-chat-input').value"),'draft');
+ await run("document.getElementById('aiMagic-chat-input').value='';document.querySelector('.flow-artifact-retry').click()");
+ assert.equal(await run("document.getElementById('aiMagic-chat-input').value"),guide);
  await delay(80);assert.equal(titles.length,7);
- const exactRetry=await start(guide,false);await finish(exactRetry,'Created completed merged PDF.');await delay(80);
+ const exactRetry=await start(guide,false);assert.equal(requests.at(-1).artifactResumeOnly,true);assert.equal(requests.at(-1).conversationId,guideId);assert.equal(requests.at(-1).prompt,guide);await finish(exactRetry,'Created completed merged PDF.');await delay(80);
  assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Software Testing Study Guide');
  assert.equal(await run("conversations.find(c=>c.id===activeConversationId).titleState"),'fallback');
  assert.equal(titles.length,7); // No unnecessary background model call for an explicit title.

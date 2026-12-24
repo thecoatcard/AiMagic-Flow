@@ -178,3 +178,24 @@ test('SVG visual skill follows genuine current visual requests, not code, quotes
  const q='make a detailed daigram using svg on population growth of india';assert.match(r.guidance(q),/Visual Explanations guidance:/);assert.doesNotMatch(r.guidance(q,undefined,{mode:'quick'}),/Visual Explanations/);assert.doesNotMatch(r.guidance(q,'pptx'),/Visual Explanations/);
  const applied=[];const tracker=require('../flow-skills').createSkillReceiptTracker((id)=>applied.push(id));tracker.observe(tracker.remember(r.guidanceDetails(q)));assert.deepEqual(applied,[id]);r.set({id,enabled:false});assert.doesNotMatch(r.guidance(q),/Visual Explanations/);h.account('other');assert.match(r.guidance(q),/Visual Explanations/);
 });
+
+test('installed Visual Explanations exposes the exact production graph schema and a renderer-valid example',()=>{
+ const r=fixture().registry;
+ const {DIAGRAM_EXAMPLE,DIAGRAM_SPEC_GUIDANCE,parseDiagramSpec,renderDiagramSpec}=require('../chat-diagram-spec');
+ const {VISUAL_FORMAT_GUIDANCE}=require('../flow-visual-format-guide');
+ const {CHAT_VISUAL_NOTE}=require('../flow-assistant-answer-policy');
+ const task='Draw a diagram explaining a dependency hierarchy using SVG';
+ const details=r.guidanceDetails(task);
+ const active=details.entries.find(x=>x.id==='aimagic-visual-explanations');
+ assert.ok(active);assert.ok(active.fragment.includes(VISUAL_FORMAT_GUIDANCE));assert.ok(CHAT_VISUAL_NOTE.includes(DIAGRAM_SPEC_GUIDANCE));
+ assert.ok(active.fragment.includes(DIAGRAM_EXAMPLE));assert.ok(parseDiagramSpec(DIAGRAM_EXAMPLE));
+ const svg=renderDiagramSpec(DIAGRAM_EXAMPLE);assert.ok(require('../chat-asset-download').validateSvg(svg));
+ assert.equal((svg.match(/<polygon /g)||[]).length,2);
+ assert.match(active.fragment,/2-20 objects/);assert.match(active.fragment,/1-26 objects/);
+ assert.match(active.fragment,/10 levels, at most 5 nodes per level/);
+ assert.match(active.fragment,/No cycles/);assert.match(active.fragment,/no comments, prose, trailing commas or extra properties/);
+ for(const prompt of ['Show me the SVG source code','Write Mermaid source code','Create a PDF with a diagram'])assert.ok(!r.guidanceDetails(prompt).entries.some(x=>x.id==='aimagic-visual-explanations'));
+ const deck=r.guidanceDetails('Create an editable PPTX showing the service hierarchy','pptx');
+ assert.ok(deck.entries.find(x=>x.id==='aimagic-visual-presentation')?.fragment.includes('Do not place chat flow-svg fences'));
+ assert.ok(!deck.entries.some(x=>x.id==='aimagic-visual-explanations'));
+});

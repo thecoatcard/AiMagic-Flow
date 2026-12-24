@@ -19,15 +19,18 @@ if(!process.versions.electron){
   session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>reply({cancel:true}));
   const root=path.resolve(__dirname,'..'),w=new BrowserWindow({show:false,width:900,height:700,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,backgroundThrottling:false}});
   const user=(email)=>({authenticated:true,phase:'authenticated',email,baseUrl:'https://gateway.example.invalid'});
-  let account=user('first@example.invalid'),callId='',serial=0;
+  let account=user('first@example.invalid'),callId='',conversationId='',serial=0;
+  const requestedIds=[];
+  const card={id:'a1b2c3d4-e5f6-47ab-88ab-0123456789ab',name:'voice-fixture.pdf',format:'pdf',bytes:1024,expiresAt:Date.now()+60000};
   const send=e=>w.webContents.send('voice:event',e);
-  const state=(s)=>send({type:'state',state:s,chatId:callId,muted:false,busy:false});
+  const state=(s)=>send({type:'state',state:s,chatId:callId,conversationId,muted:false,busy:false});
   const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
   const handlers={
    'auth:session-status':()=>account,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
    'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
    'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,enabled:false,available:true}),
-   'dictation:status':()=>({state:'hidden'}),'voice:start':()=>{callId='voice-test-'+(++serial);state('listening');return{ok:true,chatId:callId}},
+   'dictation:status':()=>({state:'hidden'}),'voice:start':requested=>{requestedIds.push(requested??null);callId='voice-test-'+(++serial);conversationId=requested||require('node:crypto').randomUUID();state('listening');return{ok:true,chatId:callId,conversationId}},
+   'chat:file-info':id=>account.email==='first@example.invalid'&&id===card.id?card:null,
    'voice:end':()=>{state('idle');return{ok:true}},'voice:mute':()=>({ok:true}),
   };
   for(const [ch,fn] of Object.entries(handlers))ipcMain.handle(ch,(_e,...args)=>fn(...args));
@@ -43,7 +46,7 @@ if(!process.versions.electron){
   await run("chatHistory=[{role:'user',text:'Legacy typed history'}];saveChatHistory();");
   const oldId=await run('activeConversationId');
   await start();
-  assert.notEqual(await run('activeConversationId'),oldId);
+  assert.notEqual(await run('activeConversationId'),oldId);assert.equal(requestedIds[0],null);assert.equal(await run('activeConversationId'),conversationId);
   caption('input','1','interim fragment');caption('input','1','final display');
   send({type:'notice',chatId:callId,message:'Working on request'});
   await delay(60);assert.deepEqual(await getScoped(),[]);
@@ -96,17 +99,23 @@ if(!process.versions.electron){
   assert.ok(await run("conversations.some(c=>c.id==="+JSON.stringify(voiceId)+")"));
   await run('openConversation('+JSON.stringify(voiceId)+')');
   await start();
-  assert.equal(await run('voiceBinding.conversationId'),voiceId,'resume an owned conversation, not a second copy');
+  assert.equal(await run('voiceBinding.conversationId'),voiceId,'resume an owned conversation, not a second copy');assert.equal(requestedIds.at(-1),voiceId);
   commit('input','1','Third private request');await wait("conversations.find(c=>c.id==="+JSON.stringify(voiceId)+").messages.length===5");
+  const documentEvent={type:'document-ready',chatId:callId,id:'document-2',card,text:'Downloadable PDF is ready.'};
+  send(documentEvent);send(documentEvent);
+  await wait("conversations.find(c=>c.id==="+JSON.stringify(voiceId)+").messages.length===6");
+  await delay(40);assert.equal(await run("document.querySelectorAll('.generated-file').length"),1);
+  assert.deepEqual((await getScoped())[0].messages.at(-1).fileIds,[card.id]);
   await changeAccount(user('second@example.invalid'));
   commit('output','2','stale across account switch');await delay(60);
   const first=JSON.parse(await run('localStorage.getItem('+JSON.stringify(ownerKey)+')'));
-  assert.equal(first[0].messages.length,5);
-  assert.deepEqual(await getScoped(),[]);
+  assert.equal(first[0].messages.length,6);assert.deepEqual(first[0].messages.at(-1).fileIds,[card.id]);
+  assert.deepEqual(await getScoped(),[]);assert.ok(!(await run('document.body.textContent')).includes(card.name));
   await start();commit('input','1','Second account retained');
   await wait("conversations.some(c=>c.title==='Second account retained')");
   await run("document.getElementById('voice-end').click()");await wait("liveVoiceState==='idle'");
   await changeAccount(user('first@example.invalid'));
+  await run('openConversation('+JSON.stringify(voiceId)+')');await wait("document.querySelector('.generated-file strong')?.textContent==="+JSON.stringify(card.name));assert.equal(await run("document.querySelectorAll('.generated-file').length"),1);
   await run("document.getElementById('chat-history-clear').click()");
   await wait("conversations.length===0");
   assert.deepEqual(JSON.parse(await run('localStorage.getItem('+JSON.stringify(ownerKey)+')')),[]);

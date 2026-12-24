@@ -30,9 +30,9 @@ test('real native 120-slide editable file, one coherent theme, atomic persistenc
 test('failed part retains only validated groups and can resume exact same account request without replay',async()=>{
  a.clearLongCheckpoints();let calls=0,saves=0;const scope='fixture-scope';const opts={format:'pptx',prompt,guidance:'',resumeScope:scope,currentScope:()=>scope,store:{create:async(raw)=>{saves++;return a.parsePlan(raw,'pptx',{assembledDeck:true});}}};
  await assert.rejects(a.generateArtifact({...opts,stream:async p=>{calls++;return fixture(p,{wrong:calls>=3});}}),e=>e.code==='FLOW_ARTIFACT_PLAN_INVALID'&&e.resumeParts===2);
- assert.equal(saves,0);assert.equal(calls,4);
+ assert.equal(saves,0);assert.equal(calls,5); // late invalid group is split once before pausing
  const firsts=[];const result=await a.generateArtifact({...opts,stream:async p=>{firsts.push(JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0]);return fixture(p);}});
- assert.equal(firsts[0],21);assert.equal(firsts.length,10);assert.equal(result.card.slides.length,120);assert.equal(result.longPptx.resumedParts,2);assert.equal(saves,1);a.clearLongCheckpoints();
+ assert.equal(firsts[0],21);assert.equal(firsts.length,11);assert.equal(result.card.slides.length,120);assert.equal(result.longPptx.resumedParts,2);assert.equal(saves,1);a.clearLongCheckpoints();
 });
 test('rejects duplicated or unrelated group and never persists an incomplete deck',async()=>{
  for(const opt of [{omit:true},{omitTopics:true},{duplicate:true}]){let saves=0,calls=0;await assert.rejects(a.generateArtifact({format:'pptx',prompt,stream:async p=>{calls++;return fixture(p,opt);},store:{create:()=>{saves++;}}}),{code:'FLOW_ARTIFACT_PLAN_INVALID'});assert.equal(calls,3);assert.equal(saves,0);}
@@ -246,4 +246,101 @@ test('planner instruction UTF-8 cap never clips mandatory schema, safety or retr
  dispatches=0;saves=0;
  await assert.rejects(a.generateArtifact({format:'pptx',prompt,guidance,stream:async()=>{dispatches++;return {text:'malformed fixture'};},store}),err=>err.documentReason==='guidanceLimit');
  assert.equal(dispatches,1);assert.equal(saves,0);
+});
+test('one bad visual repairs only that slide while preserving valid siblings',async()=>{
+ let calls=0;
+ const result=await a.generateArtifact({format:'pptx',prompt,stream:async p=>{
+   calls++;
+   if(calls===2){
+     const context=JSON.parse(p.text.split('\n')[0]);
+     assert.deepEqual(context.slideRange,[3,3]);assert.equal(context.siblingTitles.length,9);
+     return {text:JSON.stringify({filename:'Patch.pptx',title:'Patch',theme:'forest',slides:[{title:'Repaired',body:'The third concept'}]})};
+   }
+   const response=fixture(p);
+   if(calls===1){
+     const plan=JSON.parse(response.text);
+     plan.slides[2].visual={kind:'unknown'};response.text=JSON.stringify(plan);
+   }
+   return response;
+ },store:{create:async raw=>a.parsePlan(raw,'pptx',{assembledDeck:true})}});
+ assert.equal(calls,13);
+ assert.equal(result.card.slides.length,120);
+ assert.deepEqual(result.card.slides.slice(0,4).map(s=>s.title),['Topic 1','Topic 2','Repaired','Topic 4']);
+});
+
+test('parallel slide synthesis uses stable ordinal ranges, durable receipts, and one native assembled file',async()=>{
+ a.clearLongCheckpoints();
+ const scope='deck-wave-owner/chat',disk=new Map(),calls=[],finished=[];let workers=0,max=0,published=0;
+ const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const store=a.makeStore({owner:()=>'fixture'});
+ const result=await a.generateArtifact({format:'pptx',prompt,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,
+  store:{create:async(...args)=>{published++;return store.create(...args);}},
+  stream:async p=>{
+   const first=JSON.parse(p.text.split('\n')[0]).slideRange[0];calls.push(first);max=Math.max(max,++workers);
+   if(first===11||first===21)assert.equal([...disk.values()][0].value.wave.length,2);
+   await new Promise(r=>setTimeout(r,first===11?35:5));workers--;finished.push(first);return fixture(p);
+  }});
+ assert.equal(max,2);assert.equal(result.orchestratorMetrics.maxConcurrentCalls,2);assert.deepEqual(calls,Array.from({length:12},(_,i)=>10*i+1));
+ assert.ok(finished.indexOf(21)<finished.indexOf(11));assert.equal(published,1);assert.equal(result.card.slideCount,120);assert.equal(disk.size,0);
+ const bytes=(await store.read(result.card.id)).bytes,zip=await JSZip.loadAsync(bytes);
+ assert.equal(Object.keys(zip.files).filter(p=>/^ppt\/slides\/slide\d+\.xml$/.test(p)).length,120);
+ assert.match(await zip.file('ppt/slides/slide21.xml').async('string'),/Topic 21/);
+});
+test('deck worker uncertainty never replays a validated sibling or writes a partial presentation',async()=>{
+ a.clearLongCheckpoints();
+ const disk=new Map(),scope='deck-wave-owner/chat',ID='11111111-1111-4111-8111-111111111111',calls=[];let published=0;
+ const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const opts={format:'pptx',prompt,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,
+ store:{create:async(raw,fmt,opts)=>{published++;return a.parsePlan(raw,fmt,opts);}}};
+ await assert.rejects(a.generateArtifact({...opts,stream:async p=>{
+  const first=JSON.parse(p.text.split('\n')[0]).slideRange[0];calls.push(first);
+  if(first===11){await new Promise(r=>setTimeout(r,20));throw Object.assign(Error('provider diagnostic'),{code:'OUTCOME_UNKNOWN',requestId:ID,state:'DISPATCHING'});}
+  return fixture(p);
+ }}),e=>e.deckRecovery==='ambiguous');
+ assert.deepEqual(calls,[1,11,21]);assert.equal(published,0);
+ const wave=[...disk.values()][0].value.wave;assert.equal(wave[0].pause.requestId,ID);assert.equal(wave[1].state,'validated');
+ for(let probe=0;probe<3;probe++){
+   a.clearLongCheckpoints();
+   await assert.rejects(a.generateArtifact({...opts,resumeOnly:true,lookupRequestStatus:async()=>({request_id:ID,operation:'flow_chat',state:'DISPATCHING'}),stream:async()=>assert.fail('no replay')}),e=>e.deckRecovery==='pending');
+   assert.equal([...disk.values()][0].value.resumes,0,'read-only status checks must not exhaust worker recovery');
+ }
+ a.clearLongCheckpoints();calls.length=0;
+ const result=await a.generateArtifact({...opts,resumeOnly:true,lookupRequestStatus:async()=>({request_id:ID,operation:'flow_chat',state:'FAILED'}),stream:async p=>{
+  calls.push(JSON.parse(p.text.split('\n')[0]).slideRange[0]);return fixture(p);
+ }});
+ assert.equal(calls[0],11);assert.ok(!calls.includes(21));assert.ok(!calls.includes(1));assert.equal(calls.length,10);
+ assert.equal(result.card.slides.length,120);assert.equal(published,1);assert.equal(disk.size,0);
+});
+
+
+test('outline is retried once after a known terminal provider interruption, not after uncertain delivery',async()=>{
+ const request='Create a PowerPoint presentation with exactly 100 slides about Java. Use a forest theme.';
+ let outlineCalls=0;
+ const result=await a.generateArtifact({format:'pptx',prompt:request,store:{create:async(raw,fmt,opts)=>a.parsePlan(raw,fmt,opts)},stream:async p=>{
+  const context=JSON.parse(p.text.split('\n')[0]);
+  if(context.groups){
+   if(++outlineCalls===1)throw Object.assign(Error('terminal'),{code:'PROVIDER_INTERRUPTED'});
+   return {text:JSON.stringify({title:'Java course',parts:Array.from({length:context.groups},(_,i)=>({heading:'Java topic '+i,detail:'Details '+i}))})};
+  }
+  return fixture(p);
+ }});
+ assert.equal(outlineCalls,2);assert.equal(result.card.slides.length,100);
+});
+test('a cross-worker duplicate slide triggers repair of only the offending group before merge',async()=>{
+ a.clearLongCheckpoints();
+ const scope='duplicate-wave-owner/chat',disk=new Map(),calls=[];
+ const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ let secondAttempt=0;
+ const result=await a.generateArtifact({format:'pptx',prompt,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,
+  store:{create:async(raw,fmt,opts)=>a.parsePlan(raw,fmt,opts)},stream:async p=>{
+   const context=JSON.parse(p.text.split('\n')[0]),first=context.slideRange[0];calls.push(first);
+   const response=fixture(p);
+   if(first===11||first===21&&++secondAttempt===1){
+    const raw=JSON.parse(response.text);raw.slides[0]={title:'Shared concept',body:'Repeated across workers',notes:context.group+' '+context.assignedTopics.join(' ')};response.text=JSON.stringify(raw);
+   }
+   return response;
+  }});
+ assert.equal(calls.filter(n=>n===11).length,1);assert.equal(calls.filter(n=>n===21).length,2);
+ assert.equal(result.card.slides.filter(s=>s.title==='Shared concept').length,1);
+ assert.equal(result.card.slides.length,120);assert.equal(disk.size,0);
 });

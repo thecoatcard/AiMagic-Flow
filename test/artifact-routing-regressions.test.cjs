@@ -107,3 +107,51 @@ test('follow-up PDF and DOCX copy the previous answer locally; decks use design 
  assert.equal(exact.source,'history');assert.equal(exact.synthesize,undefined);
  assert.equal(routeFiles('Make a PDF of my emails').synthesize,undefined);
 });
+test('comparison inputs stay scoped to Gmail and a unique spreadsheet, output determined separately',()=>{
+ const a=require('../chat-artifacts');
+ const prompt='Look for my five most recent job application confirmation emails in Gmail. Compare them with the Job Application Tracker spreadsheet and create a downloadable PDF summary. Read only; do not send emails or change the spreadsheet.';
+ const route=routeFiles(prompt);
+ assert.deepEqual(route.formats,['pdf']);assert.equal(route.limit,5);assert.deepEqual(route.apps,['GMAIL','GOOGLESHEETS']);
+ assert.deepEqual(routeFiles('Create a DOCX report comparing my Gmail receipts with the Orders spreadsheet.').formats,['docx']);
+ assert.ok(routeFiles(prompt.replace('do not send','send')).error);
+ for(const duplicate of [false,true]){
+   const scope=a.comparisonScope(prompt,5);
+   const allows=(tool,args)=>scope.allows({tool,arguments:args});
+   assert.equal(allows('GMAIL_SEND_EMAIL',{}),false);
+   assert.equal(allows('GMAIL_FETCH_EMAILS',{query:'application',max_results:6}),false);
+   assert.equal(allows('GMAIL_FETCH_EMAILS',{query:'in:anywhere',max_results:5}),false);
+   assert.equal(allows('GMAIL_FETCH_EMAILS',{query:'job application confirmation',max_results:5,page_token:'private'}),false);
+   assert.equal(allows('GMAIL_FETCH_EMAILS',{query:'job application confirmation',max_results:5}),true);
+   assert.deepEqual(scope.record('GMAIL_FETCH_EMAILS',{messages:[{subject:'Application',snippet:'Received by Meridian'},{subject:'Private',snippet:'Hidden'}]}),{verifiedMessages:1});
+   const name='Job Application Tracker';
+   assert.equal(allows('GOOGLESHEETS_SEARCH_SPREADSHEETS',{query:'Tracker',search_type:'name',max_results:5}),false);
+   assert.equal(allows('GOOGLESHEETS_SEARCH_SPREADSHEETS',{query:name,search_type:'name',max_results:5}),true);
+   scope.record('GOOGLESHEETS_SEARCH_SPREADSHEETS',{files:duplicate?[{name,id:'1'},{name,id:'2'}]:[{name,id:'1'}]});
+   assert.equal(allows('GOOGLESHEETS_VALUES_GET',{spreadsheet_id:'2'}),false);
+   scope.record('GOOGLESHEETS_GET_SHEET_NAMES',{sheet_names:['Applications','Interviews']});
+   assert.equal(allows('GOOGLESHEETS_VALUES_GET',{spreadsheet_id:'1',range:'Applications!A1:X1000'}),false);
+   assert.equal(allows('GOOGLESHEETS_VALUES_GET',{spreadsheet_id:'1',range:'Applications!A1:L100'}),!duplicate);
+   scope.record('GOOGLESHEETS_VALUES_GET',{range:'Tracker',values:[['Company','Status','Notes'],['Meridian','Applied','Private'],['Private','Hidden']]});
+   const evidence=scope.evidence();assert.equal(evidence.length,duplicate?0:2);
+   assert.doesNotMatch(JSON.stringify(evidence),/Hidden|Private/);
+ }
+});
+
+test('job email comparison never leaks or misreports a different role at the same employer',()=>{
+ const {comparisonScope}=require('../chat-artifacts');
+ const prompt='Look for my five most recent job application confirmation emails in Gmail. Compare them with the Job Application Tracker spreadsheet and create a downloadable PDF summary.';
+ function collect(subject,rows){
+   const scope=comparisonScope(prompt,5);
+   scope.record('GMAIL_FETCH_EMAILS',{messages:[{subject,snippet:'Application received and confirmed'}]});
+   scope.record('GOOGLESHEETS_SEARCH_SPREADSHEETS',{files:[{name:'Job Application Tracker',id:'1'}]});
+   scope.record('GOOGLESHEETS_GET_SHEET_NAMES',{sheet_names:['Applications']});
+   scope.record('GOOGLESHEETS_VALUES_GET',{values:[['Company','Role','Status'],...rows]});
+   return scope.evidence();
+ }
+ const rows=[['Acme','Software Engineer','Applied'],['Acme','Account Manager','Rejected']];
+ const resolved=collect('Acme Software Engineer application confirmation',rows);
+ assert.match(JSON.stringify(resolved),/Software Engineer/);
+ assert.doesNotMatch(JSON.stringify(resolved),/Account Manager|Rejected/);
+ assert.deepEqual(collect('Acme application confirmation',rows),[]);
+ assert.deepEqual(collect('Acme Software Engineer application confirmation',[rows[1]]),[]);
+});

@@ -2,12 +2,13 @@ const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, cl
 const { spawn } = require('child_process');
 const { showAutoConsentDialog } = require('./flow-consent-dialog');
 const { createChatAssetDownload } = require('./chat-asset-download');
+const {artifactConcurrencyFromCapabilities}=require('./artifact-worker-wave');
 const { createArtifactOpener } = require('./chat-artifact-open');
 const { createScheduledTasks } = require('./scheduled-tasks-device');
 const { showTaskReviewDialog } = require('./flow-task-review-dialog');
 const { FOLLOWUP_RESEARCH_NOTE } = require('./flow-progress-policy');
 const { wantsSvgSource } = require('./svg-source-intent');
-const {explicitFlowchartAnswer,prepareVisualRegeneration,runVisualRegeneration,UNRECOVERED}=require('./chat-visual-regeneration');
+const {explicitFlowchartAnswer,prepareVisualRegeneration,runVisualRegeneration,completedVisualRepairPlan,repairCompletedVisual,UNRECOVERED}=require('./chat-visual-regeneration');
 const { composeAssistantInstruction, assistantModeNote, CHAT_VISUAL_NOTE, FINAL_EVIDENCE_NOTE } = require('./flow-assistant-answer-policy');
 const fs = require('fs');
 const path = require('path');
@@ -1131,6 +1132,46 @@ async function* streamFlowChatChunks(params, stream = streamFlowChat) {
 
 // Live Voice (plan phase 3). Spoken app requests use the same tools and approvals as text chat. Gate: liveVoice.
 liveVoiceService = createLiveVoiceService({
+  generateDocument:async({prompt,format,history,active,signal,progress,conversationId})=>{
+    const generation=sessionGuard.current(),owner=approvalAccount();
+    const scopedId=typeof conversationId==='string'&&/^(?:voice-chat-voice-)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(conversationId);
+    const scope=JSON.stringify([gatewayAuth.baseUrl,owner,conversationId]);
+    const current=()=>!!owner&&scopedId&&active()&&!signal?.aborted&&sessionGuard.isCurrent(generation)&&owner===approvalAccount()&&!signingOut;
+    const route=files.routeFiles(prompt);
+    // Re-evaluate the finalized request in main, without trusting voice-model
+    // tool arguments. Private inputs and multiple deliverables stay in chat.
+    if(!current()||!route||route.error||!['model','history'].includes(route.source)||route.formats?.length!==1||route.formats[0]!==format||!Object.hasOwn(files.FORMATS,format))return null;
+    const checkpointStore={
+      get:async key=>current()?privateVault.get('artifact-checkpoint',key):null,
+      put:async(key,record)=>{if(!current())throw Error('Voice artifact scope changed.');privateVault.put('artifact-checkpoint',key,record);},
+      remove:async key=>{if(current())privateVault.remove('artifact-checkpoint',key);},
+    };
+    const common={format,prompt,signal,history:[],store:generatedFiles,
+      guidance:skills.guidanceDetails(prompt,format).text,auth:requireSignedInGatewayAuth(),
+      runStage:(label,task)=>{if(!current())return null;progress(label);return task();},
+      stream:async params=>{
+        if(!current())return {aborted:true};
+        const output=await streamFlowChat(params);
+        return current()?output:{aborted:true};
+      }};
+    let result;
+    if(route.source==='history'){
+      const evidence=files.historyArtifactEvidence(normalizeHistory(history));
+      if(!evidence.length)return null;
+      result=await files.generateHistoryArtifact({...common,evidence,synthesize:!!route.synthesize});
+    }else result=await files.generateArtifact({...common,resumeScope:scope,currentScope:()=>current()?scope:null,checkpointStore,
+      lookupRequestStatus:async({requestId,signal:lookupSignal})=>{
+        if(!current())return null;
+        const bounded=AbortSignal.any([signal,AbortSignal.timeout(3000),...(lookupSignal?[lookupSignal]:[])]);
+        const status=await fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId,signal:bounded});
+        return current()&&!bounded.aborted?status:null;
+      }});
+    if(!result?.card?.id||!current())return null;
+    const usage=normalizeUsage(result.usage);
+    if(usage)flowEngine.recordUsage(usage);
+    const verified=await generatedFiles.read(result.card.id);
+    return current()&&verified?.card?.format===format&&verified.card.id===result.card.id&&verified.bytes?.length===verified.card.bytes?verified.card:null;
+  },
   skillHint: (text, context) => skills.voiceHint(text, context),
   ipcMain,
   fromMainWindow: (e) => !!win && !win.isDestroyed() && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame,
@@ -1162,7 +1203,7 @@ const chatTitleGenerator = require('./chat-title').createGenerator({
 });
 const toolContinuations = new Map();
 const continuationIntent = text => /^(?:please\s+)?(?:continue|keep going|carry on|finish (?:it|the rest)|resume)(?:\s+please)?[.!?]*$/i.test(String(text||'').trim());
-async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId, visualRepair }, quick = null) {
+async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId, visualRepair, artifactResumeOnly }, quick = null) {
   chatTitleGenerator.cancel();
   const generation = sessionGuard.current();
   const emit = (channel, value) => {
@@ -1223,7 +1264,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     }
   }
   const normalizedHistory = normalizeHistory(allTurns);
-  const continuationKey=!quick&&typeof conversationId==='string'&&/^[a-f0-9-]{16,80}$/i.test(conversationId)?generation+':'+conversationId:null;
+  const continuationKey=!quick&&typeof conversationId==='string'&&/^(?:voice-chat-voice-)?[a-f0-9-]{16,80}$/i.test(conversationId)?generation+':'+conversationId:null;
   for(const[key,value]of toolContinuations)if(Date.now()-value.at>15*60_000||!key.startsWith(generation+':'))toolContinuations.delete(key);
   let continuation=null;
   let blockedSavedAt=null,blockedLastPrompt=null;
@@ -1286,7 +1327,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     toolContinuations.set(continuationKey,saved);
     return true;
   }
-  const runAppsChat = async ({ useApps, controlDeclarations, exportApp, evidence }) => {
+  const runAppsChat = async ({ useApps, controlDeclarations, exportApp, evidence, comparison }) => {
     const result = await runToolLoop({
       prompt,
       history: normalizedHistory,
@@ -1312,7 +1353,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
           model: 'text_fast',
           text,
-          systemInstruction: buildSystemInstruction(exportApp?'Collect only the requested '+exportApp+' data via verified read tools for local export. For an unfiltered Gmail request fetch at most 10 messages with max_results and query in:inbox. Do not write, browse or format a document.':'',assistantModeNote({mode:quick?'quick':'chat',apps:useApps,web:!exportApp,control:controlDeclarations.length>0,exportApp,final}), FOLLOWUP_RESEARCH_NOTE, useApps ? APPS_SYSTEM_NOTE : '', useApps ? skillReceipts.remember(skills.systemNoteDetails(continuation?.originalPrompt || prompt, NOTION_LONG_WRITE_NOTE, true)) : '', continuationIntent(prompt)?'On a continuation, verify the existing destination before any new write, never recreate a page or repeat earlier changes, and ask for confirmation if prior execution is uncertain.':'', controlDeclarations.length ? CONTROL_ROUTING_NOTE : '', final ? APPS_FINAL_NOTE : ''),
+          systemInstruction: buildSystemInstruction(exportApp?(comparison?'Read only '+exportApp+' for the comparison. Use GMAIL_FETCH_EMAILS for Gmail or GOOGLESHEETS_SEARCH_SPREADSHEETS for Sheets, with exactly these arguments: '+comparison.request(exportApp)+'. For Sheets then use GOOGLESHEETS_GET_SHEET_NAMES and GOOGLESHEETS_VALUES_GET with the returned arguments. No other actions.':'Collect only the requested '+exportApp+' data via verified read tools for local export. For an unfiltered Gmail request fetch at most 10 messages with max_results and query in:inbox. Do not write, browse or format a document.'):'',assistantModeNote({mode:quick?'quick':'chat',apps:useApps,web:!exportApp,control:controlDeclarations.length>0,exportApp,final}), FOLLOWUP_RESEARCH_NOTE, useApps ? APPS_SYSTEM_NOTE : '', useApps ? skillReceipts.remember(skills.systemNoteDetails(continuation?.originalPrompt || prompt, NOTION_LONG_WRITE_NOTE, true)) : '', continuationIntent(prompt)?'On a continuation, verify the existing destination before any new write, never recreate a page or repeat earlier changes, and ask for confirmation if prior execution is uncertain.':'', controlDeclarations.length ? CONTROL_ROUTING_NOTE : '', final ? APPS_FINAL_NOTE : ''),
           history: turnHistory,
           images: turnImages || [],
           tools: [],
@@ -1325,6 +1366,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         // The review event is on a separate channel. Publish buffered answer text first.
         eventBatcher?.flush();
         if(exportApp&&!['composio_search','composio_propose_action'].includes(call.name))return {status:'not_run'};
+        if(comparison&&call.name==='composio_propose_action'&&!comparison.allows(call.args||{}))return {status:'not_run',reason:'scope_mismatch'};
         if (call.name === 'control_start') {
           // Control can perform external changes later in the same request.
           const prior = potentialWrite;
@@ -1340,6 +1382,10 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           const out = await composioTools.handle(call, { ...ctx, readOnlyExport:exportApp,
             onContinuationRead:value=>{verifiedRead=value===true;ctx.onContinuationRead?.(value);},
             beforeWrite:()=>persistTask({blocked:true}), onPotentialWrite: () => { potentialWrite = true; } });
+          if(comparison&&call.name==='composio_propose_action'){
+            const receipt=verifiedRead&&out.status==='done'&&out.result&&comparison.record(call.args.tool,out.result);
+            return receipt?{status:'done',result:receipt}:{status:'not_run',reason:'scope_mismatch'};
+          }
           continuationLedger.record(call,out,verifiedRead);
           if(exportApp&&call.name==='composio_propose_action'&&out.status==='done'&&out.result&&!out.result.truncated){
             evidence.push(...files.appEvidence(call.args.tool,out.result));
@@ -1383,6 +1429,10 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     const directNews = !documentAttachments && !images.length && publicQueryAllowed(prompt) && planNewsSearch(prompt, normalizedHistory);
     const plainGreeting = !documentAttachments && isBareChatGreeting({ text: prompt, history: normalizedHistory, images });
     let format = !quick && !documentAttachments && !images.length && !continuation && files.routeFiles(prompt);
+    if(artifactResumeOnly===true&&(!continuationKey||!format||format.source!=='model'||format.formats?.length!==1)){
+      const message='The original document request cannot be safely resumed in this conversation. No new generation was started. Submit a fresh request explicitly if needed.';
+      send('chat:chunk',message);send('chat:done',message);return;
+    }
     if(!format&&!quick&&!documentAttachments&&!images.length&&!continuation&&!controller.signal.aborted){
       const candidate=artifactIntentCandidate(prompt);
       if(candidate){
@@ -1450,16 +1500,25 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         if(format.source==='apps'){
           if(!useApps)return finish('Enable connected apps before exporting private data.');
           reportActivity('Collecting verified app records');
-          const result=await runAppsChat({useApps,controlDeclarations:[],exportApp:format.app,evidence});
-          if(result.aborted||result.checkpoint?.blocked)return finish('App retrieval stopped. No file was created.');
+          const comparison=format.apps?files.comparisonScope(prompt,format.limit):null;
+          if(comparison&&!comparison.ready)return finish('Specify the email topic and exact spreadsheet name for this comparison.');
+          for(const exportApp of format.apps||[format.app]){
+            if(!current())return {aborted:true,sources:[]};
+            const result=await runAppsChat({useApps,controlDeclarations:[],exportApp,evidence,comparison});
+            if(result.aborted||result.checkpoint?.blocked)return finish('App retrieval stopped. No file was created.');
+          }
+          if(comparison){
+            evidence.push(...comparison.evidence());
+            if(!evidence.length)return finish('I could not verify matching messages and rows in one uniquely named spreadsheet. No file was created.');
+          }
         }else if(format.source==='web'){
           reportActivity('Checking public sources');
           if(!publicQueryAllowed(prompt))return finish('Please specify a public topic without private details.');
           const query=format.query;
           if(!query||!publicQueryAllowed(query))return finish('Please specify a public topic to research.');
-          const news=format.research?null:planArtifactNews(query,prompt);
-          if(format.research){
-            researchResult=await telemetry.trackTool('Research requested public sources',()=>collectResearchArtifact(format.research,{search:publicSearch,signal,onActivity:reportActivity}),signal);
+          const news=format.research?.officialOnly||format.research?.explicitUrls?null:planArtifactNews(query,prompt);
+          if(format.research&&!news){
+            researchResult=await telemetry.trackTool('Research requested public sources',()=>collectResearchArtifact(format.research,{search:publicSearch,signal,onActivity:reportActivity,isScopeCurrent:()=>current()&&resumeScope()===initialScope,runStage:(label,fn,s)=>telemetry.trackTool(label,fn,s)}),signal);
             if(signal?.aborted||researchResult.status==='cancelled')return {aborted:true,sources:[]};
             for(const item of researchResult.evidence){sources.push({title:item.heading,url:item.url});evidence.push(item);}
             if(researchResult.status!=='ok'||!evidence.length)return finish('The requested public evidence could not be fully verified. No file was created. '+(researchResult.missing.length?'Missing: '+researchResult.missing.join('; ')+'. ':'')+'Retry, or ask to research the missing sources separately first.');
@@ -1521,7 +1580,17 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             const raw=JSON.stringify(files.evidencePlan(ext,evidence,{prompt}));
             cards.push(await documentStore.create(raw,ext,{signal}));
           }else{
-            const result=await files.generateArtifact({resumeScope:initialScope,currentScope:resumeScope,checkpointStore,lookupRequestStatus:async({requestId,signal:lookupSignal})=>{if(!initialScope||resumeScope()!==initialScope)return null;const bounded=AbortSignal.any([signal,AbortSignal.timeout(3000),...(lookupSignal?[lookupSignal]:[])]);const status=await fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId,signal:bounded});return resumeScope()===initialScope&&!bounded.aborted?status:null;},format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
+            let artifactConcurrency=1;
+            if(initialScope&&(files.longDocumentSpec(ext,prompt)||files.longPptxSpec(ext,prompt))){
+              // Capability metadata is only an advertised ceiling. The real
+              // gateway still admits/queues every worker independently.
+              try{
+                const discovery=await fetchFlowCapabilities({...auth,signal:AbortSignal.any([signal,AbortSignal.timeout(3000)])});
+                if(current())artifactConcurrency=artifactConcurrencyFromCapabilities(discovery);
+              }catch{/* Old/unavailable gateway remains safely single-worker. */}
+              if(!current())return {aborted:true,sources:[]};
+            }
+            const result=await files.generateArtifact({artifactConcurrency,resumeOnly:artifactResumeOnly===true,resumeScope:initialScope,currentScope:resumeScope,checkpointStore,lookupRequestStatus:async({requestId,signal:lookupSignal})=>{if(!initialScope||resumeScope()!==initialScope)return null;const bounded=AbortSignal.any([signal,AbortSignal.timeout(3000),...(lookupSignal?[lookupSignal]:[])]);const status=await fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId,signal:bounded});return resumeScope()===initialScope&&!bounded.aborted?status:null;},format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
@@ -1534,6 +1603,16 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         cards.push(...await bundle.complete());
         return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'.':'No file was created.')+(pageTargetNotes.length?' '+pageTargetNotes.join(' '):'')+(format.formats.includes('xlsx')&&files.xlsxLimitations(prompt).length?' Partial workbook: '+files.xlsxLimitations(prompt).map(x=>x.detail).join(' ')+' See the Export limitations sheet.':'')+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
       }catch(error){
+        const reason=error?.deckRecovery||error?.documentRecovery;
+        const retained=Number.isInteger(error?.resumeParts)&&error.resumeParts>0;
+        const recoverable=['retry','render','quota','auth','pending','unconfirmed','ambiguous'].includes(reason)||
+          (!reason&&retained&&error?.code==='FLOW_ARTIFACT_PLAN_INVALID');
+        const freshRetry=!artifactResumeOnly&&!reason&&!retained&&!error?.deckPause&&
+          ['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_GATEWAY_AUTH','FLOW_ARTIFACT_GATEWAY_QUOTA'].includes(error?.code);
+        if(current()&&initialScope&&(recoverable||freshRetry)&&format.source==='model'&&format.formats.length===1&&
+           !cards.length&&!imageData&&!attachments?.length&&!quick){
+          send('chat:artifact-recovery',recoverable?'resume':'retry');
+        }
         return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'. ':'')+
           (error?.code==='FLOW_NEWS_EXACT_COUNT'?'Verified content and visible sources do not fit exactly '+error.requestedSlides+' slides without padding or omission. No PPTX was created. Try '+error.availableSlides+' slides or adjust the requested number of stories.':files.artifactExportError(error)));
       }
@@ -1595,6 +1674,23 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       },
     });
 
+    // A complete reply can contain one failed visual even when the text and
+    // verified reads succeeded. Repair only that visual, with no tools or
+    // new conversation turn. Never repair an uncertain/cancelled action.
+    if(!quick&&!format&&!documentAttachments&&!images.length&&!potentialWrite&&!continuationLedger.blocked&&
+       !response.aborted&&!controller.signal.aborted&&sessionGuard.isCurrent(generation)&&!signingOut&&completedVisualRepairPlan(response.text,prompt)){
+      const repaired=await telemetry.trackTool('Repair diagram',async()=>{
+        const outcome=await repairCompletedVisual({
+          answer:response.text,request:prompt,stream:measuredStream,auth:requireSignedInGatewayAuth(),signal:controller.signal,
+          scopeCurrent:()=>sessionGuard.isCurrent(generation)&&!signingOut
+        });
+        return {...outcome,status:outcome.recovered?'done':controller.signal.aborted?'cancelled':'failed'};
+      },controller.signal);
+      if(repaired?.recovered){
+        response.text=repaired.text;
+        const repairUsage=normalizeUsage(repaired.usage);if(repairUsage)flowEngine.recordUsage(repairUsage);
+      }
+    }
     if (response.usage) {
       flowEngine.recordUsage({
         inputTokens: response.usage.promptTokenCount ?? 0,

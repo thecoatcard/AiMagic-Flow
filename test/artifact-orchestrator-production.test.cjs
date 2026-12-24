@@ -50,11 +50,11 @@ test('durable document checkpoint never replays unresolved prior provider outcom
   assert.equal([...disk.values()][0].completed.state.paused.requestId,ID);
   assert.doesNotMatch(JSON.stringify([...disk.values()]),/private provider diagnostic|private partial/);
   a.clearLongCheckpoints();
-  await assert.rejects(a.generateArtifact({...opts,lookupRequestStatus:async()=>({request_id:ID,operation:'flow_chat',state:'DISPATCHING'}),stream:async()=>assert.fail('no replay')}),e=>e.documentRecovery==='pending');
+  await assert.rejects(a.generateArtifact({...opts,resumeOnly:true,lookupRequestStatus:async()=>({request_id:ID,operation:'flow_chat',state:'DISPATCHING'}),stream:async()=>assert.fail('no replay')}),e=>e.documentRecovery==='pending');
   assert.equal(publishes,0);
   a.clearLongCheckpoints();
   const groups=[];
-  const result=await a.generateArtifact({...opts,lookupRequestStatus:async()=>({request_id:ID,operation:'flow_chat',state:'FAILED'}),stream:async p=>{groups.push(JSON.parse(p.text.split('\n')[0]).assignedTopics);return documentResponse(p);}});
+  const result=await a.generateArtifact({...opts,resumeOnly:true,lookupRequestStatus:async()=>({request_id:ID,operation:'flow_chat',state:'FAILED'}),stream:async p=>{groups.push(JSON.parse(p.text.split('\n')[0]).assignedTopics);return documentResponse(p);}});
   assert.equal(result.longDocument.resumedParts,1);assert.equal(groups.length,1);assert.equal(result.orchestratorMetrics.calls,1);
   assert.equal(publishes,1);assert.equal(disk.size,0);
 });
@@ -66,4 +66,123 @@ test('ordinary two-slide deck keeps one-shot path with no orchestration graph',a
 test('public evidence preserves only valid publisher and publication timestamp metadata',()=>{
   const [valid,invalid]=a.publicEvidence([{title:'Reported article',publisher:'Fixture Press',publishedAt:'2025-12-24T00:00:00Z',snippet:'Fixture',url:'https://example.org/story'},{title:'Uncertain article',publisher:'Fixture',publishedAt:'not a date',snippet:'Fixture',url:'https://example.org/other'}]);
   assert.equal(valid.publishedAt,'2025-12-24T00:00:00Z');assert.equal(valid.publisher,'Fixture Press');assert.equal(invalid.publishedAt,undefined);
+});
+test('a malformed final document group splits without replaying valid sections',async()=>{
+  for(const truncated of [false,true]){
+    const groups=[],stages=[];
+    const result=await a.generateArtifact({format:'pdf',prompt,store:{create:async(raw,ext)=>a.parsePlan(raw,ext)},
+      runStage:(label,fn)=>{stages.push(label);return fn();},
+      stream:async p=>{
+        const part=JSON.parse(p.text.split('\n')[0]);
+        groups.push(part.assignedTopics);
+        if(part.currentPart===2&&part.assignedTopics.length>1)return {text:'{"sections":[',truncated};
+        return documentResponse(p);
+      }});
+    assert.deepEqual(groups.map(g=>g.length),[2,2,2,1,1]);
+    assert.deepEqual(result.card.sections.map(s=>s.heading),[...groups[0],...groups[1]]);
+    assert.ok(stages.includes('Recover document part 2 in two smaller groups'));
+  }
+});
+
+test('explicit checkpoint resume never becomes fresh generation if checkpoint is unavailable or belongs to another scope',async()=>{
+  a.clearLongCheckpoints();
+  const disk=new Map(),scope='owner-one/chat-one';
+  const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+  const opts={resumeOnly:true,resumeScope:scope,currentScope:()=>scope,checkpointStore,store:{create:async()=>assert.fail('no publication')},stream:async()=>assert.fail('no model dispatch')};
+  for(const request of [{format:'pdf',prompt},{format:'pptx',prompt:'Create a detailed 100-slide Java masterclass PowerPoint'},{format:'pdf',prompt:'Create one page PDF about Java'}]){
+    await assert.rejects(a.generateArtifact({...opts,...request}),e=>e.code==='FLOW_ARTIFACT_RESUME_UNAVAILABLE');
+    assert.equal(disk.size,0);
+  }
+});
+
+test('bounded document workers overlap only after a shared theme is locked and merge in original order',async()=>{
+  a.clearLongCheckpoints();
+  const disk=new Map(),scope='wave-owner/chat',calls=[],finished=[];let active=0,max=0;
+  const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+  const request='Create a 20-page PDF covering weather basics, climate models, coastal risks, adaptation planning, rainfall patterns, ocean currents, storm systems, flood risk.';
+  const result=await a.generateArtifact({format:'pdf',prompt:request,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,
+    store:{create:async(raw,ext)=>a.parsePlan(raw,ext)},
+    stream:async p=>{
+      const part=JSON.parse(p.text.split('\n')[0]).currentPart;
+      calls.push(part);max=Math.max(max,++active);
+      if(part===2||part===3){
+        const saved=[...disk.values()][0].completed.state;
+        assert.equal(saved.wave.length,2);
+        assert.ok(saved.wave.every(r=>r.state==='paused'),'Both pre-dispatch worker markers durable');
+      }
+      await new Promise(r=>setTimeout(r,part===2?35:5));
+      active--;finished.push(part);return documentResponse(p);
+    }});
+  assert.equal(max,2);assert.equal(result.orchestratorMetrics.maxConcurrentCalls,2);
+  assert.deepEqual(calls,[1,2,3,4]);
+  assert.deepEqual(finished,[1,3,2,4]);
+  assert.deepEqual(result.card.sections.map(x=>x.heading),['weather basics','climate models','coastal risks','adaptation planning','rainfall patterns','ocean currents','storm systems','flood risk']);
+  assert.equal(disk.size,0);
+});
+test('a successful later document worker survives an earlier unresolved delivery and resumes only the failed group',async()=>{
+  a.clearLongCheckpoints();
+  const disk=new Map(),scope='wave-owner/chat',ID='11111111-1111-4111-8111-111111111111',calls=[];
+  const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+  const request='Create a 20-page PDF covering weather basics, climate models, coastal risks, adaptation planning, rainfall patterns, ocean currents, storm systems, flood risk.';
+  const opts={format:'pdf',prompt:request,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,
+    store:{create:async(raw,ext)=>a.parsePlan(raw,ext)}};
+  await assert.rejects(a.generateArtifact({...opts,stream:async p=>{
+    const part=JSON.parse(p.text.split('\n')[0]).currentPart;calls.push(part);
+    if(part===2){await new Promise(r=>setTimeout(r,20));throw Object.assign(Error('provider diagnostic'),{code:'OUTCOME_UNKNOWN',requestId:ID,state:'DISPATCHING'});}
+    return documentResponse(p);
+  }}),e=>e.documentRecovery==='ambiguous');
+  const wave=[...disk.values()][0].completed.state.wave;
+  assert.equal(wave[0].pause.requestId,ID);assert.equal(wave[1].state,'validated');
+  assert.deepEqual(calls,[1,2,3]);
+  a.clearLongCheckpoints();
+  await assert.rejects(a.generateArtifact({...opts,resumeOnly:true,lookupRequestStatus:async()=>({request_id:ID,operation:'flow_chat',state:'DISPATCHING'}),stream:async()=>assert.fail('no replay')}),e=>e.documentRecovery==='pending');
+  a.clearLongCheckpoints();calls.length=0;
+  const result=await a.generateArtifact({...opts,resumeOnly:true,lookupRequestStatus:async()=>({request_id:ID,operation:'flow_chat',state:'FAILED'}),stream:async p=>{
+    calls.push(JSON.parse(p.text.split('\n')[0]).currentPart);return documentResponse(p);
+  }});
+  assert.deepEqual(calls,[2,4]);assert.equal(result.card.sections.length,8);assert.equal(disk.size,0);
+});
+
+
+test('worker capacity is deliberately serial on old, ambiguous, disabled or malformed discovery',()=>{
+ const {artifactConcurrencyFromCapabilities:capacity}=require('../artifact-worker-wave');
+ const profile={operation:'flow_chat',kind:'stream',enabled:true,models:['text_fast'],limits:{max_concurrent_requests:2}};
+ assert.equal(capacity({operations:[profile]}),2);
+ for(const input of [null,{}, {operations:[{...profile,limits:{}}]}, {operations:[{...profile,enabled:false}]},{operations:[{...profile,models:['different']}]},{operations:[{...profile,limits:{max_concurrent_requests:1}}]},{operations:[{...profile,limits:{max_concurrent_requests:'2'}}]},{operations:[profile,profile]}])assert.equal(capacity(input),1);
+});
+
+
+test('parallel worker persistence failure keeps the initial unresolved durable markers and blocks new dispatch',async()=>{
+ a.clearLongCheckpoints();
+ const disk=new Map(),scope='failure-owner/chat',request='Create a 20-page PDF covering weather basics, climate models, coastal risks, adaptation planning, rainfall patterns, ocean currents, storm systems, flood risk.';
+ let fail=false,calls=0,published=0;
+ const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>{
+  if(fail)throw Error('injected write failure');
+  disk.set(k,structuredClone(v));
+  if(v.completed?.state?.wave?.length===2)fail=true;
+ },remove:async k=>disk.delete(k)};
+ const opts={format:'pdf',prompt:request,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,store:{create:()=>{published++;}}};
+ await assert.rejects(a.generateArtifact({...opts,stream:async p=>{calls++;await new Promise(r=>setTimeout(r,5));return documentResponse(p);}}),e=>e.checkpointBlocked===true);
+ assert.equal(calls,3);assert.equal(published,0);assert.equal(disk.size,1);
+ assert.deepEqual([...disk.values()][0].completed.state.wave.map(r=>[r.state,r.pause.requestId]),[['paused',null],['paused',null]]);
+ fail=false;a.clearLongCheckpoints();
+ await assert.rejects(a.generateArtifact({...opts,resumeOnly:true,stream:async()=>assert.fail('unsafe replay')}),e=>e.documentRecovery==='no-id');
+ assert.equal(published,0);assert.equal(disk.size,1);
+});
+test('cancelling in a two-worker document wave does not erase unresolved receipts or publish a partial document',async()=>{
+ a.clearLongCheckpoints();
+ const disk=new Map(),scope='cancel-owner/chat',ctrl=new AbortController();
+ const request='Create a 20-page PDF covering weather basics, climate models, coastal risks, adaptation planning, rainfall patterns, ocean currents, storm systems, flood risk.';
+ let calls=0,published=0;
+ const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const opts={format:'pdf',prompt:request,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,store:{create:()=>{published++;}}};
+ const result=await a.generateArtifact({...opts,signal:ctrl.signal,stream:async p=>{
+  if(++calls===3)ctrl.abort();
+  await new Promise(r=>setTimeout(r,5));
+  return ctrl.signal.aborted?{aborted:true}:documentResponse(p);
+ }});
+ assert.equal(result,null);assert.equal(calls,3);assert.equal(published,0);
+ assert.equal([...disk.values()][0].completed.state.wave.length,2);
+ a.clearLongCheckpoints();
+ await assert.rejects(a.generateArtifact({...opts,resumeOnly:true,stream:async()=>assert.fail('unsafe cancelled replay')}),e=>e.documentRecovery==='no-id');
 });

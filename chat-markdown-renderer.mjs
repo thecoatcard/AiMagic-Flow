@@ -340,7 +340,7 @@ function refreshHydratedDiagrams() {
       try { code = decodeCode(host.dataset.src); }
       catch { showVectorFallback(host,''); continue; }
       try { renderVector(host,code); }
-      catch { showVectorFallback(host,code); }
+      catch (error) { showVectorFallback(host,code,'flow-svg','Vector diagram could not be rendered safely.',typeof error?.code==='string'?error.code:''); }
     }
   });
 }
@@ -371,9 +371,11 @@ function renderDiagram(host, code) {
     });
 }
 
-function showVectorFallback(host,code,kind='flow-svg',message='Vector diagram could not be rendered safely.') {
+function showVectorFallback(host,code,kind='flow-svg',message='Vector diagram could not be rendered safely.',reasonCode='') {
+  const safeReason=/^[A-Z0-9_]{3,40}$/.test(reasonCode)?reasonCode:'';
   const panel=document.createElement('div');panel.className='aiMagic-vector-fallback';
   const status=document.createElement('div');status.setAttribute('role','status');status.textContent=message+' No downloadable diagram was created.';
+  if(safeReason){host.dataset.vectorError=safeReason;status.dataset.vectorError=safeReason;}
   const details=document.createElement('details');const summary=document.createElement('summary');summary.textContent='Reveal source (text only)';
   details.append(summary);panel.append(status);
   if(typeof window.requestChartVisualRepair==='function'){
@@ -420,7 +422,7 @@ function hydrate(container) {
     } else if (kind === 'widget') {
       mountWidget(host, code, window.AiMagicWidgetFrameUrl || FRAME_URL);
     } else if (kind === 'flow-svg') {
-      try { renderVector(host,code); } catch { showVectorFallback(host,code); }
+      try { renderVector(host,code); } catch (error) { showVectorFallback(host,code,'flow-svg','Vector diagram could not be rendered safely.',typeof error?.code==='string'?error.code:''); }
     } else if (kind === 'mermaid') {
       renderDiagram(host, code);
     }

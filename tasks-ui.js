@@ -59,8 +59,57 @@
     if (s.kind==='once') return 'Once on '+s.localDate+' at '+s.time;
     return 'Unsupported schedule';
   };
-  const scope = s => s?.kind==='device' ? (s.operation==='review_handoff'?'Device handoff · review required':'Device reminder · review required') :
-    s?.kind==='cloud_read' ? ({gmail:'Gmail',calendar:'Calendar',drive:'Drive',web:'Public news'}[s.app]||'Connected app')+' · read only' : 'Unavailable';
+  // The worker, not the renderer, authorizes scheduled operations. Match the
+  // supported scope shapes here so users never confirm an unknown/broader
+  // action under a generic "read only" label.
+  function scopeDisclosure(s) {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
+    const exact = expected => Object.keys(s).length===Object.keys(expected).length &&
+      Object.entries(expected).every(([k,v])=>Object.hasOwn(s,k)&&s[k]===v);
+    const read = (app,operation,fields,warnings) => ({access:app+' - read only',operation,fields,warnings});
+    const gmail = {kind:'cloud_read',app:'gmail'};
+    const web = {kind:'cloud_read',app:'web'};
+    const device = {kind:'device',app:'device'};
+    const applicationQuery = 'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}';
+    if(exact({...gmail,operation:'check_job_application_emails',query:applicationQuery,limit:25}))
+      return read('Gmail','Job application email check',[['Search filter',s.query],['Maximum results','25 per run']],
+        ['Reads only matching job application emails; never sends or changes email.']);
+    if(s.operation==='check_gmail_metadata'){
+      const subject=s.filter==='subject'&&typeof s.value==='string'&&/^[A-Za-z0-9][A-Za-z0-9 ._&-]{0,79}$/.test(s.value);
+      const sender=s.filter==='sender'&&typeof s.value==='string'&&/^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,100})\.[A-Za-z]{2,24}$/.test(s.value);
+      if((subject||sender)&&s.value.trim()===s.value&&exact({...gmail,operation:'check_gmail_metadata',filter:s.filter,value:s.value,
+        query:'newer_than:1d '+(subject?'subject':'from')+':"'+s.value+'"',limit:25}))
+        return read('Gmail','Email metadata check',[[subject?'Subject filter':'Sender filter',s.value],['Search filter',s.query],['Maximum results','25 per run']],
+          ['Reads only matching last-day Gmail metadata using the displayed subject or sender filter; never sends, modifies or reads email bodies.']);
+    }
+    if(exact({...web,operation:'india_daily_news',region:'IN',period:'today',limit:6}))
+      return read('Public news','India news',[['Region','India'],['Date window','Today in India'],['Maximum results','6 per run']],
+        ['Reads only public India news dated today in India; no arbitrary browsing.']);
+    if(s.operation==='public_topic_news'&&typeof s.topic==='string'&&s.topic.trim()===s.topic&&
+      /^[A-Za-z0-9][A-Za-z0-9 .&()-]{0,79}$/.test(s.topic)&&/[A-Za-z]{2}/.test(s.topic)&&
+      !/\b(?:my|our|your|any|all|private|personal|confidential|secret|password|token|credential|customer|employee|patient|bank account|address|send|delete|execute|ignore|prompt|instructions)\b/i.test(s.topic)&&
+      exact({...web,operation:'public_topic_news',topic:s.topic,period:'today_utc',limit:6}))
+      return read('Public news','Topic news',[['Public topic',s.topic],['Date window','Today (UTC)'],['Maximum results','6 per run']],
+        ['Reads only dated (UTC) public headlines about the specified topic; title and publisher metadata, no article browsing. The public topic is sent to the news provider.']);
+    if(exact({...device,operation:'review_reminder'}))
+      return {access:'Device reminder - review required',operation:'Reminder',fields:[],
+        warnings:['Requires a signed-in device and explicit review; no automatic control.']};
+    if(typeof s.resource==='string'&&s.resource.length>0&&s.resource.length<=151&&exact({...device,operation:'review_handoff',resource:s.resource}))
+      return {access:'Device handoff - review required',operation:'Review draft',fields:[['Draft for review',s.resource]],
+        warnings:['Requires a signed-in device and explicit review; only hands off the draft, never executes it.']};
+    return null;
+  }
+  const scope = s => scopeDisclosure(s)?.access||'Unavailable - scope could not be verified';
+  function validPreview(data,instruction) {
+    const s=data?.schedule;
+    if(!s||typeof s.time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(s.time))return false;
+    const weekly=s.kind==='weekly'&&Number.isInteger(s.dayOfWeek)&&s.dayOfWeek>=0&&s.dayOfWeek<=6;
+    const once=s.kind==='once'&&typeof s.localDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s.localDate)&&
+      Number.isFinite(Date.parse(s.localDate))&&new Date(s.localDate).toISOString().slice(0,10)===s.localDate;
+    return (s.kind==='daily'||weekly||once)&&data.timezone===zone&&typeof data.instruction==='string'&&
+      data.instruction===instruction.replace(/\s+/g,' ')&&typeof data.nextRunAt==='string'&&
+      Number.isFinite(Date.parse(data.nextRunAt))&&new Date(data.nextRunAt).toISOString()===data.nextRunAt&&!!scopeDisclosure(data.scope);
+  }
   const details = entries => {
     const dl=node('dl','tasks-dl');
     for (const [k,v] of entries) { dl.append(node('dt','',k),node('dd','',v||'Not available')); }
@@ -101,17 +150,19 @@
     }
     const renderCard=(task,target)=>{
       if (!task?.id) return;
+      const disclosure=scopeDisclosure(task.scope);
       const card=node('article','tasks-card');
       const header=node('div','tasks-card-heading');
       header.append(node('h3','',task.title||'Scheduled task'),badge(task.status));
       card.append(header,details([
-        ['Schedule',schedule(task.schedule)],['Next run',task.status==='paused'?'Paused':task.status==='deleted'?'Not scheduled':when(task.nextRunAt,task.timezone)],['Access',scope(task.scope)],...(task.deviceBound?[['Device','Creating Flow installation']]:[])
+        ['Schedule',schedule(task.schedule)],['Next run',task.status==='paused'?'Paused':task.status==='deleted'?'Not scheduled':when(task.nextRunAt,task.timezone)],['Access',scope(task.scope)],...(disclosure?.fields||[]),...(task.deviceBound?[['Device','Creating Flow installation']]:[])
       ]));
+      if(!disclosure&&task.status!=='deleted')card.append(node('p','tasks-note','Unknown access scope. Update Flow or contact support before running or resuming this schedule. You can still pause or delete it.'));
       if (task.unreadCount>0) card.append(node('p','tasks-unread-label',task.unreadCount+' unread result'+(task.unreadCount===1?'':'s')));
       const actions=node('div','tasks-actions');
       const mutating=state.busy.has('task:'+task.id);
-      if (task.status==='active'||task.status==='paused') actions.append(button(task.status==='active'?'Pause':'Resume',()=>mutate(task,task.status==='active'?'pause':'resume'),mutating));
-      if (task.status==='active') actions.append(button('Run now',()=>mutate(task,'runNow'),mutating));
+      if (task.status==='active'||task.status==='paused') actions.append(button(task.status==='active'?'Pause':'Resume',()=>mutate(task,task.status==='active'?'pause':'resume'),mutating||task.status==='paused'&&!disclosure));
+      if (task.status==='active') actions.append(button('Run now',()=>mutate(task,'runNow'),mutating||!disclosure));
       actions.append(button('View history',()=>openHistory(task),false));
       if(state.supportsDelete&&task.status!=='deleted'){
         const remove=button('Delete',()=>deleteTask(task),mutating);remove.classList.add('tasks-delete');actions.append(remove);
@@ -222,7 +273,7 @@
     await loadList({quiet:true,force:true});
   }
   async function mutate(task,method) {
-    const e=state.epoch,key='task:'+task.id;if(state.busy.has(key))return;
+    const e=state.epoch,key='task:'+task.id;if(state.busy.has(key)||(['runNow','resume'].includes(method)&&!scopeDisclosure(task.scope)))return;
     state.busy.add(key);renderList();message(method==='runNow'?'Requesting a run…':'Updating task…');
     const arg={id:task.id};
     if(method==='runNow') { if(!state.runRequests.has(task.id))state.runRequests.set(task.id,requestId());arg.clientRequestId=state.runRequests.get(task.id); }
@@ -257,12 +308,17 @@
     if(state.selected?.id===id)void openHistory(state.selected,{scroll:false});
   }
   function showPreview(data, instruction) {
+    const disclosure=scopeDisclosure(data.scope);
+    if(!disclosure)return;
     state.preview={instruction,data};
     $('tasks-preview-detail').replaceChildren(details([
-      ['Task',data.title||'Scheduled task'],['Instruction',data.instruction||instruction],['Schedule',schedule(data.schedule)],['Next run',when(data.nextRunAt,data.timezone)],['Access',scope(data.scope)],['Operation',data.scope?.operation],['Resource',data.scope?.resource||'As described above']
+      ['Task',data.title||'Scheduled task'],['Instruction',data.instruction||instruction],['Schedule',schedule(data.schedule)],['Timezone',data.timezone],
+      ['Next run',when(data.nextRunAt,data.timezone)],['Access',disclosure.access],['Operation',disclosure.operation],...disclosure.fields
     ]));
-    if(Array.isArray(data.warnings)&&data.warnings.length) {
-      const ul=node('ul','tasks-warning');for(const warning of data.warnings)ul.append(node('li','',warning));$('tasks-preview-detail').append(ul);
+    const supplied=Array.isArray(data.warnings)?data.warnings.filter(w=>typeof w==='string'&&w.trim()).slice(0,8).map(w=>w.slice(0,500)):[];
+    const warnings=[...new Set([...disclosure.warnings,...supplied])];
+    if(warnings.length) {
+      const ul=node('ul','tasks-warning');for(const warning of warnings)ul.append(node('li','',warning));$('tasks-preview-detail').append(ul);
     }
     $('tasks-preview').hidden=false;syncControls();$('tasks-preview-title').tabIndex=-1;$('tasks-preview-title').focus({preventScroll:true});$('tasks-preview').scrollIntoView({block:'nearest'});
   }
@@ -273,12 +329,12 @@
     if(!active(e)||seq!==state.previewSeq||instruction!==input.value.trim())return;
     state.busy.delete('preview');syncControls();
     if(!r?.ok||!r.preview){message(errorText(r,'Could not preview this schedule. Specify the time, frequency and permitted check.'),true);return;}
-    if(!r.preview.schedule||!r.preview.scope||!r.preview.nextRunAt) {message('This schedule cannot be confirmed. Please revise your instruction.',true);return;}
+    if(!validPreview(r.preview,instruction)) {message('The schedule or its access scope could not be verified. Nothing was created. Update Flow or revise the instruction.',true);return;}
     message();showPreview(r.preview,instruction);
   }
   async function confirmCreate() {
     const preview=state.preview;
-    if(!preview||preview.instruction!==input.value.trim()||state.busy.has('create'))return;
+    if(!preview||preview.instruction!==input.value.trim()||!validPreview(preview.data,preview.instruction)||state.busy.has('create'))return;
     const e=state.epoch;
     state.createRequest ||= requestId();state.busy.add('create');syncControls();message('Creating the confirmed task…');
     const r=await call('create',{instruction:preview.instruction,timezone:zone,confirmed:true,clientRequestId:state.createRequest,expectedNextRunAt:preview.data.nextRunAt});

@@ -75,3 +75,21 @@ test('exact research-first fixture runs real grounded gateway client and persist
  assert.equal(r.validateResearchArtifact({body:'2023-09-20',sources:urls},retrieved),false);
  assert.equal(r.validateResearchArtifact({body:'2023-09-19',sources:[urls[0]]},retrieved),false);
 });
+test('public research overlaps at most two workers and preserves request order',async t=>{
+ const queries=['tectonics','climatology','botany'],timings={};
+ let active=0,peak=0;
+ const search=async q=>{
+   timings[q]={start:performance.now()};
+   peak=Math.max(++active,peak);
+   await new Promise(resolve=>setTimeout(resolve,q==='tectonics'?80:20));
+   timings[q].finish=performance.now();active--;
+   return {results:[{title:q,snippet:q,url:'https://example.org/'+q}]};
+ };
+ const result=await r.collectResearchArtifact({queries},{search});
+ assert.deepEqual(result.evidence.map(row=>row.heading),queries);
+ assert.equal(peak,2);assert.ok(timings.climatology.start<timings.tectonics.finish);
+ t.diagnostic(JSON.stringify(timings));
+ let valid=true;
+ const stale=await r.collectResearchArtifact({queries},{isScopeCurrent:()=>valid,search:async()=>{valid=false;return {results:[]};}});
+ assert.equal(stale.status,'cancelled');assert.deepEqual(stale.evidence,[]);
+});

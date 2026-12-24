@@ -44,6 +44,7 @@ function createLiveVoice({
   connect,
   audio,
   delegate,
+  generateDocument,
   isGateOn = () => true,
   isSignedIn = () => true,
   emit = () => {},
@@ -71,6 +72,10 @@ function createLiveVoice({
   const owned = new Set();
 
   const say = (event) => { try { emit(event); } catch {} };
+  const conversationIdPattern=/^(?:voice-chat-voice-)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+  const ownerCurrent=()=>isSignedIn()&&(!delegate.isCurrentOwner||delegate.isCurrentOwner());
+  const busy=run=>!run.ended&&(delegate.pendingCount()>0||!!run.document);
 
   function computeState(run) {
     if (run.ended) return 'idle';
@@ -84,8 +89,8 @@ function createLiveVoice({
   function publish(run, extra = {}) {
     const state = computeState(run);
     const event = {
-      type: 'state', state, muted: run.muted, busy: !run.ended && delegate.pendingCount() > 0,
-      chatId: run.chatId, fileAttachment:run.session?.fileAttachment===true, fileDiscussion:run.fileDiscussion===true, attachmentPending:!!run.attachmentPending, startupWaiting: run.startupWaiting === true && !run.session, ...extra,
+      type: 'state', state, muted: run.muted, busy: busy(run),
+      chatId: run.chatId, conversationId:run.conversationId, fileAttachment:run.session?.fileAttachment===true, fileDiscussion:run.fileDiscussion===true, attachmentPending:!!run.attachmentPending, startupWaiting: run.startupWaiting === true && !run.session, ...extra,
     };
     const key = JSON.stringify([event.state, event.muted, event.busy, event.message || '', event.error || '', event.startupWaiting,event.fileAttachment,event.fileDiscussion,event.attachmentPending]);
     if (key === lastEmitted && !extra.force) return;
@@ -262,17 +267,95 @@ function createLiveVoice({
     else if(!a.span||start!==a.span.start||end!==a.span.end||frame.text!==a.span.text){invalidateActivity(run,a);return;}
     tryActivityProof(run);
   }
+  function cancelDocument(run){
+    const pending=run.document;
+    if(!pending)return;
+    run.document=null;
+    pending.abort();
+    if(ownerCurrent()&&cur===run&&!run.ended){
+      say({type:'document-progress',chatId:run.chatId,text:'Document generation stopped.'});
+      publish(run);
+    }
+  }
+  function spokenDocument(run,text,entry){
+    if(!generateDocument||run.muted||!ownerCurrent()||!run.session||run.oldTurnBoundaryPending)return;
+    if(/^(?:please )?(?:stop|cancel)(?: (?:the )?(?:file|document|presentation|pdf|generation))?[.!]?$/i.test(text)){
+      cancelDocument(run);return;
+    }
+    // Only a finalized, affirmative user utterance can initiate local export.
+    // The typed-chat router decides format/source; generated assistant speech
+    // and attachment bytes never authorize a second gateway request.
+    if(!/^(?:(?:please|can you|could you|would you|i want you to)\s+)*(?:create|generate|make|build|prepare|produce|write|design|draft|export|give me|save|convert|download|i (?:want|need)|turn|put)\b/i.test(text))return;
+    if(/\b(?:do not|don't|never)\s+(?:create|generate|make|build|prepare|produce|write|design|draft|export|give|save|convert|download|turn|put)\b/i.test(text))return;
+    const files=require('./chat-artifacts'),route=files.routeFiles(text);
+    if(!route)return;
+    run.artifactRequested=true;
+    const notify=text=>say({type:'document-progress',chatId:run.chatId,text});
+    if(run.fileDiscussion){
+      // A private file segment deliberately disables tools and persistence.
+      // Offer a safe next step without echoing the file or private speech.
+      notify('To export a file from an attachment, use typed chat and attach that file there. Private Live Voice files are not transferred.');
+      return;
+    }
+    if(run.document){notify('A document is already being generated. Wait for it to finish or say cancel.');return;}
+    if(route.error||route.formats.length!==1||!Object.hasOwn(files.FORMATS,route.formats[0])||
+       !['model','history'].includes(route.source)||
+       /\b(?:from|using|based on)\s+(?:my|our|private|confidential|attached|uploaded|saved)\b/i.test(text)||
+       /\b(?:my|our)\s+(?:files?|attachments?|documents?|records?|accounts?|inbox|emails?|messages?)\b/i.test(text)){
+      notify('This export requires typed chat to confirm its sources or multiple requested formats. No file generation started.');
+      return;
+    }
+    const history=route.source==='history'?run.artifactHistory.map(item=>({...item})):[];
+    if(route.source==='history'&&!files.historyArtifactEvidence(history).length){
+      notify('No complete previous voice answer is available for local export. Ask for a new document with its topic, or use typed chat.');
+      return;
+    }
+    const seq=run.seq,controller=run.document=new AbortController(),format=route.formats[0];
+    const active=()=>live(run,seq)&&run.document===controller&&!controller.signal.aborted&&ownerCurrent()&&!run.fileDiscussion;
+    const progress=label=>{if(active()&&typeof label==='string')notify(label.slice(0,300));};
+    progress('Preparing '+format.toUpperCase());
+    publish(run);
+    const requestId=run.chatId+':'+seq+':'+entry.id;
+    Promise.resolve().then(()=>active()?generateDocument({prompt:text,format,route,history,requestId,signal:controller.signal,active,progress,chatId:run.chatId,conversationId:run.conversationId}):null)
+      .then(card=>{
+        if(!active())return;
+        if(!card?.id)throw Error('No document');
+        say({type:'document-ready',chatId:run.chatId,id:'document-'+entry.id,card,text:'Downloadable '+format.toUpperCase()+' is ready.'});
+      })
+      .catch(()=>progress('Document generation failed. No file was confirmed.'))
+      .finally(()=>{if(run.document===controller){run.document=null;if(cur===run&&!run.ended&&ownerCurrent())publish(run);}});
+  }
+  function rememberArtifactHistory(run){
+    // Keep only the last complete ordinary voice turn in memory. Never carry
+    // connector/tool results, incomplete audio, or private-file transcripts
+    // across to a secondary model request. Reset on every turn.
+    run.artifactHistory=[];
+    if(run.fileDiscussion||run.artifactRequested||run.hadNativeTools||run.dropHistoryOutput||run.dropOutput||
+       run.oldTurnBoundaryPending||!run.finalUserRequest||run.artifactInput!==run.finalUserRequest||!ownerCurrent())return;
+    const outputs=[...run.completedOutput,...(run.caption.output?[run.caption.output]:[])];
+    if(!outputs.length||outputs.some(e=>e.interim||e.overflow||!e.final))return;
+    const answer=outputs.map(e=>e.final.trim()).filter(Boolean).join('\n');
+    if(!answer||answer.length>12000)return;
+    run.artifactHistory=[{role:'user',text:run.finalUserRequest},{role:'model',text:answer}];
+  }
   function commitCaption(run, role, entry) {
     const text=entry?.final?.trim();
-    if (run.fileDiscussion || !text || !entry.id) return;
+    if (!text || !entry.id) return;
+    if(run.fileDiscussion){
+      if(role==='input'&&entry.finished&&!entry.interim&&!entry.overflow)spokenDocument(run,text,entry);
+      return;
+    }
+    if(role==='input'&&entry.finished&&!entry.interim&&!entry.overflow)run.artifactInput=text;
     // One provider turn may repeat its completed transcript. Deduplicate only
     // within that turn; the same words in a later turn are legitimate.
     const key=role+':'+text;
     if(run.committedThisTurn.has(key))return;
     run.committedThisTurn.add(key);
     say({type:'transcript-committed',chatId:run.chatId,id:entry.id,role,text,turnId:run.seq+':'+run.userRequestEpoch});
+    if(role==='input'&&entry.finished&&!entry.interim&&!entry.overflow)spokenDocument(run,text,entry);
   }
   function discardUnfinishedHistory(run) {
+    run.artifactHistory=[];run.artifactInput='';
     run.completedOutput=[];
     run.dropHistoryOutput=true;
     run.caption.output=null;
@@ -298,7 +381,7 @@ function createLiveVoice({
         run.completedOutput=[];
         delegate.cancelActive?.();
         run.userRequestEpoch++;
-        run.finalUserRequest = '';
+        run.artifactInput='';run.finalUserRequest = '';
         nextSpeechEpoch(run);
       }
       run.lastInputAt = now();
@@ -311,6 +394,7 @@ function createLiveVoice({
     if (!entry) entry = run.caption[role] = { id: String(++run.captionId), final: '', interim: '' };
     if (frame.final === true) {
       const next = frame.text;
+      if((next.startsWith(entry.final)?next.length:entry.final.length+next.length)>12000)entry.overflow=true;
       entry.final = (entry.final && next.startsWith(entry.final) ? next : entry.final + next).slice(-12000);
       entry.interim = '';
     } else entry.interim = frame.text.slice(-12000);
@@ -321,6 +405,7 @@ function createLiveVoice({
       // A model-generated flow_delegate request, interim speech or output
       // transcription cannot authorize a silent app action.
       if (role === 'input') {
+        entry.finished=frame.final===true||!frame.text;
         run.finalUserRequest = entry.final.trim(); if(!run.oldTurnBoundaryPending&&run.finalUserRequest)run.orderedCarryUnsafe=false; commitCaption(run,'input',entry);
         if(run.finalUserRequest)finishProofWaits(run,w=>w.epoch===run.userRequestEpoch,{epoch:run.userRequestEpoch,text:run.finalUserRequest});
       }
@@ -395,7 +480,9 @@ function createLiveVoice({
   function completeTurn(run){
     const incoming=freshUnboundActivity(run);
     if(!incoming&&run.publicActivity&&!proofText(run,run.publicActivity)&&!explicitPublicSpeech(run))run.orderedCarryUnsafe=true;
+    rememberArtifactHistory(run);
     completeHistoryTurn(run);
+    run.artifactRequested=false;run.hadNativeTools=false;run.artifactInput='';
     say({type:'tool-turn-complete',chatId:run.chatId,turnId:run.seq+':'+run.userRequestEpoch});
     // Never carry manual public topic or unverified/incoming speech into
     // connected-app clarification context.
@@ -532,6 +619,7 @@ function createLiveVoice({
     const key = `${seq}:${frame.call_id}`;
     if (run.received.has(key) || run.cancelled.has(key)) return;
     run.received.add(key);
+    run.hadNativeTools=true;run.artifactHistory=[];
     if(run.fileDiscussion){if(run.session){safe(()=>run.session.sendToolResult(frame.call_id,frame.name,{status:'not_run',outcome:'not_done',confirmed:false,message:'Tools are disabled during private file discussion. Exit file discussion to resume normal tools.'}));run.sent.add(key);}return;}
     // Tool calls during a new activity whose old model boundary has not yet
     // arrived cannot safely be attributed to the new speaker request.
@@ -600,6 +688,8 @@ function createLiveVoice({
   async function connectionLost(run, seq, info, exitDiscussion=false) {
     if (run.reconnecting || !live(run, seq)) return;
     const code = String(info?.closing?.code || TERMINAL_SOCKET_CODES[info?.code] || '');
+    cancelDocument(run);
+    run.artifactHistory=[];run.artifactRequested=false;run.hadNativeTools=false;
     run.seq++; // invalidate old socket callbacks immediately, before backoff
     run.audioStreamOpen = false;
     settleAttachment(run,{ok:false,error:'The file delivery could not be confirmed. It was not retried.'});
@@ -648,7 +738,8 @@ function createLiveVoice({
     if (cur === run && !run.ended) void end('connection-lost', MSG.lost);
   }
 
-  async function start() {
+  async function start(conversationId) {
+    if(conversationId!=null&&(typeof conversationId!=='string'||!conversationIdPattern.test(conversationId)))return {ok:false,error:'Invalid Live Voice conversation.'};
     // A regular release can be awaited; a still-pending microphone startup
     // must complete before a new capture is accepted.
     if (closing && closingDuringStartup) return { ok: false, error: MSG.busy };
@@ -657,10 +748,11 @@ function createLiveVoice({
     if (!isGateOn()) return { ok: false, error: MSG.off };
     if (!isSignedIn()) return { ok: false, error: MSG.signedOut };
     const run = cur = {
-      chatId: newChatId(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
+      chatId: newChatId(), conversationId:conversationId||require('node:crypto').randomUUID(), seq: 0, session: null, ended: false, muted: false, speaking: false, dropOutput: false,
       reconnecting: false, sent: new Set(), cancelled: new Set(), received: new Set(), tick: null, stopping: null,
       caption: { input: null, output: null }, captionId: 0, publicProofWaits:new Map(), publicActivity:null, activityProof:null, activityTimer:null, lastVoiceOffset:-1, turnCompletePending:false, oldTurnBoundaryPending:false, orderedCarryUnsafe:false, inflightCalls:new Set(), completedOutput:[], committedThisTurn:new Set(), dropHistoryOutput:false, userRequestEpoch: 0, finalUserRequest: '', previousFinalUserRequest: '', previousPublicRequest:'', manualPublicRequest:'',
       fileDiscussion:false, attachmentPending:null, audioStreamOpen:false,
+      artifactHistory:[],artifactInput:'',artifactRequested:false,hadNativeTools:false,document:null,
       progressLabel: '', progressTimer: null, progressAbort: null, progressPlaying: false, lastProgressAt: -Infinity, lastProgressLabel: '', progressRepeats: 0, lastInputAt: -Infinity,
     };
     lastEmitted = '';
@@ -698,16 +790,18 @@ function createLiveVoice({
     }
     run.tick = setTick(() => {
       if (cur !== run || !run.session) return;
+      if(!ownerCurrent()){run.artifactHistory=[];cancelDocument(run);return;}
       safe(() => run.session.ping());
     }, keepAliveMs);
     run.tick?.unref?.();
     publish(run, { force: true });
-    return { ok: true, chatId: run.chatId };
+    return { ok: true, chatId: run.chatId, conversationId:run.conversationId };
   }
 
   // Idempotent. Resolves after the microphone and speaker are released.
   function finish(run, message) {
     if (run.stopping) return run.stopping;
+    cancelDocument(run);
     run.ended = true;
     settleAttachment(run,{ok:false,error:'The call ended before file delivery could be confirmed.'});
     cancelProofWaits(run);clearActivityProof(run);
@@ -752,8 +846,9 @@ function createLiveVoice({
     const run=cur;
     if(!payload||typeof payload!=='object'||Array.isArray(payload)||Object.keys(payload).some(k=>!['chatId','item'].includes(k)))return Promise.resolve({ok:false,error:'Invalid attachment request.'});
     if(!run||run.ended||!isSignedIn()||(delegate.isCurrentOwner&&!delegate.isCurrentOwner())||payload?.chatId!==run.chatId||!run.session?.fileAttachment)return Promise.resolve({ok:false,error:'Live file attachments are not available in this call.'});
-    if(run.attachmentPending||computeState(run)!=='listening'||run.caption.input||run.inflightCalls.size||run.publicProofWaits.size||delegate.pendingCount())return Promise.resolve({ok:false,error:'Wait until Flow finishes speaking or working, then send the file.'});
+    if(run.attachmentPending||computeState(run)!=='listening'||run.caption.input||run.inflightCalls.size||run.publicProofWaits.size||busy(run))return Promise.resolve({ok:false,error:'Wait until Flow finishes speaking or working, then send the file.'});
     let item;try{item=require('./live-voice-attachment').validate(payload.item);}catch(error){return Promise.resolve({ok:false,error:error.message});}
+    run.artifactHistory=[];run.artifactRequested=false;run.hadNativeTools=false;
     run.fileDiscussion=true;run.completedOutput=[];run.committedThisTurn.clear();run.caption={input:null,output:null};run.userRequestEpoch++;run.finalUserRequest='';run.previousFinalUserRequest='';run.previousPublicRequest='';run.manualPublicRequest='';clearActivityProof(run);cancelProofWaits(run);
     return new Promise(resolve=>{const id=require('node:crypto').randomUUID();const timer=setTimeout(()=>settleAttachment(run,{ok:false,error:'File delivery could not be confirmed. Exit file discussion before retrying.'}),10000);timer.unref?.();run.attachmentPending={id,resolve,timer};publish(run);
       try{endActiveAudio(run);run.session.sendAttachment(id,item);}catch{settleAttachment(run,{ok:false,error:'File delivery could not be confirmed. Exit file discussion before retrying.'});}
@@ -764,6 +859,7 @@ function createLiveVoice({
   function interrupt() {
     const run = cur;
     if (!run || run.ended) return false;
+    cancelDocument(run);
     stopProgress(run);
     run.lastInputAt = now();
     cancelProofWaits(run);clearActivityProof(run);run.inflightCalls.clear();run.turnCompletePending=false;run.oldTurnBoundaryPending=false;
@@ -805,6 +901,7 @@ function createLiveVoice({
   // Called when an approval card opens or closes, so the state line follows the review.
   function refresh() {
     if (cur && !cur.ended) {
+      if(!ownerCurrent()){cur.artifactHistory=[];cancelDocument(cur);return;}
       if (delegate.awaitingReview() > 0) reportProgress(cur.chatId, 'Waiting for your approval');
       publish(cur);
     }
@@ -814,7 +911,7 @@ function createLiveVoice({
   const owns = (chatId) => owned.has(String(chatId));
   const active = () => !!cur && !cur.ended;
   const audioBusy = () => active() || !!closing;
-  const snapshot = () => (cur ? { state: computeState(cur), muted: cur.muted, busy: delegate.pendingCount() > 0, chatId: cur.chatId, fileAttachment:cur.session?.fileAttachment===true, fileDiscussion:cur.fileDiscussion===true,attachmentPending:!!cur.attachmentPending } : { state: 'idle', muted: false, busy: false, chatId: '' });
+  const snapshot = () => (cur ? { state: computeState(cur), muted: cur.muted, busy: busy(cur), chatId: cur.chatId, conversationId:cur.conversationId, fileAttachment:cur.session?.fileAttachment===true, fileDiscussion:cur.fileDiscussion===true,attachmentPending:!!cur.attachmentPending } : { state: 'idle', muted: false, busy: false, chatId: '' });
 
   return { start, end, interrupt, setMuted, attachFile, exitFileDiscussion, confirmPublicProof, onPlaybackIdle, refresh, reportProgress, reportSkill, owns, active, audioBusy, snapshot };
 }

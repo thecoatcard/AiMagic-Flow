@@ -3,6 +3,7 @@
 // Research-first file requests have two independent intents: gather public
 // evidence, then synthesize an actual local artifact. Never treat the research
 // preface as the output format or dispatch the entire task as a search query.
+const {runArtifactPlan}=require('./artifact-orchestrator');
 const {publicQueryAllowed}=require('./chat-query-plan');
 const {publicUrl,boundedResponseText}=require('./chat-news-search');
 const MAX_QUERIES=3,MAX_PAGES=4,MAX_HTML=512*1024,MAX_EXCERPT=11000;
@@ -121,7 +122,7 @@ async function fetchOfficialPage(page,{fetchImpl=globalThis.fetch,signal,timeout
  }catch{return null;}
  finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
-async function collectResearchArtifact(plan,{search,fetchImpl=globalThis.fetch,signal,onActivity=()=>{}}={}){
+async function collectResearchArtifact(plan,{search,fetchImpl=globalThis.fetch,signal,onActivity=()=>{},isScopeCurrent,runStage=(_label,fn)=>fn()}={}){
  if(!plan||plan.blocked||signal?.aborted)return {evidence:[],missing:[],status:signal?.aborted?'cancelled':'blocked'};
  const sources=plan.explicitUrls?plan.explicitUrls.map(url=>({name:url,pages:[{url,release:/^https:\/\/openjdk\.org\/projects\/jdk\//.test(url)}]})):plan.queries.map(officialDocument);
  if(plan.officialOnly&&sources.some(x=>!x))return {evidence:[],missing:plan.queries.filter((_,i)=>!sources[i]),status:'unverified_official_source'};
@@ -142,16 +143,32 @@ async function collectResearchArtifact(plan,{search,fetchImpl=globalThis.fetch,s
   return {evidence,missing,verifiedDate,requiredGroups:pages.map(page=>[page.url]),...(plan.explicitUrls&&{explicitUrls:plan.explicitUrls}),status:missing.length?'insufficient':'ok'};
  }
  const evidence=[],missing=[],requiredGroups=[];
- for(const query of plan.queries){
-  if(signal?.aborted)return {evidence:[],missing:[],status:'cancelled'};
-  try{
-   onActivity('Searching requested public subject');
-   const result=await search(query,{withStatus:true,history:[],signal});
-   const rows=(result?.results||[]).filter(x=>x.title&&x.snippet&&publicUrl(x.url)).slice(0,4);
-   if(!rows.length){missing.push(query);continue;}
+ // Only the previously approved, public query list is parallel. Model
+ // requests and publication are outside this read-only graph.
+ const tasks=plan.queries.map((_,index)=>({id:'search-'+index,kind:'synthesis',scope:{index},dependsOn:[]}));
+ if(!tasks.length)return {evidence,missing,status:'insufficient'};
+ let groups;
+ try{
+  const result=await runArtifactPlan({
+   plan:{tasks},signal,isScopeCurrent,maxTasks:MAX_QUERIES,maxConcurrency:2,maxRetries:0,maxRepairs:0,maxSplits:0,
+   executeTask:({scope:{index}})=>runStage('Public search '+(index+1)+' of '+tasks.length,async()=>{
+    onActivity('Searching requested public subject');
+    try{
+     const result=await search(plan.queries[index],{withStatus:true,history:[],signal});
+     return (result?.results||[]).filter(x=>x.title&&x.snippet&&publicUrl(x.url)).slice(0,4);
+    }catch{return [];}
+   },signal),
+   validateTask:(_,rows)=>Array.isArray(rows),assemble:rows=>rows,publish:rows=>rows
+  });
+  groups=result.published;
+ }catch(error){
+  if(signal?.aborted||error.code==='SCOPE_CHANGED'||error.code==='CANCELLED')return {evidence:[],missing:[],status:'cancelled'};
+  throw error;
+ }
+ for(const [index,rows] of groups.entries()){
+   if(!rows.length){missing.push(plan.queries[index]);continue;}
    requiredGroups.push(rows.map(row=>publicUrl(row.url)));
    for(const row of rows)evidence.push({heading:String(row.title).slice(0,150),text:'Public search excerpt only (not complete source):\n'+String(row.snippet).slice(0,700),url:publicUrl(row.url)});
-  }catch{missing.push(query);}
  }
  // Exact event-date claims from unverified excerpts must not become facts
  // just because a file was requested. Ask for an official source instead.

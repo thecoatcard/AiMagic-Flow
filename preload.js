@@ -87,6 +87,7 @@ contextBridge.exposeInMainWorld('api', {
   onToolActivity: (cb) => onChat('chat:tool-activity', cb),
   onChatMetrics: (cb) => onChat('chat:metrics', cb),
   onGeneratedFile: cb => onChat('chat:file', cb),
+  onArtifactRecovery: cb => onChat('chat:artifact-recovery', cb),
   fileInfo: id => ipcRenderer.invoke('chat:file-info',id),
   previewSlide: (id,index) => ipcRenderer.invoke('chat:preview-slide',id,index),
   deleteFile: id => ipcRenderer.invoke('chat:delete-file',id),
@@ -103,7 +104,7 @@ contextBridge.exposeInMainWorld('api', {
 
 // Live Voice (plan phase 3). Main owns the call, the microphone and every approval. This only sends clicks and shows state.
 contextBridge.exposeInMainWorld('voiceApi', {
-  start: () => ipcRenderer.invoke('voice:start'),
+  start: conversationId => ipcRenderer.invoke('voice:start',conversationId),
   end: () => ipcRenderer.invoke('voice:end'),
   mute: (muted) => ipcRenderer.invoke('voice:mute', muted === true),
   interrupt: () => ipcRenderer.invoke('voice:interrupt'),

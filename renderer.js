@@ -46,6 +46,7 @@ let pendingChat = null; // one main-process request, independent of mounted conv
 let progressSaveTimer = null;
 let chatStreamBuffer = '';
 let chatLastPrompt = '';
+let artifactRecoveryDraft = null;
 let chatLastHadFiles = false;
 let chatStreamEl = null;
 const chatStreamScheduler = FlowChatRenderScheduler.create({
@@ -702,10 +703,19 @@ async function chatSend(visualRepair=null) {
   if(!historyOwner||historyOwner!==voiceHistoryOwner(acctSession))return;
   const inputEl = $('aiMagic-chat-input');
   const rawPrompt = visualRepair?'Regenerate this visual':inputEl.value.trim();
+  const resumeOnly=!visualRepair&&artifactRecoveryDraft?.owner===historyOwner&&
+    artifactRecoveryDraft?.id===activeConversationId&&artifactRecoveryDraft?.entry===chatHistory.at(-2)&&
+    artifactRecoveryDraft?.entry?.text===rawPrompt&&!chatAttachedImage&&!fileComposer.count;
+  artifactRecoveryDraft=null;
   if (!rawPrompt && !chatAttachedImage && !fileComposer.count) return;
-  // Explicit command only: ordinary chat prompts are not interpreted as scheduling consent.
+  // Recognize an instruction with a recurrence or a dated clock. Routing
+  // only opens a preview. The user always confirms creation in Tasks.
+  const scheduled=/^(?:please\s+)?(?:every|daily|weekly|each|at\s+\d{1,2}|on\s+(?:\d{4}|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|remind me|check|review|look for|find|show me|give me|summari[sz]e|schedule)\b/i.test(rawPrompt)
+    && /\b(?:every|each|daily|weekly|tomorrow|on\s+\d{4}-\d\d-\d\d)\b/i.test(rawPrompt)
+    && /\b(?:check|review|look for|find|show me|give me|summari[sz]e|remind me|schedule)\b/i.test(rawPrompt)
+    && !/[?\n\r\x60]|(?:\b(?:never|don't|do not|example|explain|how to)\b)/i.test(rawPrompt);
   if (!chatAttachedImage && !fileComposer.count && acctSession?.authenticated &&
-      liveVoiceState === 'idle' && /^\/task(?:\s|$)/i.test(rawPrompt) && window.FlowTasks?.openDraft) {
+      liveVoiceState === 'idle' && (scheduled || /^\/task(?:\s|$)/i.test(rawPrompt)) && window.FlowTasks?.openDraft) {
     if (window.FlowTasks.openDraft(rawPrompt.replace(/^\/task\s*/i, ''))) {
       inputEl.value = ''; resizeChatInput();
     }
@@ -767,6 +777,7 @@ async function chatSend(visualRepair=null) {
     imageData: attachedImage,
     ...(attachments ? { attachments } : {}),
     ...(visualRepair ? {visualRepair} : {}),
+    ...(resumeOnly ? {artifactResumeOnly:true} : {}),
   });
   fileComposer.clear();
 
@@ -1147,8 +1158,7 @@ function saveChatHistory({scopeNew=false}={}) {
   renderChatHistory();
 }
 
-// The first confirmed reply permits one asynchronous title provider call.
-// A proven pre-dispatch deferral can retry twice, never an allocated request.
+// Retry at most twice after local deferral or transient rejection without a receipt.
 // No assistant response text, attachment content, or tool results are sent.
 function queueConversationTitle(conversation){
   if(!conversation||conversation.titleState!=='pending'||!conversations.includes(conversation)||!historyOwner||!acctSession?.authenticated||historyOwner!==voiceHistoryOwner(acctSession))return;
@@ -1346,6 +1356,29 @@ function renderSidebarHistory() {
   list.replaceChildren(fragment);
 }
 
+function appendArtifactRecovery(bubble,action,entry){
+  if(!['resume','retry'].includes(action)||entry?.role!=='user'||!entry.text||entry.attachmentCount||entry.visualRepair)return;
+  const owner=historyOwner,id=activeConversationId;
+  const button=document.createElement('button');
+  button.type='button';button.className='flow-artifact-retry';
+  button.textContent=action==='resume'?'Resume document':'Retry document';
+  const note=document.createElement('div');note.className='flow-attachment-sent';
+  note.setAttribute('role','status');
+  note.textContent=action==='resume'?'Restore the original request to resume its saved checkpoint. Expired checkpoints will not restart generation.':'Review the original request before sending.';
+  button.addEventListener('click',()=>{
+    if(!owner||owner!==historyOwner||owner!==voiceHistoryOwner(acctSession)||id!==activeConversationId||
+       !chatHistory.includes(entry)||chatHistory.at(-2)!==entry)return;
+    const input=$('aiMagic-chat-input');
+    if(chatStreaming||liveVoiceState!=='idle'||fileComposer.preparing||fileComposer.count||chatAttachedImage||input.value){
+      note.textContent='Finish the current task and clear the composer before restoring this request.';return;
+    }
+    input.value=entry.text;
+    artifactRecoveryDraft=action==='resume'?{owner,id,entry}:null;
+    resizeChatInput();input.focus();
+    note.textContent=action==='resume'?'Press Enter to resume the saved checkpoint. If unavailable, no new generation will start.':'Press Enter to retry the original request.';
+  });
+  bubble.append(button,note);
+}
 function appendRunMetadata(bubble,message,reopened=true) {
   if(Number.isInteger(message.attachmentCount)&&message.attachmentCount>0&&message.attachmentCount<=4){
     const badge=document.createElement('div');badge.className='flow-attachment-sent';
@@ -1390,6 +1423,7 @@ function openConversation(id) {
     }
     const bubble=chatAppendBubble(message.role, message.text, false, message.sources, message.quote, message.activity, message.fileIds, svgSource, mermaidSource);
     if(message.role==='user')appendRunMetadata(bubble,message);
+    if(message.role==='model'&&message===chatHistory.at(-1))appendArtifactRecovery(bubble,message.artifactRecovery,chatHistory.at(-2));
   }
   updatePendingComposer();
   navigateToPage('chat');
@@ -1398,6 +1432,7 @@ function openConversation(id) {
 }
 
 function resetComposer() {
+  artifactRecoveryDraft=null;
   composerRevision++;
   fileComposer.clear();
   $('aiMagic-chat-input').disabled = false;
@@ -1579,6 +1614,7 @@ function chatStreamDone(fullText) {
   // A confirmed artifact-only or source-only reply is successful without model text.
   // Null/undefined completion is still interruption, never a success receipt.
   const completedFiles=completed?generatedFiles:[];
+  const artifactRecovery=completed&&!completedFiles.length&&run.artifactRecovery;
   const resultText=finalText||(stopped?'Stopped.':interrupted?'Run interrupted. Outcome could not be confirmed.':completedFiles.length?'Downloadable file is ready.':'Retrieved sources.');
   delete run.entry.run.partialPreview;
   if(visible&&chatStreamEl){
@@ -1586,9 +1622,10 @@ function chatStreamDone(fullText) {
     paintChatMarkdown(chatStreamEl,resultText);
     appendChatQuote(chatStreamEl,chatStreamQuote);appendChatSources(chatStreamEl,chatStreamSources);
     for(const file of completedFiles)appendDownload(chatStreamEl,file);
+    if(artifactRecovery)appendArtifactRecovery(chatStreamEl,artifactRecovery,run.entry);
     if(finalText)appendAiCopyAction(row,finalText);
   }
-  run.history.push({role:'model',text:resultText,...(completedFiles.length?{fileIds:completedFiles.map(f=>f.id)}:{}),sources:chatStreamSources,quote:chatStreamQuote,...(activity?{activity}:{})});
+  run.history.push({role:'model',text:resultText,...(artifactRecovery?{artifactRecovery}:{}),...(completedFiles.length?{fileIds:completedFiles.map(f=>f.id)}:{}),sources:chatStreamSources,quote:chatStreamQuote,...(activity?{activity}:{})});
   savePendingHistory(run);
   if(completed)queueConversationTitle(conversations.find(c=>c.id===run.id));
   pendingChat=null;chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
@@ -2153,6 +2190,9 @@ window.api.onToolActivity?.(chatToolActivity);
 window.api.onActivity?.(event=>{if(chatStreaming&&pendingChat?.owner===historyOwner&&(event?.admissionWait===true||event?.message==='Synthesizing retrieved sources'))chatActivityView?.setWorkingLabel(event.message);});
 window.api.onChatMetrics?.(metrics => { if (chatStreaming) chatActivityView?.setMetrics(metrics); });
 window.api.onGeneratedFile?.(card => { if(chatStreaming&&pendingChat?.owner===historyOwner)generatedFiles.push(card); });
+window.api.onArtifactRecovery?.(value=>{
+  if(chatStreaming&&pendingChat?.owner===historyOwner&&['resume','retry'].includes(value))pendingChat.artifactRecovery=value;
+});
 window.api.onSources((sources) => { if(chatStreaming&&pendingChat?.owner===historyOwner)chatStreamSources = Array.isArray(sources) ? sources : []; });
 window.api.onMarketQuote((quote) => { if(chatStreaming&&pendingChat?.owner===historyOwner)chatStreamQuote = quote; });
 window.api.onDone(chatStreamDone);
@@ -2446,19 +2486,24 @@ let voiceConversation = null;
 let voiceBinding = null;
 let publicQueryReview=null;
 let voiceStartOwner = '';
+let voiceStartConversation = null;
+const voiceConversationIdPattern=/^(?:voice-chat-voice-)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 let voiceTranscriptRows = new Map();
 let voiceActivity = null;
 let voiceActivityOutcome = 'done';
 let voiceActivityTurn = '';
 const voiceFinishedTurns=new Set();
 
-function invalidateVoiceBinding(){clearPublicQueryReview();voiceBinding=null;voiceStartOwner='';}
-function bindVoiceHistory(chatId) {
+function invalidateVoiceBinding(){clearPublicQueryReview();voiceBinding=null;voiceStartOwner='';voiceStartConversation=null;}
+function bindVoiceHistory(chatId,providedId) {
   const owner=voiceHistoryOwner(acctSession);
   if(!chatId||!owner||owner!==historyOwner||owner!==voiceStartOwner)return null;
-  voiceStartOwner='';
-  const existing=conversations.find(c=>c.id===activeConversationId&&c.voiceOwner===owner);
-  const conversationId=existing?.id||('voice-chat-'+chatId);
+  const requested=voiceStartConversation;
+  voiceStartOwner='';voiceStartConversation=null;
+  const existing=conversations.find(c=>c.id===activeConversationId&&c.voiceOwner===owner&&(providedId===undefined||c.id===requested));
+  if(providedId!==undefined&&(typeof providedId!=='string'||!voiceConversationIdPattern.test(providedId)||
+    (requested?providedId!==requested||existing?.id!==requested:conversations.some(c=>c.id===providedId))))return null;
+  const conversationId=providedId||existing?.id||('voice-chat-'+chatId);
   voiceBinding={chatId,owner,conversationId};
   // Legacy typed history is device-local and its original owner is unknown.
   // Start an isolated voice conversation rather than silently claim it.
@@ -2486,7 +2531,7 @@ function commitVoiceHistory(e) {
   }
   if(conversation.messages.some(m=>m.voiceCommit===marker))return;
   const voiceTurn=e.role==='output'&&typeof e.turnId==='string'&&/^\d{1,12}:\d{1,12}$/.test(e.turnId)?e.chatId+':'+e.turnId:'';
-  conversation.messages=[...conversation.messages,{role:e.role==='input'?'user':'model',text,voiceCommit:marker,...(voiceTurn&&{voiceTurn})}];
+  conversation.messages=[...conversation.messages,{role:e.role==='input'?'user':'model',text,voiceCommit:marker,...(e.type==='document-ready'&&e.card?.id&&{fileIds:[e.card.id]}),...(voiceTurn&&{voiceTurn})}];
   const first=conversation.messages.find(m=>m.role==='user'&&m.text);
   const subject=conversation.messages.find(m=>m.role==='user'&&AimagicChatTitles.substantive(m.text));
   if(conversation.titleState==='pending'&&['Live Voice','New conversation'].includes(conversation.title)&&subject)conversation.title=AimagicChatTitles.fallback(subject.text);
@@ -2626,6 +2671,7 @@ function drawLiveVoice(e) {
   if (!bar || !btn || !e) return;
   if(e.state==='idle'&&e.chatId&&liveVoiceChatId&&e.chatId!==liveVoiceChatId)return;
   if(e.state!=='idle'&&e.chatId&&e.chatId!==liveVoiceChatId&&!voiceStartOwner)return;
+  if(e.state!=='idle'&&e.chatId===liveVoiceChatId&&voiceBinding&&e.conversationId!==undefined&&e.conversationId!==voiceBinding.conversationId){void window.voiceApi?.end();return;}
   clearTimeout(liveVoiceHideTimer);
   liveVoiceState = VOICE_STATE_TEXT[e.state] ? e.state : 'idle';
   const on = liveVoiceState !== 'idle';
@@ -2636,7 +2682,7 @@ function drawLiveVoice(e) {
     clearPublicQueryReview();
     voiceConversation = null;
     voiceTranscriptRows.clear();voiceFinishedTurns.clear();
-    bindVoiceHistory(liveVoiceChatId);
+    if(!bindVoiceHistory(liveVoiceChatId,e.conversationId)){void window.voiceApi?.end();return;}
   }
   if(!on){
     if(voiceBinding&&activeConversationId===voiceBinding.conversationId&&!conversations.some(c=>c.id===voiceBinding.conversationId))activeConversationId=null;
@@ -2687,6 +2733,24 @@ if (window.voiceApi) {
     else if(e?.type==='tool-activity')voiceToolActivity(e);
     else if(e?.type==='tool-turn-complete'&&e.chatId===liveVoiceChatId){if(e.turnId===voiceActivityTurn)finishVoiceActivity(voiceActivityOutcome,true);else rememberVoiceFinishedTurn(e.turnId);}
     else if (e?.type === 'notice' && liveVoiceState !== 'idle' && (!e.chatId || e.chatId === liveVoiceChatId)) voiceNotice(e.message);
+    else if(['document-ready','document-progress'].includes(e?.type)&&voiceBinding&&e.chatId===liveVoiceChatId&&
+      e.chatId===voiceBinding.chatId&&liveVoiceState!=='idle'&&activeConversationId===voiceBinding.conversationId&&
+      voiceBinding.owner===historyOwner&&voiceBinding.owner===voiceHistoryOwner(acctSession)){
+      if(e.type==='document-ready'&&e.card?.id){
+        const conversation=conversations.find(c=>c.id===voiceBinding.conversationId&&c.voiceOwner===voiceBinding.owner);
+        if(conversation?.messages.some(m=>m.voiceCommit===e.chatId+':output:'+e.id||m.fileIds?.includes(e.card.id)))return;
+      }
+      const host=ensureVoiceConversation();
+      let line=host.querySelector('.voice-document-progress');
+      if(!line){line=document.createElement('div');line.className='voice-document-progress';line.setAttribute('role','status');host.append(line);}
+      line.textContent=e.text;
+      if(e.type==='document-ready'&&e.card?.id){
+        line.classList.remove('voice-document-progress');
+        appendDownload(line,e.card);
+        commitVoiceHistory({...e,role:'output'});
+      }
+      scrollChatToBottom();
+    }
     else if (e?.type === 'transcript') voiceCaption(e);
     else if (e?.type === 'transcript-committed') commitVoiceHistory(e);
     else if(e?.type==='public-query-review')showPublicQueryReview(e);
@@ -2721,7 +2785,9 @@ if (window.voiceApi) {
     if(!voiceStartOwner||voiceStartOwner!==historyOwner)return showComposerError('Sign in before starting Live Voice.');
     $('aiMagic-chat-mic-status').textContent = '';
     drawLiveVoice({ state: 'connecting', muted: false });
-    const res = await window.voiceApi.start().catch(() => null);
+    const existing=conversations.find(c=>c.id===activeConversationId&&c.voiceOwner===voiceStartOwner&&voiceConversationIdPattern.test(c.id));
+    voiceStartConversation=existing?.id||null;
+    const res = await window.voiceApi.start(voiceStartConversation||undefined).catch(() => null);
     if (!res?.ok) {
       if (res?.cancelled === true) return;
       drawLiveVoice({ state: 'idle', muted: false });

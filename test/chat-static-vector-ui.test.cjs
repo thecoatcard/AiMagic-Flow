@@ -266,6 +266,38 @@ if(!process.versions.electron){
   assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card').length"),0,'unsafe marker/transform rejected');
   assert.equal(await run("document.querySelectorAll('#out .aiMagic-vector-fallback').length"),badAuthored.length);
   assert.equal(await run("window.__pwned||0"),0);
+  // Verify sanitized vector error reason codes are attached on fallback.
+  assert.match(await run("document.querySelector('#out .aiMagic-vector-fallback [role=status]').dataset.vectorError||''"),/^(?:SVG|REPAIR)_[A-Z0-9_]+$/);
+  // Safe UML/architecture SVG using rgba, #rrggbbaa, transparent, xml:space="preserve",
+  // font-weight="800", Fira Code monospace, fill-rule, vector-effect, letter-spacing,
+  // translateX, and stroke-dashoffset renders inline without falling back.
+  const safeUml='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 180" width="420" height="180">'
+    +'<rect x="0" y="0" width="420" height="180" rx="12" fill="rgba(248, 250, 252, 0.95)" stroke="#334155cc" stroke-width="1.5" vector-effect="non-scaling-stroke"/>'
+    +'<g transform="translateX(16)">'
+    +'<rect x="0" y="20" width="180" height="120" rx="8" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>'
+    +'<path d="M0 54 L180 54" fill="transparent" fill-rule="evenodd" stroke="#64748b" stroke-dasharray="4 3" stroke-dashoffset="2"/>'
+    +'<text x="12" y="42" font-size="14" font-weight="800" letter-spacing="0.05em" fill="#0f172a">ServiceInterface</text>'
+    +'<text x="12" y="80" xml:space="preserve" font-family="Fira Code, monospace" font-size="12" fill="#334155">+ getUser(): User</text>'
+    +'</g></svg>';
+  await render(fence('svg',safeUml));
+  await wait("!!document.querySelector('#out .flow-diagram-card svg')");
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-vector-fallback').length"),0,'safe UML/architecture SVG should render inline');
+  assert.equal(await run("document.querySelector('#out .flow-diagram-card svg g[transform]').transform.baseVal.consolidate().matrix.e"),16);
+  await render(fence('flow-svg',safeUml.slice(0,-6)));
+  assert.equal(await run("document.querySelector('#out [role=status]').dataset.vectorError"),'SVG_POSSIBLY_TRUNCATED');
+  const {DIAGRAM_EXAMPLE}=require('../chat-diagram-spec');
+  await render(fence('flow-svg',DIAGRAM_EXAMPLE));
+  await wait("!!document.querySelector('#out .flow-diagram-card svg')");
+  assert.ok(await run("document.querySelector('#out .flow-diagram-card svg').textContent.includes('Processing')"));
+  // App's structured semantic graph is rendered through the same strict SVG gate.
+  const spec={type:'diagram',title:'Class hierarchy',nodes:[{id:'base',label:'Base class',role:'neutral'},{id:'reader',label:'Reader interface',role:'primary'},{id:'repository',label:'Repository',role:'storage'}],edges:[{from:'base',to:'reader',label:'extends'},{from:'reader',to:'repository',label:'uses'}],legend:[{role:'storage',label:'Data access'}]};
+  await render(fence('flow-svg',JSON.stringify(spec)));
+  await wait("!!document.querySelector('#out .flow-diagram-card svg')");
+  assert.equal(await run("document.querySelectorAll('#out svg polygon').length"),2);
+  assert.ok(await run("document.querySelector('#out .flow-diagram-card svg').textContent.includes('Reader interface')"));
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),0);
+  await render(fence('flow-svg',JSON.stringify({...spec,edges:[...spec.edges,{from:'repository',to:'base'}]})));
+  assert.equal(await run("document.querySelector('#out [role=status]').dataset.vectorError"),'DIAGRAM_SPEC_INVALID');
   // A corrupt hydrated source must not abort theme refresh for other diagrams.
   await render(fence('flow-svg',example)+'\n\n'+fence('flow-svg',spatial));
   await wait("document.querySelectorAll('#out [data-kind=flow-svg] .flow-diagram-card svg').length===2");

@@ -310,6 +310,11 @@ nav .sidebar-chat-delete {
   display: none;
 }
 
+#auto-approval-banner.fading { opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  #auto-approval-banner.fading { transition: opacity 180ms ease-out; }
+}
+
 .aimagic-chat-page { --flow-chat-column: 740px; }
 
 .aimagic-chat-messages {

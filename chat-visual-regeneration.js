@@ -4,6 +4,7 @@
 const {CHAT_VISUAL_NOTE}=require('./flow-assistant-answer-policy');
 const {wantsSvgSource,wantsMermaidSource,isStandaloneSvgSource}=require('./svg-source-intent');
 const {validateSvg}=require('./chat-asset-download');
+const {renderDiagramSpec}=require('./chat-diagram-spec');
 // Deterministic flowchart for an explicit, complete, non-branching label chain.
 // It is intentionally not a general natural-language classifier: unsupported,
 // ambiguous, compound, source-code or data-dependent requests stay on the usual path.
@@ -94,7 +95,7 @@ function validateRegeneratedVisual(value,plan){
   if(kind!=='chart')return null;
   try{if(dataIdentity(JSON.parse(match[2]))!==plan.identity)return null;}catch{return null;}
  }else if(kind==='chart')return null; // Do not turn a schematic into invented quantitative data.
- if(kind==='flow-svg'&&!validateSvg(match[2]))return null; // Renderer still applies the stricter static-vector grammar.
+ if(kind==='flow-svg'&&!(validateSvg(match[2])||renderDiagramSpec(match[2])))return null; // Renderer still applies the stricter static-vector grammar.
  return '```'+kind+'\n'+match[2]+'\n```';
 }
 async function runVisualRegeneration({plan,stream,auth,signal}){
@@ -105,4 +106,62 @@ async function runVisualRegeneration({plan,stream,auth,signal}){
  if(signal?.aborted||result?.aborted)return {...result,aborted:true};
  return {...result,text:validateRegeneratedVisual(result?.text,plan)||UNRECOVERED};
 }
-module.exports={interruptedVisual,explicitFlowchartLabels,explicitFlowchartAnswer,prepareVisualRegeneration,validateRegeneratedVisual,runVisualRegeneration,UNRECOVERED,SOURCE_LIMIT,REQUEST_LIMIT};
+// Only a completed reply's own explicitly labelled visualization is eligible.
+// Ordinary prose, requested source code and unrelated code fences remain intact.
+// A single targeted repair is allowed; a malformed replacement stays unrecovered.
+function visualNeedsRepair(source){
+ if(typeof source!=='string'||!source.trim()||Buffer.byteLength(source)>SOURCE_LIMIT)return false;
+ const s=source.trim();
+ if(s.startsWith('{'))return !renderDiagramSpec(s);
+ // Match the local normalizer where namespace/declaration omissions are
+ // unambiguous, without treating arbitrary unsupported XML as safe output.
+ let candidate=s.replace(/^<\?xml\s+version=(?:"1\.0"|'1\.0')(?:\s+encoding=(?:"UTF-8"|'UTF-8'))?(?:\s+standalone=(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\?>\s*/i,'');
+ const root=/^(?:\s*<!--(?:(?!--)[\s\S])*-->)*\s*<svg(?=[\s>])/i.exec(candidate);
+ if(root&&!/^<svg[^>]*\bxmlns\s*=/i.test(candidate.slice(root[0].lastIndexOf('<svg'))))candidate=candidate.slice(0,root[0].length)+' xmlns="http://www.w3.org/2000/svg"'+candidate.slice(root[0].length);
+ if(!validateSvg(candidate))return true;
+ const markup=candidate.replace(/<!--(?:(?!--)[\s\S])*-->/g,'');
+ // Known unsupported visual constructs, not local paint/style normalization.
+ return /<\/?(?:style|foreignObject|image|use|a|clipPath|mask|filter|script|animate(?:Transform|Motion)?|set|symbol)(?=[\s/>])/i.test(markup);
+}
+function completedVisualRepairPlan(answer,request){
+ if(typeof answer!=='string'||!answer.trim()||Buffer.byteLength(answer)>256*1024||typeof request!=='string'||wantsSvgSource(request)||wantsMermaidSource(request))return null;
+ let open=null,offset=0;
+ for(const line of answer.split(/(?<=\n)/)){
+  const marker=/^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n)?$/.exec(line);
+  if(marker){
+   if(open){
+    if(marker[1][0]===open.marker[0]&&marker[1].length>=open.marker.length&&!marker[2].trim()){
+     const source=answer.slice(open.body,offset).replace(/\r?\n$/,'');
+     const isSvg=open.lang==='flow-svg'||open.lang==='svg'||(!open.lang||['xml','html','xhtml','markup','text','txt','plaintext'].includes(open.lang))&&isStandaloneSvgSource(source);
+     if(isSvg&&visualNeedsRepair(source)){
+      const plan=prepareVisualRegeneration({kind:'flow-svg',source,request});
+      if(plan)return {plan,start:open.index,end:offset+line.length,reason:'INVALID_COMPLETED_VECTOR'};
+     }
+     open=null;
+    }
+   }else open={marker:marker[1],lang:marker[2].trim().toLowerCase().split(/\s+/,1)[0],index:offset,body:offset+line.length};
+  }
+  offset+=line.length;
+ }
+ if(open&&(open.lang==='flow-svg'||open.lang==='svg')&&visualNeedsRepair(answer.slice(open.body))){
+  const plan=prepareVisualRegeneration({kind:'flow-svg',source:answer.slice(open.body),request});
+  if(plan)return {plan,start:open.index,end:answer.length,reason:'INVALID_COMPLETED_VECTOR'};
+ }
+ return null;
+}
+async function repairCompletedVisual({answer,request,stream,auth,signal,scopeCurrent=()=>true}){
+ const current=()=>!signal?.aborted&&scopeCurrent();
+ if(!current())return {text:answer,recovered:false};
+ const repair=completedVisualRepairPlan(answer,request);
+ if(!repair)return {text:answer,recovered:false};
+ try{
+  const result=await runVisualRegeneration({plan:repair.plan,stream,auth,signal});
+  if(!current()||result?.aborted||!result?.text||result.text===UNRECOVERED)return {text:answer,recovered:false};
+  const replacement=validateRegeneratedVisual(result.text,repair.plan);
+  const match=replacement&&/^\`\`\`flow-svg ?\r?\n([\s\S]+?)\r?\n\`\`\`$/i.exec(replacement);
+  if(!replacement||match&&visualNeedsRepair(match[1]))return {text:answer,recovered:false};
+  const suffix=answer.slice(repair.end);
+  return {text:answer.slice(0,repair.start)+replacement+(suffix?'\n'+suffix:''),recovered:true,usage:result.usage||null,reason:repair.reason};
+ }catch{return {text:answer,recovered:false};}
+}
+module.exports={interruptedVisual,explicitFlowchartLabels,explicitFlowchartAnswer,prepareVisualRegeneration,validateRegeneratedVisual,runVisualRegeneration,completedVisualRepairPlan,repairCompletedVisual,UNRECOVERED,SOURCE_LIMIT,REQUEST_LIMIT};

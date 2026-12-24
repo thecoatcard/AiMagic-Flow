@@ -32,7 +32,7 @@ if(!process.versions.electron) {
       confirmReminder:async()=>false,requestTimeoutMs:900,fetchImpl:async(url,req)=>{
         assert.equal(req.headers.Authorization,'Bearer fixture-token');
         if(url.endsWith('/preview')) {previewCalls++;const body=JSON.parse(req.body);assert.equal(body.instruction,previewCalls===1?'Check my job application emails every day at 8 PM':reordered);
-          assert.notEqual(body.timezone,'Asia/Calcutta');return json({ok:true,preview:{title:'Email check',instruction:body.instruction,timezone:body.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'search'},nextRunAt:displayedRun}});}
+          assert.notEqual(body.timezone,'Asia/Calcutta');return json({ok:true,preview:{title:'Email check',instruction:body.instruction,timezone:body.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:displayedRun}});}
         if(req.method==='POST'&&url.endsWith('/v1/flow/tasks')){
           rejectedConfirms++;const body=JSON.parse(req.body);
           // Synthetic stale response: prove the exact preview crosses real preload,

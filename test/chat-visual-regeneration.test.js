@@ -81,3 +81,34 @@ test('final replacement propagates through ordinary chat and tool-loop without d
  const toolChunks=[];const loop=await runToolLoop({prompt:'Explain a flowchart',streamTurn:stream,chatId:'fixture',handle:async()=>{throw Error('must not call tools')},sendText:text=>toolChunks.push(text)});
  assert.equal(loop.text,final);assert.equal(toolChunks.join(''),partial);
 });
+test('structured semantic diagram draws every bounded node and edge without executable markup and rejects unknown data',()=>{
+ const {parseDiagramSpec,renderDiagramSpec}=require('../chat-diagram-spec');
+ const d={type:'diagram',title:'Service hierarchy',nodes:[{id:'base',label:'Base <Type>',role:'neutral'},{id:'svc',label:'Service interface',role:'primary'},{id:'db',label:'Repository & database',role:'storage'}],
+ edges:[{from:'base',to:'svc',label:'extends'},{from:'svc',to:'db',label:'uses'}],legend:[{role:'storage',label:'Data access'}]};
+ const spec=JSON.stringify(d),svg=renderDiagramSpec(spec);
+ assert.ok(parseDiagramSpec(spec));assert.ok(require('../chat-asset-download').validateSvg(svg));
+ assert.match(svg,/Base &lt;Type&gt;/);assert.match(svg,/Repository &amp;/);
+ assert.equal((svg.match(/<polygon /g)||[]).length,2);
+ assert.doesNotMatch(svg,/<script|<foreignObject|href=|onload=/);
+ assert.equal(validateRegeneratedVisual(fence('flow-svg',spec),plan()),fence('flow-svg',spec));
+ for(const invalid of [{...d,html:'<script/>'},{...d,nodes:[...d.nodes,d.nodes[0]]},{...d,edges:[...d.edges,{from:'db',to:'base'}]},{...d,edges:[{from:'base',to:'missing'}]},
+  {...d,nodes:[{...d.nodes[0],role:'url(https://evil.test)'},...d.nodes.slice(1)]},'{"type":"diagram"'])assert.equal(renderDiagramSpec(invalid),null);
+});
+test('one completed reply repair replaces only the first failed SVG and preserves prose, code, scope and a second good visual',async()=>{
+ const {completedVisualRepairPlan,repairCompletedVisual}=require('../chat-visual-regeneration');
+ const good=fence('flow-svg','<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="5" y="20">Original label</text></svg>');
+ const failed=fence('flow-svg','<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect fill="blue');
+ const answer='Explanation.\n'+failed+'\nMore explanation.\n'+good+'\n'+fence('js','console.log("unchanged")');
+ const request='Draw the class hierarchy as an SVG image';
+ const repair=completedVisualRepairPlan(answer,request);assert.ok(repair);
+ let calls=0;
+ const result=await repairCompletedVisual({answer,request,auth:{},stream:async args=>{calls++;assert.deepEqual(args.tools,[]);assert.deepEqual(args.history,[]);return {text:good};}});
+ assert.equal(result.recovered,true);assert.equal(calls,1);assert.equal(result.text,answer.replace(failed,good));
+ assert.equal(completedVisualRepairPlan(answer,'Show me the SVG source code'),null);
+ assert.equal(completedVisualRepairPlan(good,request),null);
+ assert.equal(completedVisualRepairPlan(fence('js','const text = `'+failed+'`;'),request),null);
+ let active=true;
+ const stale=await repairCompletedVisual({answer,request,auth:{},scopeCurrent:()=>active,stream:async()=>{active=false;return {text:good}}});
+ assert.equal(stale.recovered,false);assert.equal(stale.text,answer);
+ const rejected=await repairCompletedVisual({answer,request,auth:{},stream:async()=>({text:'Could not repair'})});assert.equal(rejected.text,answer);
+});

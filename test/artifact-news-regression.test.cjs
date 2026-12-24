@@ -107,3 +107,72 @@ test('factual requested news decks need no AI planner; explicit analysis can sti
  assert.equal(local.slides.length,5);
  assert.match(local.slides[4].notes,/global\.example\.org/);
 });
+test('qualified current stories preserve their subject and count independently of slide count',async()=>{
+ const request='Research three recent, genuinely relevant AI industry stories and create a five-slide PPTX with sources.';
+ const plan=planArtifactNews(routeFiles(request).query,request);
+ assert.equal(plan.requestedStories,3);
+ const calls=[];
+ const empty=await collectArtifactNews(plan,{search:async q=>{calls.push(q);return {status:'no_results',results:[]};}});
+ assert.deepEqual(calls,['recent AI industry news','recent AI news']);
+ assert.deepEqual(empty.evidence,[]);assert.equal(empty.status,'no_results');
+ assert.equal(planArtifactNews('my Gmail',request),null);
+});
+test('long news titles and snippets retain full speaker notes without orphan ellipses',async()=>{
+ const {newsExcerptPptPlan}=require('../chat-artifact-news');
+ const title='Research teams report significant progress in artificial intelligence model training efficiency across multiple industries';
+ const snippet='The study compared memory consumption and inference throughput across twelve production workloads. Researchers documented efficiency gains and described the methods used in their experiments. A separate unfinished ex...';
+ const result=await collectArtifactNews(plan(),{search:async q=>q.includes('India')?[{...india,url:indianExcerpt.url,title,snippet}]:[]});
+ const slide=newsExcerptPptPlan(result.evidence).slides[1];
+ assert.ok(slide.title.length<=75&&slide.title.isWellFormed());
+ assert.ok(('India: '+title).startsWith(slide.title.slice(0,-1)+' '));
+ assert.ok(slide.notes.includes(title)&&slide.notes.includes(snippet));
+ assert.doesNotMatch([slide.body,...slide.bullets].join(' '),/unfinished/);
+ assert.ok(slide.bullets.every(x=>x.length<=140&&/[a-z]/i.test(x)));
+});
+
+test('exact signed in news prompt with anti-fabrication and explicit partial permission produces a short subject and scoped alternate recovery',async()=>{
+ const {newsCoverageError,newsExcerptPptPlan}=require('../chat-artifact-news');
+ const request='Research three recent, genuinely relevant AI industry news stories. Verify each with a publisher, exact publication date and article URL. Create a 5-slide editable PPTX with useful analysis and a source/coverage slide. Do not invent stories, dates or links. If fewer than three can be verified, state the limitation.';
+ const p=planArtifactNews(routeFiles(request).query,request);
+ assert.deepEqual(p.regions,[{name:'World',query:'recent AI industry news'}]);assert.equal(p.requestedStories,3);
+ assert.equal(newsCoverageError(p,[{}],request,['pptx']),null);
+ assert.equal(planArtifactNews('recent fictional AI news','Create a PPT of three recent fictional AI news stories'),null);
+ const story=(n,title,extra={})=>({publisher:'Example News '+n,publisherHost:'example'+n+'.org',publishedAt:new Date().toISOString(),
+  url:'https://example'+n+'.org/news/ai-research-development-'+(123456+n),title,
+  snippet:'The development includes new research, implementation details and published evaluation methods for organizations working in this field.',...extra});
+ const one=story(1,'AI developers announce new training approach');
+ const two=story(2,'AI laboratories introduce independent audit framework');
+ const three=story(3,'AI publishers release language accessibility tools');
+ const stale=story(4,'AI research reveals older development',{publishedAt:'2020-01-01T00:00:00.000Z'});
+ const unrelated=story(5,'Local schools announce new school funding',{snippet:'The school board added specialist classrooms and additional teachers across several local schools.'});
+ const calls=[];
+ const result=await collectArtifactNews(p,{search:async q=>{
+  calls.push(q);return q===p.regions[0].query?{status:'insufficient',results:[one]}:{status:'ok',results:[one,two,three,stale,unrelated]};
+ }});
+ assert.deepEqual(calls,['recent AI industry news','recent AI news']);
+ assert.deepEqual(result.evidence.map(x=>x.url),[one.url,two.url,three.url]);
+ assert.deepEqual(result.missing,[]);
+ const deck=parsePlan(JSON.stringify(newsExcerptPptPlan(result.evidence,[],{requestedSlides:5})),'pptx');
+ assert.equal(deck.slides.length,5);
+ const bytes=await require('../chat-artifacts').renderBuffer(deck,'pptx');
+ const zip=await require('jszip').loadAsync(bytes);
+ assert.equal(Object.keys(zip.files).filter(x=>/^ppt\/slides\/slide\d+\.xml$/.test(x)).length,5);
+ const refs=(await zip.file('ppt/slides/slide5.xml').async('string')).split('<a:t>').slice(1).map(x=>x.split('</a:t>')[0]).join('');
+ for(const x of [one,two,three])assert.ok(refs.includes(x.publisher)&&refs.includes(x.url));
+ const unavailable=await collectArtifactNews(p,{search:async q=>q===p.regions[0].query?{status:'unavailable',results:[]}:{status:'ok',results:[one]}});
+ assert.equal(unavailable.evidence.length,1);
+ assert.match(unavailable.missing.join(' '),/Only 1 of 3/);
+});
+
+test('long actual news titles end at complete clauses and source deck calls metadata what it is',()=>{
+ const {newsExcerptPptPlan}=require('../chat-artifact-news');
+ const titles=['OpenAI launches Voyager programme, gives select firms access to advanced GPT-Ada AI model','Ireland’s AI Investment Boom: How Global Technology Companies Are Expanding European Operations'];
+ const excerpts=titles.map((title,i)=>{const url='https://example'+i+'.org/news/artificial-intelligence-story-123456';return {url,publishedAt:'2026-12-22T03:00:00.000Z',text:['World',title,'Reported by Example News; dated news feed 2026-12-22','Date source: '+url,'Public search excerpt (not full article): The report describes expanded capabilities, deployment considerations, supporting studies and publication details for researchers and developers.','Excerpt source: '+url].join('\n')}});
+ const p=newsExcerptPptPlan(excerpts);
+ assert.equal(p.slides[1].title,'World: OpenAI launches Voyager programme\u2026');
+ assert.equal(p.slides[2].title,'World: Ireland’s AI Investment Boom\u2026');
+ assert.ok(p.slides[1].notes.includes(titles[0])&&p.slides[2].notes.includes(titles[1]));
+ assert.match(p.slides[0].body,/not independently opened/);
+ assert.match(p.slides.at(-1).body,/reported date/);
+ assert.doesNotMatch(p.title,/Verified/i);
+});

@@ -10,12 +10,26 @@
   toggle.disabled = true;
   status.textContent = 'Checking approval availability…';
   let busy = false, serial = 0, disposed = false;
+  let dismissal, session = 0;
+  function hideConfirmation() {
+    clearTimeout(dismissal);
+    banner.hidden = true;
+    banner.classList.remove('fading');
+  }
+  function confirmEnabled() {
+    hideConfirmation();
+    banner.hidden = false;
+    dismissal = setTimeout(() => {
+      banner.classList.add('fading');
+      dismissal = setTimeout(hideConfirmation, 180);
+    }, 5000);
+  }
   function paint(value) {
     const enabled = value?.enabled === true && value?.available === true;
     current = { enabled, available: value?.available === true, configured: value?.configured === true || enabled };
     toggle.setAttribute('aria-checked', String(current.configured));
     toggle.disabled = busy || (!current.available && !current.configured);
-    banner.hidden = !enabled;
+    if (!enabled) hideConfirmation();
     const unavailable = {
       sign_in_required: 'Sign in to AiMagic to enable routine write approval.',
       apps_disabled: current.configured ? 'Paused. Enable connected apps above to resume.' : 'Turn on “Let chat use my connected apps” above first.',
@@ -34,16 +48,23 @@
   async function set(enabled) {
     if (busy || disposed) return;
     busy = true; serial++; paint(current);
-    try { const result = await window.api.autoApprovalSet(enabled); if (!disposed && (result?.ok || result?.storageError)) paint(result); }
+    const owner = session;
+    try {
+      const result = await window.api.autoApprovalSet(enabled);
+      if (!disposed && owner === session && (result?.ok || result?.storageError)) {
+        paint(result);
+        if (enabled && result.ok && current.enabled) confirmEnabled();
+      }
+    }
     catch {} finally { busy = false; await sync(); }
   }
   toggle.addEventListener('click', () => void set(!current.configured));
   stop?.addEventListener('click', () => void set(false));
-  window.api.onAutoApprovalStatus(value => { serial++; paint(value); });
-  window.api.onSessionChanged(() => { if (!busy) void sync(); });
+  window.api.onAutoApprovalStatus(value => { if (!disposed) { serial++; paint(value); } });
+  window.api.onSessionChanged(() => { session++; hideConfirmation(); void sync(); });
   document.getElementById('apps-chat-toggle')?.addEventListener('click', () => setTimeout(sync, 200));
   window.addEventListener('focus', sync);
-  window.addEventListener('pagehide', () => { disposed = true; serial++; }, { once: true });
+  window.addEventListener('pagehide', () => { disposed = true; serial++; hideConfirmation(); }, { once: true });
   document.querySelectorAll('[data-settings-page="apps"]').forEach(el => el.addEventListener('click', sync));
   void sync();
 })();

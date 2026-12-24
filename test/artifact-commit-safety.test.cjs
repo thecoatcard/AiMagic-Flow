@@ -113,3 +113,29 @@ for(const format of ['pdf','pptx']){
    await assert.rejects(a.generateArtifact({...opts,stream:async()=>assert.fail('outline cannot dispatch without durable marker')}),storageError);
  });
 }
+
+test('real owner-scoped vault preserves independent worker receipts and native PDF publication after restart',async t=>{
+  a.clearLongCheckpoints();
+  const {adapter,records,owner,v,setAccount}=fakeVault(t);
+  const scope=()=>owner()+'/wave',ID='11111111-1111-4111-8111-111111111111';
+  const prompt='Create a 20-page PDF covering weather basics, climate models, coastal risks, adaptation planning, rainfall patterns, ocean currents, storm systems, flood risk.';
+  const options=()=>({format:'pdf',prompt,artifactConcurrency:2,resumeScope:scope(),currentScope:scope,checkpointStore:adapter,store:a.makeStore({owner,vault:v})});
+  const calls=[];
+  await assert.rejects(a.generateArtifact({...options(),stream:async p=>{
+    const part=JSON.parse(p.text.split('\n')[0]).currentPart;calls.push(part);
+    if(part===2){await new Promise(r=>setTimeout(r,15));throw Object.assign(Error('private diagnostic'),{code:'OUTCOME_UNKNOWN',requestId:ID,state:'DISPATCHING'});}
+    return response('pdf',p);
+  }}),e=>e.documentRecovery==='ambiguous');
+  assert.deepEqual(calls,[1,2,3]);assert.equal(records('artifact-checkpoint-').length,1);assert.equal(records('file-').length,0);
+  setAccount('owner-b');a.clearLongCheckpoints();
+  await assert.rejects(a.generateArtifact({...options(),resumeOnly:true,stream:async()=>assert.fail('no foreign scope replay')}),e=>e.code==='FLOW_ARTIFACT_RESUME_UNAVAILABLE');
+  setAccount('owner-a');a.clearLongCheckpoints();calls.length=0;
+  const opts=options();
+  const result=await a.generateArtifact({...opts,resumeOnly:true,
+    lookupRequestStatus:async()=>({request_id:ID,operation:'flow_chat',state:'FAILED'}),stream:async p=>{
+      calls.push(JSON.parse(p.text.split('\n')[0]).currentPart);return response('pdf',p);
+    }});
+  assert.deepEqual(calls,[2,4]);assert.equal(records('artifact-checkpoint-').length,0);assert.equal(records('file-').length,1);
+  const file=await opts.store.read(result.card.id);assert.equal(file.bytes.subarray(0,5).toString(),'%PDF-');assert.equal(file.card.bytes,file.bytes.length);
+  setAccount('owner-b');assert.equal(await opts.store.read(result.card.id),null);
+});

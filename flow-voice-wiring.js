@@ -32,6 +32,7 @@ function createLiveVoiceService({
   progressTiming = {},
   newsResearch,
   skillHint,
+  generateDocument,
 }) {
   const engine = () => getEngine?.() || null;
   const progressSynthesizer = progressSpeech || ((phrase,signal) => synthesizeProgress(phrase,signal,{
@@ -48,6 +49,7 @@ function createLiveVoiceService({
   });
   const service = createLiveVoice({
     delegate,
+    generateDocument,
     isGateOn: () => gates.isOn('liveVoice'),
     isSignedIn: () => !!hasAuth(),
     refreshToken,
@@ -88,7 +90,7 @@ function createLiveVoiceService({
     if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     try { return fn(...args); } catch { return { ok: false, error: 'Live Voice request failed.' }; }
   };
-  ipcMain.handle('voice:start', guard(() => service.start()));
+  ipcMain.handle('voice:start', guard(conversationId => service.start(conversationId)));
   ipcMain.handle('voice:end', guard(async () => { await service.end('user'); return { ok: true }; }));
   ipcMain.handle('voice:mute', guard((muted) => ({ ok: service.setMuted(muted === true) })));
   ipcMain.handle('voice:interrupt', guard(() => ({ ok: service.interrupt() })));
@@ -106,7 +108,7 @@ function createLiveVoiceService({
   }
 
   return {
-    start: () => service.start(),
+    start: conversationId => service.start(conversationId),
     end: (reason, message) => service.end(reason, message),
     owns: (chatId) => service.owns(chatId),
     refresh: () => service.refresh(),
