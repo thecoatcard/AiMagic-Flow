@@ -1119,6 +1119,12 @@ function countRenderedPdfPages(bytes){
   const count=[...bytes.toString('latin1').matchAll(/(?:^|\n)\d+ 0 obj\s*<<\s*\/Type \/Page(?=\s|\/)/g)].length;
   return Number.isSafeInteger(count)&&count>0&&count<=1000?count:null;
 }
+const freezeArtifactData=value=>{if(value&&typeof value==='object'&&!Object.isFrozen(value)){Object.values(value).forEach(freezeArtifactData);Object.freeze(value);}return value;};
+const artifactDigest=value=>crypto.createHash('sha256').update(Buffer.isBuffer(value)?value:JSON.stringify(value)).digest('hex');
+const validDigest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+function manifestDigest(value){
+ return artifactDigest({card:value.card,createdAt:value.createdAt,validation:value.validation,planDigest:value.planDigest,requirementsDigest:value.requirementsDigest??null,previewDigest:value.previewDigest??null});
+}
 function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
   const records=new Map();
   function find(id){
@@ -1129,8 +1135,14 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
         try{
           record={...saved,bytes:Buffer.from(saved.bytes,'base64'),account:owner()};
           const validation=validateArtifactBytes(record.bytes,record.card.format);
-          if(!saved.validation||saved.validation.version!==NATIVE_VALIDATION_VERSION||saved.validation.sha256!==validation.sha256||saved.validation.bytes!==validation.bytes||record.card.bytes!==validation.bytes||record.card.expiresAt!==record.createdAt+TTL_MS||record.card.slideCount!==validation.slideCount||record.card.sheetCount!==validation.sheetCount||record.card.pageCount!==validation.pageCount)return null;
-          if(saved.previewPlan&&saved.previewDigest!==crypto.createHash('sha256').update(JSON.stringify(saved.previewPlan)).digest('hex'))return null;
+          if(!validDigest(saved.planDigest)||!validDigest(saved.manifestDigest)||saved.manifestDigest!==manifestDigest(saved)||saved.requirementsDigest!==undefined&&!validDigest(saved.requirementsDigest)||!saved.validation||saved.validation.version!==NATIVE_VALIDATION_VERSION||JSON.stringify(saved.validation)!==JSON.stringify(validation)||record.card.bytes!==validation.bytes||!Number.isSafeInteger(record.createdAt)||record.createdAt>now()||record.card.expiresAt!==record.createdAt+TTL_MS||record.card.slideCount!==validation.slideCount||record.card.sheetCount!==validation.sheetCount||record.card.pageCount!==validation.pageCount)return null;
+          filename(record.card.name,record.card.format);
+          if(record.card.format==='pptx'){
+            if(!saved.previewPlan||saved.previewDigest!==artifactDigest(saved.previewPlan))return null;
+            const preview=parsePlan(JSON.stringify(saved.previewPlan),'pptx',{assembledDeck:record.card.slideCount>40,trustedPalette:true});
+            validateArtifactBytes(record.bytes,'pptx',preview);
+          }
+          record.card=freezeArtifactData(structuredClone(record.card));record.validation=freezeArtifactData(structuredClone(validation));
         }catch{return null;}
       }
     }
@@ -1177,9 +1189,9 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
       ...styleMeta,
     };
     const metadata=Object.keys(rawMeta).length?rawMeta:undefined;
-    return persist(account,plan.filename,format,bytes,previewPlan,undefined,metadata,publication,validation,requirements?.digest);
+    return persist(account,plan.filename,format,bytes,previewPlan,undefined,metadata,publication,validation,requirements?.digest,artifactDigest(plan));
   }
-  function persist(account,name,format,bytes,previewPlan,derivedFrom,metadata,publication,validation,requirementsDigest){
+  function persist(account,name,format,bytes,previewPlan,derivedFrom,metadata,publication,validation,requirementsDigest,planDigest){
     let total=bytes.length;
     for(const [id,record] of records){
       if(!find(id))records.delete(id);
@@ -1194,15 +1206,29 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     const createdAt=publication?.createdAt??now();
     if(records.has(id)||now()-createdAt>=TTL_MS)throw checkpointStorageError();
     if(!validation||validation.bytes!==bytes.length)throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document verification receipt missing.');
-    const card=Object.freeze({id,name,format,bytes:bytes.length,expiresAt:createdAt+TTL_MS,...(previewPlan&&{slideCount:validation.slideCount}),...(derivedFrom&&{derivedFrom}),...(metadata||{})});
-    const previewDigest=previewPlan?crypto.createHash('sha256').update(JSON.stringify(previewPlan)).digest('hex'):null;
-    try{vault?.put('file',id,{card,createdAt,bytes:bytes.toString('base64'),validation,...(requirementsDigest&&{requirementsDigest}),...(previewPlan&&{previewPlan,previewDigest})});}catch{throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','Secure document storage failed.');}
-    records.set(id,{account,card,bytes:Buffer.from(bytes),createdAt,validation,...(requirementsDigest&&{requirementsDigest}),...(previewPlan&&{previewPlan,previewDigest})});
+    const card=freezeArtifactData({id,name,format,bytes:bytes.length,expiresAt:createdAt+TTL_MS,...(previewPlan&&{slideCount:validation.slideCount}),...(derivedFrom&&{derivedFrom}),...(metadata||{})});
+    if(!validDigest(planDigest)||requirementsDigest!==undefined&&!validDigest(requirementsDigest))throw checkpointStorageError();
+    const previewDigest=previewPlan?artifactDigest(previewPlan):null;
+    const persisted={card,createdAt,bytes:bytes.toString('base64'),validation,planDigest,...(requirementsDigest&&{requirementsDigest}),...(previewPlan&&{previewPlan,previewDigest})};
+    persisted.manifestDigest=manifestDigest(persisted);
+    // File record is append-only; a reserved ID must not overwrite or mask an
+    // earlier uncertain publication. Durable storage verifies its own fsync and
+    // readback; this store independently verifies the resulting exact manifest.
+    try{
+      if(vault){
+        if(typeof vault.get!=='function'||vault.get('file',id)!=null)throw Error('Artifact identity already exists or storage unavailable.');
+        vault.put('file',id,persisted,{strict:true});
+        const saved=vault.get('file',id,{strict:true});
+        if(!saved||JSON.stringify(saved)!==JSON.stringify(persisted)||manifestDigest(saved)!==saved.manifestDigest||artifactDigest(Buffer.from(saved.bytes,'base64'))!==validation.sha256)throw Error('Durable artifact receipt mismatch.');
+      }
+      if(owner()!==account)throw Error('Artifact ownership changed.');
+    }catch{throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','Secure document storage failed.');}
+    records.set(id,{...persisted,account,card,bytes:Buffer.from(bytes),validation});
     return card;
   }
   async function read(id){
     const record=find(id);
-    return record ? {card:record.card,bytes:Buffer.from(record.bytes),validation:record.validation,...(record.requirementsDigest&&{requirementsDigest:record.requirementsDigest})} : null;
+    return record ? {card:record.card,bytes:Buffer.from(record.bytes),validation:record.validation,planDigest:record.planDigest,manifestDigest:record.manifestDigest,...(record.requirementsDigest&&{requirementsDigest:record.requirementsDigest})} : null;
   }
   function preview(id,index){
     if(typeof id!=='string'||!Number.isInteger(index)||index<0||index>=MAX_ASSEMBLED_SLIDES)return null;
@@ -1224,11 +1250,11 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     if(!account||!source||source.card.format!=='pptx'||!source.previewPlan)
       throw artifactError('FLOW_ARTIFACT_SOURCE_EMPTY','The source presentation is no longer available.');
     if(signal?.aborted)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
-    let bytes,name,validation;
+    let bytes,name,validation,planDigest;
     try{
       const plan=parsePlan(JSON.stringify(source.previewPlan),'pptx',{assembledDeck:source.card.slideCount>40,trustedPalette:true});
       if(plan.slides.length!==source.card.slideCount)throw Error('Source page count does not match.');
-      name=filename(source.card.name.replace(/\.pptx$/i,'.pdf'),'pdf');
+      name=filename(source.card.name.replace(/\.pptx$/i,'.pdf'),'pdf');planDigest=artifactDigest({derivedFrom:sourceId,plan});
       bytes=await require('./chat-pptx-pdf-mirror').renderPresentationPdf(plan,{signal,maxBytes:MAX_FILE_BYTES,onPage});
       validation=validateArtifactBytes(bytes,'pdf');
       if(validation.pageCount!==plan.slides.length)throw Error('Derived page count mismatch.');
@@ -1237,12 +1263,12 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
       throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Slide PDF rendering failed.');
     }
     if(signal?.aborted||owner()!==account||!find(sourceId))throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
-    return persist(account,name,'pdf',bytes,undefined,sourceId,{pageCount:validation.pageCount},undefined,validation);
+    return persist(account,name,'pdf',bytes,undefined,sourceId,{pageCount:validation.pageCount},undefined,validation,undefined,planDigest);
   }
   const bundleCheckpoints=new Map(),bundleId=id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);
   function bundleRead(id){
     if(!owner()||!bundleId(id))return null;
-    const record=vault?vault.get('artifact-bundle',id):bundleCheckpoints.get(id);
+    const record=vault?vault.get('artifact-bundle',id,{strict:true}):bundleCheckpoints.get(id);
     if(!record||record.account!==owner()||!Number.isSafeInteger(record.expiresAt)||record.expiresAt<=now())return null;
     return record.value;
   }
@@ -1257,7 +1283,14 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     }
   }
   function bundleRemove(id){if(owner()&&bundleId(id)){vault?.remove('artifact-bundle',id);bundleCheckpoints.delete(id);}}
-  return {create,read,preview,derivePdf,bundleRead,bundleWrite,bundleRemove,remove(id){
+  function receipt(id,expected){
+    const record=find(id);
+    if(!record||!validDigest(expected?.sha256)||record.validation.sha256!==expected.sha256||
+       expected.planDigest!==undefined&&record.planDigest!==expected.planDigest||
+       expected.requirementsDigest!==undefined&&record.requirementsDigest!==expected.requirementsDigest)return null;
+    return Object.freeze({artifactId:id,format:record.card.format,sha256:record.validation.sha256,bytes:record.validation.bytes,validatorVersion:record.validation.version,manifestDigest:record.manifestDigest,planDigest:record.planDigest,...(record.requirementsDigest&&{requirementsDigest:record.requirementsDigest}),...(record.card.derivedFrom&&{derivedFrom:record.card.derivedFrom}),cardRef:id});
+  }
+  return {create,read,receipt,preview,derivePdf,bundleRead,bundleWrite,bundleRemove,remove(id){
     if(!find(id))return false;
     vault?.remove('file',id);records.delete(id);return true;
   },clear:()=>{records.clear();bundleCheckpoints.clear();},card:id=>find(id)?.card||null};

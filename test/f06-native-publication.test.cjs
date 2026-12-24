@@ -167,3 +167,22 @@ test('native editable document and deck reject substituted text or layout even a
   assert.throws(()=>validateArtifactBytes(bytes,format,plan),{code:'FLOW_ARTIFACT_NATIVE_INVALID'});
  }
 });
+test('durable native receipts require exact readback, reject reserved duplicate, and recover only exact digest',async()=>{
+ const records=new Map();let writes=0;
+ const vault={get(kind,id){return structuredClone(records.get(id));},put(kind,id,value){writes++;records.set(id,structuredClone(value));}};
+ let owner='fixture';
+ const now=()=>1000,id=require('node:crypto').randomUUID(),first=a.makeStore({owner:()=>owner,vault,now});
+ const card=await first.create(raw('pptx'),'pptx',{publication:{id,createdAt:1000}}),saved=await first.read(id);
+ assert.equal(card.id,id);assert.equal(writes,1);
+ assert.match(saved.planDigest,/^[a-f0-9]{64}$/);assert.match(saved.manifestDigest,/^[a-f0-9]{64}$/);
+ const restored=a.makeStore({owner:()=>owner,vault,now});
+ const receipt=restored.receipt(id,{sha256:saved.validation.sha256,planDigest:saved.planDigest});
+ assert.equal(receipt.artifactId,id);assert.equal(receipt.validatorVersion,saved.validation.version);
+ assert.equal(restored.receipt(id,{sha256:'0'.repeat(64)}),null);
+ assert.equal(restored.receipt(id,{sha256:saved.validation.sha256,planDigest:'0'.repeat(64)}),null);
+ await assert.rejects(()=>restored.create(raw('pptx'),'pptx',{publication:{id,createdAt:1000}}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
+ assert.equal(writes,1);
+ owner='';assert.equal(restored.receipt(id,{sha256:saved.validation.sha256}),null);
+ const noopVault={put(){},get(){return null;}};
+ await assert.rejects(()=>a.makeStore({owner:()=> 'fixture',vault:noopVault}).create(raw('docx'),'docx'),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
+});
