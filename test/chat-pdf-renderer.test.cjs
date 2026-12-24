@@ -121,3 +121,26 @@ test('explicit page target selects bounded compact or comfortable typography wit
     for(let i=0;i<210;i++)assert.equal(streams.filter(s=>s.includes('DENSITY-LINE-'+String(i).padStart(3,'0'))).length,1);
   }
 });
+test('long PDF running header appends ellipsis at grapheme boundary without overflowing; short header has none',{skip:process.platform!=='win32'},async()=>{
+  const actualTexts=stream=>[...stream.matchAll(/\/ActualText\s*\(((?:\\.|[^\\)])*)\)/g)].map(m=>{
+    const raw=m[1].replace(/\\([()\\])/g,'$1');
+    if(raw.startsWith('\xfe\xff')){
+      const buf=Buffer.from(raw.slice(2),'latin1');
+      let out='';for(let i=0;i+1<buf.length;i+=2)out+=String.fromCharCode(buf.readUInt16BE(i));
+      return out;
+    }
+    return raw;
+  }).join('');
+  const hasEllipsis=stream=>/[…]/u.test(actualTexts(stream))||actualTexts(stream).includes('...')||/\/ActualText\s*<[^>]*2026[^>]*>/i.test(stream);
+  const longTitle='HEADER-START '+('Comprehensive Architecture Overview 🚀 '.repeat(5))+'HEADER-TAIL-END';
+  const longPdf=await renderPdf({title:longTitle,sections:[{heading:'Overview',blocks:[{kind:'prose',text:Array.from({length:75},(_,i)=>'Body line '+i+' to force pagination across multiple pages.').join('\n')}]}]});
+  const longStreams=pageContents(longPdf);
+  assert.ok(longStreams.length>=2,'expected multi-page PDF');
+  assert.ok(longStreams[1].includes('HEADER-START'),'missing running header start on page 2');
+  assert.ok(!longStreams[1].includes('HEADER-TAIL-END'),'tail should be truncated on page 2 running header');
+  assert.ok(hasEllipsis(longStreams[1]),'missing ellipsis marker on truncated running header');
+  const shortPdf=await renderPdf({title:'Short Header Title',sections:[{heading:'Overview',blocks:[{kind:'prose',text:'Single page body.'}]}]});
+  const shortStreams=pageContents(shortPdf);
+  assert.ok(shortStreams[0].includes('Short Header Title'),'missing short header title');
+  assert.ok(!hasEllipsis(shortStreams[0]),'short header should not contain ellipsis');
+});

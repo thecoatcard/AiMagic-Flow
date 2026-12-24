@@ -333,11 +333,22 @@ async function renderPdfProfile(plan,{maxBytes,profile}){
     // Headers and numbered footers are laid into reserved whitespace after
     // final pagination. They never consume body flow or spawn blank pages.
     const range=doc.bufferedPageRange(),lastFill=Math.min(1,Math.max(0,(y-top)/pageBody));
+    const header=String(plan.title).replace(/\s+/g,' ').trim();
+    const wrappedHeader=header?wrap(header,width,9,'bold'):[[]];
+    let headerLabel=wrappedHeader[0]||[];
+    if(wrappedHeader.length>1){
+      let ellipsis;try{ellipsis=runs('…','bold');}catch{ellipsis=runs('...','bold');}
+      const clusters=[...grapheme.segment(headerLabel.map(r=>r.text).join(''))].map(s=>s.segment);
+      while(clusters.length&&/^\s+$/u.test(clusters.at(-1)))clusters.pop();
+      while(clusters.length&&measured(merge(runs(clusters.join(''),'bold'),ellipsis),9)>width){
+        clusters.pop();
+        while(clusters.length&&/^\s+$/u.test(clusters.at(-1)))clusters.pop();
+      }
+      headerLabel=clusters.length?merge(runs(clusters.join(''),'bold'),ellipsis):measured(ellipsis,9)<=width?ellipsis:[];
+    }
     for(let i=range.start;i<range.start+range.count;i++){
       doc.switchToPage(i);
-      const header=String(plan.title).replace(/\s+/g,' ').trim();
-      const label=wrap(header,width,9,'bold')[0]||[];
-      draw(label,margin,25,width,9,P.muted);
+      draw(headerLabel,margin,25,width,9,P.muted);
       doc.moveTo(margin,42).lineTo(margin+width,42).lineWidth(.65).stroke(P.rule);
       const h=doc.page.height;
       doc.moveTo(margin,h-42).lineTo(margin+width,h-42).lineWidth(.65).stroke(P.rule);
