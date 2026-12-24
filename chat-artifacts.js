@@ -1572,6 +1572,32 @@ function sectionWordCount(sections){
   const count=new Intl.Segmenter(undefined,{granularity:'word'});
   return texts.reduce((n,text)=>n+[...count.segment(text)].filter(item=>item.isWordLike).length,0);
 }
+// The bounded page-target adjustment may reflow prose, but must never
+// silently change a validated topic or structured factual/example blocks.
+function preservedPdfBlocks(section){
+  const blocks=section.blocks||[
+    ...require('./chat-pdf-renderer').paragraphBlocks(section.paragraphs||[]),
+    ...(section.tables||[]).map(table=>({kind:'table',...table})),
+    ...(section.diagrams||[]).map(diagram=>({kind:'diagram',...diagram})),
+  ];
+  return blocks.filter(b=>['code','table','diagram'].includes(b.kind)).map(b=>{
+    if(b.kind==='code')return JSON.stringify({kind:b.kind,language:b.language.toLowerCase(),text:b.text.replace(/\r\n?/g,'\n')});
+    if(b.kind==='table')return JSON.stringify({kind:b.kind,headers:b.headers,rows:b.rows});
+    return JSON.stringify({kind:b.kind,title:b.title,steps:b.steps});
+  });
+}
+function validPdfPageRepair(original,revised,{tooShort}={}){
+  if(!revised||normTopic(original.heading)!==normTopic(revised.heading))return false;
+  const before=preservedPdfBlocks(original),after=preservedPdfBlocks(revised);
+  let cursor=0;
+  // Every original structured block survives in original reading order.
+  for(const block of before){
+    const index=after.indexOf(block,cursor);if(index<0)return false;cursor=index+1;
+  }
+  const oldWords=sectionWordCount([original]),newWords=sectionWordCount([revised]);
+  const floor=tooShort?oldWords:Math.min(oldWords,Math.max(80,Math.ceil(oldWords*.5)));
+  return newWords>=floor;
+}
 function validateLongPart(plan,part,minWords,maxWords){
   const headings=plan.sections.map(section=>normTopic(section.heading));
   // Required topics must be identifiable as headings, preserving the requested
@@ -1944,18 +1970,18 @@ async function generateLongArtifact(options,spec){
           currentPages:precheck.pages,targetPages:[spec.min,spec.max],
           desiredSectionWords:desiredWords,
           section:targetSec,
-        })+'\nReturn a complete JSON PDF plan with exactly 1 section repairing ONLY this section. Preserve its exact heading, topic, and any code blocks. '+(tooShort?'Add substantive explanation and concrete examples without filler.':'Tighten repetition and verbose phrasing while keeping key concepts intact.');
+        })+'\nReturn a complete JSON PDF plan with exactly 1 section repairing ONLY this section. Preserve its exact heading and topic, every existing code example verbatim, every table and diagram with the same data, and their reading order. '+(tooShort?'Add substantive explanation and concrete examples without filler.':'Tighten repetition and verbose phrasing while keeping key concepts intact.');
         if(Buffer.byteLength(repairPrompt,'utf8')<=CHAT_LIMITS.text){
           try{
             const patched=await stage('Adjust section length for page target',()=>generateSingleArtifact({
               ...options,prompt:repairPrompt,history:[],stream:measured.stream,onAttempt:measured.onAttempt,
               store:{create:async(r,ext)=>parsePlan(r,ext)},forcedTheme:theme,validatePlan:p=>{if(p.sections.length!==1)bad('sections');}
             }));
-            if(patched?.card?.sections?.[0]&&!signal?.aborted&&scopeCurrent()){
+            if(patched?.card?.sections?.[0]&&!signal?.aborted&&scopeCurrent()&&validPdfPageRepair(targetSec,patched.card.sections[0],{tooShort})){
               const nextSections=cleanedSections.map((s,i)=>i===targetIdx[0]?patched.card.sections[0]:s);
               const nextRaw=buildRaw(nextSections);
               const nextParsed=parsePlan(nextRaw,format);
-              if(!(requiresEndingCode(prompt)&&!endsWithCode(nextParsed))){
+              if(sectionWordCount(nextParsed.sections)>=spec.minWords-spec.parts&&!(requiresEndingCode(prompt)&&!endsWithCode(nextParsed))){
                 const nextCheck=await measurePlan(nextParsed);
                 const prevDist=precheck.pages<spec.min?spec.min-precheck.pages:precheck.pages-spec.max;
                 const nextDist=nextCheck.pages<spec.min?spec.min-nextCheck.pages:nextCheck.pages>spec.max?nextCheck.pages-spec.max:0;
@@ -2656,4 +2682,4 @@ async function generateHistoryArtifact({format,evidence,synthesize,signal,store,
   const card=await store.create(raw,format,{signal,...(format==='pdf'&&{style:pdfStyle(planning.prompt)})});
   return {card,localCopy:true,...(fallbackReason&&{fallbackReason})};
 }
-module.exports={comparisonScope,xlsxLimitations,annotateArtifactLimitations,validateExactHistoryWorkbook,publicEvidence,appEvidence,historyArtifactEvidence,historyExportPlan,routeFiles,evidencePlan,generateEvidenceArtifact,generateHistoryArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,longDocumentSpec,longPptxSpec,exactPptxSlideCount,isolatedSlideFailures,topicCovered,readerSectionHeadings,artifactExportError,clearLongCheckpoints,MAX_PLAN_BYTES,MAX_FILE_BYTES};
+module.exports={comparisonScope,xlsxLimitations,annotateArtifactLimitations,validateExactHistoryWorkbook,publicEvidence,appEvidence,historyArtifactEvidence,historyExportPlan,routeFiles,evidencePlan,generateEvidenceArtifact,generateHistoryArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,longDocumentSpec,longPptxSpec,exactPptxSlideCount,isolatedSlideFailures,topicCovered,readerSectionHeadings,validPdfPageRepair,artifactExportError,clearLongCheckpoints,MAX_PLAN_BYTES,MAX_FILE_BYTES};

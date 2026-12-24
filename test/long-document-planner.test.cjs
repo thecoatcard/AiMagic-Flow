@@ -446,3 +446,44 @@ test('readerSectionHeadings scrubs Part N scaffolding and signal.aborted retains
   assert.ok(!/^Part \d+$/.test(saved.outline.parts[0].heading),'internal placeholder heading replaced with topic label');
   a.clearLongCheckpoints();
 });
+
+test('PDF page adjustment preserves original topic and literal ordered structured blocks, permits genuine prose reflow',()=>{
+  const prose=Array.from({length:110},(_,i)=>'concept'+i).join(' ');
+  const before={heading:'Testing Strategy',blocks:[{kind:'prose',text:prose},{kind:'code',language:'python',text:'print("Hello")'},{kind:'table',headers:['State'],rows:[['Ready']]},{kind:'diagram',title:'Test cycle',steps:['Plan','Run','Review']}]};
+  const adopted={...before,heading:'Testing strategy.',blocks:[{kind:'prose',text:prose+' Additional explanation and use case.'},...before.blocks.slice(1)]};
+  assert.equal(a.validPdfPageRepair(before,adopted,{tooShort:true}),true);
+  assert.equal(a.validPdfPageRepair(before,{...adopted,heading:'Another topic'},{tooShort:true}),false);
+  for(const blocks of [
+    adopted.blocks.filter(b=>b.kind!=='code'),
+    adopted.blocks.map(b=>b.kind==='code'?{...b,text:'print("Changed")'}:b),
+    adopted.blocks.map(b=>b.kind==='table'?{...b,rows:[['Wrong']]}:b),
+    [adopted.blocks[0],adopted.blocks[2],adopted.blocks[1],adopted.blocks[3]],
+    [{kind:'prose',text:'Too short.'},...before.blocks.slice(1)],
+  ])assert.equal(a.validPdfPageRepair(before,{...adopted,blocks},{tooShort:false}),false);
+  const tightened={...before,blocks:[{kind:'prose',text:prose.split(' ').slice(0,95).join(' ')},...before.blocks.slice(1)]};
+  assert.equal(a.validPdfPageRepair(before,tightened,{tooShort:false}),true);
+  assert.equal(a.validPdfPageRepair(before,tightened,{tooShort:true}),false);
+  const legacy={heading:'Testing Strategy',paragraphs:[prose,'```python\nprint("Hello")\n```'],bullets:[],tables:[{headers:['State'],rows:[['Ready']]}],diagrams:[{title:'Test cycle',steps:['Plan','Run','Review']}]};
+  assert.equal(a.validPdfPageRepair(legacy,adopted,{tooShort:true}),true);
+});
+test('out-of-range native PDF refuses page repair that substitutes a different validated topic',{skip:process.platform!=='win32'},async()=>{
+  a.clearLongCheckpoints();
+  const prompt='Create a 10-12 page PDF covering topic Alpha, topic Beta, topic Gamma.';
+  const disk=new Map(),scope='page-repair-topic';
+  const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+  let repairs=0,writes=0;
+  const stream=async args=>{
+    if(args.text.includes('"action":"expand"')){
+      repairs++;
+      return {text:JSON.stringify({filename:'Repaired.pdf',title:'Repaired',sections:[{heading:'Unrelated topic',blocks:[{kind:'prose',text:Array.from({length:500},(_,i)=>'Replacement material '+i+' contains additional content.').join(' ').slice(0,8900)}]}]})};
+    }
+    const task=JSON.parse(args.text.split('\n')[0]);
+    const sections=task.assignedTopics.map(t=>({heading:t,blocks:[{kind:'prose',text:Array.from({length:Math.ceil(task.approximateWordTarget/task.assignedTopics.length/10)},(_,i)=>t+' concise sentence number '+i+' with example.').join(' ')}]}));
+    return {text:JSON.stringify({filename:'Short.pdf',title:'Short doc',sections})};
+  };
+  await assert.rejects(a.generateArtifact({format:'pdf',prompt,resumeScope:scope,currentScope:()=>scope,checkpointStore,stream,store:{create:async()=>{writes++;assert.fail('No file after invalid topic substitution');}}}),e=>e.code==='FLOW_ARTIFACT_PAGE_TARGET'&&e.documentRecovery==='page-target');
+  assert.equal(repairs,1);assert.equal(writes,0);assert.equal(disk.size,1);
+  const saved=[...disk.values()][0].completed.state;
+  assert.deepEqual(saved.sections.map(x=>x.heading),['topic Alpha','topic Beta','topic Gamma']);
+  a.clearLongCheckpoints();
+});
