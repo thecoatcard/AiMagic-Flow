@@ -14,7 +14,7 @@ export interface CleanupClient {
      * `search`: let the model look things up on the web (Google Search), for questions about current facts.
      * `requireComplete`: reject output that stopped early (token limit or any non-normal stop).
      */
-    options?: { search?: boolean; requireComplete?: boolean },
+    options?: { search?: boolean; requireComplete?: boolean; canDispatch?: () => boolean },
   ): Promise<string>;
 }
 
@@ -38,7 +38,7 @@ export class GeminiCleanupClient implements CleanupClient {
     system: string,
     user: string,
     signal?: AbortSignal,
-    options?: { search?: boolean; requireComplete?: boolean },
+    options?: { search?: boolean; requireComplete?: boolean; canDispatch?: () => boolean },
   ): Promise<string> {
     const res = await getTransport().generate(this.apiKey, {
       model: this.model,

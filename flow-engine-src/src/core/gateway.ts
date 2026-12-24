@@ -119,12 +119,13 @@ export async function fetchWithRetry(
   fetchFn: typeof fetch,
   url: string,
   init: RequestInit,
-  opts: { timeoutMs?: number; delaysMs?: readonly number[] } = {},
+  opts: { timeoutMs?: number; delaysMs?: readonly number[]; canDispatch?: () => boolean } = {},
 ): Promise<Response> {
   const timeoutMs = opts.timeoutMs ?? GATEWAY_FIRST_BYTE_TIMEOUT_MS;
   const delays = opts.delaysMs ?? GATEWAY_RETRY_DELAYS_MS;
   const outer = init.signal ?? undefined;
   for (let attempt = 0; ; attempt++) {
+    if(opts.canDispatch?.()===false)throw Object.assign(new Error("Context no longer current"),{name:"AbortError"});
     const controller = new AbortController();
     let timedOut = false;
     // Keep cancellation linked through body reads after the first-byte timer is cleared.
@@ -312,7 +313,7 @@ export function createGatewayCleanupClient(
       system: string,
       user: string,
       signal?: AbortSignal,
-      reqOptions?: { search?: boolean },
+      reqOptions?: { search?: boolean; canDispatch?: () => boolean },
     ): Promise<string> {
       const token = await resolveAccessToken(config);
       const tools =
@@ -331,8 +332,9 @@ export function createGatewayCleanupClient(
         },
         body: JSON.stringify({ operation, model, input, tools }),
         signal,
-      }, operation === 'flow_cleanup' ? { delaysMs: [80, 300] } : {});
+      }, { ...(operation === 'flow_cleanup' ? { delaysMs: [80, 300] } : {}), canDispatch:reqOptions?.canDispatch });
       const body = await parseJsonSafe(res);
+      if(reqOptions?.canDispatch?.()===false)throw Object.assign(new Error('Context no longer current'),{name:'AbortError'});
       if (!res.ok) throw httpErrorFromBody(res.status, body);
       const usage = extractUsage(body.usage);
       if (usage) options.onUsage?.(usage);

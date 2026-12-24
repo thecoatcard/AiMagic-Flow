@@ -91,7 +91,7 @@ export function defaultConfig(): FlowConfig {
       micChecked: false,
       tipsSeen: false,
       askHotkey: 'Ctrl+Alt+Q',
-      askUsesNotes: true,
+      askUsesNotes: false,
       useWindowContext: true,
       editSelection: true,
       soundCues: true,

@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, screen } from 'electron';
 import { UiohookKey, uIOhook } from 'uiohook-napi';
 import { applyAskResult, askFlow, asksForConnectedTool } from './core/ask';
+import { explicitMemoryIntent, selectAskMemory } from './core/ask-memory-intent';
 import { editSelection } from './core/command';
 import { cleanLanguage, rememberApp } from './core/config';
 import { classifyError, friendlyMessage } from './core/errors';
@@ -351,7 +352,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       const owner = account,lease=ownerAt();
       const askController = new AbortController();
       askAbort = askController;
-      const ownerSignal = AbortSignal.any([requests.signal, askController.signal]);
+      const ownerSignal = AbortSignal.any([requests.signal, askController.signal, ...(lease?[lease.signal]:[])]);
       try {
       const delegate = async () => {
         if (!opts.runQuickAsk || ownerSignal.aborted || account !== owner) return null;
@@ -363,10 +364,23 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       if (opts.runQuickAsk && asksForConnectedTool(question)) return delegate();
       const now = new Date();
       let m;try{m=memory.get(lease);}catch{return 'Private notes are locked because secure storage could not be read.';}
+      const askContext = { now, notes: m.notes, reminders: m.reminders, useNotes: !!lease&&store.get(lease).app.askUsesNotes, allowExplicitMemory: !!lease };
+      const selectedSnapshot = JSON.stringify(selectAskMemory(question,askContext));
+      const directIntent = explicitMemoryIntent(question,now);
+      const memorySnapshot = directIntent&&['forget','cancel'].includes(directIntent.kind)?JSON.stringify(m):null;
+      const contextCurrent = () => {
+        if(ownerSignal.aborted||account!==owner||lease&&!opts.owner?.session.isCurrent(lease))return false;
+        try {
+          const latest=memory.get(lease);
+          if(memorySnapshot!==null&&JSON.stringify(latest)!==memorySnapshot)return false;
+          return JSON.stringify(selectAskMemory(question,{...askContext,notes:latest.notes,reminders:latest.reminders,useNotes:!!lease&&store.get(lease).app.askUsesNotes}))===selectedSnapshot;
+        } catch{return false;}
+      };
       const result = await askFlow(
         question,
-        { now, notes: m.notes, reminders: m.reminders, useNotes: !!lease&&store.get(lease).app.askUsesNotes },
+        askContext,
         {
+          contextCurrent,
           config: store.get(),
           allowToolRoute: Boolean(opts.runQuickAsk && opts.quickAskToolsAvailable?.()),
           signal: ownerSignal,
@@ -374,10 +388,17 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
           onError: (e: unknown) => debugLog('ask-error', { kind: classifyError(e) }),
         },
       );
-      if (!result || account !== owner || ownerSignal.aborted) return null;
+      if (!result || !contextCurrent()) return null;
       if (result.kind === 'use_tools') return delegate();
       if(lease&&!opts.owner?.session.isCurrent(lease))return null;
+      if((result.kind==='forget'||result.kind==='cancel')&&result.match==='*'){
+        if(!lease||!contextCurrent())return null;
+        const label=result.kind==='forget'?'saved notes':'reminders';
+        const confirmation=await dialog.showMessageBox({type:'warning',title:'Confirm local deletion',message:'Delete all '+label+'?',buttons:['Cancel','Delete all'],defaultId:0,cancelId:0,noLink:true});
+        if(confirmation.response!==1||!contextCurrent())return 'Nothing was changed.';
+      }
       const currentMemory=memory.get(lease);
+      if(!contextCurrent())return null;
       const done=applyAskResult(currentMemory,result,now,randomUUID);
       if(done.memory!==currentMemory){if(!lease)return 'Private notes are locked until your account identity is verified.';memory.set(done.memory,lease);}
       debugLog('ask-action', { action: result.kind });
@@ -488,6 +509,16 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     }
   });
   handlePrivate('memory:get',lease=>memory.get(lease));
+  handlePrivate('memory:export',async(lease)=>{
+    const r=await dialog.showSaveDialog({title:'Export private notes and reminders to an unencrypted local file',defaultPath:'flow-memory.json',filters:[{name:'JSON',extensions:['json']}]});
+    if(r.canceled||!r.filePath)return {ok:false};
+    requireLease(lease);
+    const snapshot=JSON.stringify(memory.get(lease));
+    const bytes=Buffer.from(JSON.stringify({schemaVersion:1,scope:'local_explicit_memory',...JSON.parse(snapshot)},null,2),'utf8');
+    const canPublish=()=>{try{return opts.owner?.session.isCurrent(lease)===true&&JSON.stringify(memory.get(lease))===snapshot;}catch{return false;}};
+    const exported=await opts.owner!.storage.exportOwned(lease,r.filePath,bytes,{canPublish});
+    return {ok:exported===true};
+  });
   handlePrivate('memory:remove-note',(lease,id:unknown)=>{
     if(typeof id==='string')memory.set(removeNote(memory.get(lease),id),lease);
     return memory.get(lease);
