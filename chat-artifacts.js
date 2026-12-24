@@ -1127,10 +1127,11 @@ function manifestDigest(value){
 }
 function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
   const records=new Map();
-  function find(id){
-    let record=records.get(id);
+  function find(id,{durable=false}={}){
+    if(durable&&!vault)return null;
+    let record=durable?null:records.get(id);
     if(!record&&owner()&&typeof id==='string'&&/^[a-f0-9-]{36}$/i.test(id)){
-      const saved=vault?.get('file',id);
+      let saved;try{saved=vault?.get('file',id,{strict:durable});}catch{return null;}
       if(saved?.card?.id===id&&saved.card.expiresAt>now()&&typeof saved.bytes==='string'){
         try{
           record={...saved,bytes:Buffer.from(saved.bytes,'base64'),account:owner()};
@@ -1245,8 +1246,9 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
   // A dependent file is derived using the same validated scene as the deck
   // associated with an already-published source card. Never use arbitrary
   // model-selected IDs, user names, external URLs or PDF/SVG markup.
-  async function derivePdf(sourceId,{signal,onPage}={}){
-    const account=owner(),source=find(sourceId);
+  async function derivePdf(sourceId,{signal,onPage,publication}={}){
+    const account=owner(),source=find(sourceId,{durable:!!vault});
+    if(publication&&(!deckRequestId(publication.id)||!Number.isSafeInteger(publication.createdAt)||publication.createdAt>now()||now()-publication.createdAt>=TTL_MS))throw checkpointStorageError();
     if(!account||!source||source.card.format!=='pptx'||!source.previewPlan)
       throw artifactError('FLOW_ARTIFACT_SOURCE_EMPTY','The source presentation is no longer available.');
     if(signal?.aborted)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
@@ -1263,13 +1265,15 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
       throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Slide PDF rendering failed.');
     }
     if(signal?.aborted||owner()!==account||!find(sourceId))throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
-    return persist(account,name,'pdf',bytes,undefined,sourceId,{pageCount:validation.pageCount},undefined,validation,undefined,planDigest);
+    return persist(account,name,'pdf',bytes,undefined,sourceId,{pageCount:validation.pageCount},publication,validation,undefined,planDigest);
   }
   const bundleCheckpoints=new Map(),bundleId=id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);
   function bundleRead(id){
     if(!owner()||!bundleId(id))return null;
     const record=vault?vault.get('artifact-bundle',id,{strict:true}):bundleCheckpoints.get(id);
-    if(!record||record.account!==owner()||!Number.isSafeInteger(record.expiresAt)||record.expiresAt<=now())return null;
+    if(record==null)return null;
+    if(record.account!==owner()||!Number.isSafeInteger(record.expiresAt)||!record.value||typeof record.value!=='object')throw checkpointStorageError();
+    if(record.expiresAt<=now())return null;
     return record.value;
   }
   function bundleWrite(id,value){
@@ -1284,13 +1288,14 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
   }
   function bundleRemove(id){if(owner()&&bundleId(id)){vault?.remove('artifact-bundle',id);bundleCheckpoints.delete(id);}}
   function receipt(id,expected){
-    const record=find(id);
+    const record=find(id,{durable:true});
     if(!record||!validDigest(expected?.sha256)||record.validation.sha256!==expected.sha256||
-       expected.planDigest!==undefined&&record.planDigest!==expected.planDigest||
-       expected.requirementsDigest!==undefined&&record.requirementsDigest!==expected.requirementsDigest)return null;
+       !validDigest(expected.planDigest)||record.planDigest!==expected.planDigest||
+       record.requirementsDigest!==expected.requirementsDigest||
+       expected.manifestDigest!==undefined&&record.manifestDigest!==expected.manifestDigest)return null;
     return Object.freeze({artifactId:id,format:record.card.format,sha256:record.validation.sha256,bytes:record.validation.bytes,validatorVersion:record.validation.version,manifestDigest:record.manifestDigest,planDigest:record.planDigest,...(record.requirementsDigest&&{requirementsDigest:record.requirementsDigest}),...(record.card.derivedFrom&&{derivedFrom:record.card.derivedFrom}),cardRef:id});
   }
-  return {create,read,receipt,preview,derivePdf,bundleRead,bundleWrite,bundleRemove,remove(id){
+  return {create,read,receipt,preview,derivePdf,bundleRead,bundleWrite,bundleRemove,reservePublication(){if(!owner())throw checkpointStorageError();return {id:crypto.randomUUID(),createdAt:now()};},remove(id){
     if(!find(id))return false;
     vault?.remove('file',id);records.delete(id);return true;
   },clear:()=>{records.clear();bundleCheckpoints.clear();},card:id=>find(id)?.card||null};

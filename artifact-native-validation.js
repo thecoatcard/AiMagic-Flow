@@ -168,7 +168,8 @@ function plannedCells(sheet,formulas){
  return expected;
 }
 function verifyCells(doc,expected,shared){
- const cells=new Map(),cellValues=new Map(tags(doc,X,'v').map(v=>[v.parent,v]));
+ const cells=new Map(),cellValues=new Map();
+ for(const v of tags(doc,X,'v')){requireThat(v.parent&&!cellValues.has(v.parent));cellValues.set(v.parent,v);}
  for(const c of tags(doc,X,'c')){
   const id=attr(c,'r'),type=attr(c,'t'),v=cellValues.get(c);
   requireThat(typeof id==='string'&&/^[A-Z]{1,3}[1-9]\d{0,5}$/.test(id)&&!cells.has(id));
@@ -243,9 +244,12 @@ function verifyOffice(bytes,format,plan){
      const values=tag.toLowerCase().endsWith('off')?['x','y']:['cx','cy'];
      requireThat(coordinate&&values.every(n=>attr(coordinate,n)==='0'));
     }
+    const itemText=item=>item.kind==='text'?item.text:'';
     const nativeShapes=[...tags(slide,P,'sp'),...tags(slide,P,'cxnSp')].sort((a,b)=>a.ordinal-b.ordinal);
     requireThat(nativeShapes.length===scene.items.length);
     nativeShapes.forEach((shape,k)=>{
+     const shapeText=tags(slide,A,'t').filter(t=>t.parent===shape).map(t=>t.text).join(' ');
+     requireThat(compact(shapeText)===compact(itemText(scene.items[k])));
      const transform=tags(slide,A,'xfrm').find(t=>t.parent===shape);
      const off=tags(slide,A,'off').find(t=>t.parent===transform),ext=tags(slide,A,'ext').find(t=>t.parent===transform),item=scene.items[k];
      const expected=item.kind==='line'?[Math.min(item.x1,item.x2),Math.min(item.y1,item.y2),Math.abs(item.x2-item.x1),Math.abs(item.y2-item.y1)]:[item.x,item.y,item.w,item.h];
@@ -283,10 +287,11 @@ function verifyOffice(bytes,format,plan){
   const name=attr(entry,'name');requireThat(typeof name==='string'&&!seen.has(name.toLowerCase())&&(!plan||name===plan.sheets[i].name));seen.add(name.toLowerCase());
   const target=linked(pkg,pkg.main,attr(entry,'id',R),'worksheet',key(X,'worksheet'));
   requireThat(!targets.has(target));targets.add(target);const doc=pkg.docs.get(target);
-  const formulas=tags(doc,X,'f');formulaCount+=formulas.length;
+  const formulas=tags(doc,X,'f'),formulaCells=new Set();formulaCount+=formulas.length;
   const expected=compiled?.formulas.filter(f=>f.sheet===name)||[];
   if(compiled){requireThat(expected.length===formulas.length);verifyCells(doc,plannedCells(plan.sheets[i],expected),strings);}
   for(const f of formulas){
+   requireThat(f.parent&&!formulaCells.has(f.parent));formulaCells.add(f.parent);
    requireThat(f.parent&&typeof f.text==='string'&&f.text.length>0&&f.text.length<=1500&&!/\b(?:WEBSERVICE|HYPERLINK|RTD|DDE|CALL|EXEC|INDIRECT|OFFSET|IMPORTXML)\s*\(|[\[\]{}|]/i.test(f.text));
    if(compiled){const cell=attr(f.parent,'r'),e=expected.find(v=>v.cell===cell),cached=tags(doc,X,'v').find(v=>v.parent===f.parent);requireThat(e&&f.text===e.formula&&cached&&cached.text!==''&&Number(cached.text)===e.result);}
   }

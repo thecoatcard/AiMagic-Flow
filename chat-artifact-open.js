@@ -138,6 +138,7 @@ function createArtifactOpener({store,getWindow,getGeneration,root,openPath,captu
   let entry=null,handedOff=false;
   try{
    return await effect(lease,()=>current()&&validEvent(event,win),async()=>{
+    try{
     const card=store.card(id);
     if(!card||card.id!==id||!safeName(card.name,card.format)||!Number.isFinite(card.expiresAt)||card.expiresAt<=now())return {ok:false,error:'This generated file is no longer available.'};
     if(sweeping)await sweeping;
@@ -146,7 +147,7 @@ function createArtifactOpener({store,getWindow,getGeneration,root,openPath,captu
     const artifact=await store.read(id);
     if(!artifact||!current()||artifact.card.id!==id||artifact.card.name!==card.name||artifact.card.format!==card.format)return {ok:false,cancelled:true};
     verifyMagic(artifact.bytes,card.format);
-    if(artifact.validation?.sha256!==crypto.createHash('sha256').update(artifact.bytes).digest('hex'))return {ok:false,error:'Stored artifact verification failed.'};
+    if(artifact.validation?.sha256!==crypto.createHash('sha256').update(artifact.bytes).digest('hex')||!store.receipt?.(id,{sha256:artifact.validation?.sha256,planDigest:artifact.planDigest,requirementsDigest:artifact.requirementsDigest,manifestDigest:artifact.manifestDigest}))return {ok:false,error:'Stored artifact verification failed.'};
     await ensureRoot();
     const dirName='open-'+crypto.randomUUID(),dir=path.join(managedRoot,dirName),target=path.join(dir,card.name);
     await fs.mkdir(dir,{mode:0o700});const ds=await verifyDirectory(dir);
@@ -164,22 +165,27 @@ function createArtifactOpener({store,getWindow,getGeneration,root,openPath,captu
     if(!file.isFile()||file.isSymbolicLink()||file.nlink!==1n||!same(file,entry.fileDev,entry.fileIno)||!same(await verifyDirectory(dir),entry.dirDev,entry.dirIno)||!current()||!validEvent(event,win))return {ok:false,cancelled:true};
     // The shell invocation is the tracked native effect, scoped to the
     // trusted click and captured owner before entry. No renderer path is used.
+    schedule();
     const result=await openPath(target);
     if(result!=='')return {ok:false,error:'Could not open this file in a default app. Use Download or choose a default app in Windows Settings.'};
     handedOff=true;
     if(!current())return {ok:false,cancelled:true};
     entry.state='opened';writeEntries(lease,readEntries(lease).map(x=>x.dir===entry.dir?entry:x));
     schedule();return {ok:true};
+    }finally{
+     // Stay inside the tracked native effect until exact temporary cleanup
+     // finishes. A later account may not activate ahead of old staged bytes.
+     if(entry&&(!handedOff||!currentOwner(lease)||epoch!==startedEpoch)){
+      entry.expiresAt=0;
+      if(await removeCopy(entry)){known.delete(entry.dir);if(currentOwner(lease))try{writeEntries(lease,readEntries(lease).filter(x=>x.dir!==entry.dir));}catch{}}
+      else schedule();
+     }else if(entry)schedule();
+    }
    });
-  }catch{return {ok:false,...(!currentOwner(lease)||epoch!==startedEpoch?{cancelled:true}:{error:'Could not open the generated file.'})};}
-  finally{
-   if(entry&&(!handedOff||!currentOwner(lease)||epoch!==startedEpoch)){
-    entry.expiresAt=0;
-    if(await removeCopy(entry)){known.delete(entry.dir);if(currentOwner(lease))try{writeEntries(lease,readEntries(lease).filter(x=>x.dir!==entry.dir));}catch{}}
-    else schedule();
-   }
-   busy=false;
-  }
+  }catch{
+   if(handedOff)return {ok:false,uncertain:true,error:'The native app may have opened the document, but cleanup confirmation failed.'};
+   return {ok:false,...(!currentOwner(lease)||epoch!==startedEpoch?{cancelled:true}:{error:'Could not open the generated file.'})};
+  }finally{busy=false;}
  }
  return {handle,clear,revoke,sweep};
 }

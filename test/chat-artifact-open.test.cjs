@@ -6,7 +6,8 @@ const {createOwnerSession}=require('../flow-owner-session');
 async function fixture(t, options={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'flow-open-test-'));
  let account='alice',generation=1,now=1000,focus=true,visible=true,opened=[];
- const store=makeStore({owner:()=>account,now:()=>now,render:async(plan)=>Buffer.from(plan.text||'sample')});
+ const artifacts=new Map(),vault={get(kind,id){return structuredClone(artifacts.get(account+':'+id)||null);},put(kind,id,value){artifacts.set(account+':'+id,structuredClone(value));},remove(kind,id){artifacts.delete(account+':'+id);}};
+ const store=makeStore({owner:()=>account,vault,now:()=>now,render:async(plan)=>Buffer.from(plan.text||'sample')});
  const card=await store.create(JSON.stringify({filename:'notes.txt',text:'hello'}),'txt');
  const win={webContents:{mainFrame:{}},isFocused:()=>focus,isVisible:()=>visible};
  const event={sender:win.webContents,senderFrame:win.webContents.mainFrame};
@@ -17,7 +18,7 @@ async function fixture(t, options={}){
 
  const opener=createArtifactOpener({...ownerOptions,store,getWindow:()=>win,getGeneration:()=>generation,root:managed,now:()=>now,ttlMs:200,maxCopies:2,openPath:async f=>{opened.push(f);assert.equal(await fs.readFile(f,'utf8'),'hello');return '';},...options});
  t.after(async()=>{await opener.sweep();for(const d of await fs.readdir(managed).catch(()=>[])){for(const n of await fs.readdir(path.join(managed,d)).catch(()=>[]))await fs.chmod(path.join(managed,d,n),0o600).catch(()=>{});} await fs.rm(root,{recursive:true,force:true});});
- return {opener,card,event,win,managed,store,opened,ownerOptions,journals,setAccount:a=>{account=a;session.sync();},setGeneration:n=>{generation=n;},setNow:n=>{now=n;},focus:f=>{focus=f;},visible:v=>{visible=v;}};
+ return {opener,card,event,win,managed,store,opened,ownerOptions,journals,artifacts,setAccount:a=>{account=a;session.sync();},setGeneration:n=>{generation=n;},setNow:n=>{now=n;},focus:f=>{focus=f;},visible:v=>{visible=v;}};
 }
 test('only opaque signed-owner artifact IDs from focused main frame open the read-only exact local copy',async t=>{
  const h=await fixture(t);
@@ -51,7 +52,7 @@ test('startup preserves unknown legacy paths and logout invalidates in-flight re
  const unrelated=path.join(h.managed,'unrelated.txt');await fs.writeFile(unrelated,'keep');
  await h.opener.sweep();assert.equal(await fs.readFile(path.join(old,'old.txt'),'utf8'),'old');assert.equal(await fs.readFile(unrelated,'utf8'),'keep');
  let unblock,entered;const started=new Promise(r=>entered=r);
- const store={card:h.store.card,read:async id=>{entered();await new Promise(r=>unblock=r);return h.store.read(id);}};
+ const store={card:h.store.card,receipt:h.store.receipt,read:async id=>{entered();await new Promise(r=>unblock=r);return h.store.read(id);}};
  let called=false;
  const opener=createArtifactOpener({...h.ownerOptions,store,getWindow:()=>h.win,getGeneration:()=>1,root:h.managed,now:()=>1000,openPath:async()=>{called=true;return '';}});
  const pending=opener.handle(h.event,h.card.id);await started;opener.clear();unblock();assert.equal((await pending).cancelled,true);assert.equal(called,false);
@@ -110,4 +111,20 @@ test('failed owner journal cannot write plaintext or launch native app, missing 
  assert.equal(launched,0);
  assert.deepEqual(await fs.readdir(h.managed),[]);
  assert.throws(()=>createArtifactOpener({store:h.store,root:h.managed,getWindow:()=>h.win,getGeneration:()=>1,openPath:async()=>''}),/Owner-bound/);
+});
+test('native launch followed by journal transition failure remains explicitly uncertain with tracked exact cleanup',async t=>{
+ let puts=0,launched=0,entries=[];
+ const h=await fixture(t,{getJournal:()=>({get:()=>structuredClone(entries),put(next){if(++puts===2)throw Error('post-shell journal failure');entries=structuredClone(next);}}),openPath:async()=>{launched++;return '';}});
+ const result=await h.opener.handle(h.event,h.card.id);
+ assert.equal(launched,1);assert.equal(result.ok,false);assert.equal(result.uncertain,true);assert.match(result.error,/may have opened/);
+ assert.equal(entries.length,1);assert.equal(entries[0].state,'staged');
+ assert.equal(await h.opener.sweep(),0);assert.deepEqual(entries,[]);
+});
+test('cached card cannot open if the durable artifact record has vanished',async t=>{
+ const h=await fixture(t);
+ h.artifacts.delete('alice:'+h.card.id);
+ assert.ok(h.store.card(h.card.id));
+ const result=await h.opener.handle(h.event,h.card.id);
+ assert.equal(result.ok,false);assert.equal(h.opened.length,0);
+ assert.deepEqual(await fs.readdir(h.managed),[]);
 });

@@ -50,7 +50,7 @@ test('failed dependent retries across store restart without recreating primary, 
   const crypto={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
   const v=vault({root,owner:()=>account,crypto,now:()=>now});
   let store=makeStore({owner:()=>account,vault:v,now:()=>now});
-  const first=bundle({...store,derivePdf:async()=>{throw Error('synthetic render failure');}});
+  const first=bundle({...store,derivePdf:async()=>{throw Object.assign(Error('synthetic render failure'),{code:'FLOW_ARTIFACT_RENDER_FAILED'});}});
   const card=await store.create(JSON.stringify(deck),'pptx');first.remember(card);
   assert.deepEqual(await first.complete(),[]);
   assert.match(first.summary(),/Incomplete: PDF/);
@@ -118,4 +118,27 @@ test('encrypted artifact-bundle namespace has a 20-checkpoint cap and exact expi
   assert.equal(v.get('artifact-bundle',first),null);
   v.put('artifact-bundle','f'.repeat(64),{fixture:'after-expiry'});
   assert.equal(v.get('artifact-bundle','f'.repeat(64)).fixture,'after-expiry');
+});
+test('uncertain dependent publication after native file commit retains exact reservation and never duplicates on retry',async()=>{
+ const files=new Map();
+ const key=(kind,id)=>kind+':'+id;
+ const v={get:(kind,id)=>structuredClone(files.get(key(kind,id))||null),put:(kind,id,value)=>files.set(key(kind,id),structuredClone(value)),remove:(kind,id)=>files.delete(key(kind,id))};
+ let store=makeStore({owner:()=> 'alice',vault:v});
+ const primary=await store.create(JSON.stringify(deck),'pptx');
+ let derived=0;
+ const b=bundle({...store,derivePdf:async(id,opts)=>{derived++;await store.derivePdf(id,opts);throw Object.assign(Error('lost response after file commit'),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});}});
+ b.remember(primary);
+ await assert.rejects(()=>b.complete(),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
+ assert.equal(derived,1);
+ const saved=[...files.entries()].find(([n])=>n.startsWith('artifact-bundle:'))[1].value;
+ assert.equal(saved.pendingPublication.kind,'pdf');const reserved=saved.pendingPublication.id;
+ assert.ok(files.has(key('file',reserved)));
+ store=makeStore({owner:()=> 'alice',vault:v});
+ assert.throws(()=>bundle(store),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
+ assert.equal([...files.keys()].filter(n=>n.startsWith('file:')).length,2);
+});
+test('corrupt bundle checkpoint blocks new dispatch and does not silently discard known artifact references',()=>{
+ const store=makeStore({owner:()=> 'alice'});
+ assert.throws(()=>bundle({...store,bundleRead(){throw Error('fixture corrupted encrypted record');}}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
+ assert.throws(()=>bundle({...store,bundleRead:()=>({version:1,cards:{pptx:'missing'}})}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
 });

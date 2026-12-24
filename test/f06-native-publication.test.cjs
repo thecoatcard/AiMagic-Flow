@@ -143,6 +143,12 @@ test('native workbook readback verifies exact cell values, formula result, CF cr
   ['xl/sharedStrings.xml',s=>s.replace('Ready','Wrong')],
   ['xl/worksheets/sheet1.xml',s=>s.replace('sqref="B2:B4"','sqref="B2:B3"')],
   ['xl/worksheets/sheet2.xml',s=>s.replace('<v>2</v>','<v>9</v>')],
+  ['xl/worksheets/sheet2.xml',s=>{
+   const changed=s.replace(/(<f>[^<]+<\/f>)/,'$1$1').replace(/(<c r="B3"[^>]*>)(<f>[^<]+<\/f>)/,'$1');
+   assert.equal((changed.match(/<f>/g)||[]).length,(s.match(/<f>/g)||[]).length,'duplicate substitutes a missing formula without altering total');
+   return changed;
+  }],
+  ['xl/worksheets/sheet2.xml',s=>s.replace('<v>2</v>','<v>2</v><v>2</v>')],
   ['xl/charts/chart1.xml',s=>s.replace('$A$2:$A$3','$B$2:$B$3')],
   ['xl/charts/chart1.xml',s=>s.replace('<c:v>2</c:v>','<c:v>9</c:v>')],
   ['xl/charts/chart1.xml',s=>s.replace('barDir val="col"','barDir val="bar"')],
@@ -159,6 +165,14 @@ test('native editable document and deck reject substituted text or layout even a
  for(const [format,path,mutate] of [
   ['docx','word/document.xml',s=>s.replace('Café','Wrong')],
   ['pptx','ppt/slides/slide1.xml',s=>s.replace('Native editable example','Wrong')],
+  ['pptx','ppt/slides/slide1.xml',s=>{
+   let suffix='',n=0;
+   return s.replace(/<a:t>([^<]+)<\/a:t>/g,(whole,value)=>{
+    if(n++===0){suffix=value.slice(-1);return '<a:t>'+value.slice(0,-1)+'</a:t>';}
+    if(n===2)return '<a:t>'+suffix+value+'</a:t>';
+    return whole;
+   });
+  }],
   ['pptx','ppt/slides/slide1.xml',s=>s.replace(/<a:off x="\d+"/,'<a:off x="123456789"')]
  ]){
   const plan=a.parsePlan(raw(format),format),z=await JSZip.loadAsync(await a.renderBuffer(plan,format)),xml=await z.file(path).async('string'),changed=mutate(xml);
@@ -180,8 +194,14 @@ test('durable native receipts require exact readback, reject reserved duplicate,
  assert.equal(receipt.artifactId,id);assert.equal(receipt.validatorVersion,saved.validation.version);
  assert.equal(restored.receipt(id,{sha256:'0'.repeat(64)}),null);
  assert.equal(restored.receipt(id,{sha256:saved.validation.sha256,planDigest:'0'.repeat(64)}),null);
+ assert.equal(restored.receipt(id,{sha256:saved.validation.sha256}),null);
  await assert.rejects(()=>restored.create(raw('pptx'),'pptx',{publication:{id,createdAt:1000}}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
  assert.equal(writes,1);
+ const exact=records.get(id);records.delete(id);
+ assert.equal(first.receipt(id,{sha256:saved.validation.sha256,planDigest:saved.planDigest}),null,'cached file cannot certify lost durable bytes');
+ records.set(id,{...exact,bytes:'AAAA'});
+ assert.equal(first.receipt(id,{sha256:saved.validation.sha256,planDigest:saved.planDigest}),null);
+ records.set(id,exact);
  owner='';assert.equal(restored.receipt(id,{sha256:saved.validation.sha256}),null);
  const noopVault={put(){},get(){return null;}};
  await assert.rejects(()=>a.makeStore({owner:()=> 'fixture',vault:noopVault}).create(raw('docx'),'docx'),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
