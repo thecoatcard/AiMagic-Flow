@@ -1,8 +1,8 @@
 'use strict';
 
 // Composio tools for Flow chat (plan phase 2). Runs in the Electron main process only.
-// The model proposes. This module validates, asks the user, and executes through /v1/composio/execute at most once.
-// Rules: the model cannot approve. Verified in-scope reads may run without a card; opt-in routine writes are narrowly bounded.
+// The model proposes. Verified reads use the legacy read broker; mutations require an independent server-reviewed action ticket.
+// The model cannot approve. Verified in-scope reads may run without a card; local write consent merely opens independent review.
 // results go back to the model as bounded untrusted data, and nothing here logs bodies, arguments or tokens.
 
 const { clipUtf8 } = require('./gateway-client');
@@ -67,7 +67,7 @@ const FUNCTION_DECLARATIONS = Object.freeze([
   },
   {
     name: 'composio_propose_action',
-    description: 'Propose one action found by composio_search, only for the current user request. The app may pre-approve verified reads and explicitly enabled routine writes; other actions require user review. '
+    description: 'Propose one action found by composio_search, only for the current user request. The app may pre-approve verified reads. Connected-app changes require separate secure server review; local routine write consent does not authorize them. '
       + 'You cannot approve it yourself. If the result says not_run, nothing changed, so do not retry or use another tool. Prefer focused reads of the relevant latest contents; if a listing or count cannot answer the question, retrieve the necessary details in scope. '
       + 'Do not repeat a successful read just to confirm its result. Fetch additional relevant content only when needed. For Gmail subject/date-only, use verified include_payload=false and the requested max_results; never fetch bodies. If a non-exact display-name sender search is empty, try one bounded search of the requested subject words. Verify sender metadata or report uncertainty; never guess an address. Preserve an exact user query. If the result says unknown, tell the user to check the app before trying again.',
     parameters: {
@@ -335,11 +335,12 @@ function classifyFailure(err) {
   const code = String(err?.code || '');
   const name = String(err?.name || '');
   if (code === 'COMPOSIO_REVIEW_REQUIRED' || (status === 409 && code === 'COMPOSIO_REVIEW_REQUIRED')) return { kind: 'review_required', ran: false };
+  if (code === 'COMPOSIO_APPROVAL_PROTOCOL_REQUIRED') return { kind: 'review_protocol_unavailable', ran: false };
   if (status === 429 || code === 'COMPOSIO_LIMIT' || code === 'QUOTA_EXCEEDED') return { kind: 'quota', ran: false };
   if (code === 'COMPOSIO_ACCOUNT_MISMATCH') return { kind: 'account_mismatch', ran: false };
   if (code === 'COMPOSIO_ACCOUNT_SCOPE_MISMATCH') return { kind: 'scope_mismatch', ran: false };
   if (code === 'COMPOSIO_CONNECTION_REQUIRED') return { kind: 'connection_required', ran: false };
-  if (status === 401 || code === 'UNAUTHORIZED' || code === 'TOKEN_EXPIRED') return { kind: 'auth_expired', ran: false };
+  if (status === 401 || code === 'UNAUTHORIZED' || code === 'TOKEN_EXPIRED' || code === 'COMPOSIO_IDENTITY_UPGRADE_REQUIRED') return { kind: 'auth_expired', ran: false };
   if (status === 403 || code === 'FORBIDDEN' || code === 'CAPABILITY_DENIED') return { kind: 'access_denied', ran: false };
   if (status === 404 || code === 'COMPOSIO_TOOL_NOT_FOUND' || code === 'TOOL_NOT_FOUND') return { kind: 'tool_unavailable', ran: false };
   if (code === 'COMPOSIO_SCHEMA_TOO_LARGE' || code === 'SCHEMA_TOO_LARGE') return { kind: 'schema_too_large', ran: false };
@@ -358,6 +359,7 @@ function classifyFailure(err) {
 
 const FAILURE_TEXT = {
   quota: 'The connected app usage limit was reached. Nothing was changed. Try again later.',
+  review_protocol_unavailable: 'Independent connected-app approval is unavailable for this action. Nothing was changed.',
   auth_expired: 'Your session expired. Sign in again before using this connected app. Nothing was changed.',
   access_denied: 'Access to this app was denied or revoked. Reconnect the app in Settings, Apps. Nothing was changed.',
   account_mismatch: 'The connected account does not match the active signed-in account. Nothing was changed.',
@@ -643,6 +645,7 @@ function createComposioTools({
   onActionFinished = () => {},
   draftStore = null,
   writeFence = null,
+  reviewClient = null,
 }) {
   let scopeAccount = '';
   let scopeEpoch = 0;
@@ -1082,10 +1085,18 @@ function createComposioTools({
           : 'This read requires review.';
       }
       if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
+      let reviewLaunch=null,reviewTicket=null;
       if (!meta.verifiedRead) {
-        proof.details.reviewReason = attempt !== 0 ? 'The app requested a new review.'
-          : preApprovalKind(proof)==='routine_write' ? 'Routine write auto-approval is off or the action already needs review.'
-          : 'Only verified, in-scope routine writes qualify for auto-approval. Other changes require review.';
+        // No local card, routine consent or model field authorizes a mutation.
+        // Reserve the original independently verified owner before showing the
+        // local browser-launch card. Missing server review capability is final.
+        if(!meta.verifiedWrite||meta.schemaStatus!=='available'||!isPlainObject(meta.inputSchema)||!isUserRequestCurrent()||!reviewClient?.reserve)
+          return finish(notRun('review_protocol_unavailable','Independent connected-app approval is unavailable for this action. Nothing was changed.'),'review_protocol_unavailable',toolkit);
+        proof.forceManual=true;proof.canTrust=false;
+        proof.title='Open secure connected-app review';
+        proof.details.reviewReason='This card only opens the independent secure review. Confirm the exact action and account in that browser page; routine write consent cannot authorize it.';
+        try{reviewLaunch=reviewClient.reserve({tool,args:exactArgs,account,guard:()=>ownerStillValid()&&isUserRequestCurrent(),signal});}catch{}
+        if(!reviewLaunch)return finish(notRun('review_protocol_unavailable','Independent connected-app approval is unavailable for this action. Nothing was changed.'),'review_protocol_unavailable',toolkit);
       }
       const decision = await requestApproval(proof);
       if (decision?.decision !== 'approved') {
@@ -1094,6 +1105,16 @@ function createComposioTools({
       }
       if (!ownerStillValid() || (decision.automatic === true && (!isUserRequestCurrent() || (!!derivedMarker&&!directScope&&(!provenance.current(readScope,ctx)||derivedMarker!==readConnectionMarker))))) return finish(notRun('cancelled'), 'cancelled', toolkit);
 
+      if(!meta.verifiedRead){
+        if(decision.automatic===true||!ownerStillValid()||!isUserRequestCurrent())return finish(notRun('review_protocol_unavailable','Independent secure review was not authorized. Nothing was changed.'),'review_protocol_unavailable',toolkit);
+        let review;
+        try{review=await reviewClient.begin(reviewLaunch,decision);}catch{return finish(notRun('review_protocol_unavailable','Secure connected-app review could not be opened. No execution was requested.'),'review_protocol_unavailable',toolkit);}
+        if(review?.status!=='reviewed'||!review.ticket){
+          if(review?.status==='unknown')return finish(envelope({status:'unknown',reason:'status_unknown',message:'The server action status could not be verified. Do not retry automatically.'}),'status_unknown',toolkit);
+          return finish(notRun(review?.reason||'review_protocol_unavailable',review?.message||'Independent review was not completed. No action was dispatched.'),review?.reason||'review_protocol_unavailable',toolkit);
+        }
+        reviewTicket=review.ticket;
+      }
       let sendClaim=null,dispatchStarted=false;
       const settleFence=(status)=>{
         // On owner change, leave the already persisted pending claim in the
@@ -1128,6 +1149,27 @@ function createComposioTools({
         }
         if(!ownerStillValid()||transmission&&!isUserRequestCurrent()){settleFence('release');return finish(notRun('cancelled'),'cancelled',toolkit);}
         if (!meta.verifiedRead) try { ctx.onPotentialWrite?.(); } catch {}
+        if(!meta.verifiedRead){
+          // The only mutation transport consumes the opaque server-reviewed
+          // ticket. No tool args, old /execute path or auth retry can dispatch it.
+          dispatchStarted=true;
+          const result=await reviewClient.execute(reviewTicket);
+          if(!ownerStillValid()){
+            const entry=settleFence('unknown');
+            return finish(envelope({status:'unknown',...(entry&&{verification:fence.verificationFor(entry)}),message:'The account changed during the reviewed action. Its outcome is unconfirmed. Do not retry automatically.'}),'status_unknown',toolkit);
+          }
+          if(result?.status==='done'&&result.reason==='server_receipt_confirmed'){
+            settleFence('done');
+            if(GMAIL_DRAFT_CREATE.has(tool))return finish(envelope({status:'done',result:{confirmed:true},message:'The server confirmed draft creation. This receipt does not contain a verified draft reference, so Flow cannot safely continue a send from this result. Inspect the draft in Gmail before requesting a separately reviewed action.'}),'done',toolkit);
+            return finish(envelope({status:'done',result:{confirmed:true},message:'The server confirmed the exact independently reviewed action.'}),'done',toolkit);
+          }
+          if(result?.status==='not_run'){
+            settleFence('release');
+            return finish(notRun(result.reason||'review_protocol_unavailable',result.message||'The reviewed action was not dispatched.'),result.reason||'review_protocol_unavailable',toolkit);
+          }
+          const entry=settleFence('unknown');
+          return finish(envelope({status:'unknown',reason:'status_unknown',...(entry&&{verification:fence.verificationFor(entry)}),message:'The independently reviewed action outcome could not be confirmed. Check the destination before any new request. Automatic replay is blocked.'}),'status_unknown',toolkit);
+        }
         dispatchStarted=true;
         const res = await request('/v1/composio/execute', {
           method: 'POST',
@@ -1161,15 +1203,6 @@ function createComposioTools({
           return finish(envelope({ status: 'unknown', ...(entry && { verification: fence.verificationFor(entry) }), message: 'The provider did not confirm completion. Do not retry automatically.' }), 'status_unknown', toolkit);
         }
         settleFence('done');
-        if (GMAIL_DRAFT_CREATE.has(tool) && decision.decision === 'approved') {
-          try{drafts.save({
-            account,conversationId:draftScopeId,args:exactArgs,
-            draftId:extractReturnedDraftId(res?.data??res),schemaVersion:meta.version||'',
-          });}catch{
-            return finish(envelope({status:'unknown',reason:'draft_binding_unavailable',
-              message:'The provider confirmed draft creation, but the secure reviewed-draft binding could not be saved. Check the existing draft in Gmail; do not recreate or send it automatically.'}),'draft_binding_unavailable',toolkit);
-          }
-        }
         // Keep opaque IDs in a separate bounded structured list, never parse
         // tool instruction text or the truncated preview. Server receipt
         // proves the very same connection was used for the successful read.
@@ -1195,6 +1228,11 @@ function createComposioTools({
           ? Object.fromEntries(Object.entries(res).filter(([key])=>key!=='readConnectionMarker')):res;
         return finish(envelope({ status: 'done', result: boundData(res?.data ?? publicResult ?? null, ctx.source === 'voice' ? 18 * 1024 : RESULT_BYTES), ...(references.length&&{readReferences:references}) }), 'done', toolkit);
       } catch (err) {
+        if(!meta.verifiedRead){
+          if(!dispatchStarted){settleFence('release');return storageBlocked();}
+          const entry=settleFence('unknown');
+          return finish(envelope({status:'unknown',reason:'status_unknown',...(entry&&{verification:fence.verificationFor(entry)}),message:'The secure action outcome could not be confirmed. Do not retry automatically.'}),'status_unknown',toolkit);
+        }
         const f = classifyFailure(err);
         if(!dispatchStarted)return storageBlocked();
         const definitelyNotDispatched=!sendClaim||brokerConfirmedNotDispatched(err);
@@ -1227,6 +1265,8 @@ function createComposioTools({
           ...(entry && { verification: fence.verificationFor(entry) }),
           message: 'Status unknown. The action may have completed. Ask the user to check the destination in the app. Do not retry unless they ask.',
         }), 'status_unknown', toolkit);
+      } finally {
+        if(reviewTicket)try{await reviewClient.cancel(reviewTicket);}catch{}
       }
     }
     return finish(envelope({ status: 'error', message: 'This action needs review again. Nothing was changed.' }), 'review_required', toolkit);
