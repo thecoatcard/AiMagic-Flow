@@ -25,17 +25,19 @@ if(!process.versions.electron){
    'gates:get':()=>({ok:true,gates:{apps:appsEnabled,liveVoice:true}}),
    'gates:set':async(name,on)=>{if(gateDelay)await delay(gateDelay);if(name==='apps')appsEnabled=on;return {ok:true,gates:{apps:appsEnabled,liveVoice:true}};},
    'approval:auto-status':()=>{autoStatusCalls++;return {ok:true,enabled:false,available:appsEnabled,configured:false,unavailableReason:appsEnabled?undefined:'apps_disabled'};},
+   'approval:pending':()=>({ok:true,items:[]}),
    'dictation:status':()=>({state:'hidden'}),
    'tasks:list':()=>({ok:true,items:[]}),
    'tasks:preview':(p)=>p.instruction.toLowerCase().includes('unsupported')?{ok:false,error:'Not supported yet'}:{ok:true,preview:{title:'Job check',instruction:p.instruction,timezone:p.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:'2026-12-25T14:30:00.000Z'}},
-   'voice:start':(requested)=>{voiceStarts++;const id=requested||require('node:crypto').randomUUID();win.webContents.send('voice:event',{type:'state',state:'listening',chatId:'v-'+voiceStarts,conversationId:id,muted:false,busy:false});return {ok:true,chatId:'v-'+voiceStarts,conversationId:id};},
+   'voice:start':(requested,history,ownerRevision)=>{assert.equal(requested,undefined,'legacy unowned chat must not be sent to voice');assert.equal(history,undefined,'legacy context must not escape to voice');assert.equal(ownerRevision,protectedGui.owner.revision());voiceStarts++;const id=requested||require('node:crypto').randomUUID();win.webContents.send('voice:event',{type:'state',state:'listening',chatId:'v-'+voiceStarts,conversationId:id,muted:false,busy:false});return {ok:true,chatId:'v-'+voiceStarts,conversationId:id};},
    'voice:end':()=>{voiceEnds++;win.webContents.send('voice:event',{type:'state',state:'idle',chatId:'v-'+voiceStarts,muted:false,busy:false});return {ok:true};},
   }))ipcMain.handle(ch,(_e,...args)=>fn(...args));
+  const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win,getStatus:()=>auth});
   ipcMain.on('chat:start',(_e,req)=>requests.push(req));ipcMain.on('chat:stop',()=>{});
   const run=code=>win.webContents.executeJavaScript(code);
   const wait=async code=>{const end=Date.now()+6000;while(!await run(code)){assert.ok(Date.now()<end,code);await delay(20);}};
   await win.loadFile(path.join(root,'index.html'));
-  await wait("historyReady&&acctSession?.authenticated&&document.getElementById('aiMagic-chat-input').checkVisibility()");
+  await wait("historyReady&&privateHistoryReadable&&acctSession?.authenticated&&document.getElementById('aiMagic-chat-input').checkVisibility()");
 
   // 1. Bug N: Stop button contrast across themes (including focus-visible styling rule presence).
   const palettes=['dark','light','coatcard-dark','coatcard-light','high-contrast'];
@@ -77,7 +79,8 @@ if(!process.versions.electron){
   assert.equal(voiceEnds,1,'manual nav away from chat must end Live Voice');
 
   // 5. Bug K: rejected tasks preview preserves composer draft; accepted preview clears it.
-  await run("navigateToPage('chat')");
+  // Leave the deliberately unowned legacy voice fixture and start a normal current-owner chat.
+  await run("startNewChat()");
   await run("(()=>{const i=document.getElementById('aiMagic-chat-input');i.value='Check unsupported action every day at 8 PM';i.dispatchEvent(new Event('input'));chatSend();})()");
   await wait("pageIsActive('tasks')&&document.getElementById('tasks-status').textContent.includes('Not supported yet')");
   assert.equal(await run("document.getElementById('aiMagic-chat-input').value"),'Check unsupported action every day at 8 PM');
@@ -86,6 +89,7 @@ if(!process.versions.electron){
   await wait("pageIsActive('tasks')&&document.getElementById('tasks-preview').checkVisibility()");
   await wait("document.getElementById('aiMagic-chat-input').value===''");
 
+  assert.equal(requests.length,0,'schedule previews must not start ordinary chat generation');
   assert.equal(external,0);
   console.log('Wave 2 UI regressions passed (stop button contrast, auto-approval sync, legacy voice notice, voice task preview, draft preservation).');
   win.destroy();app.exit(0);

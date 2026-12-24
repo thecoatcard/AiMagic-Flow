@@ -56,7 +56,7 @@ if (!process.versions.electron) {
     const handlers={
       'auth:session-status':()=>auth,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:[]}),
       'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
-      'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false,expiresAt:null}),
+      'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false,expiresAt:null}),'approval:pending':()=>({ok:true,items:[]}),
       'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>offline?{ok:false,error:'Tasks temporarily unavailable'}:{ok:true,items:tasks,...(archiveSupported&&{deletedItems:deleted})},
       'tasks:preview':async p=>{if(delayPreview)await delayPreview;return offline?{ok:false,error:'Tasks temporarily unavailable'}:fixturePreview(p);},
       'tasks:create':p=>{assert.equal(p.confirmed,true);assert.ok(p.clientRequestId);tasks.push({...preview,id:'task-1',status:'active',unreadCount:0});return {ok:true,item:tasks[0]};},
@@ -69,6 +69,8 @@ if (!process.versions.electron) {
       'tasks:review-device':p=>{assert.deepEqual(p,{id:'device-1',runId:'run-device'});runs.find(x=>x.id===p.runId).status='handed_off';return {ok:true,manualReview:true,instruction:'Review synthetic desktop checklist',status:'handed_off'};}
     };
     for(const [ch,fn] of Object.entries(handlers))ipcMain.handle(ch,(_e,...args)=>{calls.push({ch,args});return fn(...args)});
+    // Use exactly the protected-history and owner revision IPC used by production.
+    const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win,getStatus:()=>auth});
     const run=fn=>win.webContents.executeJavaScript('('+fn.toString()+')()');
     const waitFor=async fn=>{const end=Date.now()+8000;while(!await run(fn)){assert.ok(Date.now()<end,'Timed out: '+fn);await delay(20)}};
     const shot=async name=>{
@@ -79,7 +81,7 @@ if (!process.versions.electron) {
     };
     let normalChat=0;ipcMain.on('chat:start',()=>{normalChat++});
     await win.loadFile(path.join(root,'index.html'));
-    await waitFor(()=>document.getElementById('aiMagic-chat-input').checkVisibility()&&!document.getElementById('auth-gate').checkVisibility());
+    await waitFor(()=>historyReady&&privateHistoryReadable&&document.getElementById('aiMagic-chat-input').checkVisibility()&&!document.getElementById('auth-gate').checkVisibility());
     await waitFor(()=>!document.getElementById('tasks-instruction').disabled);
     await run(()=>document.getElementById('tasks-nav').click());
     await waitFor(()=>document.getElementById('page-tasks').checkVisibility()&&document.getElementById('tasks-nav').getAttribute('aria-current')==='page');
@@ -193,7 +195,7 @@ if (!process.versions.electron) {
     await run(()=>{document.getElementById('tasks-example').click();document.getElementById('tasks-preview-button').click()});
     await run(()=>{window.confirmFlowAction=()=>new Promise(resolve=>{window.releaseDelete=resolve});document.querySelector('.tasks-delete').click();});
     await waitFor(()=>typeof window.releaseDelete==='function');
-    auth={authenticated:false,phase:'signed-out'};win.webContents.send('auth:session-changed',auth);
+    auth={authenticated:false,phase:'signed-out'};win.webContents.send('auth:session-changed',protectedGui.status());
     await waitFor(()=>document.getElementById('tasks-instruction').disabled&&!document.getElementById('tasks-list').textContent.includes('Job application'));
     await run(()=>window.releaseDelete(true));release();await delay(200);assert.equal(calls.filter(x=>x.ch==='tasks:delete').length,1);
     assert.ok(await run(()=>document.getElementById('tasks-preview').hidden&&document.getElementById('tasks-history').hidden&&document.getElementById('tasks-nav-unread').hidden));

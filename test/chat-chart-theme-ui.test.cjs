@@ -14,6 +14,8 @@ if(!process.versions.electron){
   let external=0;session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,cb)=>{external++;cb({cancel:true});});
   const win=new BrowserWindow({show:false,width:1100,height:900,useContentSize:true,webPreferences:{sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
   await win.loadFile(path.join(__dirname,'diagram-playground.html'));
+  // The real renderer stamps its verified owner before hydration. Model that boundary here.
+  await win.webContents.executeJavaScript("window.fixtureOwnerRevision=1;window.fixtureDownloadRevisions=[];document.getElementById('out').dataset.ownerRevision='1'");
   const run=code=>win.webContents.executeJavaScript(code);
   const spec={type:'bar',title:'Illustrative response time by test group',labels:['Sample'],series:Array.from({length:8},(_,i)=>({name:'Group '+(i+1),data:[i+1]}))};
   const content='Illustrative values only.\n\n'+'\x60\x60\x60chart\n'+JSON.stringify(spec)+'\n\x60\x60\x60';
@@ -47,7 +49,7 @@ if(!process.versions.electron){
   for(const series of [[{data:[0,0,0]}],[{data:[1e-100,2e-100,3e-100]}],[{data:[1,2,Number.MAX_SAFE_INTEGER/2]}]]){const html=renderChartHtml(parseChartSpec(JSON.stringify({...population,series})));assert.ok(html);assert.doesNotMatch(html,/NaN|Infinity/);}
   await render({...population,labels:['2000']});assert.equal(await run("document.querySelectorAll('.aiMagic-vector-fallback').length"),1);assert.equal(await run("document.querySelectorAll('.aiMagic-code-container').length"),0);
   await render(population);assert.equal(await run("document.querySelectorAll('#out .aiMagic-chart svg').length"),1);assert.equal(await run("document.querySelectorAll('#out .aiMagic-code-container').length"),0);assert.match(await run("document.querySelector('.aiMagic-chart-hit').dataset.tip"),/100.12345/);
-  await run("window.savedCharts=[];window.api={downloadChatAsset:async x=>{savedCharts.push(x);return {ok:true}}};document.querySelector('.flow-diagram-download').click()");
+  await run("window.savedCharts=[];window.api={downloadChatAsset:async (x,revision)=>{fixtureDownloadRevisions.push(revision);if(revision!==fixtureOwnerRevision)return {ok:false,error:'Private storage session changed.'};savedCharts.push(x);return {ok:true}}};document.querySelector('.flow-diagram-download').click()");
   const wait=async code=>{const end=Date.now()+5000;while(!await run(code)){assert.ok(Date.now()<end,code);await delay(20);}};
   await wait('savedCharts.length===1');const inline=await run('savedCharts[0]');assert.ok(parseAsset(inline),inline.content);assert.match(inline.content,/Source: supplied synthetic/);assert.match(inline.content,/140.78901/);assert.doesNotMatch(inline.content,/var\(--chart|<script|foreignObject|data-tip/);
   await run("document.querySelector('.flow-diagram-expand').click()");await wait("!!document.querySelector('.flow-diagram-viewport svg')");
@@ -55,6 +57,10 @@ if(!process.versions.electron){
   await run("document.documentElement.classList.remove('theme-dark');document.documentElement.classList.add('theme-light');delete document.documentElement.dataset.palette");await wait("document.querySelector('.flow-diagram-viewport svg polyline')?.getAttribute('stroke')!=="+JSON.stringify(oldColor));
   await run("document.querySelector('.flow-diagram-dialog .flow-diagram-download').click()");await wait('savedCharts.length===2');const expanded=await run('savedCharts[1]');assert.ok(parseAsset(expanded),expanded.content);assert.match(expanded.content,/140.78901/);assert.notEqual(expanded.content,inline.content);
   await run("document.querySelector('.flow-diagram-close').click()");
+  assert.deepEqual(await run('fixtureDownloadRevisions'),[1,1]);
+  await run("window.fixtureOwnerRevision=2;document.getElementById('out').dataset.ownerRevision='2';document.querySelector('.aiMagic-chart .flow-diagram-download').click()");
+  await wait('fixtureDownloadRevisions.length===3');assert.equal(await run('fixtureDownloadRevisions[2]'),1);assert.equal(await run('savedCharts.length'),2,'old hydrated chart cannot export under replacement owner');
+  await render(population);await run("document.querySelector('.flow-diagram-download').click()");await wait('savedCharts.length===3');assert.equal(await run('fixtureDownloadRevisions[3]'),2);
   assert.ok(seen.size>=3,'light, dark and selected accent variants differ');assert.equal(external,0);
   console.log('18 chart theme/viewport combinations; all series contrast >=3:1, matching labeled legends, no external traffic.');
   win.destroy();app.exit(0);

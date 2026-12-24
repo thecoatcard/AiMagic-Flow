@@ -29,6 +29,8 @@ if(!process.versions.electron){
     session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_details,reply)=>{externalRequests++;reply({cancel:true})});
     const win=new BrowserWindow({show:false,width:1100,height:1040,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
     await win.loadFile(path.join(__dirname,'diagram-playground.html'));
+  // The real renderer stamps its verified owner before hydration. Model that boundary here.
+  await win.webContents.executeJavaScript("window.fixtureOwnerRevision=1;window.fixtureDownloadRevisions=[];document.getElementById('out').dataset.ownerRevision='1'");
     await win.webContents.executeJavaScript(`window.AiMagicMermaidUrl=${JSON.stringify(pathToFileURL(process.argv[3]).href)}`);
     const run=fn=>win.webContents.executeJavaScript('('+fn.toString()+')()');
     const waitFor=async fn=>{const limit=Date.now()+12000;while(!await run(fn)){assert.ok(Date.now()<limit,'Timeout: '+fn);await delay(30);}};
@@ -168,7 +170,7 @@ if(!process.versions.electron){
     assert.deepEqual(roles.map(n=>n.shape).sort(),['decision','storage','terminal']);
     assert.equal(new Set(roles.map(n=>n.fill)).size,3,'semantic shapes receive separate colors');
     // A click opens a modal view, but does not call the save bridge.
-    await run(()=>{window.savedDiagrams=[];window.saveMode='cancel';window.api={downloadChatAsset:async payload=>{window.savedDiagrams.push(payload);return window.saveMode==='cancel'?{ok:false,cancelled:true}:{ok:true};}};});
+    await run(()=>{window.savedDiagrams=[];window.saveMode='cancel';window.api={downloadChatAsset:async (payload,revision)=>{window.fixtureDownloadRevisions.push(revision);if(revision!==window.fixtureOwnerRevision)return {ok:false,error:"Private storage session changed."};window.savedDiagrams.push(payload);return window.saveMode==='cancel'?{ok:false,cancelled:true}:{ok:true};}};});
     await run(()=>document.querySelector('.aiMagic-mermaid svg').dispatchEvent(new MouseEvent('click',{bubbles:true})));
     await waitFor(()=>!!document.querySelector('.flow-diagram-dialog[open] svg'));
     assert.equal(await run(()=>window.savedDiagrams.length),0);
@@ -241,6 +243,11 @@ if(!process.versions.electron){
     await run(()=>document.querySelector('.flow-diagram-card .flow-diagram-download').click());await waitFor(()=>window.savedDiagrams.length===4);
     const inlineSave=await run(()=>{const d=new DOMParser().parseFromString(window.savedDiagrams[3].content,'image/svg+xml').documentElement;return {width:Number(d.getAttribute('width')),height:Number(d.getAttribute('height')),viewBox:d.getAttribute('viewBox'),style:d.getAttribute('style')};});
     assert.deepEqual(inlineSave,savedFit);
+    assert.deepEqual(await run(()=>window.fixtureDownloadRevisions),[1,1,1,1]);
+    await run(()=>{window.fixtureOwnerRevision=2;document.getElementById('out').dataset.ownerRevision='2';document.querySelector('.flow-diagram-card .flow-diagram-download').click()});
+    await waitFor(()=>window.fixtureDownloadRevisions.length===5);assert.equal(await run(()=>window.fixtureDownloadRevisions.at(-1)),1);assert.equal(await run(()=>window.savedDiagrams.length),4);
+    await render([fence(pipeline),fence(tall)]);await waitFor(()=>document.querySelectorAll('.aiMagic-mermaid svg').length===2&&!document.querySelector('[aria-busy=true]'));
+    await run(()=>document.querySelector('.flow-diagram-card .flow-diagram-download').click());await waitFor(()=>window.savedDiagrams.length===5);assert.equal(await run(()=>window.fixtureDownloadRevisions.at(-1)),2);
     const snapshotDir=process.env.AIMAGIC_DIAGRAM_SNAPSHOT_DIR;
     if(snapshotDir){
       win.setSize(1380,850);

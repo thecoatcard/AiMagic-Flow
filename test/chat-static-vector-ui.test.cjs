@@ -14,6 +14,8 @@ if(!process.versions.electron){
   let external=0;session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,cb)=>{external++;cb({cancel:true});});
   const win=new BrowserWindow({show:false,width:1100,height:900,useContentSize:true,webPreferences:{sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
   await win.loadFile(path.join(__dirname,'diagram-playground.html'));
+  // The real renderer stamps its verified owner before hydration. Model that boundary here.
+  await win.webContents.executeJavaScript("window.fixtureOwnerRevision=1;window.fixtureDownloadRevisions=[];document.getElementById('out').dataset.ownerRevision='1'");
   const run=code=>win.webContents.executeJavaScript(code);
   const wait=async code=>{const end=Date.now()+5000;while(!await run(code)){assert.ok(Date.now()<end,code);await delay(20);}};
   const fence=(kind,content)=>'\x60\x60\x60'+kind+'\n'+content+'\n\x60\x60\x60';
@@ -63,7 +65,7 @@ if(!process.versions.electron){
    }
   }
   assert.ok(colors.size>=4);
-  await run("window.savedVectors=[];window.api={downloadChatAsset:async x=>{savedVectors.push(x);return {ok:true}}};document.querySelector('[data-kind=flow-svg] .flow-diagram-expand').click()");
+  await run("window.savedVectors=[];window.api={downloadChatAsset:async (x,revision)=>{fixtureDownloadRevisions.push(revision);if(revision!==fixtureOwnerRevision)return {ok:false,error:'Private storage session changed.'};savedVectors.push(x);return {ok:true}}};document.querySelector('[data-kind=flow-svg] .flow-diagram-expand').click()");
   await wait("!!document.querySelector('.flow-diagram-viewport svg')");
   await run("document.querySelector('.flow-diagram-dialog .flow-diagram-download').click()");
   await wait("savedVectors.length===1");const expanded=await run("savedVectors[0]");
@@ -321,6 +323,13 @@ if(!process.versions.electron){
   assert.equal(await run("window.themeErrors.length"),0);
   assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card svg').length"),1);
   assert.equal(await run("document.querySelector('#out .aiMagic-vector-fallback .flow-diagram-download')===null"),true);
+  // Existing controls must retain their render-time revision even after the host changes.
+  assert.ok(await run('fixtureDownloadRevisions.length>0&&fixtureDownloadRevisions.every(r=>r===1)'));
+  await render(fence('flow-svg',example));await wait("!!document.querySelector('#out .flow-diagram-card svg')");
+  const prior=await run('fixtureDownloadRevisions.length'),saved=await run('savedVectors.length');
+  await run("window.fixtureOwnerRevision=2;document.getElementById('out').dataset.ownerRevision='2';document.querySelector('#out .flow-diagram-download').click()");
+  await wait('fixtureDownloadRevisions.length==='+String(prior+1));assert.equal(await run('fixtureDownloadRevisions.at(-1)'),1);assert.equal(await run('savedVectors.length'),saved);
+  await render(fence('flow-svg',example));await wait("!!document.querySelector('#out .flow-diagram-card svg')");await run("document.querySelector('#out .flow-diagram-download').click()");await wait('savedVectors.length==='+String(saved+1));assert.equal(await run('fixtureDownloadRevisions.at(-1)'),2);
   assert.equal(external,0);console.log('18 theme/viewport fits, 9 expanded semantic palettes, three native-validated SVG exports, '+attacks.length+' hostile cases safely shown as source.');
   win.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
