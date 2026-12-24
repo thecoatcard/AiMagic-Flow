@@ -195,3 +195,72 @@ test('actual main history page exposes protected running partial read-only and e
  const final=handlers['history:chat-page'](trusted,f.args.chatId,{offset:0,limit:1,terminal:{userMessageId:f.args.userMessageId,runId:f.args.runId,assistantMessageId:f.args.assistantMessageId}},f.lease.epoch);
  assert.equal(final.value.terminal.state,'unknown');assert.equal(final.value.terminal.text,'Main-only saved prefix\n\nPartial response, not confirmed complete.');
 });
+test('typed host persists actual tool activity and metrics in main-owned terminal record',async t=>{
+ const f=fixture(t);const run=f.make(async(_req,host)=>{
+  host.emit('chat:tool-activity',{id:'tool-1',label:'Read scoped records',phase:'start'});
+  host.emit('chat:tool-activity',{id:'tool-1',label:'Read scoped records',phase:'finish',status:'done',durationMs:120,rawPrivate:'not persisted'});
+  host.emit('chat:tool-activity',{id:'skill-1',label:'Skill selected: PDF',kind:'skill',phase:'finish',status:'done'});
+  host.emit('chat:metrics',{outputTokens:50,elapsedMs:1000,tokensPerSecond:50,secret:'not persisted'});
+  host.emit('chat:done','Result');
+ });
+ await run(f.args);const activity=f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).activity;
+ assert.equal(activity?.outcome,'done');assert.deepEqual(activity.steps.map(({label,status})=>[label,status]),[['Read scoped records','done'],['Skill selected: PDF','done']]);assert.ok(!JSON.stringify(activity).includes('rawPrivate'));assert.deepEqual(activity.metrics,{outputTokens:50,elapsedMs:1000,tokensPerSecond:50});
+});
+test('actual main protected history page repairs only known malformed auto artifact title, no user manual title change',async t=>{
+ const f=fixture(t,{prompt:'Create a downloadable 8-10 page PDF titled "Software Testing Study Guide". Write substantive notes.'});
+ const vm=require('node:vm'),main=fs.readFileSync(require.resolve('../main.js'),'utf8'),handlers={},trusted={};
+ const title='Downloadable 8-10 page PDF titled [quoted';
+ const metadata={title,titleState:'fallback',createdAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'};
+ f.historyStore.commit(f.lease,{chatId:f.args.chatId,opId:randomUUID(),expectedRevision:1,metadata});
+ const source=main.slice(main.indexOf('  const historyCall='),main.indexOf('  const privateArtifactCall='));
+ vm.runInNewContext(source,{ipcMain:{handle:(name,fn)=>handlers[name]=fn},fromMainWindow:e=>e===trusted,engineOwnerSession:f.session,historyStore:f.historyStore,protectedHostWorkflow:f.make(async()=>{}),chatTitles:require('../chat-title'),activeRuns:new Map(),sessionGuard:{current:()=>1},abortRun:()=>{},require});
+ const before=f.historyStore.read(f.lease,f.args.chatId);assert.equal(before.title,title);
+ const page=handlers['history:chat-page'](trusted,f.args.chatId,{offset:0,limit:10,revision:before.revision},f.lease.epoch);
+ assert.equal(page.ok,true);assert.equal(page.value.title,'Software Testing Study Guide');assert.equal(f.historyStore.read(f.lease,f.args.chatId).title,'Software Testing Study Guide');
+ const current=f.historyStore.read(f.lease,f.args.chatId);
+ f.historyStore.commit(f.lease,{chatId:f.args.chatId,opId:randomUUID(),expectedRevision:current.revision,metadata:{...metadata,title:'My renamed title',titleState:'generated'}});
+ const preserved=handlers['history:chat-page'](trusted,f.args.chatId,{offset:0,limit:10},f.lease.epoch);assert.equal(preserved.value.title,'My renamed title');
+ f.historyStore.commit(f.lease,{chatId:f.args.chatId,opId:randomUUID(),expectedRevision:preserved.value.revision,metadata:{...metadata,title,titleState:'generated'}});
+ assert.equal(handlers['history:chat-page'](trusted,f.args.chatId,{offset:0,limit:10},f.lease.epoch).value.title,title);
+});
+test('interrupted typed tool activity keeps observed successes and marks unfinished receipts unknown, no unconfirmed metrics',async t=>{
+ const f=fixture(t);await f.make(async(_req,host)=>{
+  host.emit('chat:tool-activity',{id:'1',label:'Read verified result',phase:'finish',status:'done',durationMs:10});
+  host.emit('chat:tool-activity',{id:'2',label:'Pending tool',phase:'start'});
+  host.emit('chat:metrics',{outputTokens:10,elapsedMs:1000,tokensPerSecond:10});
+  host.emit('chat:error',{message:'Interrupted'});
+ })(f.args);
+ const activity=f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).activity;
+ assert.equal(activity.outcome,'failed');assert.deepEqual(activity.steps.map(x=>x.status),['done','unknown']);assert.equal(activity.metrics,null);
+});
+test('renderer accepts native authoritative activity only for exact current committed transcript and monotonic revision',()=>{
+ const vm=require('node:vm'),renderer=fs.readFileSync(require.resolve('../renderer.js'),'utf8'),source=renderer.slice(renderer.indexOf('function applyVoiceActivityReceipt('),renderer.indexOf('function finishVoiceActivity('));
+ const turn='1:2',row={id:'voice-row',role:'model',text:'Actual output',voiceCommit:'voice-chat:output:entry',voiceTurn:'voice-chat:'+turn};
+ const conversation={id:'chat',revision:3,messages:[{...row}]},writer={revision:3,known:new Map(),tail:Promise.resolve()};
+ const activity={v:2,outcome:'done',steps:[{label:'Read scoped result',status:'done',ms:10}],metrics:null,elapsedMs:20};
+ const env={voiceBinding:{chatId:'voice-chat',owner:'owner-A',conversationId:'chat'},liveVoiceChatId:'voice-chat',historyOwner:'owner-A',acctSession:{owner:'owner-A'},voiceHistoryOwner:s=>s.owner,activeConversationId:'chat',conversations:[conversation],historyScope:()=> 'owner-A',AimagicActivity:require('../chat-activity'),historyWriter:()=>writer,chatHistory:[]};
+ vm.runInNewContext(source,env);
+ const event={chatId:'voice-chat',turnId:turn,history:{id:'chat',revision:4,row:{...row,activity}}};
+ for(const wrong of [{...event,chatId:'other'},{...event,turnId:'1:3'},{...event,history:{...event.history,revision:2}},{...event,history:{...event.history,row:{...event.history.row,id:'foreign'}}},{...event,history:{...event.history,row:{...event.history.row,text:'Substituted'}}}])env.applyVoiceActivityReceipt(wrong);
+ assert.equal(writer.revision,3);assert.equal(conversation.messages[0].activity,undefined);
+ env.historyOwner='owner-B';env.applyVoiceActivityReceipt(event);assert.equal(writer.revision,3);
+ env.historyOwner='owner-A';env.applyVoiceActivityReceipt(event);assert.equal(writer.revision,4);assert.equal(conversation.revision,4);assert.equal(conversation.messages[0].activity,activity);assert.ok(writer.known.has(row.id));
+});
+test('failed metadata queue recovers only after trusted terminal revision, then explicit delete CAS succeeds without replaying prior mutation',async t=>{
+ const f=fixture(t),vm=require('node:vm'),renderer=fs.readFileSync(require.resolve('../renderer.js'),'utf8');
+ const source=renderer.slice(renderer.indexOf('function historyWriter('),renderer.indexOf('function writePrivateVoiceHistory('))+renderer.slice(renderer.indexOf('async function refreshMainProjection('),renderer.indexOf('function stopProgressTimer('));
+ const before=f.historyStore.read(f.lease,f.args.chatId);
+ const conversation={id:f.args.chatId,title:'Uncommitted rename',titleState:'fallback',createdAt:before.createdAt,updatedAt:before.updatedAt,revision:before.revision,messages:before.messages};
+ const historyWriters=new Map(),calls=[],errors=[];let fail=true;
+ const env={historyWriters,historyNextOffset:null,historyRevision:null,historyOwner:'owner-A',acctSession:{privateStorageRevision:f.lease.epoch},historyScope:()=> 'owner-A',historyCurrent:(owner,revision)=>owner==='owner-A'&&revision===f.lease.epoch,privateHistoryReadable:true,conversations:[conversation],newHistoryId:randomUUID,TextEncoder,structuredClone,AimagicActivity:require('../chat-activity'),reportHistoryError:message=>errors.push(message),
+  window:{api:{historyCommit:async(revision,op)=>{calls.push(op);if(fail){fail=false;return {ok:false};}const result=f.historyStore.commit(f.lease,op);return {ok:true,value:result};},historyPage:async()=>{const page=f.historyStore.read(f.lease,f.args.chatId);return {ok:true,value:{...page,terminal:{id:f.args.assistantMessageId,userMessageId:f.args.userMessageId,runId:f.args.runId,state:'completed',text:'Actual terminal'}}};}}}};
+ vm.runInNewContext(source,env);
+ await assert.rejects(env.writeHistoryFor(conversation));
+ assert.equal(calls.length,1);assert.equal(f.historyStore.read(f.lease,f.args.chatId).title,'Fixture');
+ f.historyStore.projectTerminal(f.lease,{chatId:f.args.chatId,runId:f.args.runId,userMessageId:f.args.userMessageId,assistantMessageId:f.args.assistantMessageId,seq:5,terminalState:'completed',text:'Actual terminal'});
+ const messages=f.historyStore.read(f.lease,f.args.chatId).messages;
+ const run={id:f.args.chatId,owner:'owner-A',entry:messages[0],assistantMessageId:f.args.assistantMessageId,history:messages};
+ assert.equal(await env.refreshMainProjection(run),true);
+ await env.writeHistoryFor(conversation,[]);
+ assert.equal(calls.length,2);assert.equal(calls[1].delete,true);assert.equal(calls[1].expectedRevision,2);assert.equal(f.historyStore.read(f.lease,f.args.chatId),null);assert.ok(errors.length);
+});

@@ -1347,7 +1347,8 @@ liveVoiceService = createLiveVoiceService({
 });
 
 // Streams a generation through the AiMagic gateway to the renderer: chat:chunk / chat:done / chat:error.
-const chatTitleGenerator = require('./chat-title').createGenerator({
+const chatTitles=require('./chat-title');
+const chatTitleGenerator = chatTitles.createGenerator({
   getScope:()=>sessionGuard.current(),idleDelayMs:8000,isAvailable:()=>hasGatewayAuth()&&!signingOut&&!hasActiveRun({generation:sessionGuard.current()})&&!quickAsk?.getState()&&!liveVoiceService?.active(),
   generate:async ({text,systemInstruction,signal,tools})=>{
     const auth=requireSignedInGatewayAuth();
@@ -2280,7 +2281,18 @@ app.whenReady().then(() => {
   };
   ipcMain.handle('history:chat-list',(e,options,revision)=>historyCall(e,revision,lease=>historyStore.list(lease,options)));
   ipcMain.handle('history:chat-page',(e,id,options,revision)=>historyCall(e,revision,lease=>{
-    const page=historyStore.page(lease,id,options);if(!page)return page;
+    let page=historyStore.page(lease,id,options);if(!page)return page;
+    // Only the known old automatic artifact-title placeholder is repaired.
+    // Use verified same-owner original text and an exact metadata-only CAS.
+    if(['pending','requested','fallback'].includes(page.titleState)&&/\[(?:quoted(?: text)?|link|email|path|identifier|number)(?:\]|\s|$)/i.test(page.title)){
+      const first=historyStore.page(lease,id,{offset:0,limit:20,revision:page.revision})?.messages.find(m=>m.role==='user'&&chatTitles.substantive(m.text));
+      const title=chatTitles.recoverSavedTitle(page.title,page.titleState,first?.text);
+      if(title!==page.title){
+        const metadata={title,titleState:'fallback',createdAt:page.createdAt,updatedAt:page.updatedAt,...(Number.isInteger(page.titleRetries)&&{titleRetries:page.titleRetries})};
+        historyStore.commit(lease,{chatId:id,opId:'repair-title-'+require('crypto').createHash('sha256').update(JSON.stringify([id,page.revision,page.title,title])).digest('hex'),expectedRevision:page.revision,metadata});
+        page=historyStore.page(lease,id,{...(options||{}),revision:undefined});
+      }
+    }
     // Read-only overlay, never a renderer-authoritative conversation mutation.
     const messages=page.messages.map(message=>{
       if(message.role!=='user'||message.run?.state!=='running'||!message.run.assistantMessageId)return message;
@@ -2292,7 +2304,11 @@ app.whenReady().then(() => {
       const user=historyStore.input(lease,id,request.userMessageId,request.runId,request.assistantMessageId);
       if(user?.run?.state&&user.run.state!=='running'){
         const [assistant]=historyStore.select({ownerLease:lease,conversationId:id,sourceIds:[request.assistantMessageId],limit:1});
-        if(assistant?.role==='model'&&assistant.messageId===request.assistantMessageId)terminal={id:assistant.messageId,userMessageId:user.id,runId:user.run.id,state:user.run.state,text:assistant.text};
+        if(assistant?.role==='model'&&assistant.messageId===request.assistantMessageId){
+          const tail=historyStore.page(lease,id,{offset:Math.max(0,page.messageCount-20),limit:20,revision:page.revision});
+          const exact=tail?.messages.find(m=>m.id===assistant.messageId&&m.role==='model');
+          terminal={id:assistant.messageId,userMessageId:user.id,runId:user.run.id,state:user.run.state,text:assistant.text,...(exact?.activity&&{activity:exact.activity})};
+        }
       }
     }
     return {...page,messages,...(terminal&&{terminal})};

@@ -782,13 +782,18 @@ async function refreshMainProjection(run){
  const conversation=conversations.find(c=>c.id===run.id),owner=run.owner,revision=acctSession?.privateStorageRevision;if(!conversation||!historyCurrent(owner,revision))return false;
  try{
  const exact=run.entry?.id&&run.entry?.run?.id&&run.assistantMessageId?{userMessageId:run.entry.id,runId:run.entry.run.id,assistantMessageId:run.assistantMessageId}:null;
- const result=await window.api.historyPage(revision,run.id,{offset:0,limit:1,...(exact&&{terminal:exact})});if(!historyCurrent(owner,revision)||!result?.ok||!result.value)throw Error('Projection unavailable.');
- const writer=historyWriter(conversation);writer.revision=result.value.revision;conversation.revision=writer.revision;conversation.updatedAt=result.value.updatedAt;
+ const result=await window.api.historyPage(revision,run.id,{offset:0,limit:1,...(exact&&{terminal:exact})});if(!historyCurrent(owner,revision)||!result?.ok||!result.value||result.value.id!==run.id||!Number.isSafeInteger(result.value.revision))throw Error('Projection unavailable.');
+ const writer=historyWriter(conversation);if(result.value.revision<writer.revision)throw Error('Stale protected projection.');
+ // Preserve the old caller rejection; only future explicitly requested
+ // operations may serialize after this verified authoritative readback.
+ writer.tail=writer.tail.catch(()=>{});writer.revision=result.value.revision;conversation.revision=writer.revision;conversation.updatedAt=result.value.updatedAt;
+ if(typeof result.value.title==='string')conversation.title=result.value.title;if(result.value.titleState)conversation.titleState=result.value.titleState;
+ writer.meta=JSON.stringify({title:conversation.title,createdAt:conversation.createdAt,updatedAt:conversation.updatedAt,...(conversation.titleState&&{titleState:conversation.titleState}),...(Number.isInteger(conversation.titleRetries)&&{titleRetries:conversation.titleRetries})});
  // Main owns terminal bytes and stable IDs. Refresh the exact confirmed
  // text/state rather than replacing it with a transient streaming buffer.
  const terminal=result.value.terminal;
  if(exact&&terminal?.id===exact.assistantMessageId&&terminal.userMessageId===exact.userMessageId&&terminal.runId===exact.runId&&typeof terminal.text==='string'){
-   const assistant=run.history.find(row=>row.id===exact.assistantMessageId);if(assistant)assistant.text=terminal.text;
+   const assistant=run.history.find(row=>row.id===exact.assistantMessageId);if(assistant){assistant.text=terminal.text;if(terminal.activity&&AimagicActivity.parseToolSnapshot(terminal.activity))assistant.activity=terminal.activity;}
    run.entry.run.state=terminal.state;delete run.entry.run.partialPreview;delete run.entry.run.partialTruncated;
  }
  conversation.messages=run.history.slice();return true;
@@ -1586,12 +1591,14 @@ async function openConversation(id) {
   if(conversation.loaded===false){
     const owner=historyOwner,revision=acctSession?.privateStorageRevision;
     const start=Math.max(0,conversation.messageCount-50);
-    try{const result=await window.api.historyPage(revision,id,{offset:start,limit:50,revision:conversation.revision});if(!historyCurrent(owner,revision)||activeConversationId!==id)return;if(!result?.ok||!result.value)throw Error('Saved chat unavailable.');
+    try{const result=await window.api.historyPage(revision,id,{offset:start,limit:50,revision:conversation.revision});if(!historyCurrent(owner,revision)||activeConversationId!==id)return;if(!result?.ok||!result.value||result.value.id!==id||!Number.isSafeInteger(result.value.revision)||result.value.revision<conversation.revision)throw Error('Saved chat unavailable.');
       conversation.messages=result.value.messages;conversation.loaded=true;conversation.earlierOffset=start;conversation.nextOffset=result.value.nextOffset;
-      const writer=historyWriter(conversation);writer.meta=JSON.stringify({title:conversation.title,createdAt:conversation.createdAt,updatedAt:conversation.updatedAt,...(conversation.titleState&&{titleState:conversation.titleState}),...(Number.isInteger(conversation.titleRetries)&&{titleRetries:conversation.titleRetries})});
+      if(typeof result.value.title==='string')conversation.title=result.value.title;if(result.value.titleState)conversation.titleState=result.value.titleState;conversation.revision=result.value.revision;
+      const writer=historyWriter(conversation);if(result.value.revision<writer.revision)throw Error('Stale protected page.');writer.tail=writer.tail.catch(()=>{});writer.revision=result.value.revision;for(const row of conversation.messages)if(row.id)writer.known.set(row.id,JSON.stringify(row));writer.meta=JSON.stringify({title:conversation.title,createdAt:conversation.createdAt,updatedAt:conversation.updatedAt,...(conversation.titleState&&{titleState:conversation.titleState}),...(Number.isInteger(conversation.titleRetries)&&{titleRetries:conversation.titleRetries})});
     }catch{if(historyCurrent(owner,revision)&&activeConversationId===id)reportHistoryError('Could not load protected conversation.');return;}
   }
   chatHistory = conversation.messages.slice();
+  renderSidebarHistory();
   clearDeferredChatVisuals();
   $('aiMagic-chat-messages').replaceChildren();
   if (!chatHistory.length) $('aiMagic-chat-messages').innerHTML = WELCOME_HTML;
@@ -1633,8 +1640,8 @@ function resetComposer() {
 async function loadConversationPage(conversation,earlier){
  const owner=historyOwner,revision=acctSession?.privateStorageRevision;if(!historyCurrent(owner,revision)||activeConversationId!==conversation.id)return;
  const offset=earlier?Math.max(0,conversation.earlierOffset-50):conversation.nextOffset;if(offset==null)return;
- try{const result=await window.api.historyPage(revision,conversation.id,{offset,limit:earlier?Math.min(50,conversation.earlierOffset-offset):50,revision:conversation.revision});if(!historyCurrent(owner,revision)||activeConversationId!==conversation.id)return;if(!result?.ok||!result.value)throw Error('Unavailable');
- const rows=result.value.messages;const writer=historyWriter(conversation);for(const row of rows)writer.known.set(row.id,JSON.stringify(row));
+ try{const result=await window.api.historyPage(revision,conversation.id,{offset,limit:earlier?Math.min(50,conversation.earlierOffset-offset):50,revision:conversation.revision});if(!historyCurrent(owner,revision)||activeConversationId!==conversation.id)return;if(!result?.ok||!result.value||result.value.id!==conversation.id||!Number.isSafeInteger(result.value.revision))throw Error('Unavailable');
+ const rows=result.value.messages;const writer=historyWriter(conversation);if(result.value.revision<writer.revision)throw Error('Stale protected page.');writer.tail=writer.tail.catch(()=>{});writer.revision=result.value.revision;conversation.revision=writer.revision;for(const row of rows)writer.known.set(row.id,JSON.stringify(row));
  if(earlier){conversation.messages=[...rows,...conversation.messages];conversation.earlierOffset=offset;}else{conversation.messages.push(...rows);conversation.nextOffset=result.value.nextOffset;}
  await openConversation(conversation.id);
  }catch{reportHistoryError('Could not load more protected history.');}
@@ -2736,7 +2743,7 @@ async function commitVoiceHistory(e) {
   if(activeConversationId===conversation.id)chatHistory=conversation.messages.slice();
   conversations.sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
   try{
-    if(e.history?.row?.id&&Number.isSafeInteger(e.history.revision)){conversation.revision=e.history.revision;const writer=historyWriter(conversation);writer.revision=e.history.revision;writer.known.set(e.history.row.id,JSON.stringify(e.history.row));$('chat-history-status').textContent='';}
+    if(e.history?.id===conversation.id&&e.history.row?.id&&e.history.row.voiceCommit===marker&&e.history.row.role===(e.role==='input'?'user':'model')&&String(e.history.row.text).trim()===text&&Number.isSafeInteger(e.history.revision)){const writer=historyWriter(conversation);if(e.history.revision>=writer.revision){writer.tail=writer.tail.catch(()=>{});conversation.revision=e.history.revision;writer.revision=e.history.revision;writer.known.set(e.history.row.id,JSON.stringify(e.history.row));$('chat-history-status').textContent='';}}
     else if(e.historyUnavailable)reportHistoryError('Live Voice transcript could not be saved securely.');
   }catch{reportHistoryError('Could not save Live Voice conversation. Device storage may be full.');}
   renderChatHistory();
@@ -2867,6 +2874,16 @@ async function persistVoiceActivity(turnId,activity){
   if(activeConversationId===conversation.id)chatHistory=conversation.messages.slice();
   // Voice activity remains transient until main verifies its receipt.
 }
+function applyVoiceActivityReceipt(event){
+  const binding=voiceBinding,receipt=event?.history,row=receipt?.row;
+  if(!binding||event.chatId!==liveVoiceChatId||event.chatId!==binding.chatId||binding.owner!==historyOwner||binding.owner!==voiceHistoryOwner(acctSession)||activeConversationId!==binding.conversationId||receipt?.id!==binding.conversationId||typeof event.turnId!=='string'||!/^\d{1,12}:\d{1,12}$/.test(event.turnId)||!Number.isSafeInteger(receipt.revision)||row?.role!=='model'||row.voiceTurn!==binding.chatId+':'+event.turnId||!AimagicActivity.parseToolSnapshot(row.activity))return;
+  const conversation=conversations.find(c=>c.id===binding.conversationId&&historyScope(c)===binding.owner);
+  const message=conversation?.messages.find(m=>m.id===row.id&&m.role==='model'&&m.voiceCommit===row.voiceCommit&&m.voiceTurn===row.voiceTurn&&m.text===String(row.text).trim());
+  if(!message)return;
+  const writer=historyWriter(conversation);if(receipt.revision<writer.revision)return;
+  message.activity=row.activity;writer.known.set(row.id,JSON.stringify(row));writer.tail=writer.tail.catch(()=>{});writer.revision=receipt.revision;conversation.revision=receipt.revision;
+  if(activeConversationId===conversation.id)chatHistory=conversation.messages.slice();
+}
 function finishVoiceActivity(outcome = voiceActivityOutcome, completed=false) {
   const turnId=voiceActivityTurn;
   rememberVoiceFinishedTurn(turnId);
@@ -2976,7 +2993,7 @@ if (window.voiceApi) {
     }
     else if (e?.type === 'state') drawLiveVoice(e);
     else if(e?.type==='tool-activity')voiceToolActivity(e);
-    else if(e?.type==='tool-turn-complete'&&e.chatId===liveVoiceChatId){if(e.turnId===voiceActivityTurn)finishVoiceActivity(voiceActivityOutcome,true);else rememberVoiceFinishedTurn(e.turnId);}
+    else if(e?.type==='tool-turn-complete'&&e.chatId===liveVoiceChatId){if(e.turnId===voiceActivityTurn)finishVoiceActivity(voiceActivityOutcome,true);else rememberVoiceFinishedTurn(e.turnId);applyVoiceActivityReceipt(e);}
     else if (e?.type === 'notice' && liveVoiceState !== 'idle' && (!e.chatId || e.chatId === liveVoiceChatId)) voiceNotice(e.message);
     else if(['document-ready','document-progress'].includes(e?.type)&&voiceBinding&&e.chatId===liveVoiceChatId&&
       e.chatId===voiceBinding.chatId&&liveVoiceState!=='idle'&&activeConversationId===voiceBinding.conversationId&&

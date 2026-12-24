@@ -4,6 +4,7 @@
 const {createHash}=require('node:crypto');
 const {createWorkflowCoordinator}=require('./workflow-run');
 const {createScopedContext,CONTEXT_DATA_POLICY}=require('./flow-scoped-context');
+const {ToolActivityModel}=require('./chat-activity');
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const unavailable=()=>Object.assign(Error('Protected request could not be verified. No new request was started.'),{code:'WORKFLOW_UNVERIFIED'});
@@ -82,6 +83,10 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
   const contextInput={ownerLease:lease,runId,contextRef:selectedContextRef,signal};
   let current=scopeGuard;
   let terminal=null, fileIds=[],sources,quote,artifactRecovery;
+  // Main-observed tool receipts only. Separate outcome snapshots avoid
+  // pretending a validated model result implies successful publication.
+  const completionActivity=new ToolActivityModel(),interruptedActivity=new ToolActivityModel();
+  const finishActivity=(model,outcome)=>{model.finish(outcome);return model.toJSON();};
   let partial={text:'',truncated:false},attemptRecord=null,routeProof=false,streamCount=0;
   const partialKey=runId+'-partial',refs=recent.map(sourceRef);
   const kind=pureModel&&!contextRef&&!recent.length?'model':'host_workflow';
@@ -156,6 +161,8 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
        partial=next;
       }
      }
+     if(channel==='chat:tool-activity'){completionActivity.tool(value);interruptedActivity.tool(value);}
+     if(channel==='chat:metrics'){completionActivity.setMetrics(value);interruptedActivity.setMetrics(value);}
      if(channel==='chat:file'){if(!value?.id)throw unavailable();if(!fileIds.includes(value.id))fileIds.push(value.id);return;}
      if(channel==='chat:sources'){sources=value;return;}
      if(channel==='chat:quote'){quote=value;return;}
@@ -179,6 +186,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
     if(!recovered||recovered.text!==value.text)return {status:'unknown'};
    }
    value.artifactProofs=[];for(const id of value.fileIds){const verified=await verifyArtifact(lease,id);if(!verified?.proof||!current())return {status:'unknown'};value.artifactProofs.push(verified.proof);}
+   value.activity=finishActivity(completionActivity,'done');if(Buffer.byteLength(JSON.stringify(value))>60*1024)return {status:'unknown'};
    vault.put('workflow-output',outputKey,value);
    return {status:'validated',receipt:receiptFor(value)};
   }
@@ -203,7 +211,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
     const status=stopped?'Stopped.':UNKNOWN.message;
     const label=incomplete?.truncated?'Partial response, saved prefix only; the rest was not retained.':'Partial response, not confirmed complete.';
     const text=incomplete?incomplete.text+'\n\n'+label+'\n'+status:status;
-    result={terminalState:stopped?'stopped':'unknown',text,fileIds:[]};
+    result={terminalState:stopped?'stopped':'unknown',text,fileIds:[],activity:finishActivity(interruptedActivity,stopped?'cancelled':'failed')};
    }
    if(!inputCurrent())return;
    historyStore.projectTerminal(lease,{chatId,runId,userMessageId,assistantMessageId,seq:state.seq,...result});
