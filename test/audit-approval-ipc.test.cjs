@@ -8,8 +8,8 @@ const section=(source,from,to)=>{const a=source.indexOf(from),b=source.indexOf(t
 const pending=section(main,"  ipcMain.handle('approval:pending'","  ipcMain.handle('gates:get'");
 const chat=section(main,"  ipcMain.on('chat:start'","  ipcMain.on('window:hide'");
 function control(id='review',step=2){return{id,kind:'control',operation:'desktop.click',chatId:'control:task-1',callId:'task-1:'+step,expiresAt:Date.now()+30000};}
-function handlers({state={taskId:'task-1',step:2,state:'awaiting_approval'},items=[],signedIn=true,signingOut=false}={}){
- const map={},calls=[];const env={ipcMain:{on:(k,fn)=>map[k]=fn,handle:(k,fn)=>map[k]=fn},fromMainWindow:e=>e?.sender==='main'&&e?.frame==='top',hasGatewayAuth:()=>signedIn,signingOut,controlController:{getState:()=>state},flowApprovals:{listPending:()=>items},startChat:req=>calls.push(['start',req]),files:{clearLongCheckpoints:()=>calls.push(['clear'])},chatAbort:{abort:()=>calls.push(['abort'])}};
+function handlers({state={taskId:'task-1',step:2,state:'awaiting_approval'},items=[],signedIn=true,signingOut=false,voiceActive=false}={}){
+ const map={},calls=[];const env={ipcMain:{on:(k,fn)=>map[k]=fn,handle:(k,fn)=>map[k]=fn},fromMainWindow:e=>e?.sender==='main'&&e?.frame==='top',hasGatewayAuth:()=>signedIn,signingOut,liveVoiceService:{active:()=>voiceActive},controlController:{getState:()=>state},flowApprovals:{listPending:()=>items},startChat:req=>calls.push(['start',req]),files:{clearLongCheckpoints:()=>calls.push(['clear'])},chatAbort:{abort:()=>calls.push(['abort'])}};
  vm.runInNewContext(pending+chat,env);return{map,calls};
 }
 const top={sender:'main',frame:'top'};
@@ -17,6 +17,9 @@ test('only main top frame can start or cancel a chat; malformed payload does not
  const{map,calls}=handlers();for(const e of [{sender:'other',frame:'top'},{sender:'main',frame:'subframe'}]){map['chat:start'](e,{prompt:'x'});map['chat:stop'](e);}
  for(const req of [null,[],42,'bad'])map['chat:start'](top,req);assert.deepEqual(calls,[]);
  map['chat:start'](top,{prompt:'ok'});map['chat:stop'](top);assert.deepEqual(calls,[['start',{prompt:'ok'}],['clear'],['abort']]);
+});
+test('typed IPC cannot start or cancel an active live shared workflow',()=>{
+ const{map,calls}=handlers({voiceActive:true});map['chat:start'](top,{prompt:'overlap'});map['chat:stop'](top);assert.deepEqual(calls,[]);
 });
 test('pending snapshot exposes the exact awaiting independent control step only',()=>{
  const exact=control(),items=[exact,control('old',1),{...control('voice'),chatId:'voice-call'},{...control('app'),kind:'composio',operation:'GMAIL_SEND_EMAIL'}, {...control('other'),callId:'task-2:2'}];

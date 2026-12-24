@@ -80,7 +80,7 @@ test('main and preload deliver scoped metrics before terminal chat event',()=>{
   const fs=require('node:fs');
   const main=fs.readFileSync(require.resolve('../main.js'),'utf8');
   const preload=fs.readFileSync(require.resolve('../preload.js'),'utf8');
-  assert.match(main,/if \(!controller\.signal\.aborted && !response\.aborted\) telemetry\.publishMetrics\(\);\s*if \(\(controller\.signal\.aborted \|\| response\.aborted\) && potentialWrite\)[\s\S]*?else \{\s*send\('chat:done'/);
+  assert.match(main,/if \(!controller\.signal\.aborted && !response\.aborted\) telemetry\.publishMetrics\(\);\s*if \(\(controller\.signal\.aborted \|\| response\.aborted\) && potentialWrite\)[\s\S]*?else \{\s*if\(voice&&!controller\.signal\.aborted&&!response\.aborted\)voice\.setSpeechAllowed\?\.\([^\n]*\);\s*send\('chat:done'/);
   assert.match(preload,/onToolActivity: \(cb\) => onChat\('chat:tool-activity', cb\)/);
   assert.match(preload,/onChatMetrics: \(cb\) => onChat\('chat:metrics', cb\)/);
   assert.match(preload,/if \(requestId === chatRequestId\) callback\(value\)/);
