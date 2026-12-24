@@ -4,7 +4,7 @@
 import {renderStaticVector} from './chat-static-vector.mjs';
 const NS='http://www.w3.org/2000/svg';
 const MAX_BYTES=65536;
-const PRESENTATION=new Set('fill stroke color stroke-width stroke-linecap stroke-linejoin stroke-dasharray opacity fill-opacity stroke-opacity font-size font-weight font-style font-family text-anchor dominant-baseline'.split(' '));
+const PRESENTATION=new Set('fill stroke color stroke-width stroke-linecap stroke-linejoin stroke-dasharray opacity fill-opacity stroke-opacity font-size font-weight font-style font-family text-anchor dominant-baseline letter-spacing word-spacing shape-rendering text-rendering paint-order'.split(' '));
 const PX_ATTRS=new Set('width height x y x1 y1 x2 y2 cx cy r rx ry dx dy stroke-width font-size'.split(' '));
 const COLOR_ATTRS=new Set(['fill','stroke','color','stop-color']);
 const fail=()=>{throw Error('Vector could not be recovered safely.');};

@@ -223,6 +223,37 @@ if(!process.versions.electron){
   }
   await run("window.savedVectors=[];document.querySelector('#out .flow-diagram-download').click()");await wait("savedVectors.length===1");const exact=await run('savedVectors[0]');
   assert.ok(parseAsset(exact));assert.equal(exact.kind,'diagram');assert.match(exact.content,/Start/);assert.match(exact.content,/Validate/);assert.match(exact.content,/Ship/);assert.match(exact.content,/Done/);assert.equal((exact.content.match(/<rect /g)||[]).length,5);assert.equal((exact.content.match(/<rect [^>]*rx="12"/g)||[]).length,4); // Four nodes plus the trusted standalone background.
+  // Regression: warm cream/burgundy/olive Start -> Validate -> Ship -> Done SVG
+  // using <marker>, marker-end, Georgia serif, transform translate, and letter-spacing.
+  const authoredFlow='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 180" width="760" height="180">'
+    +'<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6b2737"/></marker></defs>'
+    +'<rect x="0" y="0" width="760" height="180" rx="14" fill="#faf3e0" stroke="#556b2f" stroke-width="2"/>'
+    +'<g transform="translate(28, 56)"><rect x="0" y="0" width="140" height="68" rx="10" fill="#6b2737"/><text x="70" y="40" text-anchor="middle" font-family="Georgia, serif" font-size="16" letter-spacing="0.5" fill="#faf3e0">Start</text></g>'
+    +'<g transform="translate(216, 56)"><rect x="0" y="0" width="140" height="68" rx="10" fill="#556b2f"/><text x="70" y="40" text-anchor="middle" font-family="Georgia, serif" font-size="16" fill="#faf3e0">Validate</text></g>'
+    +'<g transform="translate(404, 56)"><rect x="0" y="0" width="140" height="68" rx="10" fill="#6b2737"/><text x="70" y="40" text-anchor="middle" font-family="Georgia, serif" font-size="16" fill="#faf3e0">Ship</text></g>'
+    +'<g transform="translate(592, 56)"><rect x="0" y="0" width="140" height="68" rx="10" fill="#556b2f"/><text x="70" y="40" text-anchor="middle" font-family="Georgia, serif" font-size="16" fill="#faf3e0">Done</text></g>'
+    +'<line x1="168" y1="90" x2="212" y2="90" stroke="#6b2737" stroke-width="2.5" marker-end="url(#arrow)"/>'
+    +'<line x1="356" y1="90" x2="400" y2="90" stroke="#6b2737" stroke-width="2.5" marker-end="url(#arrow)"/>'
+    +'<line x1="544" y1="90" x2="588" y2="90" stroke="#6b2737" stroke-width="2.5" marker-end="url(#arrow)"/>'
+    +'</svg>';
+  await render(fence('svg',authoredFlow));
+  await wait("!!document.querySelector('#out .flow-diagram-card svg')");
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-vector-fallback').length"),0,'marker/serif/transform flow renders inline');
+  assert.equal(await run("document.querySelectorAll('#out defs marker').length"),1);
+  assert.ok(await run("document.querySelector('#out line').getAttribute('marker-end').startsWith('url(#flowVector')"));
+  await run("window.savedVectors=[];document.querySelector('#out .flow-diagram-download').click()");await wait("savedVectors.length===1");
+  assert.ok(parseAsset(await run('savedVectors[0]')));
+  // Unsafe marker/transform variants must remain rejected.
+  const badAuthored=[
+    authoredFlow.replace('marker-end="url(#arrow)"','marker-end="url(https://example.invalid/m)"'),
+    authoredFlow.replace('transform="translate(28, 56)"','transform="scale(99)"'),
+    authoredFlow.replace('transform="translate(28, 56)"','transform="url(https://example.invalid)"'),
+    authoredFlow.replace('</marker>','<script>window.__pwned=1</script></marker>'),
+  ];
+  await render(badAuthored.map(c=>fence('flow-svg',c)).join('\n\n'));
+  assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card').length"),0,'unsafe marker/transform rejected');
+  assert.equal(await run("document.querySelectorAll('#out .aiMagic-vector-fallback').length"),badAuthored.length);
+  assert.equal(await run("window.__pwned||0"),0);
   assert.equal(external,0);console.log('18 theme/viewport fits, 9 expanded semantic palettes, three native-validated SVG exports, '+attacks.length+' hostile cases safely shown as source.');
   win.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
