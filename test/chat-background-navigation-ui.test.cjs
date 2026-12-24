@@ -86,8 +86,8 @@ if(!process.versions.electron){
   await run("document.getElementById('background-chat-stop').click()");await delay(25);assert.equal(stops,1);assert.equal(stopTargets.at(-1),cancelled.requestId);
   await wait("!chatStreaming&&document.getElementById('aiMagic-chat-input').value==='Keep this other draft'");
   await run("openConversation("+JSON.stringify(cancelled.conversationId)+")");
-  try{await wait("document.getElementById('aiMagic-chat-messages').textContent.includes('STOP PARTIAL')&&document.getElementById('aiMagic-chat-messages').textContent.includes('Run stopped')");}catch(e){console.error('STOP state',protectedGui.read(cancelled.conversationId),await run("JSON.stringify({history:chatHistory,visible:document.getElementById('aiMagic-chat-messages').textContent})"));throw e;}
-  assert.equal(await run("chatHistory[0].run.state"),'stopped');
+  await wait("document.getElementById('aiMagic-chat-messages').textContent.includes('STOP PARTIAL')&&document.getElementById('aiMagic-chat-messages').textContent.includes('outcome unconfirmed')");
+  assert.equal(await run("chatHistory[0].run.state"),'unknown','an admitted request without cancellation receipt must not claim stopped');assert.ok(protectedGui.read(cancelled.conversationId).messages.at(-1).text.includes('STOP PARTIAL'));
   await run("startNewChat()");await say('Second in-flight fixture');const second=await request(3);
   send(first.requestId,'chat:chunk','STALE FIRST');send(second.requestId,'chat:chunk','SECOND PARTIAL');
   await wait("chatStreamEl?.textContent.includes('SECOND PARTIAL')");assert.equal(await run("chatStreamEl.textContent.includes('STALE FIRST')"),false);
