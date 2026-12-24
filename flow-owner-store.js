@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),{createHash,randomUUID}=require('node:crypto');
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const MAX=16*1024*1024;
-const kinds=new Set(['memory','history','usage','personal','export-journal']);
+const kinds=new Set(['memory','history','usage','personal','export-journal','connect-attempt-journal']);
 const legacyNames=new Set(['memory.json','history.json','usage.json','flow-config.json']);
 const unavailable=()=>Object.assign(Error('Secure local storage is unavailable or damaged. Existing data was preserved.'),{code:'FLOW_PRIVATE_STORAGE'});
 function directory(dir){
@@ -33,7 +33,8 @@ function createOwnerStore({root,session,crypto,beforeExportPublish}){
   function bind(lease,kind,validate=()=>true){
     session.requireCurrent(lease);
     if(!kinds.has(kind))throw unavailable();
-    const owner=hash(JSON.stringify([lease.issuer,lease.accountId])),key=hash(JSON.stringify([owner,kind,1]));
+    // OAuth attempts are installation-bound, unlike account-level private history.
+    const owner=hash(JSON.stringify(kind==='connect-attempt-journal'?[lease.issuer,lease.accountId,lease.installationId]:[lease.issuer,lease.accountId])),key=hash(JSON.stringify([owner,kind,1]));
     function locate(){
       session.requireCurrent(lease);assertCrypto(crypto);directory(root);
       const dir=path.join(root,owner);directory(dir);return path.join(dir,kind+'.bin');

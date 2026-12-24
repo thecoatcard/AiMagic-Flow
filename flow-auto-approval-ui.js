@@ -35,6 +35,7 @@
       apps_disabled: current.configured ? 'Paused. Enable connected apps above to resume.' : 'Turn on “Let chat use my connected apps” above first.',
       account_identity_required: 'Sign in again to verify your account for persistent approval.',
       secure_storage_unavailable: 'Secure local storage is unavailable. Routine writes require review.',
+      independent_review_required: 'Verified reads are pre-approved. Connected-app writes require independent review.',
     };
     status.textContent = value?.storageError ? 'Could not save the preference. Routine writes are off for now.' : enabled ? 'On until turned off on this account.'
       : current.available ? 'Off. Writes require review; verified reads are pre-approved.' : unavailable[value?.unavailableReason] || 'Could not verify approval availability. Reopen Connected apps to retry.';

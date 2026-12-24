@@ -205,5 +205,8 @@ test('no dispatch replay after ambiguous provider 429, 422, 400 or 401; exact br
  assert.equal((await fresh.run(SEND,args,fresh.ctx('fresh'))).status,'done');
  assert.equal(fresh.cards.length,1);assert.equal(fresh.cards[0].forceManual,true);
  const main=fs.readFileSync(path.join(__dirname,'..','main.js'),'utf8');
- assert.match(main,/onUnauthorizedRefresh: noAuthRetry\?undefined:auth\.onUnauthorizedRefresh/);
+ assert.match(main,/request: connectedHost\.request/);
+ const host=fs.readFileSync(path.join(__dirname,'..','flow-private-connected-host.js'),'utf8');
+ assert.match(host,/const refresh=verb==='GET'&&!noAuthRetry\?async/);
+ assert.match(host,/onUnauthorizedRefresh:refresh/);
 });

@@ -48,7 +48,7 @@ if (!process.versions.electron) {
     ipcMain.handle('chat:generate-title',()=>({ok:true,title:'Scroll fixture'}));
     const pending={}, disconnects=[];
     const defer=ch=>new Promise(resolve=>(pending[ch]??=[]).push(resolve));
-    for (const ch of ['feedback:list','feedback:send','referrals:get','referrals:gift','announcements:list','apps:connect','apps:set-disabled','apps:list','memory:get']) ipcMain.handle(ch,()=>defer(ch));
+    for (const ch of ['feedback:list','feedback:send','referrals:get','referrals:gift','announcements:list','apps:connect','apps:connection-status','apps:set-disabled','apps:list','memory:get']) ipcMain.handle(ch,()=>defer(ch));
     ipcMain.handle('apps:disconnect',(_e,...args)=>{disconnects.push(args);return {ok:true};});
     ipcMain.handle('apps:featured',()=>({ok:true,items:[]}));
     ipcMain.handle('usage:summary',()=>({ok:false}));
@@ -77,24 +77,23 @@ if (!process.versions.electron) {
       document.getElementById('notelist').textContent='FIRST PRIVATE NOTE';
       window.privateMemoryResult='pending';void window.flowApi.settings.getMemory().then(()=>window.privateMemoryResult='leaked',()=>window.privateMemoryResult='blocked');
       void loadFeedback();void loadReferrals();void loadAnnouncements();void sendFeedback();void giftReferral();
-      void connectApp({slug:'github'});void toggleApp({slug:'github',disabled:false});
-      watchConnection('gmail');
-      window.confirmFlowAction=()=>new Promise(resolve=>window.confirmOld=resolve);
-      void disconnectApp({slug:'github',name:'GitHub',disconnectMarker:'fixture-marker',connectionLabel:'1234'});
+      void loadApps();void connectApp({slug:'github'});void toggleApp({slug:'github',disabled:false});
+      watchConnection('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+      void checkAppAttempt('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
     })()`);
-    for (const ch of ['feedback:list','feedback:send','referrals:get','referrals:gift','announcements:list','apps:connect','apps:set-disabled','apps:list','memory:get']) await waitPending(ch);
+    for (const ch of ['feedback:list','feedback:send','referrals:get','referrals:gift','announcements:list','apps:connect','apps:connection-status','apps:set-disabled','apps:list','memory:get']) await waitPending(ch);
     account={...account,email:'second@example.invalid',user:{accountId:'fixture-second'},privateStorageRevision:(account.privateStorageRevision??0)+1};
     win.webContents.send('auth:session-changed',account);
     await wait("acctSession?.email==='second@example.invalid'&&appsState.pollTimer===0");
     const clean=await run(`(()=>{return {tickets:document.getElementById('fb-list').textContent,referrals:document.getElementById('ref-list').textContent,code:document.getElementById('ref-code').textContent,subject:document.getElementById('fb-subject').value,body:document.getElementById('fb-body').value,gift:document.getElementById('ref-gift-email').value,disabled:document.getElementById('fb-send').disabled||document.getElementById('ref-gift').disabled};})()`);
     assert.deepEqual(clean,{tickets:'',referrals:'',code:'',subject:'',body:'',gift:'',disabled:false});
     // New account drafts must survive late old-account completions.
-    await run("document.getElementById('fb-subject').value='SECOND DRAFT';document.getElementById('ref-gift-email').value='second@example.invalid';window.confirmOld(true)");
+    await run("document.getElementById('fb-subject').value='SECOND DRAFT';document.getElementById('ref-gift-email').value='second@example.invalid'");
     const fixtureResults={
       'feedback:list':{ok:true,tickets:[{subject:'FIRST PRIVATE TICKET'}]},
       'feedback:send':{ok:true},'referrals:get':{ok:true,me:{referral_code:'FIRST SECRET'},referrals:[{email_masked:'FIRST PRIVATE REFERRAL'}]},
       'referrals:gift':{ok:true,data:{message:'FIRST GIFT'}},'announcements:list':{ok:true,items:[{title:'FIRST OLD NEWS',created_at:'2025-01-01'}]},
-      'apps:connect':{ok:true},'apps:set-disabled':{ok:true},'apps:list':{ok:true,items:[{slug:'gmail',connected:true}]},'memory:get':{notes:[{text:'FIRST PRIVATE NOTE'}],reminders:[]}
+      'apps:connect':{ok:true,state:'awaiting_authorization',handle:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',message:'FIRST ATTEMPT'},'apps:connection-status':{ok:true,state:'verified_active',handle:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',message:'FIRST OLD ATTEMPT'},'apps:set-disabled':{ok:true},'apps:list':{ok:true,items:[{slug:'gmail',connected:true}]},'memory:get':{notes:[{text:'FIRST PRIVATE NOTE'}],reminders:[]}
     };
     for(const [ch,value] of Object.entries(fixtureResults)) pending[ch].shift()(value);
     await delay(200);

@@ -137,16 +137,15 @@ test('negated names, metadata-only requests and Notion named-page search cannot 
   assert.equal(withinUserRequest(notion,{query:'Project Atlas'},'Read Notion page Project Atlas','read'),true);
   assert.equal(withinUserRequest(notion,{},'List all Notion pages','read'),true);
 });
-test('main-window auto setting requires isolated confirmation and binds account generation', () => {
+test('main-window auto settings cannot bootstrap independently reviewed writes', () => {
   const fs = require('node:fs');
   const source = fs.readFileSync(require.resolve('../main'), 'utf8');
   const handler = source.slice(source.indexOf("ipcMain.handle('approval:auto-set'"), source.indexOf("ipcMain.handle('approval:pending'"));
-  assert.match(handler, /if \(!fromMainWindow\(e\)\)/);
-  assert.match(handler, /showAutoConsentDialog/);
-  assert.match(handler, /accepted === true/);
-  assert.match(handler, /sessionGuard\.isCurrent\(authGeneration\)/);
-  assert.match(handler, /autoConsentGeneration === consentGeneration/);
-  assert.match(handler, /approvalAccount\(\) === boundAccount/);
+  assert.match(handler, /if\(!fromMainWindow\(e\)\)/);
+  assert.match(handler, /if\(enabled===true\)return \{ok:false,\.\.\.routineApprovalStatus\(\)/);
+  assert.doesNotMatch(handler, /showAutoConsentDialog|autoApproval\.enable\(/);
+  assert.match(source,/preApprovalKind\(proof\)==='verified_read'&&autoApproval\.shouldApprove\(proof\)/);
+  assert.match(source,/available:false,enabled:false,configured:false,unavailableReason:'independent_review_required'/);
 });
 test('the UI never enables auto-approval on load and shows a visible way to stop it', async () => {
   const vm=require('node:vm'),fs=require('node:fs');

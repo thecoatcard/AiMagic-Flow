@@ -3317,7 +3317,9 @@ async function giftReferral() {
 
 // ── Apps (Composio connections) ──────────────────────────────────────────────
 
-const appsState = { search: '', cursor: null, all: [], featured: [], seq: 0, pollTimer: 0, pollUntil: 0 };
+const appsState = { search: '', cursor: null, all: [], featured: [], seq: 0, pollTimer: 0, pollUntil: 0, pollHandle: null };
+const attemptActive=new Set(['preparing','awaiting_authorization','verifying']);
+const attemptRetryable=new Set(['not_run','closed_verified']);
 
 function appRow(item) {
   const li = document.createElement('li');
@@ -3335,6 +3337,9 @@ function appRow(item) {
   status.className = 'flow-app-badge';
   status.dataset.state = item.noAuth ? 'available' : item.connectionState === 'pending' ? 'pending' : item.connectionState === 'unknown' ? 'unknown' : item.connected && !item.disabled ? 'connected' : 'inactive';
   status.textContent = item.noAuth ? 'No account needed' : item.connectionState === 'pending' ? 'Authorization pending' : item.connectionState === 'unknown' ? 'Connection unverified — refresh' : !item.connected ? 'Not connected' : item.disabled ? 'Connected, turned off in Flow' : 'Connected';
+  const attempt=item.connectionAttempt;
+  if(attempt?.handle&&typeof attempt.message==='string')status.textContent=attempt.message;
+  else if(!item.connected&&!item.noAuth&&item.connectReady!==true&&item.connectionState==='disconnected')status.textContent='Verified authorization is unavailable';
   name.appendChild(status);
   if (item.connected && item.connectionLabel) {
     const label = document.createElement('small'); label.className = 'flow-app-connection-label'; label.textContent = 'Connection ending ' + item.connectionLabel; name.appendChild(label);
@@ -3350,13 +3355,22 @@ function appRow(item) {
     b.onclick = async () => { b.disabled = true; try { await handler(); } finally { b.disabled = false; } };
     actions.appendChild(b);
   };
-  if (item.noAuth) {
+  if (item.noAuth || item.connected) {
     add(item.disabled ? 'Turn on in Flow' : 'Turn off in Flow', () => toggleApp(item));
-  } else if (!item.connected) {
-    if (item.connectionState === 'disconnected') add('Connect', () => connectApp(item));
-  } else {
-    add(item.disabled ? 'Turn on in Flow' : 'Turn off in Flow', () => toggleApp(item));
-    if (item.disconnectMarker) add('Disconnect', () => disconnectApp(item));
+    if(item.connected&&!item.noAuth){
+      const note=document.createElement('small');note.textContent='Disconnect requires independent review.';actions.appendChild(note);
+    }
+  }
+  if(!item.noAuth && item.connectReady===true){
+    if(attempt?.handle&&!attemptRetryable.has(attempt.state)&&!['verified_active','already_connected','no_auth'].includes(attempt.state)){
+      if(attempt.state==='paused')add('Resume checking',()=>resumeAppAttempt(attempt.handle));
+      else {
+        add('Check status',()=>checkAppAttempt(attempt.handle));
+        add('Pause checking',()=>pauseAppAttempt(attempt.handle));
+      }
+    }else if(!item.connected&&item.connectionState==='disconnected'&&(!attempt||attemptRetryable.has(attempt.state))){
+      add('Connect',()=>connectApp(item));
+    }
   }
   row.appendChild(actions);
   li.appendChild(row);
@@ -3384,7 +3398,7 @@ async function loadApps({ more = false, refresh = false } = {}) {
   void syncAppsGate();
   helpSay('apps-msg', 'Loading...');
   // Confirm the catalog is available before optional featured lookups.
-  const list = await window.api.appsList({ search: appsState.search, cursor: more ? appsState.cursor : '' }).catch(() => null);
+  const list = await window.api.appsList({ search: appsState.search, cursor: more ? appsState.cursor : '', ownerRevision:acctSession?.privateStorageRevision }).catch(() => null);
   if (seq !== appsState.seq) return;
   if (!list?.ok) return helpSay('apps-msg', list?.error || 'Could not load apps.', true);
   helpSay('apps-msg', '');
@@ -3393,7 +3407,7 @@ async function loadApps({ more = false, refresh = false } = {}) {
   appsState.cursor = list.cursor;
   renderApps();
   if (more) return;
-  const feat = await window.api.appsFeatured({ refresh }).catch(() => null);
+  const feat = await window.api.appsFeatured({ refresh, ownerRevision:acctSession?.privateStorageRevision }).catch(() => null);
   if (seq !== appsState.seq) return;
   if (feat?.ok) {
     appsState.featured = Array.isArray(feat.items) ? feat.items : [];
@@ -3401,54 +3415,74 @@ async function loadApps({ more = false, refresh = false } = {}) {
   }
 }
 
-// After the browser authorization we cannot see the result, so poll for a short time and on window focus.
-function watchConnection(slug) {
-  clearInterval(appsState.pollTimer);
-  appsState.pollUntil = Date.now() + 120000;
-  helpSay('apps-msg', 'Finish authorization in your browser. This page updates when you return.');
-  const timer = appsState.pollTimer = setInterval(async () => {
-    if (appsState.pollTimer !== timer) return;
-    if (Date.now() > appsState.pollUntil) {
-      clearInterval(timer);
-      appsState.pollTimer = 0;
-      return helpSay('apps-msg', 'Authorization timed out. Press Refresh after you finish, or try again.', true);
-    }
-    const res = await window.api.appsList({ search: slug }).catch(() => null);
-    if (appsState.pollTimer !== timer) return;
-    if (res?.ok && Array.isArray(res.items) && res.items.some((i) => i.slug === slug && i.connected)) {
-      clearInterval(timer);
-      appsState.pollTimer = 0;
-      void loadApps({ refresh: true });
-    }
-  }, 4000);
+// Poll only an opaque, owner-bound attempt handle; catalogue rows are not
+// authorization evidence. A timeout stops local checks, never permits a retry.
+function stopAttemptWatch(handle){
+  if(handle&&appsState.pollHandle!==handle)return;
+  clearInterval(appsState.pollTimer);appsState.pollTimer=0;appsState.pollHandle=null;
 }
-
-async function connectApp(item) {
-  const current = accountActionScope();
-  const res = await window.api.appsConnect(item.slug).catch(() => null);
-  if (!current()) return;
-  if (!res?.ok) return helpSay('apps-msg', res?.error || 'Could not start authorization.', true);
-  watchConnection(item.slug);
+function renderAttempt(result,slug){
+  if(!result?.handle)return;
+  const update=items=>items.map(item=>(slug?item.slug===slug:item.connectionAttempt?.handle===result.handle)?{...item,connectionAttempt:{state:result.state,handle:result.handle,message:result.message}}:item);
+  appsState.all=update(appsState.all);appsState.featured=update(appsState.featured);renderApps();
 }
-
+async function showAttempt(result,slug){
+  if(!result?.ok){helpSay('apps-msg',result?.error||'Could not confirm authorization.',true);return false;}
+  if(typeof result.message==='string')helpSay('apps-msg',result.message,!attemptActive.has(result.state)&&!['verified_active','already_connected','no_auth','closed_verified','not_run','paused'].includes(result.state));
+  renderAttempt(result,slug);
+  if(['verified_active','already_connected','closed_verified','not_run'].includes(result.state)){
+    stopAttemptWatch(result.handle);
+    const current=accountActionScope();await loadApps({refresh:true});
+    if(current()&&typeof result.message==='string')helpSay('apps-msg',result.message);
+  }
+  return attemptActive.has(result.state)&&typeof result.handle==='string';
+}
+function watchConnection(handle){
+  stopAttemptWatch();appsState.pollHandle=handle;appsState.pollUntil=Date.now()+120000;
+  const current=accountActionScope(),revision=acctSession?.privateStorageRevision;let waiting=false;
+  const timer=appsState.pollTimer=setInterval(async()=>{
+    if(appsState.pollTimer!==timer||appsState.pollHandle!==handle)return;
+    if(!current()){stopAttemptWatch(handle);return;}
+    if(Date.now()>appsState.pollUntil){stopAttemptWatch(handle);helpSay('apps-msg','Local status checks timed out. Check the same attempt before reconnecting.',true);return;}
+    if(waiting||!pageIsActive('apps'))return;
+    waiting=true;
+    try{
+      const result=await window.api.appsConnectionStatus(handle,revision).catch(()=>null);
+      if(appsState.pollTimer!==timer||!current())return;
+      if(!result?.ok||result.handle!==handle||!await showAttempt(result))stopAttemptWatch(handle);
+    }finally{waiting=false;}
+  },4000);
+}
+async function connectApp(item){
+  const current=accountActionScope(),revision=acctSession?.privateStorageRevision;
+  const result=await window.api.appsConnect(item.slug,revision).catch(()=>null);
+  if(!current())return;
+  if(await showAttempt(result,item.slug)&&current())watchConnection(result.handle);
+}
+async function checkAppAttempt(handle){
+  const current=accountActionScope(),revision=acctSession?.privateStorageRevision;
+  const result=await window.api.appsConnectionStatus(handle,revision).catch(()=>null);
+  if(current()&&result?.handle===handle)await showAttempt(result);
+  else if(current())helpSay('apps-msg',result?.error||'Could not confirm this exact attempt.',true);
+}
+async function pauseAppAttempt(handle){
+  const current=accountActionScope(),revision=acctSession?.privateStorageRevision;
+  stopAttemptWatch(handle);
+  const result=await window.api.appsConnectionCancel(handle,revision).catch(()=>null);
+  if(current()&&result?.handle===handle)await showAttempt(result);
+  else if(current())helpSay('apps-msg',result?.error||'Could not pause this exact attempt.',true);
+}
+async function resumeAppAttempt(handle){
+  const current=accountActionScope(),revision=acctSession?.privateStorageRevision;
+  const result=await window.api.appsConnectionResume(handle,revision).catch(()=>null);
+  if(current()&&result?.handle===handle&&await showAttempt(result)&&current())watchConnection(handle);
+  else if(current()&&result?.handle!==handle)helpSay('apps-msg',result?.error||'Could not resume this exact attempt.',true);
+}
 async function toggleApp(item) {
   const current = accountActionScope();
-  const res = await window.api.appsSetDisabled(item.slug, !item.disabled).catch(() => null);
+  const res = await window.api.appsSetDisabled(item.slug, !item.disabled, acctSession?.privateStorageRevision).catch(() => null);
   if (!current()) return;
   if (!res?.ok) return helpSay('apps-msg', res?.error || 'Could not change this app.', true);
-  void loadApps({ refresh: true });
-}
-
-async function disconnectApp(item) {
-  if (!item.disconnectMarker) return helpSay('apps-msg', 'Refresh apps before reviewing this connection.', true);
-  const seq = appsState.seq;
-  const current = accountActionScope();
-  const connection = item.connectionLabel ? ` (connection ending ${item.connectionLabel})` : '';
-  const ok = await window.confirmFlowAction(`Disconnect ${item.name}${connection}?`, 'Disconnects from your AiMagic account, including CoatCard. To disable only Flow, choose Turn off in Flow.', 'Disconnect');
-  if (!ok || !current() || seq !== appsState.seq) return;
-  const res = await window.api.appsDisconnect(item.slug, item.disconnectMarker).catch(() => null);
-  if (!current() || seq !== appsState.seq) return;
-  if (!res?.ok) return helpSay('apps-msg', res?.error || 'Could not disconnect.', true);
   void loadApps({ refresh: true });
 }
 
@@ -3476,8 +3510,7 @@ window.addEventListener('focus', () => { if (pageIsActive('apps')) void loadApps
 window.api.onSessionChanged(() => {
   clearTimeout(appsSearchTimer);
   appsSearchTimer = 0;
-  clearInterval(appsState.pollTimer);
-  appsState.pollTimer = 0;
+  stopAttemptWatch();
   Object.assign(appsState, { search: '', cursor: null, all: [], featured: [], seq: appsState.seq + 1 });
   $('apps-search').value = '';
   const count = $('apps-connected-count'); if (count) count.textContent = '';

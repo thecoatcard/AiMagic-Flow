@@ -40,6 +40,7 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
 
   const shape = (item, disabled) => {
     const slug = cleanSlug(item.slug) || String(item.slug || '');
+    const connectionAttempt=attempts.current(slug);
     return {
       slug,
       name: String(item.name || slug || ''),
@@ -51,6 +52,7 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
       // Legacy marker-only deletion is unavailable under independent review.
       disconnectMarker:null,
       connectReady:attempts.isReady(),
+      ...(connectionAttempt&&{connectionAttempt}),
       connectionLabel: item.connected === true && typeof item.accountId === 'string' && /^[a-zA-Z0-9_-]{6,128}$/.test(item.accountId) ? item.accountId.slice(-6) : null,
     };
   };

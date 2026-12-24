@@ -1,6 +1,5 @@
 const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme, dialog, Notification } = require('electron');
 const { spawn } = require('child_process');
-const { showAutoConsentDialog } = require('./flow-consent-dialog');
 const { createChatAssetDownload } = require('./chat-asset-download');
 const {artifactConcurrencyFromCapabilities}=require('./artifact-worker-wave');
 const { createArtifactOpener } = require('./chat-artifact-open');
@@ -63,7 +62,7 @@ const { registerBrowserIpc } = require('./control/browser-ipc');
 const { flowGates } = require('./flow-gates');
 const { createApprovals } = require('./flow-approvals');
 const { createSkills, createSkillReceiptTracker } = require('./flow-skills');
-const { createAutoApprovalPolicy } = require('./flow-auto-approval');
+const { createAutoApprovalPolicy, preApprovalKind } = require('./flow-auto-approval');
 const { createComposioTools, runToolLoop, createReviewedDraftStore, createWriteAttemptFence } = require('./flow-composio-tools');
 const { createQuickAsk } = require('./quick-ask');
 const { createQuickAskWindow } = require('./quick-ask-window');
@@ -203,7 +202,7 @@ function invalidateEngineIdentityForRefresh(){
   sessionGuard.bump();refreshInFlight=null;
   abortAllRuns();chatTitleGenerator.cancel();toolContinuations.clear();
   resetEngineOwner();autoConsentGeneration++;flowApprovals.cancelAll('identity-change');
-  composioTools.clear();controlTool.clear();controlController.endSession('identity-change');
+  flowApps.clear();composioTools.clear();controlTool.clear();controlController.endSession('identity-change');
   generatedFiles.clear();artifactOpener.clear();files.clearLongCheckpoints();
 }
 function resetEngineOwner(){
@@ -274,7 +273,7 @@ function notifySessionChanged() {
   syncEngineOwner();
   scheduledTasks?.sync();
   sendWindowMessage('auth:session-changed', getPublicSessionStatus());
-  sendWindowMessage('approval:auto-status', autoApproval.status());
+  sendWindowMessage('approval:auto-status', routineApprovalStatus());
 }
 
 function saveGatewaySession(session) {
@@ -384,8 +383,15 @@ function saveTheme(mode) {
   } catch {}
 }
 
+const connectedHost = require('./flow-private-connected-host').createPrivateConnectedHost({
+  session:engineOwnerSession,storage:engineOwnerStore,
+  getAuth:requireSignedInGatewayAuth,isAppsAvailable:()=>hasGatewayAuth()&&flowGates.isOn('apps'),
+  sendApi:requestFlowApi,openExternal:url=>shell.openExternal(url),
+});
+const actionAccount=()=>connectedHost.connectedAccount();
 const flowApps = createFlowApps({
-  getAccountKey: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
+  getAccountKey: connectedHost.accountKey,
+  connectionAttempts: connectedHost.connectionAttempts,
   store: {
     read: (key) => {
       try { return JSON.parse(fs.readFileSync(flowAppsFile(), 'utf8'))?.[key] || []; } catch { return []; }
@@ -397,17 +403,7 @@ const flowApps = createFlowApps({
       writeJsonAtomic(flowAppsFile(), all);
     },
   },
-  request: async (apiPath, { method, body } = {}) => {
-    const auth = requireSignedInGatewayAuth();
-    return requestFlowApi({
-      gatewayUrl: auth.gatewayUrl,
-      accessToken: auth.accessToken,
-      path: apiPath,
-      method,
-      body,
-      onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
-    });
-  },
+  request: connectedHost.request,
 });
 
 // Feature gates are saved per install. Apps stays off until a user or release turns it on.
@@ -420,9 +416,9 @@ function loadFlowGates() {
   flowGates.subscribe((name, on) => {
     if (name === 'apps' && !on) {
       autoConsentGeneration++;
-      flowApprovals.cancelAll('gate-off'); composioTools.clear(); toolContinuations.clear();
+      flowApprovals.cancelAll('gate-off'); flowApps.clear(); composioTools.clear(); toolContinuations.clear();
     }
-    if (name === 'apps') sendWindowMessage('approval:auto-status', autoApproval.status());
+    if (name === 'apps') sendWindowMessage('approval:auto-status', routineApprovalStatus());
     try { writeJsonAtomic(flowGatesFile(), flowGates.snapshot()); } catch {}
   });
 }
@@ -463,13 +459,18 @@ const skills = createSkills({
 });
 let autoConsentGeneration = 0;
 const { flowConsentKey, flowConsentUnavailableReason } = require('./flow-approval-identity');
-const consentKey = () => flowConsentKey(gatewayAuth,hasGatewayAuth());
+const consentKey = () => {
+  const lease=engineOwnerSession.capture();
+  if(!lease||actionAccount()!==lease.accountId)return '';
+  const key=flowConsentKey(gatewayAuth,hasGatewayAuth());
+  return key===JSON.stringify([gatewayAuth.baseUrl,lease.accountId])?key:'';
+};
 const approvalVault = require('./flow-vault').vault({
   root:path.join(app.getPath('userData'),'private-approval-consent'), crypto:safeStorage, owner:consentKey,
 });
 const autoApproval = createAutoApprovalPolicy({
-  getAccount: approvalAccount,
-  isAvailable: () => hasGatewayAuth() && flowGates.isOn('apps'),
+  getAccount: actionAccount,
+  isAvailable: () => !!actionAccount() && hasGatewayAuth() && flowGates.isOn('apps'),
   getConsentKey: consentKey,
   canPersist: isSecureStorageAvailable,
   getUnavailableReason: () => flowConsentUnavailableReason({signedIn:hasGatewayAuth(),appsEnabled:flowGates.isOn('apps'),consentKey:consentKey(),secureStorageAvailable:isSecureStorageAvailable()}),
@@ -490,9 +491,13 @@ function sendApprovalEvent(event) {
     sendWindowMessage('approval:event', { ...event, requestId: chatRequestIds.get(event.chatId) });
   }
 }
+// Verified reads retain preapproval; local routine-write consent is not an
+// independent mutation review. Keep any saved legacy preference untouched.
+const canApproveVerifiedRead=proof=>preApprovalKind(proof)==='verified_read'&&autoApproval.shouldApprove(proof);
+const routineApprovalStatus=()=>({...autoApproval.status(),available:false,enabled:false,configured:false,unavailableReason:'independent_review_required'});
 const flowApprovals = createApprovals({
-  getAccount: approvalAccount,
-  canAutoApprove: autoApproval.shouldApprove,
+  getAccount: actionAccount,
+  canAutoApprove: canApproveVerifiedRead,
   send: sendApprovalEvent,
 });
 let liveVoiceService = null;
@@ -510,27 +515,17 @@ const reviewedDraftStore = createReviewedDraftStore({ store: vaultTaskAdapter('r
 const writeAttemptFence = createWriteAttemptFence({ store: vaultTaskAdapter('wf') });
 const composioTools = createComposioTools({
   apps: flowApps,
-  isAppsAvailable: () => hasGatewayAuth() && flowGates.isOn('apps'),
-  getAccount: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
+  isAppsAvailable: () => !!actionAccount() && hasGatewayAuth() && flowGates.isOn('apps'),
+  getAccount: actionAccount,
   getAccountLabel: () => gatewayAuth.email || '',
   requestApproval: (req) => flowApprovals.request(req),
-  canAutoApprove: autoApproval.shouldApprove,
+  canAutoApprove: canApproveVerifiedRead,
+  reviewClient: connectedHost.reviewClient,
   onActionFinished: sendApprovalEvent,
   draftStore: reviewedDraftStore,
   writeFence: writeAttemptFence,
   record: (entry) => { composioStats.push({ ...entry, at: Date.now() }); if (composioStats.length > 100) composioStats.shift(); },
-  request: async (apiPath, { method, body, signal, noAuthRetry=false } = {}) => {
-    const auth = requireSignedInGatewayAuth();
-    return requestFlowApi({
-      gatewayUrl: auth.gatewayUrl,
-      accessToken: auth.accessToken,
-      path: apiPath,
-      method,
-      body,
-      signal,
-      onUnauthorizedRefresh: noAuthRetry?undefined:auth.onUnauthorizedRefresh,
-    });
-  },
+  request: connectedHost.request,
 });
 
 // Shared control (phase 4). Approvals come from flowApprovals. Adapters are injected below.
@@ -548,7 +543,7 @@ const browserMode = createBrowserMode({
     hostScript: path.join(browserAssetsDir(), 'browser-host', 'host.js'),
     bridgeFile: browserBridgeFile(),
   }),
-  getAccount: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
+  getAccount: actionAccount,
   cancelApprovals: (reason) => flowApprovals.cancelAll(reason),
   stopTask: (reason) => controlController.stop(reason),
 });
@@ -579,7 +574,7 @@ const controlController = createTaskController({
   requestApproval: (req) => flowApprovals.request(req),
   resolveApproval: (id, decision) => flowApprovals.resolveFromUser(id, decision),
   cancelApprovals: (reason) => flowApprovals.cancelAll(reason),
-  getAccount: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
+  getAccount: actionAccount,
   isGateOn: (mode) => flowGates.isOn(mode),
 });
 controlController.on('update', (u) => sendWindowMessage('control:update', u));
@@ -611,7 +606,7 @@ const controlTool = createControlStartTool({
   onActionFinished: sendApprovalEvent,
   requestApproval: (req) => flowApprovals.request(req),
   getAccountLabel: () => gatewayAuth.email || '',
-  getAccount: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
+  getAccount: actionAccount,
 });
 flowGates.subscribe((name, on) => {
   controlTool.onGateChange(name, on);
@@ -653,7 +648,7 @@ function clearGatewayAuth({ keepBaseUrl = true } = {}) {
     user: null,
   };
   clearGatewaySessionFile();
-  sendWindowMessage('approval:auto-status', autoApproval.status());
+  sendWindowMessage('approval:auto-status', routineApprovalStatus());
 }
 
 // Refreshes ahead of expiry (80% of the access lifetime) so most calls never see a 401.
@@ -1312,7 +1307,7 @@ liveVoiceService = createLiveVoiceService({
   controlStart: (req) => controlController.start(req),
   controlTool,
   getGeneration: () => sessionGuard.current(),
-  getAccount: () => gatewayAuth.user?.id || gatewayAuth.user?._id || gatewayAuth.email || '',
+  getAccount: actionAccount,
 });
 
 // Streams a generation through the AiMagic gateway to the renderer: chat:chunk / chat:done / chat:error.
@@ -2234,20 +2229,17 @@ app.whenReady().then(() => {
     showSaveDialog: (parent, options) => dialog.showSaveDialog(parent, options),
     writeFile: (file, content, encoding) => fs.promises.writeFile(file, content, encoding),
   }));
-  ipcMain.handle('apps:featured', (e, p) => fromMainWindow(e) ? appsCall(async () => ({ items: await flowApps.featured({ refresh: !!p?.refresh }) })) : { ok: false, error: 'Not allowed.' });
-  ipcMain.handle('apps:list', (e, p) => fromMainWindow(e) ? appsCall(() => flowApps.page({ search: p?.search, cursor: p?.cursor })) : { ok: false, error: 'Not allowed.' });
-  ipcMain.handle('apps:connect', (e, slug) => !fromMainWindow(e) ? { ok: false, error: 'Not allowed.' } : appsCall(async () => {
-    const { url } = await flowApps.connect(slug);
-    let parsed;
-    try { parsed = new URL(url); } catch { throw new Error('Invalid authorization URL.'); }
-    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
-      throw new Error('Blocked unsafe authorization URL.');
-    }
-    await shell.openExternal(parsed.toString());
-    return {};
-  }));
-  ipcMain.handle('apps:disconnect', (e, slug, marker) => fromMainWindow(e) ? appsCall(() => flowApps.disconnect(slug, marker)) : { ok: false, error: 'Not allowed.' });
-  ipcMain.handle('apps:set-disabled', (e, slug, disabled) => fromMainWindow(e) ? appsCall(async () => { const out = flowApps.setDisabled(slug, !!disabled); if (disabled) composioTools.revokeTrust(out.slug); return out; }) : { ok: false, error: 'Not allowed.' });
+  const scopedAppsCall=(e,revision,fn)=>fromMainWindow(e)&&engineOwnerSession.matchesRevision(revision)
+    ? appsCall(async()=>{const lease=engineOwnerSession.capture();engineOwnerSession.requireCurrent(lease);const result=await fn();engineOwnerSession.requireCurrent(lease);return result;})
+    : {ok:false,error:'Verified account changed or unavailable. Refresh apps.'};
+  ipcMain.handle('apps:featured', (e,p)=>scopedAppsCall(e,p?.ownerRevision,async()=>({items:await flowApps.featured({refresh:!!p?.refresh})})));
+  ipcMain.handle('apps:list', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.page({search:p?.search,cursor:p?.cursor})));
+  ipcMain.handle('apps:connect', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.connect(p?.slug)));
+  ipcMain.handle('apps:connection-status', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.connectionStatus(p?.handle)));
+  ipcMain.handle('apps:connection-cancel', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.cancelConnection(p?.handle)));
+  ipcMain.handle('apps:connection-resume', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.resumeConnection(p?.handle)));
+  ipcMain.handle('apps:disconnect', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.disconnect()));
+  ipcMain.handle('apps:set-disabled', (e,p)=>scopedAppsCall(e,p?.ownerRevision,async()=>{const out=flowApps.setDisabled(p?.slug,p?.disabled===true);if(out.disabled)composioTools.revokeTrust(out.slug);return out;}));
   // Approvals: only the main window can resolve a card. The model has no path to these channels.
   ipcMain.handle('approval:resolve', (e, p) => {
     if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
@@ -2257,39 +2249,18 @@ app.whenReady().then(() => {
     if (quickAsk?.owns(pending?.chatId)) return { ok: false }; // Quick Ask approvals belong exclusively to its isolated window.
     return { ok: flowApprovals.resolveFromUser(id, decision, { trust: p?.trust === true }) };
   });
-  let autoConsentPromptOpen = false;
   ipcMain.handle('approval:auto-status', async (e) => {
     if (!fromMainWindow(e)) return { ok: false };
-    let status = autoApproval.status();
-    if (status.unavailableReason === 'account_identity_required' && gatewayAuth?.refreshToken && !signingOut) {
-      try { await refreshGatewayAccessToken(); } catch {}
-      status = autoApproval.status();
-    }
-    return { ok: true, ...status };
+    return {ok:true,...routineApprovalStatus()};
   });
   ipcMain.handle('approval:auto-set', async (e, enabled) => {
-    if (!fromMainWindow(e)) return { ok: false };
-    if (enabled !== true) {
-      autoConsentGeneration++;
-      const status = autoApproval.disable();
-      sendWindowMessage('approval:auto-status', status);
-      return { ok: !status.storageError, ...status };
-    }
-    const initial = autoApproval.status();
-    if (!initial.available || autoConsentPromptOpen) return { ok: false, ...initial };
-    if (initial.enabled) return { ok: true, ...initial };
-    const boundAccount = approvalAccount();
-    const boundConsentKey = consentKey();
-    const consentGeneration = autoConsentGeneration;
-    const authGeneration = sessionGuard.current();
-    autoConsentPromptOpen = true;
-    try {
-      const accepted = await showAutoConsentDialog({ BrowserWindow, ipcMain, parent: win, theme: loadSavedTheme() });
-      let status = autoApproval.status();
-      if (accepted === true && fromMainWindow(e) && autoConsentGeneration === consentGeneration && sessionGuard.isCurrent(authGeneration) && approvalAccount() === boundAccount && consentKey() === boundConsentKey && status.available) status = autoApproval.enable(boundAccount);
-      sendWindowMessage('approval:auto-status', status);
-      return { ok: !status.storageError, ...status };
-    } finally { autoConsentPromptOpen = false; }
+    if(!fromMainWindow(e))return {ok:false,error:'Not allowed.'};
+    // Never turn a local preference into independent authoritative approval.
+    if(enabled===true)return {ok:false,...routineApprovalStatus(),error:'Connected-app writes require independent review.'};
+    autoConsentGeneration++;
+    const disabled=autoApproval.disable(),status=routineApprovalStatus();
+    sendWindowMessage('approval:auto-status',status);
+    return {ok:!disabled.storageError,...status};
   });
   ipcMain.handle('approval:pending', (e) => {
     if (!fromMainWindow(e) || !hasGatewayAuth() || signingOut) return { ok: false, error: 'Not allowed.' };

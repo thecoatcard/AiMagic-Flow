@@ -151,20 +151,20 @@ test('renderer loads the primary catalog before optional featured apps', async (
   const path = require('node:path');
   const source = fs.readFileSync(path.join(__dirname, '../renderer.js'), 'utf8');
   const start = source.indexOf('async function loadApps(');
-  const end = source.indexOf('// After the browser authorization', start);
+  const end = source.indexOf('// Poll only an opaque, owner-bound attempt handle', start);
   assert.ok(start >= 0 && end > start);
   const appsState = { seq: 0, search: '', cursor: null, all: [], featured: [] };
   const calls = [], messages = [];
   const window = { api: {
-    appsList: async () => { calls.push('list'); return { ok: false, error: 'setup unconfirmed' }; },
+    appsList: async p => { assert.equal(p.ownerRevision,7);calls.push('list'); return { ok: false, error: 'setup unconfirmed' }; },
     appsFeatured: async () => { calls.push('featured'); return { ok: true, items: [] }; },
   } };
-  const loadApps = new Function('appsState', 'window', 'syncAppsGate', 'helpSay', 'renderApps',
-    source.slice(start, end) + '\nreturn loadApps;')(appsState, window, () => {}, (_id, msg) => messages.push(msg), () => {});
+  const loadApps = new Function('appsState', 'window', 'syncAppsGate', 'helpSay', 'renderApps','acctSession',
+    source.slice(start, end) + '\nreturn loadApps;')(appsState, window, () => {}, (_id, msg) => messages.push(msg), () => {},{privateStorageRevision:7});
   await loadApps();
   assert.deepEqual(calls, ['list']);
   assert.equal(messages.at(-1), 'setup unconfirmed');
-  window.api.appsList = async () => { calls.push('list'); return { ok: true, items: [], cursor: null }; };
+  window.api.appsList = async p => { assert.equal(p.ownerRevision,7);calls.push('list'); return { ok: true, items: [], cursor: null }; };
   await loadApps();
   assert.deepEqual(calls, ['list', 'list', 'featured']);
 });
