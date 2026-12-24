@@ -682,12 +682,24 @@ function settlePendingRun(run,state,activity=null) {
   if(state!=='interrupted')delete run.entry.run.partialPreview;
   else run.entry.run.partialPreview=chatStreamBuffer.slice(0,12000);
 }
+// The old diagram card remains in its original run. End its transient UI
+// state on every terminal path, including detached chat fragments.
+function settleVisualRegeneration(run,state){
+  if(!run?.entry?.visualRepair)return;
+  const root=run.rows||(pendingChatVisible()?$('aiMagic-chat-messages'):null);
+  root?.querySelectorAll('.aiMagic-vector-fallback[data-regeneration-pending]').forEach(panel=>{
+    delete panel.dataset.regenerationPending;
+    const status=panel.querySelector('[role=status]');
+    if(status)status.textContent=state==='completed'?'Regeneration attempt finished. See the reply below.':'Regeneration ended without a confirmed replacement.';
+    const retry=panel.querySelector('.flow-visual-regenerate');if(retry)retry.disabled=true;
+  });
+}
 function abortPendingChat(state) {
   const run=pendingChat;
   if(!run)return;
   chatStopRequested=true;
   window.api.stopChat();
-  settlePendingRun(run,state);
+  settlePendingRun(run,state);if(run.entry.visualRepair)settleVisualRegeneration(run,state);
   savePendingHistory(run);
   cancelPendingStreamPaint();
   finishChatActivity('cancelled');
@@ -1607,6 +1619,7 @@ function chatStreamDone(fullText) {
   const activity=finishChatActivity(stopped||interrupted?'cancelled':'done');
   endAllApprovalCards('cancelled');
   settlePendingRun(run,stopped?'stopped':interrupted?'interrupted':'completed',activity);
+  if(run.entry.visualRepair)settleVisualRegeneration(run,stopped?'stopped':interrupted?'interrupted':'completed');
   const completed=!stopped&&!interrupted;
   // A confirmed artifact-only or source-only reply is successful without model text.
   // Null/undefined completion is still interruption, never a success receipt.
@@ -1639,6 +1652,7 @@ function chatStreamError(value) {
   cancelPendingStreamPaint();
   const activity=finishChatActivity('failed');endAllApprovalCards('cancelled');
   settlePendingRun(run,retrySafe?'failed':'unknown',activity);
+  if(run.entry.visualRepair)settleVisualRegeneration(run,'failed');
   // Keep the original prompt and a truthful terminal state, even when the user
   // has left the conversation. Never restore a retry into another chat.
   const resultText=chatStreamBuffer?chatStreamBuffer+'\n\n'+message:message;

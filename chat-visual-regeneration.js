@@ -4,7 +4,50 @@
 const {CHAT_VISUAL_NOTE}=require('./flow-assistant-answer-policy');
 const {wantsSvgSource,wantsMermaidSource,isStandaloneSvgSource}=require('./svg-source-intent');
 const {validateSvg}=require('./chat-asset-download');
-const {renderDiagramSpec}=require('./chat-diagram-spec');
+const {parseDiagramSpec,renderDiagramSpec}=require('./chat-diagram-spec');
+// A small vocabulary of standard visual color names, not topic templates.
+// Hex literals are preferred when users specify exact brand values.  Unknown
+// names or compound instructions stay with the ordinary model-guided path.
+const COLOR_NAMES=Object.freeze({cream:'#fffdd0',burgundy:'#800020',olive:'#808000',ivory:'#fffff0',white:'#ffffff',black:'#000000',charcoal:'#36454f',navy:'#000080',teal:'#008080',blue:'#0000ff',red:'#ff0000',green:'#008000',orange:'#ffa500',purple:'#800080',gold:'#ffd700',pink:'#ffc0cb',silver:'#c0c0c0',gray:'#808080',grey:'#808080',forestgreen:'#228b22',maroon:'#800000',mint:'#98ff98',amber:'#ffbf00',beige:'#f5f5dc',coral:'#ff7f50',lavender:'#e6e6fa',slate:'#708090'});
+const colorValue=value=>/^#[0-9a-f]{6}$/i.test(value)?value.toLowerCase():Object.hasOwn(COLOR_NAMES,value.toLowerCase().replace(/\s+/g,''))?COLOR_NAMES[value.toLowerCase().replace(/\s+/g,'')]:null;
+function requestedDiagramDesign(request){
+ if(typeof request!=='string'||Buffer.byteLength(request)>2048)return {};
+ const orientation=/\b(?:not|avoid|without|no)\s+(?:a\s+)?(?:horizontal|vertical)\b/i.test(request)?undefined:/\b(horizontal|vertical)\s+(?:svg\s+)?(?:flow\s*chart|diagram|infographic)\b/i.exec(request)?.[1]?.toLowerCase();
+ const marker=/\buse\s+(?:a\s+)?(?:warm\s+|cool\s+)?([^.?!;]+?)\s+(?:color\s+theme|colou?r\s+palette|palette|theme)(?=[,.?!;]|$)/i.exec(request);
+ let palette;
+ if(marker){
+  const colors=marker[1].replace(/\s*,?\s+and\s+/i,',').split(',').map(v=>colorValue(v.trim()));
+  if(colors.length===3&&colors.every(Boolean)&&new Set(colors).size===3)palette={surface:colors[0],primary:colors[1],terminal:colors[2]};
+ }
+ return {orientation,palette};
+}
+function explicitDesignedFlowchart(request){
+ if(typeof request!=='string'||Buffer.byteLength(request)>2048||wantsSvgSource(request)||wantsMermaidSource(request))return null;
+ const match=/^(?:please\s+)?(?:draw|make|create|render|show)\s+(?:me\s+)?(?:a\s+)?(?:(2|3|4|5|6|two|three|four|five|six)[ -]box\s+)?(horizontal|vertical)\s+(?:svg\s+)?flow\s*chart\s*:\s*([^.!?]+)[.!]\s+([^.!?]+)[.!]\s+([^!?]+)$/iu.exec(request.trim());
+ if(!match)return null;
+ // Accept only the complete requested 3-color presentation and inline SVG
+ // export.  The full sentence grammar rules out hidden additional actions.
+ if(!/^use\s+(?:a\s+)?(?:warm\s+|cool\s+)?[\p{L}\p{N}# ,]+?\s+(?:color\s+theme|colou?r\s+palette|palette|theme)(?:,\s+with\s+readable labels and balanced margins)?$/iu.test(match[4])||
+    !/^(?:render|show|display)\s+it\s+inline(?:\s+in\s+chat)?\s+and\s+(?:provide|offer|give)\s+(?:the\s+|a\s+)?(?:downloadable\s+svg|svg\s+download)(?:,\s+not\s+source\s+code)?[.!]?(?:\s+Do not show raw source code[.!]?)?$/i.test(match[5].trim()))return null;
+ const design=requestedDiagramDesign(request);
+ if(!design.palette||design.orientation!==match[2].toLowerCase())return null;
+ const labels=explicitFlowchartLabels('Draw a flowchart'+(match[1]?' with '+match[1]+' boxes ':': ')+match[3]);
+ if(!labels)return null;
+ const graph={type:'diagram',title:'Flowchart',...design,
+  nodes:labels.map((label,i)=>({id:'node'+i,label,role:i===0||i===labels.length-1?'terminal':'primary'})),
+  edges:labels.slice(1).map((_,i)=>({from:'node'+i,to:'node'+(i+1)}))};
+ return renderDiagramSpec(graph)?'```flow-svg\n'+JSON.stringify(graph)+'\n```':null;
+}
+function preserveDiagramDesign(source,request){
+ if(!source.trimStart().startsWith('{'))return null;
+ const graph=parseDiagramSpec(source);if(!graph)return null;
+ const design=requestedDiagramDesign(request);if(!design.orientation&&!design.palette)return null;
+ const raw=JSON.parse(source);let changed=false;
+ if(design.orientation&&graph.orientation!==design.orientation){raw.orientation=design.orientation;changed=true;}
+ if(design.palette&&(!graph.palette||Object.keys(design.palette).some(k=>graph.palette[k]!==design.palette[k]))){raw.palette=design.palette;changed=true;}
+ return changed&&renderDiagramSpec(raw)?'```flow-svg\n'+JSON.stringify(raw)+'\n```':null;
+}
+
 // Deterministic flowchart for an explicit, complete, non-branching label chain.
 // It is intentionally not a general natural-language classifier: unsupported,
 // ambiguous, compound, source-code or data-dependent requests stay on the usual path.
@@ -28,6 +71,7 @@ function explicitFlowchartLabels(request){
 }
 const xmlText=value=>value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 function explicitFlowchartAnswer(request){
+ const designed=explicitDesignedFlowchart(request);if(designed)return designed;
  const labels=explicitFlowchartLabels(request);if(!labels)return null;
  // Compact vertical layout keeps every user label readable on narrow chat
  // columns. Geometry and semantic paint are trusted constants, not model XML.
@@ -84,7 +128,7 @@ function prepareVisualRegeneration(input){
  const text=JSON.stringify(data);if(Buffer.byteLength(text)>48*1024)return null;
  let identity=null;
  if(input.kind==='chart'){try{identity=dataIdentity(JSON.parse(input.source));}catch{}if(!identity)return null;}
- return {kind:input.kind,identity,text,...(input.kind!=='chart'&&{localAnswer:explicitFlowchartAnswer(input.request)})};
+ return {kind:input.kind,identity,text,...(input.kind!=='chart'&&{localAnswer:explicitFlowchartAnswer(input.request)||preserveDiagramDesign(input.source,input.request)})};
 }
 function validateRegeneratedVisual(value,plan){
  if(typeof value!=='string'||Buffer.byteLength(value)>OUTPUT_LIMIT)return null;
@@ -133,7 +177,7 @@ function completedVisualRepairPlan(answer,request){
     if(marker[1][0]===open.marker[0]&&marker[1].length>=open.marker.length&&!marker[2].trim()){
      const source=answer.slice(open.body,offset).replace(/\r?\n$/,'');
      const isSvg=open.lang==='flow-svg'||open.lang==='svg'||(!open.lang||['xml','html','xhtml','markup','text','txt','plaintext'].includes(open.lang))&&isStandaloneSvgSource(source);
-     if(isSvg&&visualNeedsRepair(source)){
+     if(isSvg&&(visualNeedsRepair(source)||preserveDiagramDesign(source,request))){
       const plan=prepareVisualRegeneration({kind:'flow-svg',source,request});
       if(plan)return {plan,start:open.index,end:offset+line.length,reason:'INVALID_COMPLETED_VECTOR'};
      }

@@ -125,6 +125,23 @@ if(!process.versions.electron){
   win.reload();await wait(ready);await wait("conversations.some(c=>c.id==='legacy-fixture'&&c.chatOwner===historyOwner)");
   account={...account,email:'second@example.invalid'};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='second@example.invalid'");
   assert.equal(await run("conversations.some(c=>c.id==='legacy-fixture')"),false);
+  // A manual visual repair appends its own turn. The earlier failed card
+  // must leave transient Regenerating state on completed, failed or stopped.
+  for(const terminal of ['completed','failed','stopped']){
+   await run("startNewChat()");const sendIndex=requests.length+1;await say('Draw a generic SVG diagram');const failed=await request(sendIndex);
+   send(failed.requestId,'chat:done','```flow-svg\n{"type":"diagram"}\n```');
+   await wait("!chatStreaming&&!!document.querySelector('.flow-visual-regenerate')");
+   const retryIndex=requests.length+1;await run("document.querySelector('.flow-visual-regenerate').click()");
+   const retry=await request(retryIndex);assert.ok(retry.visualRepair);
+   await wait("!!document.querySelector('.aiMagic-vector-fallback[data-regeneration-pending]')");
+   if(terminal==='completed')send(retry.requestId,'chat:done','The visual could not be safely rebuilt.');
+   else if(terminal==='failed')send(retry.requestId,'chat:error',{message:'Recovery provider unavailable',retrySafe:false});
+   else{await run("document.getElementById('aiMagic-chat-stop-btn').click()");send(retry.requestId,'chat:done',null);}
+   await wait("!chatStreaming&&!document.querySelector('.aiMagic-vector-fallback[data-regeneration-pending]')");
+   const visual=await run("document.querySelector('.aiMagic-vector-fallback [role=status]').textContent");
+   assert.doesNotMatch(visual,/Regenerating visual/);
+   assert.match(visual,/Regeneration attempt finished|Regeneration ended without a confirmed replacement/);
+  }
   assert.equal(external,0);console.log('Real navigation, busy draft, review isolation, original completion, scoped file count, restart interruption and cross-account stale event checks passed.');
   win.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});

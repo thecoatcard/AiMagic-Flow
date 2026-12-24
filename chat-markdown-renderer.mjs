@@ -380,7 +380,7 @@ function showVectorFallback(host,code,kind='flow-svg',message='Vector diagram co
   details.append(summary);panel.append(status);
   if(typeof window.requestChartVisualRepair==='function'){
     const retry=document.createElement('button');retry.type='button';retry.className='btn quiet flow-visual-regenerate';retry.textContent='Regenerate visual';retry.title='Rebuild only this visual, without app or web access';
-    retry.addEventListener('click',()=>{const error=window.requestChartVisualRepair(host,kind,code);if(error){status.textContent=error;return;}retry.disabled=true;status.textContent='Regenerating visual.';});panel.append(retry);
+    retry.addEventListener('click',()=>{const error=window.requestChartVisualRepair(host,kind,code);if(error){status.textContent=error;return;}retry.disabled=true;panel.dataset.regenerationPending='true';status.textContent='Regenerating visual.';});panel.append(retry);
   }
   panel.append(details);
   // Only generate escaped/highlighted code after an explicit user disclosure.

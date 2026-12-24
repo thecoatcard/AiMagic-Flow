@@ -223,6 +223,18 @@ if(!process.versions.electron){
   }
   await run("window.savedVectors=[];document.querySelector('#out .flow-diagram-download').click()");await wait("savedVectors.length===1");const exact=await run('savedVectors[0]');
   assert.ok(parseAsset(exact));assert.equal(exact.kind,'diagram');assert.match(exact.content,/Start/);assert.match(exact.content,/Validate/);assert.match(exact.content,/Ship/);assert.match(exact.content,/Done/);assert.equal((exact.content.match(/<rect /g)||[]).length,5);assert.equal((exact.content.match(/<rect [^>]*rx="12"/g)||[]).length,4); // Four nodes plus the trusted standalone background.
+  // Exact Test15 prompt through its semantic shortcut. Verify orientation
+  // and fixed requested colors across all ambient themes and real SVG export.
+  const designedPrompt='Create a four-box horizontal SVG flowchart: Start \u2192 Validate \u2192 Ship \u2192 Done. Use a cream, burgundy and olive color theme, with readable labels and balanced margins. Render it inline in chat and provide the downloadable SVG, not source code.';
+  const designed=require('../chat-visual-regeneration').explicitFlowchartAnswer(designedPrompt);assert.ok(designed);
+  await render(designed);
+  for(const theme of palettes){
+   await run(`(()=>{const r=document.documentElement,t=${JSON.stringify(theme)};r.classList.remove('theme-dark','theme-light');delete r.dataset.palette;if(['dark','light'].includes(t))r.classList.add('theme-'+t);else if(t!=='system'){r.dataset.palette=t;r.classList.add(t==='coatcard-light'?'theme-light':'theme-dark')}})()`);
+   await delay(110);
+   const g=await run("(()=>{const svg=document.querySelector('#out .flow-diagram-card svg'),rects=[...svg.querySelectorAll('rect[rx]')];return {background:svg.querySelector('rect').getAttribute('fill'),x:rects.map(r=>Number(r.getAttribute('x'))),y:rects.map(r=>r.getAttribute('y')),fill:rects.map(r=>r.getAttribute('fill')),arrows:svg.querySelectorAll('polygon').length}})()");
+   assert.equal(g.background,'#fffdd0');assert.deepEqual(g.x,[42,356,670,984]);assert.equal(new Set(g.y).size,1);assert.deepEqual(g.fill,['#808000','#800020','#800020','#808000']);assert.equal(g.arrows,3);
+  }
+  await run("window.savedVectors=[];document.querySelector('#out .flow-diagram-download').click()");await wait("savedVectors.length===1");const designedAsset=await run('savedVectors[0]');assert.ok(parseAsset(designedAsset));assert.match(designedAsset.content,/#fffdd0/);assert.match(designedAsset.content,/#800020/);assert.match(designedAsset.content,/#808000/);assert.match(designedAsset.content,/x="984" y="93"/);
   // Regression: warm cream/burgundy/olive Start -> Validate -> Ship -> Done SVG
   // using <marker>, marker-end, Georgia serif, transform translate, and letter-spacing.
   const authoredFlow='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 180" width="760" height="180">'
