@@ -38,3 +38,11 @@ test('editable Word output states pagination is unverified rather than claiming 
  assert.equal(Object.hasOwn(result.card,'pageCount'),false);
  assert.equal((await store.read(result.card.id)).validation.editable,true);
 });
+test('conflicting explicit lengths require clarification; possessive source length cannot become output',async()=>{
+ assert.deepEqual(quantity('Summarize my 40-page source document in 2 pages','page',40),{unit:'page',kind:'exact',min:2,max:2,target:2});
+ assert.throws(()=>quantity('Create a 5-slide PPTX with exactly 6 slides','slide',150),{code:'FLOW_ARTIFACT_SOURCE_LIMIT'});
+ assert.equal(artifactRequirements({format:'pptx',prompt:'Create a presentation not 5 slides',exactSlides:5}).length,null);
+ let calls=0;
+ await assert.rejects(()=>a.generateArtifact({format:'pptx',prompt:'Create a 5-slide PPTX with exactly 6 slides',stream:async()=>{calls++;},store:{create(){calls++;}}}),{code:'FLOW_ARTIFACT_SOURCE_LIMIT'});
+ assert.equal(calls,0);
+});

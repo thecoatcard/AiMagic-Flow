@@ -2573,8 +2573,9 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
   // The real gateway otherwise clips at CHAT_LIMITS.text, which would break
   // this JSON packet and silently discard source records. Reject it whole.
   if(Buffer.byteLength(text,'utf8')>CHAT_LIMITS.text)throw limitError();
-  const requestedCount=format==='pptx'?exactPptxSlideCount(prompt):null;
-  const sheetCount=format==='xlsx'?(req?.length?.min??requestedWorkbookSheetCount(prompt)):null;
+  const req=artifactRequirements({format,prompt,exactSlides:exactPptxSlideCount(prompt),source:'public'});
+  const requestedCount=format==='pptx'&&req.length?.kind==='exact'?req.length.min:null;
+  const sheetCount=format==='xlsx'?req.length?.min??requestedWorkbookSheetCount(prompt):null;
   if(sheetCount!==null&&(sheetCount<1||sheetCount>12))throw limitError();
   if(requestedCount!==null&&(requestedCount<1||requestedCount>40))throw limitError();
   let trustedAppendix=null;
@@ -2634,7 +2635,7 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
           if(!used.some(item=>item.text.split('\n',1)[0].toLowerCase()===region.toLowerCase()))throw artifactError('FLOW_ARTIFACT_EVIDENCE_INVALID','News draft recategorized retrieved evidence.');}
       }
       parsed.slides.push(...trustedAppendix);
-      if(slideRange&&(parsed.slides.length<slideRange.min||parsed.slides.length>slideRange.max))bad('deckCount');throw limitError();
+      if(requestedCount!==null&&parsed.slides.length!==requestedCount)throw limitError();
     }else if(requestedCount!==null){
       // Keep the exact deck length; attach actual identities to each slide
       // that cites them. Fail validation rather than drop provenance.
@@ -2651,7 +2652,7 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
   // Revalidate the entire final plan rather than allowing partial output.
   try{parsePlan(finalPlan,format,{trustedPalette:true});}catch{throw Object.assign(Error('Document and source appendix exceed supported limits.'),{code:'FLOW_ARTIFACT_SOURCE_LIMIT'});}
   if(signal?.aborted)return null;
-  const card=await store.create(finalPlan,format,{signal,...(format==='pdf'&&{style:pdfStyle(prompt)}),...(parsed.customPalette&&{trustedPalette:true})});
+  const card=await store.create(finalPlan,format,{signal,requirements:req,...(format==='pdf'&&{style:pdfStyle(prompt),...(req.length&&{targetPages:[req.length.min,req.length.max]})}),...(parsed.customPalette&&{trustedPalette:true})});
   return {card,usage:previousUsage?combinedArtifactUsage(previousUsage,out.usage):out.usage};
 }
 // A small prior answer can become an exact-count deck without inventing

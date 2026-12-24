@@ -25,7 +25,7 @@ function quantity(prompt,unit,maximum){
   if(/^(?:\s+per\s+|\s+(?:each|of the (?:source|attached|existing)|from the (?:source|attached|existing))\b)/i.test(after))continue;
   if(/\b(?:do not|don't|never|avoid|not|without)\s+(?:create\s+|make\s+|use\s+|include\s+|need\s+)?(?:an?\s+)?$/i.test(before))continue;
   if(/\b(?:attached|existing|original|source|uploaded|input)\s+(?:is\s+|has\s+|an?\s+)?$/i.test(before))continue;
-  if(/\b(?:read|summari[sz]e|analy[sz]e|review|extract|compare|from)\s+(?:(?:the|this|that|an?|attached|existing|source|uploaded)\s+)*$/i.test(before))continue;
+  if(/\b(?:read|summari[sz]e|analy[sz]e|review|extract|compare|from)\s+(?:(?:the|this|that|my|our|your|an?|attached|existing|source|uploaded)\s+)*$/i.test(before))continue;
   const first=count(match[1]),last=match[2]?count(match[2]):first;
   const approximate=/\b(?:around|approximately|about|roughly|approx\.?)\s*$/i.test(before);
   // Directional quantities are meaningful but not a fixed target. Keep the
@@ -38,6 +38,7 @@ function quantity(prompt,unit,maximum){
   matches.push({unit,kind,min,max,target:Math.floor((first+last)/2)});
  }
  const unique=new Map(matches.map(m=>[JSON.stringify(m),m]));
+ if(unique.size>1)throw Object.assign(Error('Conflicting requested artifact counts. Specify one target or an explicit range.'),{code:'FLOW_ARTIFACT_SOURCE_LIMIT'});
  return unique.size===1?[...unique.values()][0]:null;
 }
 function freeze(value){
@@ -47,7 +48,7 @@ function artifactRequirements({format,prompt,topics=[],exactSlides,source='model
  if(!['pdf','docx','pptx','xlsx','csv','txt','json'].includes(format))throw Error('Unsupported local artifact format.');
  let length=null;
  if(format==='pdf'||format==='docx')length=quantity(prompt,'page',40);
- if(format==='pptx')length=quantity(prompt,'slide',150)|| (Number.isSafeInteger(exactSlides)?{unit:'slide',kind:'exact',min:exactSlides,max:exactSlides,target:exactSlides}:null);
+ if(format==='pptx')length=quantity(prompt,'slide',150)|| (Number.isSafeInteger(exactSlides)&&!(/\b(?:not|avoid|never|without|do not|don't)\s+(?:(?:exactly|a|an)\s+)?(?:\d{1,6}|[a-z]+)\s*[- ]?\s*slides?\b/i.test(mask(prompt)))?{unit:'slide',kind:'exact',min:exactSlides,max:exactSlides,target:exactSlides}:null);
  if(format==='xlsx'){const n=requestedWorkbookSheetCount(prompt);if(n!==null)length={unit:'sheet',kind:'exact',min:n,max:n,target:n};}
  const text=mask(prompt);
  const knownTopics=topics.map((label,i)=>{if(typeof label!=='string'||!label.trim()||label.length>200)throw Error('Invalid requested topic.');return {id:'topic-'+(i+1),label,required:true};});
