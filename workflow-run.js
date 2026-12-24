@@ -94,7 +94,7 @@ function createWorkflowCoordinator({store,session,executeStep,authorizeStep,vali
    if(!exact(row,['state','attemptCount','attempt','receipt'])||!plain(row)||!['pending','dispatching','validated','paused','failed','cancelled','unknown'].includes(row.state)||
      !Number.isSafeInteger(row.attemptCount)||row.attemptCount<0||row.attemptCount>8||
      row.receipt!==undefined&&!validReceipt(row.receipt)||row.state==='validated'&&!row.receipt||
-     row.attempt&&(!exact(row.attempt,['id','key','inputDigest','startedAt','dispatchCount','state','payloadDigest','requestId'])||!['dispatching','validated','unknown','paused','failed','cancelled','not_dispatched','not_dispatched_terminal'].includes(row.attempt.state)||row.attempt.payloadDigest!==undefined&&!DIGEST.test(row.attempt.payloadDigest)||row.attempt.requestId!==undefined&&!UUID.test(row.attempt.requestId)||!UUID.test(row.attempt.id)||!UUID.test(row.attempt.key)||row.attempt.inputDigest!==step.inputDigest||
+     row.attempt&&(!exact(row.attempt,['id','key','inputDigest','startedAt','dispatchCount','state','payloadDigest','requestId'])||!['dispatching','validated','unknown','paused','failed','cancelled','not_dispatched','not_dispatched_terminal','not_invoked'].includes(row.attempt.state)||row.attempt.payloadDigest!==undefined&&!DIGEST.test(row.attempt.payloadDigest)||row.attempt.requestId!==undefined&&!UUID.test(row.attempt.requestId)||!UUID.test(row.attempt.id)||!UUID.test(row.attempt.key)||row.attempt.inputDigest!==step.inputDigest||
       !Number.isSafeInteger(row.attempt.startedAt)||!Number.isSafeInteger(row.attempt.dispatchCount)||row.attempt.dispatchCount<1||row.attempt.dispatchCount>8)||
      row.state!=='pending'&&!row.attempt)throw bad('Invalid saved workflow step.');
   }
@@ -139,16 +139,19 @@ function createWorkflowCoordinator({store,session,executeStep,authorizeStep,vali
   if(!resuming&&(loaded.value.state!=='ready'||loaded.value.originalEpoch!==lease.epoch))throw err('WORKFLOW_SCOPE','Initial workflow start requires its current original lease.');
   if(active.has(runId))throw err('WORKFLOW_BUSY','Workflow already running.');
   const run={...loaded,lease,controller:new AbortController(),queue:Promise.resolve(),stopping:false,blocked:false,closed:false};
-  const effective=signal?AbortSignal.any([signal,run.controller.signal]):run.controller.signal;
+  const effective=AbortSignal.any([run.controller.signal,lease.signal,signal].filter(Boolean));
   active.set(runId,run);
-  const isCurrent=()=>!effective.aborted&&!run.closed&&session.isCurrent(lease);
+  const isCurrent=()=>{
+   try{return !effective.aborted&&!run.closed&&session.isCurrent(lease)&&isTombstoned(lease,runId,run.value.chatId)===false;}
+   catch{return false;}
+  };
   const assertCurrent=()=>{current(lease);if(effective.aborted||run.closed)throw err('WORKFLOW_CANCELLED','Workflow stopped.');};
   const check=async()=>{assertCurrent();await alive(lease,runId,run.value.chatId);assertCurrent();};
   function commit(kind,state,stepId,change,summaryCode,receiptRef,{allowCancelled=false}={}){
    const job=run.queue.then(async()=>{
     if(!allowCancelled)await check();else await alive(lease,runId,run.value.chatId);
     const next=clone(run.value);change?.(next);
-    const event=eventFor(next,kind,state,stepId,stepId?next.steps[stepId]?.attempt?.id:null,summaryCode,receiptRef);
+    const event=eventFor(next,kind,typeof state==='function'?state(next):state,stepId,stepId?next.steps[stepId]?.attempt?.id:null,summaryCode,receiptRef);
     next.seq=event.seq;next.lastEvent=event;
     const revision=await store.compareAndSet(lease,runId,run.revision,clone(next));
     current(lease);if(revision!==run.revision+1)throw bad('Workflow compare-and-set failed.');
@@ -161,8 +164,12 @@ function createWorkflowCoordinator({store,session,executeStep,authorizeStep,vali
   run.stop=(reason='user_cancelled')=>{
    if(stopPromise)return stopPromise;
    run.stopping=true;run.controller.abort();
-   const state=reason==='deadline_reached'?'unknown':'cancelled';
-   stopPromise=commit('run',state,null,v=>{v.state=state;},reason,null,{allowCancelled:true});
+   stopPromise=commit('run',v=>v.state,null,v=>{
+    // A durable effect claim may have crossed the irreversible boundary.
+    // Cancelling the session is not evidence that the action was cancelled.
+    const uncertainEffect=v.plan.some(s=>EFFECTS.has(s.kind)&&['dispatching','unknown'].includes(v.steps[s.id].state));
+    v.state=uncertainEffect||reason==='deadline_reached'?'unknown':'cancelled';
+   },reason,null,{allowCancelled:true});
    return stopPromise;
   };
   const onCallerAbort=()=>{void run.stop('user_cancelled').catch(()=>{});};
@@ -193,6 +200,11 @@ function createWorkflowCoordinator({store,session,executeStep,authorizeStep,vali
     return true;
    }
    if(row.state==='pending')return true;
+   if(row.state==='paused'&&row.attempt?.state==='not_invoked'){
+    if(EFFECTS.has(step.kind))return false;
+    await commit('step','pending',step.id,v=>{const r=v.steps[step.id];r.state='pending';r.attempt.state='not_dispatched';},'host_no_invocation');
+    return true;
+   }
    if(typeof reconcileAttempt!=='function')return false;
    await check();
    const outcome=await reconcileAttempt(clone(step),clone(row.attempt),{lease,runId,signal:effective,isCurrent});
@@ -232,6 +244,13 @@ function createWorkflowCoordinator({store,session,executeStep,authorizeStep,vali
    if(!admitted)return;
    const row=run.value.steps[step.id],attempt=clone(row.attempt);
    await check();
+   // A sibling may become unknown while our durable CAS awaits storage.
+   // No adapter is invoked after that stop decision. Retain the reserved
+   // attempt as a known host-side no-invocation marker, not a provider claim.
+   if(run.blocked||run.stopping){
+    await commit('step','paused',step.id,v=>{const r=v.steps[step.id];r.state='paused';r.attempt.state='not_invoked';},'host_not_invoked');
+    return;
+   }
    let result;
    try{
     result=await executeStep(clone(step),{lease,runId,chatId:run.value.chatId,attemptId:attempt.id,idempotencyKey:attempt.key,
@@ -301,7 +320,7 @@ function createWorkflowCoordinator({store,session,executeStep,authorizeStep,vali
  async function cancel({lease,runId}={}){
   const row=await load(lease,runId);const run=active.get(runId);
   if(!run||run.lease!==lease||run.value.state==='completed')throw err('WORKFLOW_NOT_RUNNING','Workflow is not running.');
-  await run.stop();current(lease);await alive(lease,runId,row.value.chatId);return true;
+  await run.stop();current(lease);await alive(lease,runId,row.value.chatId);return {runId,state:run.value.state};
  }
  return Object.freeze({create,start:input=>operate(input,false),resume:input=>operate(input,true),cancel,snapshot:async({lease,runId})=>(await load(lease,runId)).value});
 }

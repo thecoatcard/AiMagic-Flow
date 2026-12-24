@@ -674,6 +674,7 @@ async function streamFlowChat({
       }),...(recovery&&{'X-Flow-Recovery':'1'})},
       body,
       signal,
+      ...(recovery&&{redirect:'error'}),
     }, { timeoutMs: Infinity, totalTimeoutMs: Infinity, delaysMs: recovery?[]:[400], retryTimeout: false, retryJsonErrors: false });},
   });
 
@@ -1043,7 +1044,7 @@ async function fetchFlowRecoveryStatus({gatewayUrl,accessToken,idempotencyKey,pa
   const check=()=>{if(signal?.aborted||!isCurrent())throw new GatewayError('Recovery workflow session changed.',{code:'REQUEST_CANCELLED'});};
   check();
   const response=await fetchImpl(normalizeGatewayUrl(gatewayUrl)+'/v2/ai/recovery/status',{method:'GET',headers:{
-    ...buildAuthHeaders({accessToken,idempotencyKey,accept:'application/json'}),'X-Flow-Request-Digest':payloadDigest,...(requestId&&{'X-Flow-Request-Id':requestId})},signal});
+    ...buildAuthHeaders({accessToken,idempotencyKey,accept:'application/json'}),'X-Flow-Request-Digest':payloadDigest,...(requestId&&{'X-Flow-Request-Id':requestId})},signal,redirect:'error'});
   check();
   if(response.status===404){const payload=await response.json().catch(()=>null);check();if(payload?.code==='RECOVERY_UNAVAILABLE')return null;
     throw new GatewayError('Bound recovery protocol unavailable.',{status:404,code:'RECOVERY_UNAVAILABLE'});}

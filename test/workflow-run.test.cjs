@@ -4,12 +4,13 @@ const {createWorkflowCoordinator,createEventCursor}=require('../workflow-run');
 const {createOwnerSession}=require('../flow-owner-session');
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const delay=()=>new Promise(r=>setImmediate(r));
+const cloneFixture=structuredClone;
 const step=(id,dependsOn=[],kind='model')=>({id,kind,dependsOn,inputDigest:hash(id),capability:kind});
 const receipt=(id,kind='model')=>({kind,id,digest:hash(id),bytes:1});
-function fixture({execute,reconcile=async()=>null,limits={maxConcurrent:2,maxDispatches:12,maxAttemptsPerStep:3,maxDurationMs:60000},authorize=()=>true}={}){
+function fixture({execute,reconcile=async()=>null,limits={maxConcurrent:2,maxDispatches:12,maxAttemptsPerStep:3,maxDurationMs:60000},authorize=()=>true,beforeCas}={}){
  let identity={issuer:'https://fixture.invalid',accountId:'a'.repeat(24),installationId:'fixture-install'},tombstone=false;
  const session=createOwnerSession({identity:()=>identity}),lease=session.sync(),records=new Map(),events=[],calls=[];
- const store={async load(l,id){session.requireCurrent(l);return records.has(id)?structuredClone(records.get(id)):null;},async compareAndSet(l,id,rev,value){session.requireCurrent(l);assert.equal(records.get(id)?.revision||0,rev,'CAS');records.set(id,{revision:rev+1,value:structuredClone(value)});return rev+1;}};
+ const store={async load(l,id){session.requireCurrent(l);return records.has(id)?structuredClone(records.get(id)):null;},async compareAndSet(l,id,rev,value){session.requireCurrent(l);assert.equal(records.get(id)?.revision||0,rev,'CAS');await beforeCas?.(cloneFixture(value));session.requireCurrent(l);records.set(id,{revision:rev+1,value:structuredClone(value)});return rev+1;}};
  const create=()=>createWorkflowCoordinator({store,session,authorizeStep:authorize,isTombstoned:()=>tombstone,validateReceipt:(_step,r)=>!!r,executeStep:async(s,c)=>{calls.push({id:s.id,key:c.idempotencyKey,attempt:c.attemptId});return execute?execute(s,c):{status:'validated',receipt:receipt(s.id)};},reconcileAttempt:reconcile,emit:e=>events.push(e),limits});
  const coordinator=create(),input={lease,chatId:randomUUID(),userMessageId:randomUUID(),assistantMessageId:randomUUID(),requestDigest:hash('request')};
  return {coordinator,create,input,records,events,calls,session,lease,
@@ -77,4 +78,37 @@ test('caller abort while work is active cancels durable run without beginning a 
  const run=await f.coordinator.create({...f.input,steps:[step('a'),step('b',['a'])]});
  const work=f.coordinator.start({...f.input,runId:run.runId,signal:controller.signal});await start;controller.abort();release();
  const out=await work;assert.equal(out.state,'cancelled');assert.equal(f.calls.length,1);assert.equal(out.steps.a.state,'dispatching');
+});
+
+test('owner lease revocation aborts an active worker immediately, leaves dispatch uncertain and rejects late output',async()=>{
+ let entered,observed;const started=new Promise(r=>entered=r),aborted=new Promise(r=>observed=r);
+ const f=fixture({execute:async(_s,c)=>{entered();await new Promise(resolve=>c.signal.addEventListener('abort',()=>{observed();resolve();},{once:true}));return {status:'validated',receipt:receipt('old')};}});
+ const run=await f.coordinator.create({...f.input,steps:[step('a')]});
+ const work=f.coordinator.start({...f.input,runId:run.runId});await started;const rejects=assert.rejects(work,/session/i);f.switchTo('b'.repeat(24));
+ await Promise.race([aborted,new Promise((_,reject)=>setTimeout(()=>reject(Error('lease signal did not abort transport')),100))]);await rejects;
+ assert.equal(f.records.get(run.runId).value.steps.a.state,'dispatching');assert.ok(!f.events.some(e=>e.state==='validated'));
+});
+test('a known sibling unknown during another durable dispatch CAS suppresses that not-yet-invoked adapter',async()=>{
+ let releaseA,releaseB,enteredB;const aGate=new Promise(r=>releaseA=r),bGate=new Promise(r=>releaseB=r),bStarted=new Promise(r=>enteredB=r);let held=false;
+ const f=fixture({beforeCas:async record=>{if(!held&&record.lastEvent?.stepId==='b'&&record.lastEvent.state==='dispatching'){held=true;enteredB();await bGate;}},
+  execute:async s=>{if(s.id==='a'){await aGate;return {status:'unknown'};}return {status:'validated',receipt:receipt(s.id)};}});
+ const run=await f.coordinator.create({...f.input,steps:[step('a'),step('b')]});
+ const work=f.coordinator.start({...f.input,runId:run.runId});await bStarted;releaseA();await delay();await delay();releaseB();const result=await work;
+ assert.equal(result.state,'unknown');assert.deepEqual(f.calls.map(x=>x.id),['a']);assert.notEqual(result.steps.b.state,'validated');
+});
+test('cancel after irreversible dispatch keeps an unresolved effect, never reports confirmed cancellation or replays',async()=>{
+ for(const kind of ['reviewed_action','local_publish']){
+  let entered,release;const start=new Promise(r=>entered=r),gate=new Promise(r=>release=r);
+  const f=fixture({execute:async()=>{entered();await gate;return {status:'unknown'};},reconcile:async()=>({status:'not_dispatched',proofRef:receipt('proof','verification')})});
+  const run=await f.coordinator.create({...f.input,steps:[step('effect',[],kind)]});
+  const work=f.coordinator.start({...f.input,runId:run.runId});await start;
+  const cancel=await f.coordinator.cancel({lease:f.lease,runId:run.runId});assert.equal(cancel.state,'unknown');release();
+  assert.equal((await work).state,'unknown');assert.notEqual((await f.create().resume({...f.input,runId:run.runId})).state,'completed');assert.equal(f.calls.length,1);
+ }
+});
+test('synchronous pretransport guard detects deletion while a worker is between preparation and invoke',async()=>{
+ let entered,release;const start=new Promise(r=>entered=r),gate=new Promise(r=>release=r);let dispatched=false;
+ const f=fixture({execute:async(_s,c)=>{entered();await gate;if(c.isCurrent())dispatched=true;return {status:'unknown'};}});
+ const run=await f.coordinator.create({...f.input,steps:[step('a')]});const work=f.coordinator.start({...f.input,runId:run.runId});
+ await start;const rejected=assert.rejects(work,/deleted|tombstone/i);f.tombstone();release();await rejected;assert.equal(dispatched,false);
 });

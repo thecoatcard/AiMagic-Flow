@@ -11,7 +11,7 @@ function setup(frames,{preflightCode='RECOVERY_UNAVAILABLE',preflightStatus=404,
  const options={gatewayUrl:endpoint,accessToken:'synthetic-token',text:'Prompt',idempotencyKey:key,
   recovery:{version:1,isCurrent:()=>current,onPrepared:async p=>{prepared.push(p);return prepare;},onFrame:async f=>{durableFrames.push(f);return true;}},
   onChunk:t=>chunks.push(t),fetchImpl:async(url,init)=>{
-   calls.push({url,method:init.method,headers:init.headers,body:init.body});
+   calls.push({url,method:init.method,headers:init.headers,body:init.body,redirect:init.redirect});
    if(init.method==='GET')return Response.json(existing??{code:preflightCode},{status:preflightStatus});
    return new Response(frames.join(''),{headers:{'content-type':'text/event-stream','x-flow-recovery':'1','x-request-id':id}});
   }};
@@ -21,7 +21,7 @@ test('negotiated recovery persists exact request before dispatch, validates dupl
  const f=setup([started,delta,delta,finish]);const r=await streamFlowChat(f.options);
  assert.equal(r.text,text);assert.deepEqual(r.recoveryProof,proof);assert.equal(f.chunks.length,1);assert.equal(f.durableFrames.length,3);
  assert.equal(f.calls.length,2);assert.equal(f.calls[0].method,'GET');assert.equal(f.calls[1].method,'POST');assert.equal(f.prepared[0].idempotencyKey,key);
- assert.equal(f.calls[1].headers['X-Flow-Recovery'],'1');assert.equal(f.calls[0].headers['X-Flow-Request-Digest'],f.prepared[0].payloadDigest);
+ assert.equal(f.calls[1].headers['X-Flow-Recovery'],'1');assert.ok(f.calls.every(call=>call.redirect==='error'));assert.equal(f.calls[0].headers['X-Flow-Request-Digest'],f.prepared[0].payloadDigest);
 });
 test('conflicting, gapped and foreign frames never publish a complete answer or duplicate delta',async()=>{
  for(const frames of [[started,delta,event(2,'delta',{text:'different'}),finish],[started,event(3,'delta',{text}),finish],[started,event(2,'delta',{text},randomUUID()),finish],[started,delta,event(3,'completed',{state:'SUCCEEDED',output_proof:{...proof,digest:'b'.repeat(64)}})],[started,delta]]){
@@ -36,7 +36,7 @@ test('without fresh bound support, durable prepare, or when an earlier receipt e
 test('status receipt lookup is exact immutable-key metadata request and rejects wrong request identity',async()=>{
  const args={gatewayUrl:endpoint,accessToken:'token',idempotencyKey:key,payloadDigest:'b'.repeat(64),requestId:id};
  const receipt={version:1,request_id:id,operation:'flow_chat',state:'SUCCEEDED',output_proof:proof,usage:null};
- const result=await fetchFlowRecoveryStatus({...args,fetchImpl:async(url,init)=>{assert.equal(init.method,'GET');assert.equal(init.headers['X-Flow-Request-Id'],id);return Response.json(receipt);}});
+ const result=await fetchFlowRecoveryStatus({...args,fetchImpl:async(url,init)=>{assert.equal(init.method,'GET');assert.equal(init.redirect,'error');assert.equal(init.headers['X-Flow-Request-Id'],id);return Response.json(receipt);}});
  assert.equal(result.request_id,id);await assert.rejects(fetchFlowRecoveryStatus({...args,fetchImpl:async()=>Response.json({...receipt,request_id:randomUUID()})}),/identity/i);
 });
 test('complete local verified text frames recover only from exact authoritative digest; missing content stays unavailable',async()=>{
@@ -47,4 +47,16 @@ test('complete local verified text frames recover only from exact authoritative 
  for(const bad of [[],frames.slice(0,1),[frames[0],{...frames[1],text:'different'}],[{...frames[0],eventId:2},frames[1]]])
   assert.equal(recoverFlowText({requestId:id,status,frames:bad}),null);
  assert.equal(recoverFlowText({requestId:id,status:{...status,output_proof:null},frames}),null);
+});
+
+test('recovery GET/POST rejects redirect and never retries bearer or request body to another origin',async()=>{
+ for(const phase of ['GET','POST']){
+  const f=setup([started,delta,finish]);const calls=[];
+  f.options.fetchImpl=async(url,init)=>{calls.push({url,method:init.method});assert.equal(init.redirect,'error');
+   if(init.method===phase)throw new TypeError('redirect disallowed');
+   return Response.json({code:'RECOVERY_UNAVAILABLE'},{status:404});
+  };
+  await assert.rejects(streamFlowChat(f.options),/redirect disallowed/);
+  assert.equal(calls.length,phase==='GET'?1:2);assert.ok(calls.every(call=>call.url.startsWith(endpoint)));
+ }
 });
