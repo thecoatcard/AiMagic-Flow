@@ -3,6 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const {vault}=require('../flow-vault');
 const {createComposioTools,createWriteAttemptFence,createReviewedDraftStore}=require('../flow-composio-tools');
+const {syntheticReviewedClient}=require('./reviewed-action-fixture.cjs');
 const DRAFT='GMAIL_CREATE_EMAIL_DRAFT',SEND='GMAIL_SEND_EMAIL',SEND_DRAFT='GMAIL_SEND_DRAFT';
 const args={recipient_email:'recipient@example.test',subject:'Synthetic',body:'Fixture',extra_recipients:['cc@example.test'],is_html:false,include_signature:false};
 const str={type:'string'},bool={type:'boolean'};
@@ -11,7 +12,9 @@ const draftSchema={type:'object',properties:{draft_id:str,user_id:str},required:
 const adapter=()=>{const map=new Map();return {map,get:key=>map.get(key)??null,put:(key,val)=>map.set(key,JSON.parse(JSON.stringify(val))),remove:key=>map.delete(key)};};
 function fixture({draftStore,writeFence,approval,execute,version='v1'}={}){
  const calls=[],cards=[],executionOptions=[];
+ const reviewClient=syntheticReviewedClient({execute:async input=>{const body={tool:input.tool,arguments:input.args};calls.push(body);executionOptions.push({noAuthRetry:true});return execute?execute(body):{successful:true,resultType:'completed'};}});
  const tools=createComposioTools({apps:{isDisabled:()=>false},getAccount:()=> 'owner-a',draftStore,writeFence,
+  reviewClient,
   requestApproval:async proof=>{cards.push(proof);return approval?approval(proof):{decision:'approved'};},
   request:async (url,opts)=>{
    if(url.startsWith('/v1/composio/search'))return {results:[{primaryToolSlugs:[DRAFT,SEND,SEND_DRAFT]}],toolSchemas:{[DRAFT]:{inputSchema},[SEND]:{inputSchema},[SEND_DRAFT]:{inputSchema:draftSchema}}};
@@ -19,7 +22,7 @@ function fixture({draftStore,writeFence,approval,execute,version='v1'}={}){
     const tool=new URL('http://local'+url).searchParams.get('tool');
     return {tool,readOnly:false,version:typeof version==='function'?version(tool):version,schemaStatus:'available',inputSchema:tool===SEND_DRAFT?draftSchema:inputSchema};
    }
-   if(url==='/v1/composio/execute'){calls.push(opts.body);executionOptions.push(opts);return execute?execute(opts.body):{successful:true,resultType:'completed',data:{id:'draft-fixture-id'}};}
+   if(url==='/v1/composio/execute')throw Error('Legacy mutation dispatch forbidden in fixture');
    throw Error('Unexpected fixture route');
   }});
  const ctx=(chatId,userRequest='Send an email to recipient@example.test with subject Synthetic and body Fixture.',conversationId=chatId)=>({chatId,userRequest,conversationId,signal:new AbortController().signal});
@@ -91,7 +94,10 @@ test('reviewed draft binds every relevant field and provider ID/version, blocks 
  const f=fixture({draftStore:draft,writeFence:fence});
  await f.search();
  const create=await f.run(DRAFT,args,f.ctx('draft','Prepare a draft.','conv'));assert.equal(create.status,'done');
- assert.equal(draft.get('owner-a','conv').draftId,'draft-fixture-id');
+ assert.equal(draft.get('owner-a','conv'),null);assert.match(create.message,/cannot safely continue/i);
+ // The secure server receipt no longer contains a verified draft reference.
+ // Seed a historical, explicitly verified fixture only to exercise the retained local binding/fence invariants.
+ draft.save({account:'owner-a',conversationId:'conv',args,draftId:'draft-fixture-id',schemaVersion:'v1'});
  for(const [changed,field] of [[{...args,extra_recipients:['other@example.test']},'extra_recipients'],[{...args,is_html:true},'is_html'],[{...args,include_signature:true},'include_signature']]){
   const r=await f.run(SEND,changed,f.ctx('drift','Fine send it','conv'));assert.equal(r.reason,'draft_mismatch');assert.ok(r.mismatchedFields.includes(field));
  }
@@ -132,7 +138,7 @@ test('explicit provider failure still leaves an uncertain transmission fence and
  let time=0;
  const store=adapter(),f=fixture({writeFence:createWriteAttemptFence({store,now:()=>time}),execute:()=>({successful:false,resultType:'failed'})});
  await f.search();const failed=await f.run(SEND,args,f.ctx('send'));
- assert.equal(failed.status,'failed');assert.equal(failed.verification.autoReplayAllowed,false);
+ assert.equal(failed.status,'unknown');assert.equal(failed.verification.autoReplayAllowed,false);
  time=16*60_000;
  const restarted=fixture({writeFence:createWriteAttemptFence({store,now:()=>time})});await restarted.search();
  assert.equal((await restarted.run(SEND,args,restarted.ctx('other'))).reason,'write_fenced');
@@ -192,9 +198,9 @@ test('no dispatch replay after ambiguous provider 429, 422, 400 or 401; exact br
   assert.equal((await retry.run(SEND,{...args,recipient_email:' RECIPIENT@EXAMPLE.TEST '},retry.ctx('retry'))).reason,'write_fenced');
   assert.equal(retry.calls.length,0);
  }
- const shared=adapter(),first=fixture({writeFence:createWriteAttemptFence({store:shared}),execute:()=>{throw failure(409,'COMPOSIO_CONNECTION_REQUIRED');}});
+ const shared=adapter(),first=fixture({writeFence:createWriteAttemptFence({store:shared}),execute:()=>({status:'server-not-dispatched',reason:'connection_required',message:'The synthetic ledger confirmed predispatch denial.'})});
  await first.search();const blocked=await first.run(SEND,args,first.ctx('first'));
- assert.equal(blocked.status,'error');assert.equal(blocked.reason,'connection_required');
+ assert.equal(blocked.status,'not_run');assert.equal(blocked.reason,'connection_required');
  const fresh=fixture({writeFence:createWriteAttemptFence({store:shared})});await fresh.search();
  assert.equal((await fresh.run(SEND,args,fresh.ctx('fresh'))).status,'done');
  assert.equal(fresh.cards.length,1);assert.equal(fresh.cards[0].forceManual,true);

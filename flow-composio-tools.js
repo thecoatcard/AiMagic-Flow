@@ -1106,7 +1106,8 @@ function createComposioTools({
       if (!ownerStillValid() || (decision.automatic === true && (!isUserRequestCurrent() || (!!derivedMarker&&!directScope&&(!provenance.current(readScope,ctx)||derivedMarker!==readConnectionMarker))))) return finish(notRun('cancelled'), 'cancelled', toolkit);
 
       if(!meta.verifiedRead){
-        if(decision.automatic===true||!ownerStillValid()||!isUserRequestCurrent())return finish(notRun('review_protocol_unavailable','Independent secure review was not authorized. Nothing was changed.'),'review_protocol_unavailable',toolkit);
+        if(!ownerStillValid()||!isUserRequestCurrent())return finish(notRun('cancelled'),'cancelled',toolkit);
+        if(decision.automatic===true)return finish(notRun('review_protocol_unavailable','Independent secure review was not authorized. Nothing was changed.'),'review_protocol_unavailable',toolkit);
         let review;
         try{review=await reviewClient.begin(reviewLaunch,decision);}catch{return finish(notRun('review_protocol_unavailable','Secure connected-app review could not be opened. No execution was requested.'),'review_protocol_unavailable',toolkit);}
         if(review?.status!=='reviewed'||!review.ticket){

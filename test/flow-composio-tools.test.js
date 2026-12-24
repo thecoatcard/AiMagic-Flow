@@ -6,6 +6,7 @@ const { createAutoApprovalPolicy } = require('../flow-auto-approval');
 const { createApprovals } = require('../flow-approvals');
 const { createFlowGates } = require('../flow-gates');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('../flow-control-tool');
+const {syntheticReviewedClient}=require('./reviewed-action-fixture.cjs');
 const {
   MAX_TOOL_ROUNDS, FUNCTION_DECLARATIONS, createComposioTools, runToolLoop, boundData, RESULT_BYTES,
 } = require('../flow-composio-tools');
@@ -65,8 +66,14 @@ function setup(over = {}) {
     setTimer: () => ({ unref() {} }),
     clearTimer: () => {},
   });
+  const reviewClient=syntheticReviewedClient({supports:tool=>[REPLY,'GMAIL_SEND_EMAIL','GMAIL_CREATE_EMAIL_DRAFT'].includes(tool),execute:async input=>{
+    const body={tool:input.tool,arguments:input.args};calls.push({path:'/fixture/reviewed-action/execute',body,noAuthRetry:true});
+    if(state.executeFn)return state.executeFn(body);
+    if(state.executeError)throw state.executeError;
+    return {successful:true,resultType:'completed'};
+  }});
   const tools = createComposioTools({
-    request,
+    request,reviewClient,
     isAppsAvailable:()=>state.available,
     apps: { isDisabled: (slug) => disabled.has(slug), ...(over.disabledSnapshot && { disabledSnapshot: () => over.disabledSnapshot(disabled) }) },
     ...(over.now && { now: over.now }),
@@ -77,7 +84,7 @@ function setup(over = {}) {
     record: (e) => stats.push(e),
     onActionFinished: over.onActionFinished,
   });
-  const executes = () => calls.filter((c) => c.path === '/v1/composio/execute');
+  const executes = () => calls.filter(c=>c.path==='/v1/composio/execute'||c.path==='/fixture/reviewed-action/execute');
   const cards = () => events.filter((e) => e.type === 'request');
   // Acts like the user clicking in the main window.
   const click = (decision, opts = {}, index = cards().length - 1) => approvals.resolveFromUser(cards()[index].id, decision, opts);
@@ -327,32 +334,20 @@ test('sensitive sibling message invalidates exact Gmail thread provenance even a
   p.record(s,READ,{messages:[{messageId:message,threadId:thread,subject:'WANotifier status'}]},marker,ctx);
   assert.equal(p.lookup(s,'GMAIL_GET_THREAD',{thread_id:thread},ctx),null);
 });
-test('routine write requires consent and literal title, never a broad legacy trust', async () => {
-  const tool='GOOGLEDOCS_CREATE_DOCUMENT';
-  const schema={type:'object',properties:{title:{type:'string'}},required:['title']};
-  const t=setup({auto:true,userRequest:'Create Google Docs document My Notes',
-    search:{results:[{primaryToolSlugs:[tool]}],toolSchemas:{[tool]:{inputSchema:schema}}},
-    meta:{[tool]:{version:'w1',readOnly:false}}
-  });
-  await search(t);
-  const p=propose(t,'w0',tool,{title:'My Notes'});
-  await t.flush();assert.equal(t.cards().length,1);
-  t.click('approved',{trust:true});await p;
-  assert.equal(t.policy.enable('u1').enabled,true);
-  assert.equal((await propose(t,'w1',tool,{title:'My Notes'})).status,'done');
-  assert.equal(t.cards().length,1);
-  const other=propose(t,'w2',tool,{title:'Other Notes'});
-  await t.flush();assert.equal(t.cards().length,2);
-  t.click('declined');await other;
-  assert.equal(t.executes().length,2);
-});
-test('revoking persistent routine consent immediately before dispatch cancels only the automatic write',async()=>{
+test('routine local consent cannot authorize a cloud mutation unsupported by reviewed server policy',async()=>{
   const tool='GOOGLEDOCS_CREATE_DOCUMENT',schema={type:'object',properties:{title:{type:'string'}},required:['title']};
   const t=setup({auto:true,userRequest:'Create Google Docs document My Notes',search:{results:[{primaryToolSlugs:[tool]}],toolSchemas:{[tool]:{inputSchema:schema}}},meta:{[tool]:{version:'w1',readOnly:false}}});
-  t.policy.enable('u1');await search(t);t.ctx.beforeWrite=()=>{t.policy.disable();return true;};
-  const cancelled=await propose(t,'auto',tool,{title:'My Notes'});
-  assert.equal(cancelled.reason,'cancelled');assert.equal(t.executes().length,0);
-  const manual=propose(t,'manual',tool,{title:'My Notes'});await t.flush();assert.equal(t.cards().length,1);t.click('approved');assert.equal((await manual).status,'done');assert.equal(t.executes().length,1);
+  await search(t);
+  for(const enabled of [false,true]){
+    if(enabled)assert.equal(t.policy.enable('u1').enabled,true);
+    const result=await propose(t,'w'+enabled,tool,{title:'My Notes'});assert.equal(result.reason,'review_protocol_unavailable');
+    assert.equal(t.cards().length,0);assert.equal(t.executes().length,0);
+  }
+});
+test('routine opt-in does not bypass separate manual secure review for a supported synthetic mutation',async()=>{
+  const t=setup({auto:true,userRequest:'Reply to Ravi saying hi'});t.policy.enable('u1');await search(t);
+  const pending=propose(t,'manual',REPLY,{thread_id:'fixture',message_body:'hi'});await t.flush();assert.equal(t.cards().length,1);assert.equal(t.executes().length,0);
+  t.policy.disable();t.click('approved');assert.equal((await pending).status,'done');assert.equal(t.executes().length,1);
 });
 test('account or gate change during an ownership check cannot execute on a stale request', async () => {
   for(const action of ['account','gate']){
@@ -397,23 +392,11 @@ test('409 after auto approval requires a fresh human review', async () => {
   assert.equal((await p).status,'done');
   assert.equal(n,2);
 });
-test('unknown action (metadata unavailable) needs approval and is never trusted', async () => {
-  const t = setup({ metaError: err(502, 'COMPOSIO_ERROR') });
-  await search(t);
-  const p = propose(t, 'r1', READ, { query: 'a' });
-  await t.flush();
-  assert.equal(t.cards()[0].canTrust, false);
-  assert.equal(t.cards()[0].details.risk, 'unknown');
-  t.click('approved', { trust: true });
-  await p;
-  const q = propose(t, 'r2', READ, { query: 'b' });
-  await t.flush();
-  assert.equal(t.cards().length, 2);
-  t.click('declined');
-  await q;
-  assert.equal(t.executes().every((e) => e.body.trustedVersion === undefined), true);
+test('unknown action metadata fails closed without card or provider dispatch',async()=>{
+  const t=setup({metaError:err(502,'COMPOSIO_ERROR')});await search(t);
+  for(const query of ['a','b']){const result=await propose(t,'unknown-'+query,READ,{query});assert.equal(result.reason,'review_protocol_unavailable');}
+  assert.equal(t.cards().length,0);assert.equal(t.executes().length,0);
 });
-
 test('ambiguous provider quota after transmission preserves an uncertain fence', async () => {
   const t = setup({ executeError: err(429, 'COMPOSIO_LIMIT') });
   await search(t);
@@ -422,9 +405,9 @@ test('ambiguous provider quota after transmission preserves an uncertain fence',
   t.click('approved');
   const res = await p;
   assert.equal(res.status, 'unknown');
-  assert.equal(res.reason, 'quota');
+  assert.equal(res.reason,'status_unknown');
   assert.equal(res.verification.autoReplayAllowed,false);
-  assert.match(res.message, /non-delivery was not confirmed/);
+  assert.match(res.message,/outcome could not be confirmed/i);
   assert.equal(t.executes().length, 1);
 });
 
@@ -459,7 +442,7 @@ test('uncertain write outcome reports Status unknown and does not retry', async 
   t.click('approved');
   const res = await p;
   assert.equal(res.status, 'unknown');
-  assert.match(res.message, /Status unknown/);
+  assert.match(res.message,/outcome could not be confirmed/i);
   assert.equal(t.executes().length, 1);
   // The same call id cannot trigger a second send.
   await propose(t, 'c1', REPLY, { thread_id: 't', message_body: 'x' });
@@ -589,7 +572,7 @@ test('an app that reports failure is not shown as done', async () => {
   const p = propose(t, 'w1', REPLY, { thread_id: 't', message_body: 'x' });
   await t.flush();
   t.click('approved');
-  assert.equal((await p).status, 'failed');
+  assert.equal((await p).status,'unknown');
 });
 
 test('authoritative metadata schema catches guessed arguments before approval', async () => {
@@ -617,7 +600,7 @@ test('auto approval rejects malformed or unsupported authoritative schema restri
   }
 });
 test('provider resultType is authoritative and cannot be mistaken for done', async () => {
-  for (const [response, expected] of [[{resultType:'failed',error:null},'failed'],[{resultType:'blocked'},'not_run'],[{},'unknown'],[{resultType:'unknown',successful:true},'unknown'],[{resultType:'unknown',successful:false},'unknown'],[{resultType:'blocked',successful:true},'unknown'],[{resultType:'failed',successful:true},'unknown'],[{resultType:'completed',successful:false},'unknown'],[{resultType:'completed',data:{ok:true}},'done']]) {
+  for (const [response, expected] of [[{resultType:'failed',error:null},'unknown'],[{resultType:'blocked'},'unknown'],[{},'unknown'],[{resultType:'unknown',successful:true},'unknown'],[{resultType:'unknown',successful:false},'unknown'],[{resultType:'blocked',successful:true},'unknown'],[{resultType:'failed',successful:true},'unknown'],[{resultType:'completed',successful:false},'unknown'],[{resultType:'completed',data:{ok:true}},'done']]) {
     const t=setup({executeFn:()=>response}); await search(t);
     const p=propose(t,'result',REPLY,{thread_id:'t',message_body:'test'}); await t.flush(); t.click('approved');
     assert.equal((await p).status,expected); assert.equal(t.executes().length,1);
@@ -930,13 +913,13 @@ test('session setup errors mean the approved write was not executed', async () =
     ['COMPOSIO_SESSION_PENDING', 'session_pending'],
     ['COMPOSIO_SESSION_UNCONFIRMED', 'session_unconfirmed'],
   ]) {
-    const t = setup({ executeError: err(503, code) });
+    const t=setup({executeFn:()=>({status:'server-not-dispatched',reason,message:'The synthetic ledger confirmed predispatch denial. Nothing was changed.'})});
     await search(t);
     const result = propose(t, 'session-write', REPLY, { thread_id: 'fixture', message_body: 'fixture' });
     await t.flush();
     t.click('approved');
     const response = await result;
-    assert.equal(response.status, 'error');
+    assert.equal(response.status,'not_run');
     assert.equal(response.reason, reason);
     assert.match(response.message, /Nothing was changed/i);
     assert.equal(t.executes().length, 1);
@@ -1008,12 +991,12 @@ test('ownership or missing private connection errors are definite not-run result
     ['COMPOSIO_ACCOUNT_SCOPE_MISMATCH',403,'scope_mismatch'],
     ['COMPOSIO_CONNECTION_REQUIRED',409,'connection_required'],
   ]) {
-    const t = setup({ executeError: err(status, code) });
+    const t=setup({executeFn:()=>({status:'server-not-dispatched',reason,message:'The synthetic ledger confirmed predispatch denial. Nothing was changed.'})});
     await search(t);
     const result=propose(t,'private-account-check',REPLY,{thread_id:'fixture',message_body:'fixture'});
     await t.flush();t.click('approved');
     const response=await result;
-    assert.equal(response.status,'error');
+    assert.equal(response.status,'not_run');
     assert.equal(response.reason,reason);
     assert.match(response.message,/Nothing was changed/i);
     assert.equal(t.executes().length,1);
@@ -1144,7 +1127,7 @@ test('typed tool loop reads named spreadsheet, sheet names, and two bounded cell
   assert.equal(t.calls.filter(x=>x.path.includes('toolkit-status')&&x.path.includes('readProof=1')).length,4);
   assert.equal(t.policy.status().enabled,false,'routine writes remain opt-in');
   const pending=propose(t,'write',SHEET_WRITE,{spreadsheet_id:sheetId,range:'Applications!A1',values:[['x']]});await t.flush();
-  assert.equal(t.cards().length,1);t.click('declined');assert.equal((await pending).status,'not_run');assert.equal(t.executes().length,4);
+  assert.equal(t.cards().length,0);assert.equal((await pending).reason,'review_protocol_unavailable');assert.equal(t.executes().length,4);
 });
 
 test('Google search and metadata receipts cannot authorize another account, tab, range, turn, marker or unsupported output',async()=>{
@@ -1187,7 +1170,7 @@ test('Drive named search uses the same toolkit receipt for metadata only and nev
   }
 });
 
-test('long Notion deliverable executes one page create plus seven distinct append batches with review', async()=>{
+test('long Notion deliverable stops before unsupported reviewed page create or append', async()=>{
   const SEARCH='NOTION_SEARCH_NOTION_PAGE',CREATE='NOTION_CREATE_NOTION_PAGE',APPEND='NOTION_ADD_MULTIPLE_PAGE_CONTENT';
   const parent='11111111-1111-1111-1111-111111111111',page='22222222-2222-2222-2222-222222222222';
   const schemas={
@@ -1210,11 +1193,10 @@ test('long Notion deliverable executes one page create plus seven distinct appen
     handle:(call,ctx)=>fixture.tools.handle(call,ctx)});
   for(let i=0;i<1000&&approved<9;i++){await fixture.flush();const cards=fixture.cards();if(cards.length>approved){fixture.click('approved',{},approved);approved++;}}
   const result=await run;
-  assert.equal(result.rounds,10);assert.equal(result.hitLimit,false);assert.equal(approved,9);
-  assert.equal(fixture.executes().filter(c=>c.body.tool===CREATE).length,1);
-  assert.equal(fixture.executes().filter(c=>c.body.tool===APPEND).length,7);
-  assert.ok(fixture.executes().filter(c=>c.body.tool===APPEND).every(c=>c.body.arguments.block_id===page));
-  assert.equal(result.text,'Saved Java Study Notes.');
+  assert.equal(result.rounds,3);assert.equal(result.hitLimit,false);assert.equal(approved,1);
+  assert.equal(fixture.executes().filter(c=>c.body.tool===SEARCH).length,1);
+  assert.equal(fixture.executes().filter(c=>c.body.tool===CREATE||c.body.tool===APPEND).length,0);
+  assert.notEqual(result.text,'Saved Java Study Notes.');
 });
 test('runaway repeated failures and unknown writes stop without new execution',async()=>{
   for(const status of ['failed','unknown']){
@@ -1261,7 +1243,7 @@ test('multiple calls per round cannot exceed the 24-action hard budget',async()=
   assert.equal(handled,24);assert.equal(result.stopReason,'budget');assert.equal(result.hitLimit,true);
 });
 
-test('long Notion deliverable executes one page create plus 26 distinct append batches with review', async()=>{
+test('long Notion 26-batch deliverable cannot evade unavailable reviewed mutation policy', async()=>{
   const SEARCH='NOTION_SEARCH_NOTION_PAGE',CREATE='NOTION_CREATE_NOTION_PAGE',APPEND='NOTION_ADD_MULTIPLE_PAGE_CONTENT';
   const parent='11111111-1111-1111-1111-111111111111',page='22222222-2222-2222-2222-222222222222';
   const schemas={
@@ -1312,13 +1294,10 @@ test('long Notion deliverable executes one page create plus 26 distinct append b
     handle:(call,ctx)=>fixture.tools.handle(call,ctx)});
   for(let i=0;i<1000&&approved<28;i++){await fixture.flush();const cards=fixture.cards();if(cards.length>approved){fixture.click('approved',{},approved);approved++;}}
   const result=await run;
-  assert.equal(result.rounds,29);assert.equal(result.hitLimit,false);assert.equal(approved,28);
-  assert.equal(fixture.executes().filter(c=>c.body.tool===CREATE).length,1);
-  assert.equal(fixture.executes().filter(c=>c.body.tool===APPEND).length,26);
-  assert.ok(fixture.executes().filter(c=>c.body.tool===APPEND).every(c=>c.body.arguments.block_id===page));
-  const written=fixture.executes().filter(c=>c.body.tool===APPEND).map(c=>c.body.arguments.children[0].paragraph.rich_text[0].text.content);
-  assert.deepEqual(written,lessons.map((lesson,i)=>'Section '+(i+1)+' '+lesson));
-  assert.equal(result.text,'Saved Java Study Notes.');
+  assert.equal(result.rounds,3);assert.equal(result.hitLimit,false);assert.equal(approved,1);
+  assert.equal(fixture.executes().filter(c=>c.body.tool===SEARCH).length,1);
+  assert.equal(fixture.executes().filter(c=>c.body.tool===CREATE||c.body.tool===APPEND).length,0);
+  assert.notEqual(result.text,'Saved Java Study Notes.');
 });
 
 test('QA Notion parent lookup and child reads for Java notes',async()=>{
@@ -1406,7 +1385,7 @@ test('signed-in QA exact GitHub read-only wording traverses discovery, authorita
  // ref/account overrides, mutation operations or missing connection proofs.
  for(const [kind,tool,changed,over] of [['wrong-path',G,{...args,path:'other.md'},{}],['wrong-repo',G,{...args,repo:'AnotherRepo'},{}],['unrequested-ref',G,{...args,ref:'main'},{}],['write',W,args,{}],['missing-marker',G,args,{statusFn:async()=>({toolkit:'github',connectionState:'connected'})}],['different-connection',G,args,{statusFn:async()=>({toolkit:'gmail',connectionState:'connected',readConnectionMarker:marker})}]]){
    const h=fixture(over);await search(h,'GitHub repository content');const pending=propose(h,kind,tool,changed);await h.flush();
-   assert.equal(h.cards().length,1,kind);assert.equal(h.executes().length,0,kind);h.click('declined');assert.equal((await pending).status,'not_run',kind);assert.equal(h.executes().length,0,kind);
+   assert.equal(h.cards().length,kind==='write'?0:1,kind);assert.equal(h.executes().length,0,kind);if(kind!=='write')h.click('declined');assert.equal((await pending).status,'not_run',kind);assert.equal(h.executes().length,0,kind);
  }
 });
 test('verified read continuation preserves bounded evidence without repeating any external call',async()=>{

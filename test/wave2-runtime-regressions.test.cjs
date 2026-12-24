@@ -19,6 +19,7 @@ const { scheduleIntent, scheduleText, validateScheduleHint } = require('../flow-
 const { createLiveVoice } = require('../flow-live-voice');
 const { createFlowGates } = require('../flow-gates');
 const { createApprovals } = require('../flow-approvals');
+const {syntheticReviewedClient}=require('./reviewed-action-fixture.cjs');
 
 const err = (status, code, extra = {}) => Object.assign(new Error(code || `HTTP ${status}`), { status, code, ...extra });
 const memoryAdapter = () => {
@@ -110,6 +111,7 @@ test('Bug B: immutable reviewed-draft binding blocks silent drift and keeps manu
     apps: { isDisabled: () => false },
     getAccount: () => 'acct-a',
     draftStore,
+    reviewClient:syntheticReviewedClient({execute:async input=>{executes.push({tool:input.tool,arguments:input.args});return {resultType:'completed',successful:true};}}),
     now: () => t,
     requestApproval: async (req) => { cards.push(req); return { decision: 'approved' }; },
     request: async (path, opts) => {
@@ -120,10 +122,7 @@ test('Bug B: immutable reviewed-draft binding blocks silent drift and keeps manu
         const slug = new URL('http://x' + path).searchParams.get('tool');
         return { tool: slug, version: 'v1', readOnly: false, schemaStatus: 'available', inputSchema: schema };
       }
-      if (path === '/v1/composio/execute') {
-        executes.push(opts.body);
-        return { resultType: 'completed', successful: true, data: { id: 'draft-123' } };
-      }
+      if(path==='/v1/composio/execute')throw Error('Legacy write path forbidden');
       throw new Error('Unexpected: ' + path);
     },
   });
@@ -132,6 +131,8 @@ test('Bug B: immutable reviewed-draft binding blocks silent drift and keeps manu
   const draftArgs = { recipient_email: 'alice@example.test', subject: 'Hello', body: 'Exact reviewed body' };
   const created = await tools.handle({ id: 'd1', name: 'composio_propose_action', args: { tool: DRAFT, arguments: draftArgs } }, { chatId: 'chat-1', conversationId: 'conv-1', userRequest: 'Draft an email' });
   assert.equal(created.status, 'done');
+  assert.equal(draftStore.get('acct-a','conv-1'),null);assert.match(created.message,/cannot safely continue/i);
+  draftStore.save({account:'acct-a',conversationId:'conv-1',args:draftArgs,draftId:'draft-123',schemaVersion:'v1'}); // historical independently verified fixture
   const saved = draftStore.get('acct-a', 'conv-1');
   assert.equal(saved.draftId, 'draft-123');
   assert.equal(saved.to, 'alice@example.test');
@@ -179,12 +180,13 @@ test('Bug B: durable write-attempt fence survives restart, blocks replay, and re
       apps: { isDisabled: () => false },
       getAccount: () => 'acct-a',
       writeFence,
+      reviewClient:syntheticReviewedClient({execute:input=>executeImpl({tool:input.tool,arguments:input.args})}),
       now: () => t,
       requestApproval: async () => ({ decision: 'approved' }),
       request: async (path, opts) => {
         if (path.startsWith('/v1/composio/search')) return { results: [{ primaryToolSlugs: [SEND] }], toolSchemas: { [SEND]: { inputSchema: schema } } };
         if (path.startsWith('/v1/composio/tool-meta')) return { tool: SEND, version: 'v1', readOnly: false, schemaStatus: 'available', inputSchema: schema };
-        if (path === '/v1/composio/execute') return executeImpl(opts.body);
+        if(path==='/v1/composio/execute')throw Error('Legacy write path forbidden');
         throw new Error('Unexpected: ' + path);
       },
     });
