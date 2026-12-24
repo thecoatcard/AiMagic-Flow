@@ -514,6 +514,7 @@ test('eval 7: source-grounded dated news PPT preserves exact publisher URLs and 
   )).join('\n');
   assert.ok(allXml.includes(indiaUrl), 'missing exact India article URL');
   assert.ok(allXml.includes(worldUrl), 'missing exact World article URL');
+  assert.ok(allXml.includes('Published: '+todayIso), 'missing ISO publication date in generated PPTX notes');
 
   // Verify the deterministic local news PPT composer preserves BOTH exact URLs AND publication dates.
   const { newsExcerptPptPlan } = require('../chat-artifact-news');

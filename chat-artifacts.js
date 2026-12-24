@@ -1687,8 +1687,10 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
   if(urlTexts.some(url=>!allowedUrls.has(url)&&!data.some(x=>x.text.includes(url))))throw artifactError('FLOW_ARTIFACT_EVIDENCE_INVALID','Draft contained an unsupported source URL.');
   // Append source identities directly from the retrieved records; a model
   // cannot change the labels, titles or links in this provenance appendix.
-  const references=[...new Set(refs)].sort((a,b)=>a-b).map(i=>data[i-1]);
+  const validPublishedAt=v=>{if(typeof v!=='string')return '';const s=v.trim();return s&&s.length<=64&&Number.isFinite(Date.parse(s))?s:'';};
+  const references=[...new Set(refs)].sort((a,b)=>a-b).map(i=>{const publishedAt=validPublishedAt(items[i-1]?.publishedAt);return {...data[i-1],...(publishedAt&&{publishedAt})};});
   const sourceLine=item=>'['+item.id+'] '+item.heading+(item.url?' - '+item.url:'');
+  const sourceNote=item=>item.publishedAt?sourceLine(item)+'\nPublished: '+item.publishedAt:sourceLine(item);
   if(format==='pdf'||format==='docx')parsed.sections.push({heading:'Retrieved sources',paragraphs:references.map(sourceLine)});
   else if(format==='txt')parsed.text+='\n\nRetrieved sources\n'+references.map(sourceLine).join('\n');
   else if(format==='json')parsed.data={result:parsed.data,sources:references.map(({id,heading,url})=>({id,title:heading,...(url&&{url})}))};
@@ -1715,9 +1717,9 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
       // that cites them. Fail validation rather than drop provenance.
       for(const slide of parsed.slides){
         const used=references.filter(item=>JSON.stringify(slide).includes('['+item.id+']'));
-        if(used.length)slide.notes=[slide.notes,...used.map(sourceLine)].filter(Boolean).join('\n');
+        if(used.length)slide.notes=[slide.notes,...used.map(sourceNote)].filter(Boolean).join('\n');
       }
-    }else for(const item of references)parsed.slides.push({title:'Retrieved source '+item.id,body:'['+item.id+'] '+item.heading.slice(0,200),notes:sourceLine(item)});
+    }else for(const item of references)parsed.slides.push({title:'Retrieved source '+item.id,body:'['+item.id+'] '+item.heading.slice(0,200),notes:sourceNote(item)});
   }
   const finalPlan=JSON.stringify(parsed);
   // Appended provenance can cross section/slide/sheet or string limits.
