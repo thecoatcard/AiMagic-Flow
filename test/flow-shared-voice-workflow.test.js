@@ -153,3 +153,25 @@ test('reopened typed history is not trusted as ordinary speech provenance even i
    assert.equal(speeches.length,1);assert.equal(speeches[0].ordinary,false);
  }finally{await h.service.end();}
 });
+
+test('negotiated private-file workflow denial sends exact gateway-valid status and keeps notice local',async()=>{
+ const h=fixture(async()=>{throw Error('Private attachment must never dispatch workflow');});
+ try{
+   const started=await h.invoke('start',conversationId),s=h.sessions[0];assert.deepEqual(s.h.tools,['flow_workflow']);
+   assert.equal((await h.invoke('attach-file',{chatId:started.chatId,item:{mime:'text/plain',data:Buffer.from('Private receipt').toString('base64')}})).ok,true);
+   const frame={call_id:'private-contract',name:'flow_workflow',args:{}};
+   s.h.onToolCall(frame);s.h.onToolCall(frame);await tick();
+   assert.equal(h.runs.length,0);assert.deepEqual(s.frames,[{id:'private-contract',name:'flow_workflow',response:{status:'not_run'}}]);
+   assert.equal(h.events.filter(e=>e.type==='notice'&&e.chatId===started.chatId&&/Exit file discussion first/.test(e.message)).length,1);
+   const response=s.frames[0].response;
+   if(process.env.AIMAGIC_TEST_LIVE_FRAME_VALIDATOR){
+     const {pathToFileURL}=require('node:url');
+     const {parseClientControlFrame}=await import(pathToFileURL(require('node:path').resolve(process.env.AIMAGIC_TEST_LIVE_FRAME_VALIDATOR)).href);
+     const parse=response=>parseClientControlFrame(JSON.stringify({type:'tool_result',call_id:frame.call_id,name:frame.name,response}),{maxMessageBytes:65536,maxCleanupSystemBytes:16384});
+     assert.equal(parse(response).ok,true,'actual gateway validator must accept the emitted frame');
+     assert.deepEqual(parse({...response,message:'Local notice must never be sent upstream'}),{ok:false,code:'INVALID_FRAME'});
+   }
+   h.switch();s.h.onToolCall({...frame,call_id:'stale-private'});await tick();
+   assert.equal(s.frames.length,1,'stale owner must not send private workflow observation');
+ }finally{await h.service.end();}
+});

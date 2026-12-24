@@ -766,8 +766,12 @@ function createLiveVoice({
     if (run.received.has(key) || run.cancelled.has(key)) return;
     run.received.add(key);
     if(sharedMode){
-      const reply=(status,message)=>{if(live(run,seq)&&run.session&&!run.sent.has(key)){run.sent.add(key);safe(()=>run.session.sendToolResult(frame.call_id,frame.name,{status,...(message&&{message})}));}};
-      if(run.fileDiscussion)return reply('not_run','Tools and file generation are disabled during private file discussion. Exit file discussion first to generate files or use connected apps.');
+      // Negotiated flow_workflow responses are exact status-only frames; user-facing notices stay local.
+      const reply=status=>{if(live(run,seq)&&ownerCurrent()&&run.session&&!run.sent.has(key)){run.sent.add(key);safe(()=>run.session.sendToolResult(frame.call_id,frame.name,{status}));}};
+      if(run.fileDiscussion){
+        if(ownerCurrent())say({type:'notice',chatId:run.chatId,message:'Tools and file generation are disabled during private file discussion. Exit file discussion first to generate files or use connected apps.'});
+        return reply('not_run');
+      }
       if(frame.name!=='flow_workflow'||!frame.args||typeof frame.args!=='object'||Array.isArray(frame.args)||Object.keys(frame.args).length)return reply('not_run');
       // A provider invocation observes the host decision. It never authorizes a second action.
       const respond=()=>{if(run.cancelled.has(key))return;if(run.workflow&&run.workflow.epoch===run.userRequestEpoch)return reply('started');
