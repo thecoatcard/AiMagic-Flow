@@ -4,7 +4,8 @@ const assert=require('node:assert/strict');
 const {createLiveVoiceService}=require('../flow-voice-wiring');
 const {createFlowGates}=require('../flow-gates');
 const {createApprovals}=require('../flow-approvals');
-const {createComposioTools}=require('../flow-composio-tools');
+const {createComposioTools,createWriteAttemptFence}=require('../flow-composio-tools');
+const {reviewedFixture,ACCOUNT,SEND,UNSUPPORTED_REPLY,ARGS,PROMPT,SCHEMA,REPLY_SCHEMA}=require('./support/reviewed-action-fixture.cjs');
 const {createAutoApprovalPolicy}=require('../flow-auto-approval');
 const settle=async()=>{for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r));};
 function manualProofClock(){
@@ -27,7 +28,7 @@ function manualProofClock(){
  };
  return {timing,advance};
 }
-const READ='GMAIL_FETCH_EMAILS', THREAD='GMAIL_GET_THREAD', SEARCH='NOTION_SEARCH', BLOCK='NOTION_LIST_BLOCK_CHILDREN', SEND='GMAIL_REPLY_TO_THREAD';
+const READ='GMAIL_FETCH_EMAILS', THREAD='GMAIL_GET_THREAD', SEARCH='NOTION_SEARCH', BLOCK='NOTION_LIST_BLOCK_CHILDREN';
 const GITHUB='GITHUB_GET_REPOSITORY_CONTENT',GIT_LIST='GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER',GIT_GET='GITHUB_GET_REPOSITORY';
 const SHEET='GOOGLESHEETS_GET_VALUES', DRIVE='GOOGLEDRIVE_LIST_FILES', SHEET_ID='fixture-sheet-id';
 const SHEET_SEARCH='GOOGLESHEETS_SEARCH_SPREADSHEETS', SHEET_NAMES='GOOGLESHEETS_GET_SHEET_NAMES', SHEET_VALUES='GOOGLESHEETS_VALUES_GET';
@@ -42,7 +43,7 @@ const schemas={
  [THREAD]:{type:'object',properties:{thread_id:{type:'string'}},required:['thread_id']},
  [SEARCH]:{type:'object',properties:{query:{type:'string'}},required:['query']},
  [BLOCK]:{type:'object',properties:{block_id:{type:'string'}},required:['block_id']},
- [SEND]:{type:'object',properties:{thread_id:{type:'string'},message_body:{type:'string'}},required:['thread_id','message_body']},
+ [SEND]:SCHEMA,[UNSUPPORTED_REPLY]:REPLY_SCHEMA,
  [SHEET]:{type:'object',properties:{spreadsheet_id:{type:'string'},range:{type:'string'}},required:['spreadsheet_id','range']},
  [DRIVE]:{type:'object',properties:{query:{type:'string'}},required:['query']},
  [SHEET_SEARCH]:{type:'object',properties:{query:{type:'string'},search_type:{type:'string'},max_results:{type:'integer'}},required:['query']},
@@ -51,24 +52,26 @@ const schemas={
 };
 function fixture(opts={}){
  const gates=createFlowGates({initial:{liveVoice:true,apps:opts.apps!==false,browser:opts.browser===true}}),cards=[],executes=[],calls=[],sessions=[],events=[],controlCalls=[],requests=[];
- let account='u1',generation=1,signedIn=true,svc;
+ let account=ACCOUNT,generation=1,signedIn=true,svc;
  const policy=createAutoApprovalPolicy({getAccount:()=>account,isAvailable:()=>signedIn&&gates.isOn('apps')});
  const approvals=createApprovals({getAccount:()=>account,canAutoApprove:policy.shouldApprove,send:e=>{if(e.type==='request')cards.push(e);events.push(e);svc?.refresh();}});
- const composioTools=createComposioTools({getAccount:()=>account,getAccountLabel:()=> 'fixture@example.invalid',apps:{isDisabled:toolkit=>!!opts.disabled?.includes(toolkit)},isAppsAvailable:()=>signedIn&&gates.isOn('apps'),requestApproval:r=>approvals.request(r),
+ const review=reviewedFixture({getAccount:()=>signedIn?account:'',executes,autoReview:opts.autoReview!==false});const fence=new Map();
+ const composioTools=createComposioTools({reviewClient:review.client,writeFence:createWriteAttemptFence({store:{get:k=>fence.get(k)??null,put:(k,v)=>fence.set(k,structuredClone(v)),remove:k=>fence.delete(k)}}),getAccount:()=>account,getAccountLabel:()=> 'fixture@example.invalid',apps:{isDisabled:toolkit=>!!opts.disabled?.includes(toolkit)},isAppsAvailable:()=>signedIn&&gates.isOn('apps'),requestApproval:r=>approvals.request(r),
   request:async(path,request={})=>{
    requests.push({path,request});
    if(opts.beforeRequest) await opts.beforeRequest(path,request);
    if(path.startsWith('/v1/composio/search')){
     if(opts.searchOverride)return opts.searchOverride(new URL(path,'https://fixture.invalid').searchParams.get('q'));
-    const notion=path.toLowerCase().includes('notion'),sheets=path.toLowerCase().includes('sheets');const slugs=path.toLowerCase().includes('github')?[GITHUB,GIT_LIST,GIT_GET]:sheets?[READ,SHEET,DRIVE]:notion?[SEARCH,BLOCK]:[READ,THREAD,SEND];
+    const notion=path.toLowerCase().includes('notion'),sheets=path.toLowerCase().includes('sheets');const slugs=path.toLowerCase().includes('github')?[GITHUB,GIT_LIST,GIT_GET]:sheets?[READ,SHEET_VALUES,SHEET,DRIVE]:notion?[SEARCH,BLOCK]:[READ,THREAD,opts.unsupported?UNSUPPORTED_REPLY:SEND];
     if(opts.compact)return {status:'available',items:slugs.map(tool=>({tool,summary:tool.toLowerCase()})),resultCount:slugs.length,matchCount:slugs.length,truncated:false};
     return {results:[{primaryToolSlugs:slugs}],toolSchemas:Object.fromEntries(slugs.map(tool=>[tool,{inputSchema:schemas[tool]}]))};
    }
    if(path.startsWith('/v1/composio/tool-meta')){
-    const tool=decodeURIComponent(path.split('=')[1]);if(opts.metaOverride)return opts.metaOverride(tool);return {tool,version:'v1',readOnly:tool!==SEND,schemaStatus:'available',inputSchema:schemas[tool]};
+    const tool=decodeURIComponent(path.split('=')[1]);if(opts.metaOverride)return opts.metaOverride(tool);return {tool,version:'v1',readOnly:tool!==SEND&&tool!==UNSUPPORTED_REPLY,schemaStatus:'available',inputSchema:schemas[tool]};
    }
    if(path.startsWith('/v1/composio/toolkit-status')){const q=new URL(path,'https://fixture.invalid').searchParams;return {toolkit:q.get('toolkit'),connectionState:'connected',...(q.get('readProof')==='1'&&{readConnectionMarker:MARKER})};}
    if(path==='/v1/composio/execute'){
+    assert.ok(![SEND,UNSUPPORTED_REPLY].includes(request.body.tool),'legacy mutation broker prohibited');
     executes.push(request.body);
     if(opts.execute)return opts.execute(request.body,request.signal);
     const data=({
@@ -79,12 +82,11 @@ function fixture(opts={}){
      [THREAD]:{thread:{id:THREAD_ID,messages:[{sender:'Alice',body:'Please attend on Friday at 10 AM.'}]}},
      [SEARCH]:{object:'list',results:[{object:'page',id:PAGE_ID,title:'Project Atlas'}]},
      [BLOCK]:{results:[{type:'paragraph',paragraph:{rich_text:[{plain_text:'Decision: ship Friday; owner Alex.'}]}}]},
-     [SEND]:{sent:true},
      [DRIVE]:{files:[{id:SHEET_ID,name:'Budget',mimeType:'application/vnd.google-apps.spreadsheet'}]},
      [SHEET]:{range:'Budget!A1:B3',values:[['Category','Amount'],['Travel','420'],['Total','420']]},
      [SHEET_SEARCH]:opts.googleProof?{files:[{id:SHEET_ID,name:'Job Application Tracker',mimeType:'application/vnd.google-apps.spreadsheet'}]}:{spreadsheets:[{spreadsheetId:SHEET_ID,title:'Job Application Tracker'}]},
      [SHEET_NAMES]:opts.googleProof?{sheet_names:['Applications','Interviews']}:{sheetNames:['Applications']},
-     [SHEET_VALUES]:{range:'Applications!A1:B3',values:[['Company','Status'],['Fixture Co','Applied'],['Sample Co','Interview']]},
+     [SHEET_VALUES]:request.body.arguments?.range?.startsWith('Budget!')?{range:'Budget!A1:B3',values:[['Category','Amount'],['Travel','420'],['Total','420']]}:{range:'Applications!A1:B3',values:[['Company','Status'],['Fixture Co','Applied'],['Sample Co','Interview']]},
 
     })[request.body.tool];
     return {successful:true,resultType:'completed',data,...(([READ,THREAD,SEARCH,BLOCK,GITHUB,GIT_LIST,GIT_GET].includes(request.body.tool)||opts.googleProof&&[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES].includes(request.body.tool))&&{readConnectionMarker:MARKER})};
@@ -106,7 +108,7 @@ function fixture(opts={}){
  const speak=(text,final=true)=>session().h.onTranscript({role:'input',text,final,finished:final});
  const discover=(id='discover',query='Gmail message')=>call(id,'composio_search',{query});
  const action=(id,tool,args,summary)=>call(id,'composio_propose_action',{tool,arguments:args,...(summary&&{summary})});
- return {svc,gates,cards,executes,events,controlCalls,requests,sessions,session,call,speak,discover,action,approvals,ipc:(name,payload,sender={})=>calls.find(c=>c[0]===name)[1](sender,payload),
+ return {review,svc,gates,cards,executes,events,controlCalls,requests,sessions,session,call,speak,discover,action,approvals,ipc:(name,payload,sender={})=>calls.find(c=>c[0]===name)[1](sender,payload),
    change:()=>{account='u2';generation++},logout:()=>{signedIn=false;generation++}};
 }
 test('native session advertises only negotiated functions, Gmail discovery -> read -> content returns exact raw current result',async()=>{
@@ -142,18 +144,20 @@ test('production-shaped compact Gmail discovery hydrates exact schema and immedi
 test('Google Sheets compact discovery prioritizes exact app, finds sheet via Drive, reads actual structured rows with existing review',async()=>{
  const h=fixture({compact:true});await h.svc.start();h.speak('Read my Google Sheets spreadsheet named Budget using the Drive search');
  const discovery=await h.discover('sheets-discover','Google Sheets find spreadsheet and read values');
- assert.equal(discovery.discoveryStatus,'ready');assert.equal(discovery.tools[0].tool,SHEET);
- assert.equal(discovery.tools[0].schemaStatus,'available');assert.deepEqual(discovery.tools[0].inputSchema,schemas[SHEET]);
+ assert.equal(discovery.discoveryStatus,'ready');assert.equal(discovery.tools[0].tool,SHEET_VALUES);
+ assert.equal(discovery.tools[0].schemaStatus,'available');assert.deepEqual(discovery.tools[0].inputSchema,schemas[SHEET_VALUES]);
  const drive=discovery.tools.find(item=>item.tool===DRIVE);assert.equal(drive.schemaStatus,'available');
  let found=await h.action('find-sheet',drive.tool,{query:'Budget'});
  if(!found){assert.equal(h.cards.length,1);h.approvals.resolveFromUser(h.cards[0].id,'approved');await settle();found=h.session().frames.find(f=>f.id==='find-sheet').response;}
- assert.equal(found.status,'done');assert.equal(found.result.files[0].id,SHEET_ID);
+ assert.equal(found.status,'done',JSON.stringify(found));assert.equal(found.result.files[0].id,SHEET_ID);
  const readArgs={spreadsheet_id:found.result.files[0].id,range:'Budget!A1:B3'};
  let result=await h.action('read-sheet',discovery.tools[0].tool,readArgs);
  if(!result){const card=h.cards.at(-1);assert.equal(h.executes.length,1);h.approvals.resolveFromUser(card.id,'approved');await settle();result=h.session().frames.find(f=>f.id==='read-sheet').response;}
  assert.equal(result.status,'done');assert.equal(result.confirmed,true);
  assert.deepEqual(result.result.values,[['Category','Amount'],['Travel','420'],['Total','420']]);
- assert.deepEqual(h.executes.map(x=>x.tool),[DRIVE,SHEET]);assert.equal(h.session().frames.some(f=>f.name==='flow_delegate'),false);
+ assert.deepEqual(h.executes.map(x=>x.tool),[DRIVE,SHEET_VALUES]);assert.equal(h.session().frames.some(f=>f.name==='flow_delegate'),false);
+ // A provider read-only hint is not proof for a legacy non-allowlisted alias.
+ const cardCount=h.cards.length;const alias=await h.action('unknown-read-alias',SHEET,readArgs);assert.equal(alias.status,'not_run');assert.equal(h.cards.length,cardCount);assert.equal(h.executes.length,2);
  await h.svc.end();
 });
 
@@ -369,20 +373,20 @@ test('unfinalized native app discovery cannot use public activity evidence, manu
  }
 });
 test('native write is reviewed exactly once despite repeated call id and equivalent new id',async()=>{
- const h=fixture();await h.svc.start();h.speak('Reply to Alice saying hello');await h.discover();
- const args={thread_id:'th-1',message_body:'Hello'};
- await h.action('w1',SEND,args,'Reply to Alice');assert.equal(h.cards.length,1);assert.equal(h.executes.length,0);
- await h.action('w1',SEND,args,'Reply to Alice');await h.action('w2',SEND,args,'Same reply');
+ const h=fixture();await h.svc.start();h.speak(PROMPT);await h.discover('discover','Gmail send email');
+ const args=ARGS;
+ await h.action('w1',SEND,args,'Send email to Ravi');assert.equal(h.cards.length,1);assert.equal(h.executes.length,0);
+ await h.action('w1',SEND,args,'Send email to Ravi');await h.action('w2',SEND,args,'Same email');
  assert.equal(h.cards.length,1);h.approvals.resolveFromUser(h.cards[0].id,'approved');await settle();
  assert.equal(h.executes.length,1);assert.equal(h.session().frames.filter(f=>f.id==='w1').length,1);
  assert.equal(h.session().frames.find(f=>f.id==='w2').response.status,'done');assert.equal(h.session().frames.find(f=>f.id==='w2').response.replayed,true);await h.svc.end();
 });
 test('declined write cannot be retried using a different call ID or control tool',async()=>{
- const h=fixture({browser:true});await h.svc.start();h.speak('Reply to Alice');await h.discover();
- await h.action('w1',SEND,{thread_id:'th-1',message_body:'Hello'});assert.equal(h.cards.length,1);
+ const h=fixture({browser:true});await h.svc.start();h.speak(PROMPT);await h.discover('discover','Gmail send email');
+ await h.action('w1',SEND,ARGS);assert.equal(h.cards.length,1);
  h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();
- assert.equal((await h.action('w2',SEND,{thread_id:'th-1',message_body:'Hello again'})).status,'not_run');
- assert.equal((await h.call('c1','control_start',{mode:'browser',goal:'Reply to Alice'})).status,'not_run');
+ assert.equal((await h.action('w2',SEND,{...ARGS,body:'Hello again'})).status,'not_run');
+ assert.equal((await h.call('c1','control_start',{mode:'browser',goal:'Send email to Ravi'})).status,'not_run');
  assert.equal(h.controlCalls.length,0);assert.equal(h.executes.length,0);await h.svc.end();
 });
 test('native control requires review; disabling gate or signing out stops pending action',async()=>{
@@ -391,10 +395,10 @@ test('native control requires review; disabling gate or signing out stops pendin
  h.approvals.resolveFromUser(h.cards[0].id,'approved');await settle();assert.equal(h.controlCalls.length,1);assert.equal(h.session().frames.find(f=>f.id==='c1').response.status,'started');await h.svc.end();
 });
 test('native gateway cancellation and reconnect do not replay an old tool result or fake user text',async()=>{
- const h=fixture();await h.svc.start();h.speak('Reply to Alice');await h.discover();await h.action('w1',SEND,{thread_id:'th-1',message_body:'Hello'});
+ const h=fixture();await h.svc.start();h.speak(PROMPT);await h.discover('discover','Gmail send email');await h.action('w1',SEND,ARGS);
  const old=h.session();old.h.onClose({});await new Promise(r=>setTimeout(r,10));await settle();
  assert.equal(h.sessions.length,2);assert.equal(h.executes.length,0);assert.equal(h.approvals.listPending().length,0);
- assert.equal(h.session().frames.length,0);assert.equal((await h.action('w1',SEND,{thread_id:'th-1',message_body:'Hello'})).status,'not_run');assert.equal(h.executes.length,0);await h.svc.end();
+ assert.equal(h.session().frames.length,0);assert.equal((await h.action('w1',SEND,ARGS)).status,'not_run');assert.equal(h.executes.length,0);await h.svc.end();
 });
 test('native completed old result private data is never returned to a changed account or spoken turn',async()=>{
  const {createNativeVoiceTools}=require('../flow-live-tools');
@@ -429,7 +433,7 @@ test('unsupported names, oversized args and stale account cannot execute native 
 test('disconnect while tool metadata is pending cannot create a stale approval after reconnect',async()=>{
  let release,metaStarted=false;
  const h=fixture({beforeRequest:async p=>{if(p.startsWith('/v1/composio/tool-meta')){metaStarted=true;await new Promise(r=>release=r);}}});
- await h.svc.start();h.speak('Reply to Alice');await h.discover();await h.action('stale-meta',SEND,{thread_id:'th-1',message_body:'hello'});assert.equal(metaStarted,true);
+ await h.svc.start();h.speak(PROMPT);await h.discover('discover','Gmail send email');await h.action('stale-meta',SEND,ARGS);assert.equal(metaStarted,true);
  const old=h.session();old.h.onClose({});await new Promise(r=>setTimeout(r,10));await settle();assert.equal(h.sessions.length,2);
  release();await settle();assert.equal(h.cards.length,0);assert.equal(h.executes.length,0);assert.equal(h.approvals.listPending().length,0);
  await h.svc.end();
@@ -451,8 +455,8 @@ test('cancel one parallel native call preserves exact user proof and allows the 
  assert.equal(h.session().frames.some(f=>f.id==='cancelled-read'),false);assert.equal(h.session().frames.find(f=>f.id==='other-read')?.response.status,'done');await h.svc.end();
 });
 test('provider cancellation before call delivery never opens a card or executes a native action',async()=>{
- const h=fixture();await h.svc.start();h.speak('Reply to Alice');await h.discover();
- h.session().h.onToolCancel({call_ids:['future']});await h.action('future',SEND,{thread_id:'th-1',message_body:'hello'});
+ const h=fixture();await h.svc.start();h.speak(PROMPT);await h.discover('discover','Gmail send email');
+ h.session().h.onToolCancel({call_ids:['future']});await h.action('future',SEND,ARGS);
  assert.equal(h.cards.length,0);assert.equal(h.executes.length,0);assert.equal(h.session().frames.some(f=>f.id==='future'),false);
  await h.svc.end();
 });
@@ -838,4 +842,10 @@ test('exact reported native turn: named GitHub repo receipt grounds feature foll
  h.session().h.onTurnComplete();h.speak('Can you tell me what all feature it has?');await h.discover('repo-features','GitHub repository content');
  const read=await h.action('repo-docs',GITHUB,{owner:'thecoatcard',repo:'AiMagicBackend',path:'docs.md'});assert.equal(read.status,'done');assert.equal(h.cards.length,0);assert.equal(h.executes.length,3);assert.ok(h.executes.every(x=>x.readConnectionMarker===MARKER));
  await h.action('repo-other',GITHUB,{owner:'thecoatcard',repo:'OtherRepo',path:'README.md'});assert.equal(h.cards.length,1);h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();assert.equal(h.executes.length,3);await h.svc.end();
+});
+
+test('native unsupported reply is not allowed to open old local review or dispatch',async()=>{
+ const h=fixture({unsupported:true});await h.svc.start();h.speak('Reply to Alice');await h.discover('discover','Gmail reply to email');
+ const result=await h.action('legacy-reply',UNSUPPORTED_REPLY,{thread_id:'th-1',message_body:'Hello'});
+ assert.equal(result.status,'not_run');assert.equal(h.cards.length,0);assert.equal(h.review.prepares.length,0);assert.equal(h.executes.length,0);await h.svc.end();
 });
