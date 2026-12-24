@@ -29,11 +29,24 @@ const VOICE_SCHEMA_TIMEOUT_MS = 7_000;
 const VOICE_SCHEMA_BUDGET = 15 * 1024;
 const VOICE_SCHEMA_MAX = 8 * 1024;
 const GMAIL_EXACT_WRITE_SCHEMA = new Set(['GMAIL_CREATE_EMAIL_DRAFT','GMAIL_CREATE_DRAFT','GMAIL_SEND_EMAIL','GMAIL_SEND_DRAFT']);
+// A draft is a stored composition, not transmission. Match only Gmail's
+// send/reply/forward message action families, never send-as settings or reads.
+const GMAIL_TRANSMISSION = /^GMAIL_(?:SEND_(?:EMAIL|MESSAGE|DRAFT)(?:_DRAFT)?|REPLY(?:_TO)?_(?:THREAD|EMAIL|MESSAGE)|FORWARD_(?:EMAIL|THREAD|MESSAGE))$/;
+const NO_TRANSMISSION = /\b(?:(?:do not|don['’]t|never|must not|should not)\s+(?:(?:actually|automatically)\s+)?(?:send|transmit|deliver)|without\s+(?:sending|transmitting|delivering)|draft only|only\s+(?:prepare|create|compose|save)\s+(?:a\s+)?draft|no\s+(?:sending|outgoing (?:e-?mails?|messages?))|no\s+(?:e-?mails?|messages?)\s+(?:should|must|may|are to)\s+be\s+sent|read-only|read only(?=\s*(?:[.;,!]|$)))\b/i;
+function gmailTransmissionProhibited(tool,text){
+  if(!GMAIL_TRANSMISSION.test(tool)||typeof text!=='string')return false;
+  if(NO_TRANSMISSION.test(text))return true;
+  // Specific reply/forward prohibitions do not silently prohibit a
+  // separately requested different operation.
+  return tool.startsWith('GMAIL_REPLY')&&/\b(?:(?:do not|don['’]t|never|must not|should not)\s+(?:actually\s+)?reply|without replying|no replies)\b/i.test(text)||
+    tool.startsWith('GMAIL_FORWARD')&&/\b(?:(?:do not|don['’]t|never|must not|should not)\s+(?:actually\s+)?forward|without forwarding|no forwarding)\b/i.test(text);
+}
 function gmailWriteDiscovery(tool,query){
   if(!GMAIL_EXACT_WRITE_SCHEMA.has(tool))return false;
   if(query.toUpperCase().includes(tool))return true;
   const draft=/\bdraft(?:s|ing)?\b/i.test(query),send=/\b(?:send|sending|deliver)\b/i.test(query);
-  if(send&&draft)return tool==='GMAIL_SEND_DRAFT';
+  if(send&&draft&&!NO_TRANSMISSION.test(query))return tool==='GMAIL_SEND_DRAFT';
+  if(send&&draft&&NO_TRANSMISSION.test(query))return tool==='GMAIL_CREATE_EMAIL_DRAFT'||tool==='GMAIL_CREATE_DRAFT';
   if(send)return tool==='GMAIL_SEND_EMAIL';
   return draft&&tool!=='GMAIL_SEND_EMAIL'&&tool!=='GMAIL_SEND_DRAFT';
 }
@@ -605,9 +618,8 @@ function createComposioTools({
       return finish(envelope({ status: 'error', message: 'Use an exact action name from composio_search.' }), 'invalid_tool');
     }
     const toolkit = toolkitOf(tool);
-    if(['GMAIL_SEND_EMAIL','GMAIL_SEND_DRAFT'].includes(tool)&&isUserRequestCurrent()&&
-      /\b(?:(?:do not|don't|never)\s+(?:actually\s+)?send|without sending|draft only)\b/i.test(userRequest||''))
-      return finish(notRun('scope_mismatch','The current request explicitly prohibits sending. No email was sent.'),'scope_mismatch',toolkit);
+    if(isUserRequestCurrent()&&gmailTransmissionProhibited(tool,userRequest))
+      return finish(notRun('scope_mismatch','The current request explicitly prohibits this email transmission. No email was sent by this action.'),'scope_mismatch',toolkit);
     if (apps?.isDisabled?.(toolkit)) {
       return finish(notRun('app_disabled', 'This app is turned off in Flow Settings. No action was taken.'), 'app_disabled', toolkit);
     }

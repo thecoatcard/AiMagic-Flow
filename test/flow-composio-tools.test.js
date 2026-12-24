@@ -1450,11 +1450,11 @@ test('declined verified read allows explanation only; declined or unknown write 
 test('typed draft discovery hydrates the exact fourth missing schema; a reviewed draft never becomes a send',async()=>{
  const DRAFT='GMAIL_CREATE_EMAIL_DRAFT',SEND='GMAIL_SEND_EMAIL';
  const inputSchema={type:'object',properties:{recipient_email:{type:'string'},subject:{type:'string'},body:{type:'string'}},required:['recipient_email','subject','body']};
- const t=setup({auto:true,userRequest:'Prepare a Gmail draft to person@example.test, do not send it.',
+ const t=setup({auto:true,userRequest:'Prepare a Gmail draft to person@example.test. Draft only, don’t send it.',
   search:{results:[{primaryToolSlugs:[READ,'GMAIL_LIST_LABELS',SEND,DRAFT]}],toolSchemas:{}},
   meta:{[DRAFT]:{version:'w1',readOnly:false,schemaStatus:'available',inputSchema},[SEND]:{version:'w1',readOnly:false,schemaStatus:'available',inputSchema}}});
  t.policy.enable('u1');
- const found=await search(t,'Gmail create email draft');
+ const found=await search(t,'Gmail create email draft, do not send');
  assert.equal(found.discoveryStatus,'ready');
  assert.deepEqual(found.tools.find(item=>item.tool===DRAFT).inputSchema,inputSchema);
  assert.equal(found.tools.find(item=>item.tool===SEND).schemaStatus,'not_included');
@@ -1533,10 +1533,17 @@ test('schema-less search is not progress and cannot consume the full tool budget
 
 
 test('explicit no-send clause blocks a direct Gmail send even with an available schema',async()=>{
- const SEND='GMAIL_SEND_EMAIL',DRAFT_SEND='GMAIL_SEND_DRAFT';
  const schema={type:'object',properties:{body:{type:'string'}},required:['body']};
- for(const tool of [SEND,DRAFT_SEND]){
-  const t=setup({auto:true,userRequest:'Prepare a draft; do not send it.',
+ const transmissions=['GMAIL_SEND_EMAIL','GMAIL_SEND_DRAFT','GMAIL_REPLY_TO_THREAD','GMAIL_FORWARD_EMAIL','GMAIL_SEND_MESSAGE','GMAIL_REPLY_TO_MESSAGE','GMAIL_FORWARD_MESSAGE'];
+ for(const [tool,userRequest] of [
+   ...transmissions.flatMap(tool=>[
+     [tool,'Prepare a draft; do not send it.'],[tool,'Prepare a draft; don’t send it.'],
+     [tool,'Draft only.'],[tool,'No emails should be sent.'],[tool,'Read-only request.'],
+   ]),
+   ['GMAIL_REPLY_TO_THREAD','Review this email without replying.'],
+   ['GMAIL_FORWARD_EMAIL','Review this email, do not forward.'],
+ ]){
+  const t=setup({auto:true,userRequest,
    search:{results:[{primaryToolSlugs:[tool]}],toolSchemas:{[tool]:{inputSchema:schema}}},
    meta:{[tool]:{version:'w1',readOnly:false,schemaStatus:'available',inputSchema:schema}}});
   t.policy.enable('u1');
