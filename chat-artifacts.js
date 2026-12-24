@@ -415,6 +415,12 @@ function comparisonScope(prompt,limit){
     return /\b(?:received|recieved|submitted|confirmation|confirmed|acknowledged|receipt|thank(?:s| you) for (?:applying|your application))\b/.test(text)||
       jobReceipt&&/\bthank(?:s| you) for your interest\b/.test(text)&&/\b(?:application|applying)\b/.test(text);
   };
+  // Receipt words occur in many non-employment applications. Reject explicit
+  // finance/admissions/registration contexts, not names of employers such as
+  // banks, lenders or universities. Later matching must prove an actual role
+  // within the application context, not just a reported occupation.
+  const nonJobReceipt=value=>/\b(?:(?:credit card|(?:personal|business|student|home|auto|car) loan|loan|mortgage|(?:college|university|school) admission|visa|scholarship|bank account|membership)\s+(?:application|registration|request)|(?:application|registration|request)\s+(?:for|to open)\s+(?:an? |the |your )?(?:credit card|(?:personal|business|student|home|auto|car) loan|loan|mortgage|(?:college|university|school) admission|visa|scholarship|bank account|membership)|(?:profile|account)\s+(?:registration|activation|verification|creation)|registration\s+(?:for|of)\s+(?:your|a)\s+(?:profile|account))\b/i.test(value);
+  const employmentContext=value=>/\b(?:job\s+application|employment\s+application|application\s+(?:for|to)\s+(?:the\s+|a\s+)?(?:role|position|job|vacancy)|recruit(?:ment|ing|er)|hiring\s+team|careers\s+team|talent\s+acquisition|(?:role|position|vacancy)\s+(?:at|with|of|for))\b/i.test(value);
   const mail=[],rows=[];
   let sheetId=null,tab=null,ambiguous=false,requested=false,returnedMessages=0,datesComplete=true,failureInfo=null,coverage=null;
   const sanitizeTabName=value=>String(value||'').replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim().slice(0,60);
@@ -509,6 +515,7 @@ function comparisonScope(prompt,limit){
           const meta=[m.sender,m.from].map(clean).filter(Boolean);
           const text=normalize(heading+' '+preview+' '+body);
           if(sensitive.test(heading+' '+preview+' '+body+' '+meta.join(' ')))return [];
+          if(jobReceipt&&(nonJobReceipt(heading)||nonJobReceipt(preview+' '+body)&&!employmentContext(heading+' '+preview+' '+body)))return [];
           const explicitReceiptSubject=/\b(?:your application for|application recei?ved|submitted|confirmed|confirmation)\b/i.test(heading);
           const genericWelcome=/^welcome\b/i.test(heading)&&(!/(?:application|applying)\b/i.test(heading)||/\b(?:account|profile|getting started|verify|platform|portal|board|community|candidate)\b/i.test(heading));
           if(jobReceipt&&(/\b(?:rejected|not selected|unsuccessful|withdrawn|application status update|interview invitation|not received|not recieved|(?:college|university) admission application|application for (?:a |the )?(?:personal loan|credit card|mortgage))\b/i.test(heading)||
@@ -517,7 +524,7 @@ function comparisonScope(prompt,limit){
             (!/\bconfirmation\b/.test(query)||confirmationProof(text)):
             terms.every(word=>text.includes(word.replace(/s$/,'')));
           if(!relevant||jobReceipt&&terms.filter(word=>!['job','application','confirmation'].includes(word)).some(word=>!text.includes(word)))return [];
-          return [{heading,text:[...meta,dateLabel,messageId,content?'Message excerpt':'Subject metadata only',content||heading].filter(Boolean).join('\n'),additional:preview&&body!==preview?body:'',timestamp:dateVerified?timestamp:null}];
+          return [{heading,text:[...meta,dateLabel,messageId,content?'Message excerpt':'Subject metadata only',content||heading].filter(Boolean).join('\n'),additional:preview&&body!==preview?body:'',receiptText:[heading,preview,body].filter(Boolean),timestamp:dateVerified?timestamp:null}];
         });
         items.sort((a,b)=>(b.timestamp??-1)-(a.timestamp??-1));
         mail.push(...items.map(({timestamp,...item})=>item));
@@ -552,6 +559,20 @@ function comparisonScope(prompt,limit){
       };
       const roles=header.map((v,i)=>/^(?:role|position|job title|title)$/i.test(v)?i:-1).filter(i=>i>=0);
       const references=header.map((v,i)=>/^(?:reference|application id|order id)$/i.test(v)?i:-1).filter(i=>i>=0);
+      const employmentMatch=(row,item)=>{
+        // A coincidental role in the applicant's personal profile or employer
+        // field is not proof of the job applied for. Require the selected role
+        // within a receipt subject or application sentence, or an explicit
+        // employment context for a matching unique application reference.
+        const subject=item.receiptText[0];
+        if(roles.some(index=>matchCell(row,index,matchText(subject)))&&
+            !/\b(?:occupation|current job title|current employer)\s*:/i.test(subject)&&
+            /\b(?:application|applying|applied|position|role|job|thank(?:s| you) for your interest)\b/i.test(subject))return true;
+        const sentences=item.receiptText.slice(1).flatMap(text=>text.split(/(?<=[.!?])\s+/));
+        if(sentences.some(text=>roles.some(index=>matchCell(row,index,matchText(text)))&&
+            /\b(?:application\s+(?:for|to)|appl(?:y|ying|ied)\s+(?:for|to|as)|(?:role|position|job|vacancy)\s+(?:at|with|of|for)|job\s+application|employment\s+application|(?:received|recieved)\s+by\s+[^.!?]{1,90}\s+for)\b/i.test(text)))return true;
+        return references.some(index=>matchCell(row,index,matchText(item.receiptText.join(' '))))&&employmentContext(item.receiptText.join(' '));
+      };
       const matched=new Set(),matchedMail=[];let unmatched=0,uncertain=0;
       for(const [mailIndex,message] of messages.entries()){
         // A job-receipt candidate must name the actual employer in the
@@ -562,7 +583,8 @@ function comparisonScope(prompt,limit){
         // other applications were not entered in the selected tracker.
         const byReference=candidates.filter(({row})=>references.some(index=>matchCell(row,index,message)));
         const byRole=candidates.filter(({row})=>roles.some(index=>matchCell(row,index,message)));
-        const verified=byReference.length?byReference:byRole;
+        const matching=byReference.length?byReference:byRole;
+        const verified=jobReceipt?matching.filter(({row})=>employmentMatch(row,mail[mailIndex])):matching;
         const keep=({row,i})=>{
           matched.add(i);
           const {heading,text,additional}=mail[mailIndex];

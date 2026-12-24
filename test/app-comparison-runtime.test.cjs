@@ -368,3 +368,36 @@ test('matched-only comparison withholds unmatched and ambiguous private candidat
    assert.doesNotMatch(text,/unmatched_financial_123|ambiguous_private_123|Horizon Credit|PRIVATE-FINANCIAL|PRIVATE-UNRELATED|PRIVATE-AMBIGUOUS/);
  }
 });
+
+
+test('receipt matching rejects finance, admission and profile applications with coincidentally matching employer and occupation',async()=>{
+ const subject='Application confirmation';
+ const person='Employer: Acme. Occupation: Software Engineer.';
+ const cases=[
+   {subject:'Credit card application receipt',preview:'Application received. '+person},
+   {subject:'Loan application confirmation',preview:'Application received. '+person},
+   {subject,preview:'Your credit card application was received. '+person},
+   {subject,preview:'Your loan application was received. '+person},
+   {subject:'University admission application received',preview:'Application received. '+person},
+   {subject:'For your Acme Software Engineer profile registration',preview:'Your application was received.'},
+   {subject,preview:'Application received. '+person},
+ ];
+ for(const [index,message] of cases.entries()){
+   const f=fixture({payloads:{[GMAIL]:{messages:[{...message,messageId:'false_receipt_'+index}]}}});
+   const result=await f.run();
+   assert.ok(['no_matches','no_verified_messages'].includes(result.status),JSON.stringify({message,result}));
+   assert.deepEqual(result.evidence,[]);
+ }
+});
+
+test('employment context accepts legitimate bank, university and ordinary ATS role receipts without hardcoded company exclusions',async()=>{
+ const messages=[
+   {messageId:'bank_hire_123',subject:'North Bank Software Engineer application confirmation',preview:'Application received.'},
+   {messageId:'university_hire_123',subject:'Thank you for applying',preview:'Your application was received.',messageText:'Thank you for applying to West University for the Research Engineer position.'},
+   {messageId:'ats_hire_123',subject:'Application Recieved - Java Developer',preview:'Your application to Cedar Systems was recieved.'},
+   {messageId:'interest_hire_123',subject:'Orchid Labs - Thank you for your interest!',preview:'We will review your application for Backend Developer.'},
+ ];
+ const f=fixture({payloads:{[GMAIL]:{messages},[VALUES]:{range:'Applications!A1:D5',values:[['Company','Role','Status'],['North Bank','Software Engineer','Applied'],['West University','Research Engineer','Applied'],['Cedar Systems','Java Developer','Applied'],['Orchid Labs','Backend Developer','Applied']]}}});
+ const result=await f.run();assert.equal(result.status,'ok',JSON.stringify(result));assert.equal(result.evidence.length,5);
+ for(const message of messages)assert.ok(JSON.stringify(result.evidence).includes(message.messageId));
+});
