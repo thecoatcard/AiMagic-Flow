@@ -12,7 +12,7 @@ const {prepareAiImagePayload}=require('../../image-validator');
 const {prepareVisualRegeneration}=require('../../chat-visual-regeneration');
 const {ToolActivityModel}=require('../../chat-activity');
 const {createNativeActivityHistory}=require('../../flow-native-activity');
-function installProtectedGui({ipcMain,win,profile=process.argv[2],getStatus=()=>({authenticated:true,phase:'authenticated',email:'fixture@example.invalid',user:{accountId:'fixture-fixture'},baseUrl:'https://fixture.invalid'})}){
+function installProtectedGui({ipcMain,win,profile=process.argv[2],useHost=()=>false,getStatus=()=>({authenticated:true,phase:'authenticated',email:'fixture@example.invalid',user:{accountId:'fixture-fixture'},baseUrl:'https://fixture.invalid'})}){
   const owner=createOwnerSession({identity:()=>{const s=getStatus();return s?.authenticated&&s.user?.accountId?{issuer:s.baseUrl,accountId:s.user.accountId,installationId:'fixture-'+s.user.accountId}:null;}});
   const status=()=>{const s=getStatus();owner.sync();return {...s,privateStorageRevision:owner.revision()};};
   assert.equal(safeStorage.isEncryptionAvailable(),true,'actual Electron protected storage required');
@@ -23,18 +23,27 @@ function installProtectedGui({ipcMain,win,profile=process.argv[2],getStatus=()=>
   ipcMain.removeHandler('owner:revision');ipcMain.handle('owner:revision',()=>{owner.sync();return owner.revision();});
   ipcMain.removeHandler('auth:session-status');ipcMain.handle('auth:session-status',status);
   for(const [channel,fn] of Object.entries({'approval:pending':()=>({ok:true,items:[]}),'tasks:list':()=>({ok:true,items:[]}),'chat:generate-title':()=>null,'voice:end':()=>({ok:true})}))try{ipcMain.handle(channel,fn);}catch(error){if(!String(error.message).includes('second handler'))throw error;}
-  const activeRuns=new Map();
+  const activeRuns=new Map(),hostRuns=new Map();
+  // Selected recovery fixtures use the actual host coordinator, with only the
+  // provider runtime replaced by the deterministic events in the test.
+  const protectedHostWorkflow=require('../../flow-host-workflow').createHostWorkflow({session:owner,historyStore,privateWorkflows,requirePrepared:true,verifyArtifact:async()=>null,stream:async()=>{throw Error('No network fixture expected');},lookupStatus:async()=>null,recoverText:async()=>null,
+    runRuntime:async(_request,host)=>{const r=hostRuns.get(host.runId);assert.ok(r);await new Promise(resolve=>{r.push=(ch,v)=>{if(!host.guard())return resolve();host.emit(ch,v);if(ch==='chat:done'||ch==='chat:error')resolve();};for(const [ch,value]of r.queue)r.push(ch,value);r.queue=[];host.signal?.addEventListener('abort',resolve,{once:true});});}});
+  const readPartial=(r)=>protectedHostWorkflow.readPartial?.({lease:r.lease,chatId:r.req.conversationId,runId:r.req.historyRunId,userMessageId:r.req.historyUserMessageId,assistantMessageId:r.req.historyAssistantMessageId})??null;
   const main=fs.readFileSync(path.resolve(__dirname,'../../main.js'),'utf8');
-  vm.runInNewContext(main.slice(main.indexOf('  const historyCall='),main.indexOf('  const privateArtifactCall=')),{ipcMain,fromMainWindow,engineOwnerSession:owner,historyStore,preparedChat,activeRuns,sessionGuard:{current:()=>owner.revision()},abortRun:()=>{},artifactStoreFor:()=>({card:()=>null}),hasActiveRun:()=>activeRuns.size>0,protectedHostWorkflow:{resume:async()=>({state:'unknown'})}});
+  vm.runInNewContext(main.slice(main.indexOf('  const historyCall='),main.indexOf('  const privateArtifactCall=')),{ipcMain,fromMainWindow,engineOwnerSession:owner,historyStore,preparedChat,activeRuns,sessionGuard:{current:()=>owner.revision()},abortRun:()=>{},artifactStoreFor:()=>({card:()=>null}),hasActiveRun:()=>activeRuns.size>0,protectedHostWorkflow,chatTitles:require('../../chat-title')});
   function accept(e,wire){
     assert.ok(fromMainWindow(e));assert.ok(owner.matchesRevision(wire.ownerRevision));
     assert.deepEqual(Object.keys(wire).sort(),['ownerRevision','preparedId','requestId']);
     const lease=owner.capture(),{request,bindingDigest}=preparedChat.consume(lease,wire.preparedId),req={...request,requestId:wire.requestId};
     assert.equal(historyStore.input(lease,req.conversationId,req.historyUserMessageId,req.historyRunId,req.historyAssistantMessageId).text,req.prompt);
-    activeRuns.set(wire.requestId,{lease,req,bindingDigest,conversationId:req.conversationId,generation:lease.epoch,text:'',fileIds:[],sources:undefined,quote:undefined,activity:new ToolActivityModel()});return req;
+    const r={lease,req,bindingDigest,conversationId:req.conversationId,generation:lease.epoch,text:'',fileIds:[],sources:undefined,quote:undefined,activity:new ToolActivityModel()};activeRuns.set(wire.requestId,r);
+    if(useHost(req)){r.controller=new AbortController();r.queue=[];hostRuns.set(req.historyRunId,r);r.task=protectedHostWorkflow({lease,chatId:req.conversationId,runId:req.historyRunId,userMessageId:req.historyUserMessageId,assistantMessageId:req.historyAssistantMessageId,request:req,prompt:req.prompt,signal:r.controller.signal,preparedDigest:bindingDigest,emit:(ch,value)=>win.webContents.send(ch,{requestId:req.requestId,value})}).catch(error=>{if(owner.isCurrent(lease)&&!historyStore.isTombstoned(lease,req.historyRunId,req.conversationId))console.error('Fixture host stopped:',error.message);}).finally(()=>{hostRuns.delete(req.historyRunId);activeRuns.delete(req.requestId);});}
+    return req;
   }
+  const stop=requestId=>{const r=activeRuns.get(typeof requestId==='string'?requestId:requestId?.requestId);if(r?.controller)r.controller.abort();};
   function send(requestId,channel,value){
-    const r=activeRuns.get(requestId);if(r&&owner.isCurrent(r.lease)&&!historyStore.isTombstoned(r.lease,r.req.historyRunId,r.req.conversationId)){
+    const r=activeRuns.get(requestId);if(r?.controller?.signal.aborted)return;
+    if(r?.controller&&owner.isCurrent(r.lease)&&!historyStore.isTombstoned(r.lease,r.req.historyRunId,r.req.conversationId)){if(r.push)r.push(channel,value);else r.queue.push([channel,value]);return;}if(r&&owner.isCurrent(r.lease)&&!historyStore.isTombstoned(r.lease,r.req.historyRunId,r.req.conversationId)){
       if(channel==='chat:chunk')r.text+=String(value??'');
       else if(channel==='chat:tool-activity')r.activity.tool(value);
       else if(channel==='chat:metrics')r.activity.setMetrics(value);
@@ -76,6 +85,6 @@ function installProtectedGui({ipcMain,win,profile=process.argv[2],getStatus=()=>
   const read=id=>historyStore.read(owner.capture(),id);
   const list=()=>historyStore.list(owner.capture()).items.map(row=>read(row.id));
   const seed=({id=randomUUID(),title='Synthetic fixture',messages=[],titleState='generated'})=>{const now=new Date().toISOString();historyStore.commit(owner.capture(),{chatId:id,opId:randomUUID(),expectedRevision:0,metadata:{title,titleState,createdAt:now,updatedAt:now},messages:messages.map(m=>({id:randomUUID(),...m}))});return id;};
-  status();return {owner,status,historyStore,privateWorkflows,preparedChat,accept,send,voiceStart,sendVoice,read,list,seed,activeRuns};
+  status();return {owner,status,historyStore,privateWorkflows,preparedChat,accept,send,stop,voiceStart,sendVoice,read,list,seed,activeRuns,readPartial};
 }
 module.exports={installProtectedGui};

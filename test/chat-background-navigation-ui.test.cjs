@@ -20,13 +20,13 @@ if(!process.versions.electron){
    'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]}), 'chat:generate-title':()=>({title:'Fixture'}),
    'approval:resolve':p=>{approvals.push(p);return{ok:true}},
   }))ipcMain.handle(ch,(_e,...args)=>fn(...args));
-  ipcMain.on('chat:start',(_e,req)=>requests.push(protectedGui.accept(_e,req)));ipcMain.on('chat:stop',(_e,target)=>{stops++;stopTargets.push(target);});
+  ipcMain.on('chat:start',(_e,req)=>requests.push(protectedGui.accept(_e,req)));ipcMain.on('chat:stop',(_e,target)=>{stops++;stopTargets.push(target);protectedGui.stop(target);});
   const run=s=>win.webContents.executeJavaScript(s),wait=async s=>{const end=Date.now()+7000;while(!await run(s)){assert.ok(Date.now()<end,s);await delay(15);}};
   const request=async n=>{const end=Date.now()+7000;while(requests.length<n){assert.ok(Date.now()<end);await delay(15);}return requests[n-1];};
   const send=(id,ch,value)=>protectedGui.send(id,ch,value);
   const ready="historyReady&&privateHistoryReadable&&acctSession?.authenticated&&document.getElementById('aiMagic-chat-input').checkVisibility()";
   const say=async text=>run("document.getElementById('aiMagic-chat-input').value="+JSON.stringify(text)+";chatSend()");
-  const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:win,getStatus:()=>account});
+  const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:win,getStatus:()=>account,useHost:req=>['Review my attachment','Background cancellation fixture','Second in-flight fixture'].includes(req.prompt)});
   await win.loadFile(path.join(root,'index.html'));await wait(ready);
   await run("(()=>{const dt=new DataTransfer();dt.items.add(new File(['private fixture bytes'],'private-fixture.txt',{type:'text/plain'}));const c=document.querySelector('.aimagic-composer');c.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}));})()");
   await wait("document.querySelector('.flow-attachment-chip .flow-attachment-name')?.textContent==='private-fixture.txt'");
@@ -59,7 +59,7 @@ if(!process.versions.electron){
   win.webContents.send('approval:event',{type:'request',requestId:first.requestId,id:'review1',chatId:origin,callId:'c1',kind:'composio',title:'Review fixture',app:'gmail',account:'first@example.invalid',operation:'GMAIL_SEND_EMAIL',details:{risk:'write',fields:[]}});
   await delay(750);
   assert.equal(await run("document.querySelector('#aiMagic-chat-messages .aiMagic-approval-card')===null"),true);
-  const stored=await run("localStorage.getItem(ownerHistoryKey(historyOwner))");assert.ok(stored.includes('FIRST PARTIAL')&&stored.includes('BACKGROUND')&&stored.includes('"attachmentCount":1'));
+  const stored=JSON.stringify(protectedGui.read(origin));const partial=protectedGui.readPartial(protectedGui.activeRuns.get(first.requestId));assert.ok(partial?.text.includes('FIRST PARTIAL')&&partial.text.includes('BACKGROUND')&&stored.includes('"attachmentCount":1'));assert.ok(!(await run('JSON.stringify(localStorage)')).includes('FIRST PARTIAL'));
   // Sanitized metadata is persisted; raw bytes and base64 content are never stored.
   assert.ok(stored.includes('"name":"private-fixture.txt"')&&stored.includes('"persisted":false')&&!stored.includes('private fixture bytes')&&!stored.includes(Buffer.from('private fixture bytes').toString('base64')));
   await run("document.getElementById('background-chat-return').click()");await wait("activeConversationId==="+JSON.stringify(origin)+"&&!!document.querySelector('#aiMagic-chat-messages .aiMagic-approval-card')&&chatStreamEl.textContent.includes('BACKGROUND')");
@@ -84,9 +84,9 @@ if(!process.versions.electron){
   send(cancelled.requestId,'chat:chunk','STOP PARTIAL');await wait("chatStreamEl?.textContent.includes('STOP PARTIAL')");
   await run("startNewChat()");await say('Keep this other draft');
   await run("document.getElementById('background-chat-stop').click()");await delay(25);assert.equal(stops,1);assert.equal(stopTargets.at(-1),cancelled.requestId);
-  send(cancelled.requestId,'chat:done',null);await wait("!chatStreaming&&document.getElementById('aiMagic-chat-input').value==='Keep this other draft'");
+  await wait("!chatStreaming&&document.getElementById('aiMagic-chat-input').value==='Keep this other draft'");
   await run("openConversation("+JSON.stringify(cancelled.conversationId)+")");
-  await wait("document.getElementById('aiMagic-chat-messages').textContent.includes('STOP PARTIAL')&&document.getElementById('aiMagic-chat-messages').textContent.includes('Run stopped')");
+  try{await wait("document.getElementById('aiMagic-chat-messages').textContent.includes('STOP PARTIAL')&&document.getElementById('aiMagic-chat-messages').textContent.includes('Run stopped')");}catch(e){console.error('STOP state',protectedGui.read(cancelled.conversationId),await run("JSON.stringify({history:chatHistory,visible:document.getElementById('aiMagic-chat-messages').textContent})"));throw e;}
   assert.equal(await run("chatHistory[0].run.state"),'stopped');
   await run("startNewChat()");await say('Second in-flight fixture');const second=await request(3);
   send(first.requestId,'chat:chunk','STALE FIRST');send(second.requestId,'chat:chunk','SECOND PARTIAL');
@@ -94,7 +94,7 @@ if(!process.versions.electron){
   await delay(850);
   win.reload();await wait(ready);await wait("!!conversations.find(c=>c.id==="+JSON.stringify(second.conversationId)+")");
   await run("openConversation("+JSON.stringify(second.conversationId)+")");await wait("document.getElementById('aiMagic-chat-messages').textContent.includes('outcome unconfirmed')");
-  assert.equal(await run("chatHistory[0].run.state"),'interrupted');
+  assert.equal(await run("chatHistory[0].run.state"),'running');assert.ok(await run("chatHistory[0].run.partialPreview.includes('SECOND PARTIAL')"));
   assert.ok(stops>=1);assert.equal(requests.length,3);
   await run("startNewChat()");await say('Third private fixture');const third=await request(4);assert.notEqual(third.requestId,first.requestId);assert.notEqual(third.requestId,second.requestId);
   send(second.requestId,'chat:chunk','STALE SECOND');send(third.requestId,'chat:chunk','THIRD PARTIAL');await wait("chatStreamEl?.textContent.includes('THIRD PARTIAL')");assert.equal(await run("chatStreamEl.textContent.includes('STALE SECOND')"),false);

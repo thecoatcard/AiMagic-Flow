@@ -47,7 +47,7 @@ if (!process.versions.electron) {
     const requests=[]; let stops=0;
     ipcMain.on('chat:start',(_e, req)=>requests.push(protectedGui.accept(_e,req)));
     ipcMain.on('chat:stop',()=>stops++);
-    const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:win});
+    const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:win,useHost:req=>req.prompt==='Design a fixture architecture'});
   await win.loadFile(path.join(root,'index.html'));
     const run=source=>win.webContents.executeJavaScript(source);
     const wait=async source=>{const end=Date.now()+5000;while(!await run(source)){assert.ok(Date.now()<end,source);await delay(15);}};
@@ -241,11 +241,11 @@ if (!process.versions.electron) {
     send(partialError,'chat:chunk','FIRST_RELIABLE_SECTION');
     await wait("chatStreamEl?.textContent.includes('FIRST_RELIABLE_SECTION')");
     send(partialError,'chat:error',{message:'The stream stopped before confirmation.',retrySafe:true,resumeSafe:true});
-    await wait("!chatStreaming&&document.getElementById('aiMagic-chat-input').value==='Continue'");
+    await wait("!chatStreaming");assert.equal(await run("document.getElementById('aiMagic-chat-input').value"),'','unconfirmed host outcome never automatically primes an action');
     assert.ok(await run("chatHistory.at(-1).text.includes('FIRST_RELIABLE_SECTION')"));
     assert.equal(requests.length,7);
-    assert.equal(await run("document.querySelector('.aiMagic-error').textContent.includes('Press Enter to continue')"),true);
-    await run("chatSend()");const resume=await waitRequest(8);
+    assert.equal(await run("document.querySelector('.aiMagic-error').textContent.includes('Partial response, not confirmed complete')"),true);assert.equal(await run("document.querySelector('.aiMagic-error').textContent.includes('Press Enter')"),false);
+    await run("document.getElementById('aiMagic-chat-input').value='Continue';chatSend()");const resume=await waitRequest(8);
     assert.notEqual(resume,partialError);assert.equal(requests[7].prompt,'Continue');
     assert.equal(requests[7].history,undefined,'renderer cannot supply provider history');assert.ok(protectedGui.read(requests[7].conversationId).messages.some(t=>t.role==='model'&&t.text.includes('FIRST_RELIABLE_SECTION')),'confirmed partial preserved by host');
     send(resume,'chat:chunk','RESUMED_SECTION');send(resume,'chat:done','RESUMED_SECTION');

@@ -148,7 +148,7 @@ if (!process.versions.electron) {
     assert.equal(await run(()=>document.querySelectorAll('.flow-attachment-chip').length),0);
     assert.ok(!(await run(()=>localStorage.getItem('aimagic_chat_conversations_v1')||'')).includes('private fixture document'));
     assert.ok(!JSON.stringify(protectedGui.read(requests[0].conversationId)).includes('private fixture document'));
-    assert.equal(protectedGui.read(requests[0].conversationId).messages[0].attachmentCount,1);
+    assert.equal(protectedGui.read(requests[0].conversationId).messages[0].attachmentCount,1);const browserStorage=await run(()=>JSON.stringify(localStorage));assert.ok(!browserStorage.includes('private fixture document')&&!browserStorage.includes('attachmentCount')&&!browserStorage.includes('fixture.txt'));
     await drop('late.txt','ignored while streaming');
     assert.equal(await run(()=>document.querySelectorAll('.flow-attachment-chip').length),0);
     protectedGui.send(requests[0].requestId,'chat:done','Fixture answer');
