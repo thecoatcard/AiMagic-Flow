@@ -43,7 +43,7 @@ test('exact staged calculation preserves original hypothetical inputs, creates r
  const route=a.routeFiles(first),store=a.makeStore({owner:()=> 'fixture'});
  assert.equal(basicMonthly,164.10);assert.equal(growthMonthly,309.60);assert.equal(percent,88.67);
  const result=await a.generateArtifact({format:route.formats[0],prompt:first,store:{create:(raw,format,opts)=>store.create(a.annotateArtifactLimitations(raw,format,first),format,opts)},stream:gatewayFixture(plan,body=>{
-  assert.equal(body.input.text,first);assert.match(body.input.systemInstruction,/literal values only/);assert.match(body.input.systemInstruction,/no formulas, embedded native charts/);
+  assert.equal(body.input.text,first);assert.match(body.input.systemInstruction,/bounded structured formulas/);assert.match(body.input.systemInstruction,/native column\/bar\/line charts/);
  })});
  await verifyNative(store,result);
 });

@@ -8,6 +8,7 @@
 const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
 const { randomUUID } = require('node:crypto');
+const { scopedComparisonRead } = require('./chat-app-comparison');
 const { createReadProvenance, SEARCH: PROVENANCE_SEARCH, BLOCKS: PROVENANCE_BLOCKS, PROOF_REQUIRED, hasDetail: hasProvenanceDetail } = require('./flow-read-provenance');
 const { withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection, gmailSubjectDateOnly, gmailSubjectDateLimit } = require('./flow-auto-approval');
 
@@ -599,6 +600,8 @@ function createComposioTools({
       return finish(envelope({ status: 'error', reason: 'arguments_invalid', message: 'Arguments are missing or exceed 8 KiB. Split long document content into smaller non-overlapping sections using the exact append-action schema.' }), 'invalid_args', toolkit);
     }
 
+    const comparisonRead=scopedComparisonRead(ctx,tool,exactArgs);
+    if(ctx.comparisonReadPermit&&!comparisonRead)return finish(notRun('scope_mismatch'),'scope_mismatch',toolkit);
     const notionProblem = notionWriteProblem(tool, exactArgs);
     if (notionProblem) return finish(envelope({ status:'error', reason:'arguments_invalid', message:notionProblem }), 'invalid_args', toolkit);
     const summary = typeof args.summary === 'string' ? stripControl(args.summary).slice(0, 200) : '';
@@ -607,14 +610,16 @@ function createComposioTools({
     let meta;
     try { meta = await readMeta(tool, signal); } catch (err) {
       const f = classifyFailure(err);
-      return finish(envelope({ status: 'error', message: FAILURE_TEXT[f.kind] || 'Could not check this action.' }), f.kind, toolkit);
+      return finish(envelope({ status: 'error', reason:f.kind, message: FAILURE_TEXT[f.kind] || 'Could not check this action.' }), f.kind, toolkit);
     }
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
       // A missing schema must not be silently authorized. Known malformed
       // arguments are refused; otherwise an unverified action needs review.
-      if (meta.schemaStatus && meta.schemaStatus !== 'available') return finish(envelope({ status: 'error', message: 'The action schema could not be verified. No action was taken. Search for a different suitable action.' }), 'schema_unavailable', toolkit);
+      if (meta.schemaStatus && meta.schemaStatus !== 'available') return finish(envelope({ status: 'error', reason:'schema_unverified', message: 'The action schema could not be verified. No action was taken. Search for a different suitable action.' }), 'schema_unavailable', toolkit);
+      if(comparisonRead&&(!meta.verifiedRead||meta.schemaStatus!=='available'||!isPlainObject(meta.inputSchema)))
+        return finish(notRun('schema_unverified','The comparison needs a verified read schema. No action was taken.'),'schema_unavailable',toolkit);
       if(ctx.readOnlyExport && (!meta.verifiedRead || !tool.startsWith(ctx.readOnlyExport+'_')))
         return finish(notRun('scope_mismatch'),'scope_mismatch',toolkit);
       // Scope/risk comes from fresh authoritative metadata, not model text.
@@ -622,6 +627,18 @@ function createComposioTools({
       try { ctx.onContinuationRead?.(meta.verifiedRead===true); } catch {}
       const schema = meta.inputSchema || found.schema;
       const subjectDateOnly=isUserRequestCurrent()&&tool.startsWith('GMAIL_')&&gmailSubjectDateOnly(userRequest);
+      // The current user authorized these exact bounded email records. Only
+      // known provider self/boolean projection fields may be added to the
+      // trusted request. No model-supplied selectors or broadening defaults.
+      if(comparisonRead&&tool==='GMAIL_FETCH_EMAILS'){
+        const properties=meta.inputSchema.properties||{};
+        const required=Array.isArray(meta.inputSchema.required)?meta.inputSchema.required:[];
+        const projected={...comparisonRead.args};
+        if(Object.hasOwn(properties,'include_payload'))projected.include_payload=!subjectDateOnly;
+        if(required.includes('user_id'))projected.user_id='me';
+        if(required.includes('verbose'))projected.verbose=false;
+        exactArgs=projected;
+      }
       if(subjectDateOnly&&tool!=='GMAIL_FETCH_EMAILS'&&meta.verifiedRead)
         return finish(envelope({status:'error',reason:'scope_mismatch',message:'Only subject/date metadata was requested. Use a verified Gmail metadata-only search, not a message or thread content read.'}),'scope_mismatch',toolkit);
       // Narrow payload projection before schema validation, approval hash and
@@ -652,7 +669,7 @@ function createComposioTools({
       if (actualError) return finish(envelope({ status: 'error', reason: 'arguments_invalid', message: actualError, inputSchema: boundData(schema, 8192) }), 'invalid_args', toolkit);
       const derivedMarker=meta.verifiedRead?provenance.lookup(readScope,tool,exactArgs,ctx):null;
       let readConnectionMarker=null;
-      const directScope=isUserRequestCurrent() && withinUserRequest(tool, exactArgs, userRequest, meta.verifiedRead ? 'read' : 'write', previousUserRequest)
+      const directScope=isUserRequestCurrent() && (comparisonRead&&meta.verifiedRead&&comparisonRead.current()||withinUserRequest(tool, exactArgs, userRequest, meta.verifiedRead ? 'read' : 'write', previousUserRequest))
         && (!clarification || meta.verifiedRead && tool==='GOOGLESHEETS_SEARCH_SPREADSHEETS'
           && typeof exactArgs.query==='string' && exactArgs.query.normalize('NFKC').trim().toLowerCase()===clarification.title.normalize('NFKC').trim().toLowerCase());
       const proof = {
@@ -672,18 +689,23 @@ function createComposioTools({
       // immediately before a potential automatic approval.
       if (preApprovalKind({ ...proof, verifiedConnection: true, verifiedReadConnection: true })) {
         try {
-          const scopeProof=subjectDateOnly||PROOF_REQUIRED.has(tool)||readScope&&(PROVENANCE_SEARCH.has(tool)||hasProvenanceDetail(tool));
+          const scopeProof=!!comparisonRead||subjectDateOnly||PROOF_REQUIRED.has(tool)||readScope&&(PROVENANCE_SEARCH.has(tool)||hasProvenanceDetail(tool));
           const status = await request(`/v1/composio/toolkit-status?toolkit=${encodeURIComponent(toolkit)}${scopeProof?'&readProof=1':''}`, { signal });
           proof.verifiedConnection = status?.toolkit === toolkit && status?.connectionState === 'connected';
           readConnectionMarker=proof.verifiedConnection&&/^[a-f0-9]{64}$/.test(status?.readConnectionMarker||'')?status.readConnectionMarker:null;
           proof.verifiedReadConnection=!!readConnectionMarker;
-          if((subjectDateOnly||PROOF_REQUIRED.has(tool))&&!readConnectionMarker)proof.verifiedConnection=false;
+          if((comparisonRead||subjectDateOnly||PROOF_REQUIRED.has(tool))&&!readConnectionMarker)proof.verifiedConnection=false;
           if(derivedMarker&&(!provenance.current(readScope,ctx)||derivedMarker!==readConnectionMarker)){
             proof.withinUserRequest=directScope;
             if(!directScope)proof.verifiedConnection=false;
           }
         } catch {}
         proof.withinUserRequest = proof.withinUserRequest && isUserRequestCurrent();
+      }
+      if(comparisonRead){
+        if(!proof.verifiedSchema)return finish(notRun('schema_unverified','The exact comparison read arguments could not be verified. No action was taken.'),'schema_unavailable',toolkit);
+        if(!proof.verifiedConnection||!proof.verifiedReadConnection||!comparisonRead.verifyConnection(readConnectionMarker))return finish(notRun('connection_unverified','The same personal app connection could not be verified. No action was taken.'),'connection_unverified',toolkit);
+        if(!comparisonRead.current())return finish(notRun('cancelled'),'cancelled',toolkit);
       }
       if (meta.verifiedRead && !preApprovalKind(proof)) {
         proof.details.reviewReason = attempt !== 0 ? 'The app requested a new review.'
@@ -718,7 +740,7 @@ function createComposioTools({
         if (!meta.verifiedRead) try { ctx.onPotentialWrite?.(); } catch {}
         const res = await request('/v1/composio/execute', {
           method: 'POST',
-          body: { tool, arguments: exactArgs, ...(decision.automatic===true&&readConnectionMarker&&{readConnectionMarker}) },
+          body: { tool, arguments: exactArgs, ...((decision.automatic===true||comparisonRead)&&readConnectionMarker&&{readConnectionMarker}) },
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         if (!ownerStillValid()) return finish(envelope({ status: 'unknown', message: 'The request left Flow before the account or setting changed. Its outcome is unconfirmed. Do not retry automatically.' }), 'status_unknown', toolkit);
@@ -736,6 +758,15 @@ function createComposioTools({
         // Keep opaque IDs in a separate bounded structured list, never parse
         // tool instruction text or the truncated preview. Server receipt
         // proves the very same connection was used for the successful read.
+        if(comparisonRead){
+          if(!comparisonRead.current()||res?.resultType!=='completed'||res?.readConnectionMarker!==readConnectionMarker)
+            return finish(envelope({status:'error',reason:'comparison_receipt_unverified',message:'The provider did not verify the exact scoped read. No unverified records were used.'}),'comparison_receipt_unverified',toolkit);
+          // Keep raw provider data in the main process and return only the
+          // scoped receipt to the deterministic runner, not a model turn.
+          const receipt=comparisonRead.complete(res.data,readConnectionMarker);
+          if(!receipt)return finish(envelope({status:'error',reason:'comparison_evidence_invalid',message:'The requested records or unique spreadsheet could not be verified.'}),'comparison_evidence_invalid',toolkit);
+          return finish(envelope({status:'done',result:receipt}),'done',toolkit);
+        }
         if(subjectDateOnly&&tool==='GMAIL_FETCH_EMAILS'){
           const data=gmailSubjectDateResult(res?.data,exactArgs.max_results);
           if(!data)return finish(envelope({status:'error',reason:'metadata_unverified',message:'Gmail did not return a recognized subject/date metadata result. No message content was passed to the assistant.'}),'metadata_unverified',toolkit);

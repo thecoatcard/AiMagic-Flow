@@ -710,13 +710,10 @@ async function chatSend(visualRepair=null) {
   if (!rawPrompt && !chatAttachedImage && !fileComposer.count) return;
   // Recognize an instruction with a recurrence or a dated clock. Routing
   // only opens a preview. The user always confirms creation in Tasks.
-  const scheduled=/^(?:please\s+)?(?:every|daily|weekly|each|at\s+\d{1,2}|on\s+(?:\d{4}|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|remind me|check|review|look for|find|show me|give me|summari[sz]e|schedule)\b/i.test(rawPrompt)
-    && /\b(?:every|each|daily|weekly|tomorrow|on\s+\d{4}-\d\d-\d\d)\b/i.test(rawPrompt)
-    && /\b(?:check|review|look for|find|show me|give me|summari[sz]e|remind me|schedule)\b/i.test(rawPrompt)
-    && !/[?\n\r\x60]|(?:\b(?:never|don't|do not|example|explain|how to)\b)/i.test(rawPrompt);
+  const scheduled=window.FlowScheduleIntent?.scheduleIntent(rawPrompt)===true;
   if (!chatAttachedImage && !fileComposer.count && acctSession?.authenticated &&
-      liveVoiceState === 'idle' && (scheduled || /^\/task(?:\s|$)/i.test(rawPrompt)) && window.FlowTasks?.openDraft) {
-    if (window.FlowTasks.openDraft(rawPrompt.replace(/^\/task\s*/i, ''))) {
+      liveVoiceState === 'idle' && scheduled && window.FlowTasks?.openDraft) {
+    if (window.FlowTasks.openDraft(window.FlowScheduleIntent?.scheduleText(rawPrompt)??rawPrompt)) {
       inputEl.value = ''; resizeChatInput();
     }
     return;
@@ -2500,7 +2497,7 @@ function bindVoiceHistory(chatId,providedId) {
   if(!chatId||!owner||owner!==historyOwner||owner!==voiceStartOwner)return null;
   const requested=voiceStartConversation;
   voiceStartOwner='';voiceStartConversation=null;
-  const existing=conversations.find(c=>c.id===activeConversationId&&c.voiceOwner===owner&&(providedId===undefined||c.id===requested));
+  const existing=conversations.find(c=>c.id===activeConversationId&&historyScope(c)===owner&&(providedId===undefined||c.id===requested));
   if(providedId!==undefined&&(typeof providedId!=='string'||!voiceConversationIdPattern.test(providedId)||
     (requested?providedId!==requested||existing?.id!==requested:conversations.some(c=>c.id===providedId))))return null;
   const conversationId=providedId||existing?.id||('voice-chat-'+chatId);
@@ -2523,7 +2520,7 @@ function commitVoiceHistory(e) {
   const marker=e.chatId+':'+e.role+':'+e.id;
   const text=e.text.trim().slice(0,12000);
   let conversation=conversations.find(c=>c.id===binding.conversationId);
-  if(conversation&&conversation.voiceOwner!==binding.owner)return;
+  if(conversation&&historyScope(conversation)!==binding.owner)return;
   const now=new Date().toISOString();
   if(!conversation){
     conversation={id:binding.conversationId,voiceOwner:binding.owner,title:'Live Voice',titleState:'pending',createdAt:now,updatedAt:now,messages:[]};
@@ -2545,6 +2542,48 @@ function commitVoiceHistory(e) {
   }catch{reportHistoryError('Could not save Live Voice conversation. Device storage may be full.');}
   renderChatHistory();
   if(e.role==='output')queueConversationTitle(conversation);
+}
+function voiceWorkflowStart(e){
+  const binding=voiceBinding;
+  if(!binding||liveVoiceState==='idle'||chatStreaming||e.chatId!==binding.chatId||e.chatId!==liveVoiceChatId||
+    activeConversationId!==binding.conversationId||binding.owner!==historyOwner||binding.owner!==voiceHistoryOwner(acctSession)||
+    typeof e.id!=='string'||typeof e.entryId!=='string'||typeof e.text!=='string')return;
+  const entry=chatHistory.at(-1);
+  if(entry?.role!=='user'||entry.text!==e.text||entry.voiceCommit!==e.chatId+':input:'+e.entryId)return;
+  entry.run={id:e.id,state:'running',startedAt:new Date().toISOString(),reportedActions:0};
+  pendingChat={id:binding.conversationId,owner:binding.owner,history:chatHistory,entry,rows:null,voiceWorkflow:e.id};
+  savePendingHistory(pendingChat);
+  setStreamingState(true);chatStopRequested=false;chatLastPrompt=entry.text;chatLastHadFiles=false;
+  chatStreamBuffer='';generatedFiles=[];chatStreamSources=[];chatStreamQuote=null;
+  chatStreamEl=chatAppendBubble('ai','',true,undefined,undefined,undefined,undefined,
+    window.FlowSvgSourceIntent?.wantsSvgSource(entry.text)===true,window.FlowSvgSourceIntent?.wantsMermaidSource(entry.text)===true);
+  // New native captions belong after this shared reply, not inside its old host.
+  voiceConversation=null;voiceTranscriptRows.clear();
+  renderSidebarHistory();scrollChatToBottom();
+}
+function voiceWorkflowEvent(e){
+  const run=pendingChat,binding=voiceBinding;
+  if(!run||!binding||run.voiceWorkflow!==e.id||e.chatId!==binding.chatId||
+    binding.owner!==historyOwner||binding.owner!==voiceHistoryOwner(acctSession)||run.id!==binding.conversationId)return;
+  const v=e.value;
+  switch(e.channel){
+    case 'chat:chunk': return chatChunkReceived(v);
+    case 'chat:tool-activity': return chatToolActivity(v);
+    case 'chat:activity': if(v?.admissionWait===true||v?.message==='Synthesizing retrieved sources')chatActivityView?.setWorkingLabel(v.message); return;
+    case 'chat:metrics': return chatActivityView?.setMetrics(v);
+    case 'chat:file': if(v?.id)generatedFiles.push(v); return;
+    case 'chat:artifact-recovery': if(['resume','retry'].includes(v))run.artifactRecovery=v; return;
+    case 'chat:sources': chatStreamSources=Array.isArray(v)?v:[]; return;
+    case 'chat:quote': chatStreamQuote=v;return;
+    case 'chat:task-preview': if(typeof v==='string'&&v.length<=12000)run.voiceTaskPreview=v;return;
+    case 'chat:error': return chatStreamError(v);
+    case 'chat:done': {
+      const preview=run.voiceTaskPreview;
+      chatStreamDone(v);
+      if(preview&&typeof v==='string'&&binding.owner===historyOwner&&activeConversationId===binding.conversationId)window.FlowTasks?.openDraft?.(preview);
+      return;
+    }
+  }
 }
 function clearPublicQueryReview(reviewId){
   if(!publicQueryReview||(reviewId&&publicQueryReview.id!==reviewId))return;
@@ -2620,7 +2659,7 @@ function rememberVoiceFinishedTurn(turnId){
 function persistVoiceActivity(turnId,activity){
   const binding=voiceBinding;
   if(!binding||binding.chatId!==liveVoiceChatId||binding.owner!==historyOwner||binding.owner!==voiceHistoryOwner(acctSession)||activeConversationId!==binding.conversationId||!activity?.steps?.length||!AimagicActivity.parseToolSnapshot(activity))return;
-  const conversation=conversations.find(c=>c.id===binding.conversationId&&c.voiceOwner===binding.owner);
+  const conversation=conversations.find(c=>c.id===binding.conversationId&&historyScope(c)===binding.owner);
   // The actual committed assistant transcript identifies its native turn.
   // Never attach receipts to an unrelated output or interrupted caption.
   const message=conversation?.messages.find(m=>m.role==='model'&&m.voiceTurn===binding.chatId+':'+turnId);
@@ -2729,7 +2768,9 @@ async function syncVoiceGate() {
 if (window.voiceApi) {
   liveAttachmentUI=window.FlowLiveAttachmentUI?.bind({api:window.voiceApi,getOwner:()=>voiceHistoryOwner(acctSession),onClearPrivate:clearPrivateVoiceCaptions});
   window.voiceApi.onEvent((e) => {
-    if (e?.type === 'state') drawLiveVoice(e);
+    if(e?.type==='workflow-start')voiceWorkflowStart(e);
+    else if(e?.type==='workflow-event')voiceWorkflowEvent(e);
+    else if (e?.type === 'state') drawLiveVoice(e);
     else if(e?.type==='tool-activity')voiceToolActivity(e);
     else if(e?.type==='tool-turn-complete'&&e.chatId===liveVoiceChatId){if(e.turnId===voiceActivityTurn)finishVoiceActivity(voiceActivityOutcome,true);else rememberVoiceFinishedTurn(e.turnId);}
     else if (e?.type === 'notice' && liveVoiceState !== 'idle' && (!e.chatId || e.chatId === liveVoiceChatId)) voiceNotice(e.message);
@@ -2737,7 +2778,7 @@ if (window.voiceApi) {
       e.chatId===voiceBinding.chatId&&liveVoiceState!=='idle'&&activeConversationId===voiceBinding.conversationId&&
       voiceBinding.owner===historyOwner&&voiceBinding.owner===voiceHistoryOwner(acctSession)){
       if(e.type==='document-ready'&&e.card?.id){
-        const conversation=conversations.find(c=>c.id===voiceBinding.conversationId&&c.voiceOwner===voiceBinding.owner);
+        const conversation=conversations.find(c=>c.id===voiceBinding.conversationId&&historyScope(c)===voiceBinding.owner);
         if(conversation?.messages.some(m=>m.voiceCommit===e.chatId+':output:'+e.id||m.fileIds?.includes(e.card.id)))return;
       }
       const host=ensureVoiceConversation();
@@ -2785,9 +2826,10 @@ if (window.voiceApi) {
     if(!voiceStartOwner||voiceStartOwner!==historyOwner)return showComposerError('Sign in before starting Live Voice.');
     $('aiMagic-chat-mic-status').textContent = '';
     drawLiveVoice({ state: 'connecting', muted: false });
-    const existing=conversations.find(c=>c.id===activeConversationId&&c.voiceOwner===voiceStartOwner&&voiceConversationIdPattern.test(c.id));
+    const existing=conversations.find(c=>c.id===activeConversationId&&historyScope(c)===voiceStartOwner&&voiceConversationIdPattern.test(c.id));
     voiceStartConversation=existing?.id||null;
-    const res = await window.voiceApi.start(voiceStartConversation||undefined).catch(() => null);
+    const context=existing?.messages?.slice(-20).map(m=>({role:m.role,text:m.text}));
+    const res = await window.voiceApi.start(voiceStartConversation||undefined,context).catch(() => null);
     if (!res?.ok) {
       if (res?.cancelled === true) return;
       drawLiveVoice({ state: 'idle', muted: false });

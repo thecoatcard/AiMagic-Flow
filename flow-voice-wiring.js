@@ -33,6 +33,11 @@ function createLiveVoiceService({
   newsResearch,
   skillHint,
   generateDocument,
+  runWorkflow,
+  shouldUseWorkflow,
+  speakWorkflow,
+  workflowReviewCount,
+  getWorkflowTools,
 }) {
   const engine = () => getEngine?.() || null;
   const progressSynthesizer = progressSpeech || ((phrase,signal) => synthesizeProgress(phrase,signal,{
@@ -50,6 +55,10 @@ function createLiveVoiceService({
   const service = createLiveVoice({
     delegate,
     generateDocument,
+    runWorkflow,
+    shouldUseWorkflow,
+    speakWorkflow,
+    workflowReviewCount,
     isGateOn: () => gates.isOn('liveVoice'),
     isSignedIn: () => !!hasAuth(),
     refreshToken,
@@ -61,6 +70,7 @@ function createLiveVoiceService({
     connect: async (handlers) => {
       const auth = getAuth();
       if (!auth) throw Object.assign(new Error('Sign in to AiMagic first.'), { status: 401, code: 'UNAUTHORIZED' });
+      const tools=typeof runWorkflow==='function'?(getWorkflowTools?await getWorkflowTools(auth,handlers.signal):['flow_workflow']):delegate.enabledNames();
       return createLiveSession({
         gatewayUrl: auth.gatewayUrl,
         accessToken: auth.accessToken,
@@ -68,7 +78,7 @@ function createLiveVoiceService({
         onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
         operation: 'flow_voice',
         model: 'live_voice',
-        tools: delegate.enabledNames(),
+        tools,
         ...handlers,
       });
     },
@@ -90,7 +100,7 @@ function createLiveVoiceService({
     if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     try { return fn(...args); } catch { return { ok: false, error: 'Live Voice request failed.' }; }
   };
-  ipcMain.handle('voice:start', guard(conversationId => service.start(conversationId)));
+  ipcMain.handle('voice:start', guard((conversationId,history) => service.start(conversationId,history)));
   ipcMain.handle('voice:end', guard(async () => { await service.end('user'); return { ok: true }; }));
   ipcMain.handle('voice:mute', guard((muted) => ({ ok: service.setMuted(muted === true) })));
   ipcMain.handle('voice:interrupt', guard(() => ({ ok: service.interrupt() })));
@@ -108,7 +118,7 @@ function createLiveVoiceService({
   }
 
   return {
-    start: conversationId => service.start(conversationId),
+    start: (conversationId,history) => service.start(conversationId,history),
     end: (reason, message) => service.end(reason, message),
     owns: (chatId) => service.owns(chatId),
     refresh: () => service.refresh(),

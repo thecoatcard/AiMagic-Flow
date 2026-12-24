@@ -337,6 +337,7 @@ function loadFlowGates() {
 
 // Approvals for connected-app actions. Only the main-window IPC handler resolves them.
 const chatRequestIds = new Map();
+const voiceWorkflowChatIds = new Map();
 let scheduledTasks = null;
 let quickAsk = null;
 let quickAskPanel = null;
@@ -389,8 +390,9 @@ const autoApproval = createAutoApprovalPolicy({
 function sendApprovalEvent(event) {
   // Later browser/desktop step cards keep their independent control review.
   if (!(event.kind === 'control' && /^(desktop|browser)\./.test(event.operation || '')) && quickAsk?.approval(event)) return;
-  if (liveVoiceService?.owns(event.chatId)) {
-    sendWindowMessage('voice:approval', event);
+  const voiceId=voiceWorkflowChatIds.get(event.chatId);
+  if (voiceId||liveVoiceService?.owns(event.chatId)) {
+    sendWindowMessage('voice:approval',voiceId?{...event,chatId:voiceId}:event);
     liveVoiceService.refresh();
   } else {
     sendWindowMessage('approval:event', { ...event, requestId: chatRequestIds.get(event.chatId) });
@@ -1132,45 +1134,36 @@ async function* streamFlowChatChunks(params, stream = streamFlowChat) {
 
 // Live Voice (plan phase 3). Spoken app requests use the same tools and approvals as text chat. Gate: liveVoice.
 liveVoiceService = createLiveVoiceService({
-  generateDocument:async({prompt,format,history,active,signal,progress,conversationId})=>{
-    const generation=sessionGuard.current(),owner=approvalAccount();
-    const scopedId=typeof conversationId==='string'&&/^(?:voice-chat-voice-)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(conversationId);
-    const scope=JSON.stringify([gatewayAuth.baseUrl,owner,conversationId]);
-    const current=()=>!!owner&&scopedId&&active()&&!signal?.aborted&&sessionGuard.isCurrent(generation)&&owner===approvalAccount()&&!signingOut;
-    const route=files.routeFiles(prompt);
-    // Re-evaluate the finalized request in main, without trusting voice-model
-    // tool arguments. Private inputs and multiple deliverables stay in chat.
-    if(!current()||!route||route.error||!['model','history'].includes(route.source)||route.formats?.length!==1||route.formats[0]!==format||!Object.hasOwn(files.FORMATS,format))return null;
-    const checkpointStore={
-      get:async key=>current()?privateVault.get('artifact-checkpoint',key):null,
-      put:async(key,record)=>{if(!current())throw Error('Voice artifact scope changed.');privateVault.put('artifact-checkpoint',key,record);},
-      remove:async key=>{if(current())privateVault.remove('artifact-checkpoint',key);},
-    };
-    const common={format,prompt,signal,history:[],store:generatedFiles,
-      guidance:skills.guidanceDetails(prompt,format).text,auth:requireSignedInGatewayAuth(),
-      runStage:(label,task)=>{if(!current())return null;progress(label);return task();},
-      stream:async params=>{
-        if(!current())return {aborted:true};
-        const output=await streamFlowChat(params);
-        return current()?output:{aborted:true};
-      }};
-    let result;
-    if(route.source==='history'){
-      const evidence=files.historyArtifactEvidence(normalizeHistory(history));
-      if(!evidence.length)return null;
-      result=await files.generateHistoryArtifact({...common,evidence,synthesize:!!route.synthesize});
-    }else result=await files.generateArtifact({...common,resumeScope:scope,currentScope:()=>current()?scope:null,checkpointStore,
-      lookupRequestStatus:async({requestId,signal:lookupSignal})=>{
-        if(!current())return null;
-        const bounded=AbortSignal.any([signal,AbortSignal.timeout(3000),...(lookupSignal?[lookupSignal]:[])]);
-        const status=await fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId,signal:bounded});
-        return current()&&!bounded.aborted?status:null;
-      }});
-    if(!result?.card?.id||!current())return null;
-    const usage=normalizeUsage(result.usage);
-    if(usage)flowEngine.recordUsage(usage);
-    const verified=await generatedFiles.read(result.card.id);
-    return current()&&verified?.card?.format===format&&verified.card.id===result.card.id&&verified.bytes?.length===verified.card.bytes?verified.card:null;
+  // Finalized user speech enters the exact typed chat request pipeline.
+  // A provider-generated tool call never grants authority.
+  runWorkflow:async({prompt,history,requestId,chatId,conversationId,controller,active,emit,setSpeechAllowed})=>{
+    if(!active()||chatAbort||quickAsk?.getState()){
+      emit('chat:error',{message:'Another request is still working. Wait or stop it before asking again.',retrySafe:false});return;
+    }
+    if(require('./flow-schedule-intent').scheduleIntent(prompt)){
+      emit('chat:task-preview',require('./flow-schedule-intent').scheduleText(prompt));
+      emit('chat:done','Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');
+      return;
+    }
+    await startChat({prompt,history,requestId,conversationId},null,{chatId,controller,active,emit,setSpeechAllowed});
+  },
+  shouldUseWorkflow:(text,history)=>!isBareChatGreeting({text,history}),
+  workflowReviewCount:chatId=>flowApprovals.listPending().filter(p=>voiceWorkflowChatIds.get(p.chatId)===chatId).length,
+  getWorkflowTools:async(auth,signal)=>{
+    // Read capability before negotiating a voice session; do not retry a paid
+    // session allocation with different tools after an ambiguous failure.
+    try{
+      const metadata=await fetchFlowCapabilities({...auth,signal:AbortSignal.any([signal,AbortSignal.timeout(2500)].filter(Boolean))});
+      const operation=metadata?.operations?.find(x=>x.operation==='flow_voice'&&x.enabled===true);
+      return operation?.tools?.includes('flow_workflow')?['flow_workflow']:[];
+    }catch{return [];}
+  },
+  speakWorkflow:async(text,signal,provenance)=>{
+    // Never route source records or secrets into a separate provider request.
+    const short=require('./flow-workflow-speech').workflowSpeechText(text,provenance);
+    if(signal.aborted)return null;
+    const clip=await flowEngine?.synthesizeSpeechClip?.(short,AbortSignal.any([signal,AbortSignal.timeout(9000)]));
+    return require('./flow-progress-policy').wavToPcm(clip);
   },
   skillHint: (text, context) => skills.voiceHint(text, context),
   ipcMain,
@@ -1202,13 +1195,14 @@ const chatTitleGenerator = require('./chat-title').createGenerator({
   },
 });
 const toolContinuations = new Map();
-const continuationIntent = text => /^(?:please\s+)?(?:continue|keep going|carry on|finish (?:it|the rest)|resume)(?:\s+please)?[.!?]*$/i.test(String(text||'').trim());
-async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId, visualRepair, artifactResumeOnly }, quick = null) {
+const continuationIntent = text => /^(?:(?:yeah|yes|ok(?:ay)?|sure)[,\s]+)?(?:please\s+)?(?:continue|keep going|carry on|finish (?:it|the rest)|resume)(?:\s+please)?[.!?]*$/i.test(String(text||'').trim());
+async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId, visualRepair, artifactResumeOnly }, quick = null, voice = null) {
   chatTitleGenerator.cancel();
   const generation = sessionGuard.current();
   const emit = (channel, value) => {
     if (sessionGuard.isCurrent(generation) && !signingOut) {
-      if (quick) quick.emit(channel, value);
+      if (voice) { if(voice.active())voice.emit(channel,value); }
+      else if (quick) quick.emit(channel, value);
       else sendWindowMessage(channel, { requestId, value });
     }
   };
@@ -1246,7 +1240,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     chatAbort.abort();
     chatAbort = null;
   }
-  const controller = quick?.controller || new AbortController();
+  const controller = voice?.controller || quick?.controller || new AbortController();
   if (!quick) chatAbort = controller;
 
   // Stay inside the backend caps: last 40 turns and 256 KiB of history, 16 KiB system, 48 KiB text.
@@ -1450,7 +1444,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     const useToolChat = continuation?.mode!=='text_only' && !directNews && !plainGreeting && (useApps || controlDeclarations.length > 0) && !format;
     if (useToolChat || format?.source==='apps' && useApps) {
       appsChatId = quick?.id || `chat-${requestId}-${require('crypto').randomUUID()}`;
-      if (!quick) chatRequestIds.set(appsChatId, requestId);
+      if(voice)voiceWorkflowChatIds.set(appsChatId,voice.chatId);
+      else if (!quick) chatRequestIds.set(appsChatId, requestId);
     }
     // Attachment content is untrusted. The request gets no web/app/control tools, even when enabled elsewhere.
     const response = continuation?.mode==='text_only' ? await (async()=>{
@@ -1500,16 +1495,15 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         if(format.source==='apps'){
           if(!useApps)return finish('Enable connected apps before exporting private data.');
           reportActivity('Collecting verified app records');
-          const comparison=format.apps?files.comparisonScope(prompt,format.limit):null;
-          if(comparison&&!comparison.ready)return finish('Specify the email topic and exact spreadsheet name for this comparison.');
-          for(const exportApp of format.apps||[format.app]){
-            if(!current())return {aborted:true,sources:[]};
-            const result=await runAppsChat({useApps,controlDeclarations:[],exportApp,evidence,comparison});
+          if(format.apps){
+            const retrieved=await require('./chat-app-comparison').runAppComparison({prompt,signal,chatId:appsChatId,isCurrent:()=>current()&&flowGates.isOn('apps')&&!controller.signal.aborted,
+              handle:(call,ctx)=>telemetry.trackTool(toolName(call),()=>{eventBatcher?.flush();return composioTools.handle(call,ctx);},ctx.signal)});
+            if(retrieved.status==='cancelled')return {aborted:true,sources:[]};
+            if(retrieved.status!=='ok')return finish(retrieved.message+' No file was created.');
+            evidence.push(...retrieved.evidence);
+          }else{
+            const result=await runAppsChat({useApps,controlDeclarations:[],exportApp:format.app,evidence});
             if(result.aborted||result.checkpoint?.blocked)return finish('App retrieval stopped. No file was created.');
-          }
-          if(comparison){
-            evidence.push(...comparison.evidence());
-            if(!evidence.length)return finish('I could not verify matching messages and rows in one uniquely named spreadsheet. No file was created.');
           }
         }else if(format.source==='web'){
           reportActivity('Checking public sources');
@@ -1563,7 +1557,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           }else if(evidence.length&&(format.synthesize||detailedNews)){
             let result;
             try{
-              result=await files.generateEvidenceArtifact({format:ext,...(detailedNews&&ext==='pptx'&&{pptxSourceSlides:items=>newsVisibleSourceSlides(items,missingNews)}),guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt:researchResult?prompt+'\nUse only the retrieved source excerpts. Cite each retrieved official source page (including guide index and relevant chapter pages) using its provided source ID(s); include all official URLs in references, and in visible slide text for a presentation with explicit source links. State that excerpts were retrieved, not a complete audit.'+(researchResult.verifiedDate?' Include the verified General Availability date exactly as '+researchResult.verifiedDate+' and cite its source.':''):detailedNews?prompt+'\nUse only verified search excerpts; do not claim full articles were read. '+(missingNews.length?'Coverage unavailable for: '+missingNews.join(', ')+'. State that limitation explicitly.':'Organize coverage by region when possible.'):prompt,evidence,signal,auth,store:researchResult?{create:(raw,format,opts)=>{if(!validateResearchArtifact(files.parsePlan(raw,format,{assembledDeck:opts?.assembledDeck===true,trustedPalette:opts?.trustedPalette===true}),researchResult))throw Object.assign(Error('Required date or source citation is missing.'),{code:'FLOW_ARTIFACT_EVIDENCE_INVALID'});return documentStore.create(raw,format,opts);}}:documentStore,
+              result=await files.generateEvidenceArtifact({format:ext,...(detailedNews&&ext==='pptx'&&{pptxSourceSlides:items=>newsVisibleSourceSlides(items,missingNews)}),guidance:[skillReceipts.remember(skills.guidanceDetails(prompt,ext)),...(format.source==='apps'?[skillReceipts.remember(skills.systemNoteDetails(prompt,NOTION_LONG_WRITE_NOTE,true,{verifiedToolkits:format.apps?['gmail','googlesheets']:[],stage:'synthesis'}))]:[])].filter(Boolean).join('\n\n'),prompt:researchResult?prompt+'\nUse only the retrieved source excerpts. Cite each retrieved official source page (including guide index and relevant chapter pages) using its provided source ID(s); include all official URLs in references, and in visible slide text for a presentation with explicit source links. State that excerpts were retrieved, not a complete audit.'+(researchResult.verifiedDate?' Include the verified General Availability date exactly as '+researchResult.verifiedDate+' and cite its source.':''):detailedNews?prompt+'\nUse only verified search excerpts; do not claim full articles were read. '+(missingNews.length?'Coverage unavailable for: '+missingNews.join(', ')+'. State that limitation explicitly.':'Organize coverage by region when possible.'):prompt,evidence,signal,auth,store:researchResult?{create:(raw,format,opts)=>{if(!validateResearchArtifact(files.parsePlan(raw,format,{assembledDeck:opts?.assembledDeck===true,trustedPalette:opts?.trustedPalette===true}),researchResult))throw Object.assign(Error('Required date or source citation is missing.'),{code:'FLOW_ARTIFACT_EVIDENCE_INVALID'});return documentStore.create(raw,format,opts);}}:documentStore,
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             }catch(error){
               const safeFallback=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_EVIDENCE_INVALID','FLOW_ARTIFACT_SOURCE_LIMIT','FLOW_ARTIFACT_GATEWAY_FAILED','FLOW_ARTIFACT_GATEWAY_AUTH','FLOW_ARTIFACT_GATEWAY_QUOTA'].includes(error?.code);
@@ -1601,7 +1595,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           bundle.remember(cards.at(-1));
         }
         cards.push(...await bundle.complete());
-        return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'.':'No file was created.')+(pageTargetNotes.length?' '+pageTargetNotes.join(' '):'')+(format.formats.includes('xlsx')&&files.xlsxLimitations(prompt).length?' Partial workbook: '+files.xlsxLimitations(prompt).map(x=>x.detail).join(' ')+' See the Export limitations sheet.':'')+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
+        return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'.':'No file was created.')+(pageTargetNotes.length?' '+pageTargetNotes.join(' '):'')+(format.formats.includes('xlsx')&&files.xlsxLimitations(prompt,cards.find(c=>c.format==='xlsx')).length?' Partial workbook: '+files.xlsxLimitations(prompt,cards.find(c=>c.format==='xlsx')).map(x=>x.detail).join(' ')+' See the Export limitations sheet.':'')+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
       }catch(error){
         const reason=error?.deckRecovery||error?.documentRecovery;
         const retained=Number.isInteger(error?.resumeParts)&&error.resumeParts>0;
@@ -1716,6 +1710,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       const failure = chatFailureMessage({code:'REQUEST_CANCELLED'}, 'Stopped before the final answer was confirmed.', true);
       send('chat:error', quick ? failure.message : failure);
     } else {
+      if(voice&&!controller.signal.aborted&&!response.aborted)voice.setSpeechAllowed?.(!format&&!documentAttachments&&!images.length&&!continuation&&!potentialWrite&&!continuationLedger.hasRead&&!continuationLedger.blocked&&!marketQuote&&!response.usedGoogleSearch&&!response.sources?.length);
       send('chat:done', controller.signal.aborted || response.aborted ? null : response.text);
     }
   } catch (e) {
@@ -1740,6 +1735,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     if (appsChatId) {
       flowApprovals.cancelChat(appsChatId);
       chatRequestIds.delete(appsChatId);
+      voiceWorkflowChatIds.delete(appsChatId);
     }
     if (chatAbort === controller) chatAbort = null;
   }
@@ -2211,11 +2207,12 @@ app.whenReady().then(() => {
   ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)?readAloud.stop('chat'):false);
   ipcMain.handle('chat:generate-title',(e,prompt)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?chatTitleGenerator.request(prompt,{reportDeferral:true}):null);
   ipcMain.on('chat:start', (e, req) => {
-    if (!fromMainWindow(e) || !req || typeof req !== 'object' || Array.isArray(req)) return;
+    if (!fromMainWindow(e) || !req || typeof req !== 'object' || Array.isArray(req) || liveVoiceService?.active()) return;
     startChat(req);
   });
   ipcMain.on('chat:stop', (e) => {
     if (!fromMainWindow(e)) return;
+    if(liveVoiceService?.active())return;
     files.clearLongCheckpoints();
     if (chatAbort) {
       chatAbort.abort();

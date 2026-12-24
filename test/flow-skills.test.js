@@ -11,7 +11,8 @@ function fixture(){
 test('curated catalog is private, fixed, informational and per-account',()=>{
  const h=fixture(), r=h.registry;const first=r.list().skills;
  assert.deepEqual(first.slice(0,3).map(x=>[x.id,x.installed,x.enabled]),[['notion-notes',true,true],['gmail-workflow',true,true],['sheets-workflow',true,true]]);
- assert.ok(first.every(x=>!Object.hasOwn(x,'note')&&x.version==='1.0.0'&&x.permissions.length));
+ assert.ok(first.every(x=>!Object.hasOwn(x,'note')&&/^1\.[01]\.0$/.test(x.version)&&x.permissions.length));
+ assert.equal(first.length,28);assert.equal(first.find(x=>x.id==='anthropic-pptx').version,'1.1.0');
  assert.equal(r.set({id:'gmail-workflow',installed:false}).ok,true);
  assert.equal(r.set({id:'gmail-workflow',enabled:true}).ok,false);
  assert.equal(r.set({id:'gmail-workflow',installed:true,enabled:false}).ok,true);
@@ -187,15 +188,125 @@ test('installed Visual Explanations exposes the exact production graph schema an
  const task='Draw a diagram explaining a dependency hierarchy using SVG';
  const details=r.guidanceDetails(task);
  const active=details.entries.find(x=>x.id==='aimagic-visual-explanations');
- assert.ok(active);assert.ok(active.fragment.includes(VISUAL_FORMAT_GUIDANCE));assert.ok(CHAT_VISUAL_NOTE.includes(DIAGRAM_SPEC_GUIDANCE));
- assert.ok(active.fragment.includes(DIAGRAM_EXAMPLE));assert.ok(parseDiagramSpec(DIAGRAM_EXAMPLE));
+ assert.ok(active);assert.match(active.fragment,/mandatory SVG-FIRST VISUAL ROUTING contract/);
+ const selected=r.select(task).find(x=>x.id==='aimagic-visual-explanations');
+ assert.ok(selected.note.includes(VISUAL_FORMAT_GUIDANCE));
+ assert.ok(CHAT_VISUAL_NOTE.includes(DIAGRAM_SPEC_GUIDANCE));
+ assert.ok(selected.note.includes(DIAGRAM_EXAMPLE));assert.ok(parseDiagramSpec(DIAGRAM_EXAMPLE));
  const svg=renderDiagramSpec(DIAGRAM_EXAMPLE);assert.ok(require('../chat-asset-download').validateSvg(svg));
  assert.equal((svg.match(/<polygon /g)||[]).length,2);
- assert.match(active.fragment,/2-20 objects/);assert.match(active.fragment,/1-26 objects/);
- assert.match(active.fragment,/10 levels, at most 5 nodes per level/);
- assert.match(active.fragment,/No cycles/);assert.match(active.fragment,/no comments, prose, trailing commas or extra properties/);
+ assert.match(selected.note,/2-20 objects/);assert.match(selected.note,/1-26 objects/);
+ assert.match(selected.note,/10 levels, at most 5 nodes per level/);
+ assert.match(selected.note,/No cycles/);assert.match(selected.note,/no comments, prose, trailing commas or extra properties/);
+ const {composeAssistantInstruction}=require('../flow-assistant-answer-policy');
+ const composed=composeAssistantInstruction({notes:[CHAT_VISUAL_NOTE],skillGuidance:details.text});
+ assert.equal(composed.split(VISUAL_FORMAT_GUIDANCE).length-1,1);
+ assert.ok(composed.includes(active.fragment));
  for(const prompt of ['Show me the SVG source code','Write Mermaid source code','Create a PDF with a diagram'])assert.ok(!r.guidanceDetails(prompt).entries.some(x=>x.id==='aimagic-visual-explanations'));
  const deck=r.guidanceDetails('Create an editable PPTX showing the service hierarchy','pptx');
  assert.ok(deck.entries.find(x=>x.id==='aimagic-visual-presentation')?.fragment.includes('Do not place chat flow-svg fences'));
  assert.ok(!deck.entries.some(x=>x.id==='aimagic-visual-explanations'));
+});
+
+
+test('all seven native format skills select compatible rich and basic output guidance',async()=>{
+ const r=fixture().registry;
+ const files=require('../chat-artifacts');
+ const targets=[
+  ['Create a downloadable PDF report about accessibility','pdf','anthropic-pdf'],
+  ['Create an editable DOCX proposal','docx','anthropic-docx'],
+  ['Create a professional editable PowerPoint deck','pptx','anthropic-pptx'],
+  ['Create a downloadable Excel project tracker with two sheets, 12 sample tasks, formulas and a useful chart','xlsx','anthropic-xlsx'],
+  ['Export the results as a CSV file','csv','aimagic-csv-file'],
+  ['Make a plain text file with the instructions','txt','aimagic-txt-file'],
+  ['Create a JSON file with typed records','json','aimagic-json-file']
+ ];
+ for(const [request,format,id] of targets){
+   assert.ok(r.select(request).some(s=>s.id===id),request);
+   const details=r.guidanceDetails(request,format);
+   assert.ok(details.entries.some(s=>s.id===id),format);
+   assert.ok(Buffer.byteLength(details.text,'utf8')<=3500);
+   assert.match(files.artifactInstruction(format,details.text),/DELIVERABLE QUALITY/);
+   r.set({id,enabled:false});
+   assert.ok(!r.guidanceDetails(request,format).entries.some(s=>s.id===id));
+   r.set({id,enabled:true});
+ }
+ // Native basic formats render actual data buffers, not pretend URLs/files.
+ const fixtures=[
+  ['csv',{filename:'rows.csv',headers:['Name','Count','Code'],rows:[['Example',2,'001'],['Risk',0,'=unsafe']]},x=>{assert.match(x,/\"001\"/);assert.match(x,/\"'=unsafe\"/);}],
+  ['txt',{filename:'notes.txt',text:'Complete instructions\n1. Prepare\n2. Review'},x=>assert.equal(x,'Complete instructions\n1. Prepare\n2. Review')],
+  ['json',{filename:'data.json',data:{records:[{id:'001',count:2,known:true,missing:null}]}},x=>assert.deepEqual(JSON.parse(x),{records:[{id:'001',count:2,known:true,missing:null}]})]
+ ];
+ for(const [format,plan,verify] of fixtures){
+   const parsed=files.parsePlan(JSON.stringify(plan),format);
+   const buffer=await files.renderBuffer(parsed,format);
+   verify(buffer.toString('utf8'));
+ }
+});
+
+test('output guidance excludes input-only formats; research and meaningful supporting skills collaborate within budget',()=>{
+ const {registry:r}=fixture();
+ for(const [request,yes,no] of [
+  ['Summarize the PDF and create a DOCX report','anthropic-docx','anthropic-pdf'],
+  ['Read the PDF then make a PPT','anthropic-pptx','anthropic-pdf'],
+  ['Use my Excel spreadsheet to create a PDF','anthropic-pdf','anthropic-xlsx'],
+  ['Create a JSON file using this CSV','aimagic-json-file','aimagic-csv-file'],
+  ['Convert my xlsx file into a PDF','anthropic-pdf','anthropic-xlsx'],
+  ['Export this PDF as DOCX','anthropic-docx','anthropic-pdf'],
+  ['Turn attached Excel spreadsheet into PowerPoint','anthropic-pptx','anthropic-xlsx']
+ ]){
+  assert.ok(r.select(request).some(s=>s.id===yes),request);
+  assert.ok(!r.select(request).some(s=>s.id===no),request);
+ }
+ const multi=r.select('Create a PDF and a PowerPoint presentation on Java');
+ assert.ok(multi.some(s=>s.id==='anthropic-pdf')&&multi.some(s=>s.id==='anthropic-pptx'));
+ const request='Research current accessibility findings and create a professional PPTX report with brand guidelines and a color palette, using a poster style. Cite official sources and compare options in a decision document.';
+ const details=r.guidanceDetails(request,'pptx');
+ assert.deepEqual(details.entries.slice(0,2).map(s=>s.id),['aimagic-visual-presentation','anthropic-pptx']);
+ assert.ok(details.entries.some(s=>s.id==='aimagic-research-evidence'));
+ assert.ok(details.entries.some(s=>s.id==='anthropic-brand-guidelines'));
+ assert.ok(Buffer.byteLength(details.text,'utf8')<=3500);
+ assert.ok(details.entries.length<=5);
+ for(const e of details.entries)assert.ok(details.text.includes(e.fragment));
+ r.set({id:'aimagic-research-evidence',enabled:false});
+ assert.ok(!r.guidanceDetails(request,'pptx').entries.some(s=>s.id==='aimagic-research-evidence'));
+ assert.equal(r.guidanceDetails(request+' without using skills','pptx').text,'');
+ for(const prompt of ['Explain JSON objects','Write a Java program to read a JSON file','Summarize this quote: "Create a CSV file"','How do I parse a CSV?']){
+  assert.ok(!r.select(prompt).some(s=>/aimagic-(?:json|csv|txt)-file/.test(s.id)),prompt);
+ }
+});
+
+test('verified scoped connected skills distinguish read-only restrictions, app specificity and tool-free synthesis',()=>{
+ const r=fixture().registry;
+ const q='Compare Job Application Tracker spreadsheet with Gmail; read only; do not send emails or change spreadsheet.';
+ const implicit=r.systemNoteDetails(q,'',true);
+ assert.deepEqual(implicit.entries.map(x=>x.id),['gmail-workflow']);
+ const proven=r.systemNoteDetails(q,'',true,{verifiedToolkits:['googlesheets']});
+ assert.deepEqual(proven.entries.map(x=>x.id),['gmail-workflow','sheets-workflow']);
+ assert.match(proven.text,/Honor read-only/);
+ const synthesis=r.systemNoteDetails(q,'',true,{verifiedToolkits:['googlesheets'],stage:'synthesis'});
+ assert.deepEqual(synthesis.entries.map(s=>s.id),['gmail-workflow','sheets-workflow']);
+ assert.match(synthesis.text,/Use only the supplied verified/);
+ assert.match(synthesis.text,/Do not request more app reads or writes/);
+ assert.doesNotMatch(synthesis.text,/Search by exact spreadsheet name/);
+ assert.ok(!r.systemNoteDetails(q+' Do not read the spreadsheet.','',true,{verifiedToolkits:['googlesheets']}).entries.some(s=>s.id==='sheets-workflow'));
+ assert.deepEqual(r.systemNoteDetails('What is Java?','',true,{verifiedToolkits:['googlesheets']}).entries,[]);
+ r.set({id:'sheets-workflow',enabled:false});
+ assert.ok(!r.systemNoteDetails(q,'',true,{verifiedToolkits:['googlesheets']}).entries.some(s=>s.id==='sheets-workflow'));
+ const denied='Read my Google Sheets and compare Gmail. Do not send or modify Google Sheets.';
+ assert.ok(r.select(denied).some(s=>s.id==='gmail-workflow'));
+});
+
+test('base prompts preserve mandatory constraints, prefer full matched guidance over catalog, and skip overflowed fragments',()=>{
+ const {composeAssistantInstruction,assistantModeNote,CHAT_VISUAL_NOTE,ASSISTANT_PROMPT_MAX_BYTES}=require('../flow-assistant-answer-policy');
+ const {ARTIFACT_QUALITY_GUIDANCE}=require('../flow-artifact-quality');
+ const r=fixture().registry;
+ const details=r.guidanceDetails('Create an Excel tracker with researched current data and a color palette','xlsx');
+ const policy=composeAssistantInstruction({notes:[CHAT_VISUAL_NOTE,assistantModeNote({final:true})],skillGuidance:'x'.repeat(9000)+'\n'+details.text,catalog:'q'.repeat(10000)});
+ assert.ok(Buffer.byteLength(policy,'utf8')<=ASSISTANT_PROMPT_MAX_BYTES);
+ assert.ok(policy.includes(ARTIFACT_QUALITY_GUIDANCE));
+ assert.match(policy,/FINAL ANSWER ONLY: No new tool calls/);
+ assert.ok(policy.includes(details.entries[0].fragment));
+ assert.doesNotMatch(policy,/x{100}/);
+ assert.match(policy,/separate input sources from requested outputs/i);
 });

@@ -3,7 +3,7 @@
 // connected-app permissions. This classifier resolves ambiguous *local file*
 // intent; it does not authorize retrieval or execute any tool.
 const {planExplicitSourceLinks}=require('./chat-research-artifact');
-const TYPES={pptx:/\b(?:pptx?|powerpoint|slide deck|presentation)\b/i,pdf:/\bpdf\b/i,docx:/\b(?:docx|word document|word file)\b/i,xlsx:/\b(?:xlsx|excel workbook|excel sheet|spreadsheet)\b/i,csv:/\bcsv\b/i,txt:/\b(?:txt|text file)\b/i,json:/\bjson file\b/i};
+const TYPES={pptx:/\b(?:pptx?|powerpoint|slide deck|presentation)\b/i,pdf:/\bpdf\b/i,docx:/\b(?:docx|word document|word file)\b/i,xlsx:/\b(?:xlsx|(?:downloadable|editable)\s+excel|excel\s+(?:[\w-]+\s+){0,3}(?:sheet|workbook|spreadsheet|file|worksheet|tracker|dashboard|template|report|budget|schedule|table|planner|register)|spreadsheet)\b/i,csv:/\bcsv\b/i,txt:/\b(?:txt|text file)\b/i,json:/\bjson file\b/i};
 const INTENTS=new Set(['create_artifact','analyze_subject','write_code','ordinary_chat']);
 const SOURCES=new Set(['none','public','attached','private','mixed']);
 const COMPLEXITY=new Set(['small','multi_step','large']);
@@ -17,7 +17,7 @@ function artifactIntentCandidate(prompt){
  // Candidate gate saves model calls on ordinary questions; the semantic
  // result, not this vocabulary, determines ambiguous file intent.
  if(!/\b(?:create|make|produce|generate|deliver|provide|download|editable|export|convert|prepare|build|want|need|output|deliverables?|design|write|return)\b/i.test(text))return null;
- const strong=/\b(?:actual|downloadable|editable)\s+(?:(?:\d+|[a-z]+)[- ](?:page|slide)\s+)?(?:pptx?|powerpoint|presentation|pdf|docx|word document|xlsx|excel workbook|csv|text file)\b/i.test(text)||/^\s*#{1,6}\s*(?:\d+[.)]\s*)?(?:final\s+)?deliverables\s*:?\s*$/im.test(text);
+ const strong=/\b(?:actual|downloadable|editable)\s+(?:(?:\d+|[a-z]+)[- ](?:page|slide)\s+)?(?:pptx?|powerpoint|presentation|pdf|docx|word document|xlsx|excel|csv|text file)\b/i.test(text)||/^\s*#{1,6}\s*(?:\d+[.)]\s*)?(?:final\s+)?deliverables\s*:?\s*$/im.test(text);
  return {formats,strong};
 }
 const SCHEMA='{"primaryIntent":"create_artifact|analyze_subject|write_code|ordinary_chat","artifactType":"pptx|pdf|docx|xlsx|csv|txt|json|none","requestedDeliverables":["pptx"],"contentRequirements":["short requirement"],"designRequirements":["short requirement"],"externalSourceRequirements":"none|public|attached|private|mixed","estimatedTaskComplexity":"small|multi_step|large","requiredTools":["local_artifact"],"confidence":"high|low"}';

@@ -20,7 +20,7 @@ if(!process.versions.electron){
   const root=path.resolve(__dirname,'..'),w=new BrowserWindow({show:false,width:900,height:700,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,backgroundThrottling:false}});
   const user=(email)=>({authenticated:true,phase:'authenticated',email,baseUrl:'https://gateway.example.invalid'});
   let account=user('first@example.invalid'),callId='',conversationId='',serial=0;
-  const requestedIds=[];
+  const requestedIds=[],requestedHistory=[];
   const card={id:'a1b2c3d4-e5f6-47ab-88ab-0123456789ab',name:'voice-fixture.pdf',format:'pdf',bytes:1024,expiresAt:Date.now()+60000};
   const send=e=>w.webContents.send('voice:event',e);
   const state=(s)=>send({type:'state',state:s,chatId:callId,conversationId,muted:false,busy:false});
@@ -29,7 +29,7 @@ if(!process.versions.electron){
    'auth:session-status':()=>account,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
    'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
    'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,enabled:false,available:true}),
-   'dictation:status':()=>({state:'hidden'}),'voice:start':requested=>{requestedIds.push(requested??null);callId='voice-test-'+(++serial);conversationId=requested||require('node:crypto').randomUUID();state('listening');return{ok:true,chatId:callId,conversationId}},
+   'dictation:status':()=>({state:'hidden'}),'voice:start':(requested,history)=>{requestedIds.push(requested??null);requestedHistory.push(history??null);callId='voice-test-'+(++serial);conversationId=requested||require('node:crypto').randomUUID();state('listening');return{ok:true,chatId:callId,conversationId}},
    'chat:file-info':id=>account.email==='first@example.invalid'&&id===card.id?card:null,
    'voice:end':()=>{state('idle');return{ok:true}},'voice:mute':()=>({ok:true}),
   };
@@ -116,6 +116,36 @@ if(!process.versions.electron){
   await run("document.getElementById('voice-end').click()");await wait("liveVoiceState==='idle'");
   await changeAccount(user('first@example.invalid'));
   await run('openConversation('+JSON.stringify(voiceId)+')');await wait("document.querySelector('.generated-file strong')?.textContent==="+JSON.stringify(card.name));assert.equal(await run("document.querySelectorAll('.generated-file').length"),1);
+  // A typed conversation must remain the same scoped conversation when
+  // today's Live session starts. Shared workflow events render exactly like
+  // typed activity/files and persist independently of the native captions.
+  const typedId=require('node:crypto').randomUUID();
+  await run('conversations.unshift({id:'+JSON.stringify(typedId)+',chatOwner:historyOwner,title:"Typed Java",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),messages:[{role:"user",text:"Typed prior request"},{role:"model",text:"Typed prior answer"}]});writePrivateVoiceHistory();openConversation('+JSON.stringify(typedId)+')');
+  await start();
+  assert.equal(await run('activeConversationId'),typedId);assert.equal(requestedIds.at(-1),typedId);
+  assert.deepEqual(requestedHistory.at(-1),[{role:'user',text:'Typed prior request'},{role:'model',text:'Typed prior answer'}]);
+  const prompt='Create a detailed Java Streams PDF';
+  caption('input','10',prompt);commit('input','10',prompt);
+  const workflowId='voice-new-workflow-1';
+  send({type:'workflow-start',chatId:callId,id:workflowId,entryId:'10',text:prompt});
+  await wait("pendingChat?.voiceWorkflow==="+JSON.stringify(workflowId));
+  const wf=(channel,value,id=workflowId)=>send({type:'workflow-event',chatId:callId,id,channel,value});
+  wf('chat:tool-activity',{id:'skill-pdf',label:'Skill selected: PDF',kind:'skill',phase:'finish',status:'done'});
+  wf('chat:tool-activity',{id:'build-pdf',label:'Create PDF file',phase:'start'});
+  wf('chat:tool-activity',{id:'build-pdf',label:'Create PDF file',phase:'finish',status:'done',durationMs:1200});
+  wf('chat:chunk','Created PDF.');
+  wf('chat:file',card,'stale-workflow');
+  wf('chat:file',card);
+  wf('chat:done','Created PDF.');
+  await wait("chatStreaming===false&&conversations.find(c=>c.id==="+JSON.stringify(typedId)+")?.messages.length===4");
+  const saved=(await getScoped()).find(c=>c.id===typedId);
+  assert.deepEqual(saved.messages.map(m=>m.text),['Typed prior request','Typed prior answer',prompt,'Created PDF.']);
+  assert.deepEqual(saved.messages.at(-1).fileIds,[card.id]);assert.equal(saved.messages.at(-1).activity.steps.length,2);
+  assert.equal(await run("document.querySelectorAll('.generated-file').length"),1);
+  await run("document.getElementById('voice-end').click()");await wait("liveVoiceState==='idle'");
+  await run('openConversation('+JSON.stringify(typedId)+')');
+  await wait("document.querySelector('.generated-file strong')?.textContent==="+JSON.stringify(card.name));
+  assert.equal(await run("document.querySelectorAll('.generated-file').length"),1);
   await run("document.getElementById('chat-history-clear').click()");
   await wait("conversations.length===0");
   assert.deepEqual(JSON.parse(await run('localStorage.getItem('+JSON.stringify(ownerKey)+')')),[]);

@@ -131,7 +131,7 @@ test('comparison inputs stay scoped to Gmail and a unique spreadsheet, output de
    scope.record('GOOGLESHEETS_GET_SHEET_NAMES',{sheet_names:['Applications','Interviews']});
    assert.equal(allows('GOOGLESHEETS_VALUES_GET',{spreadsheet_id:'1',range:'Applications!A1:X1000'}),false);
    assert.equal(allows('GOOGLESHEETS_VALUES_GET',{spreadsheet_id:'1',range:'Applications!A1:L100'}),!duplicate);
-   scope.record('GOOGLESHEETS_VALUES_GET',{range:'Tracker',values:[['Company','Status','Notes'],['Meridian','Applied','Private'],['Private','Hidden']]});
+   scope.record('GOOGLESHEETS_VALUES_GET',{range:'Applications!A1:L100',values:[['Company','Status','Notes'],['Meridian','Applied','Private'],['Private','Hidden']]});
    const evidence=scope.evidence();assert.equal(evidence.length,duplicate?0:2);
    assert.doesNotMatch(JSON.stringify(evidence),/Hidden|Private/);
  }

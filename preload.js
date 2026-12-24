@@ -104,7 +104,7 @@ contextBridge.exposeInMainWorld('api', {
 
 // Live Voice (plan phase 3). Main owns the call, the microphone and every approval. This only sends clicks and shows state.
 contextBridge.exposeInMainWorld('voiceApi', {
-  start: conversationId => ipcRenderer.invoke('voice:start',conversationId),
+  start: (conversationId,history) => ipcRenderer.invoke('voice:start',conversationId,history),
   end: () => ipcRenderer.invoke('voice:end'),
   mute: (muted) => ipcRenderer.invoke('voice:mute', muted === true),
   interrupt: () => ipcRenderer.invoke('voice:interrupt'),

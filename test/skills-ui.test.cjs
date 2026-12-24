@@ -56,7 +56,7 @@ if(!process.versions.electron){
   };
   await w.loadFile(path.join(root,'index.html'));await wait(()=>document.getElementById('aiMagic-chat-input').checkVisibility()&&!document.getElementById('auth-gate').checkVisibility());
   await run(()=>document.getElementById('skills-nav').click());
-  await wait(()=>document.querySelectorAll('.skill-card').length===24&&document.getElementById('skills-nav').getAttribute('aria-current')==='page');
+  await wait(()=>document.querySelectorAll('.skill-card').length===28&&document.getElementById('skills-nav').getAttribute('aria-current')==='page');
   await w.webContents.executeJavaScript("applyTheme('coatcard-dark')");await delay(240);await shot('marketplace-wide');
   assert.ok(await run(()=>document.querySelector('[data-skill-id="notion-notes"]').textContent.includes('Installed · Enabled')));
   assert.equal(changed.length,0);
@@ -86,9 +86,9 @@ if(!process.versions.electron){
   await run(()=>{const s=document.getElementById('skills-search');s.value='missing fixture';s.dispatchEvent(new Event('input'))});
   assert.ok(await run(()=>document.getElementById('skills-list').textContent.includes('No matching skills')));
   await run(()=>{const s=document.getElementById('skills-search');s.value='';s.dispatchEvent(new Event('input'));document.getElementById('skills-installed').click()});
-  await wait(()=>document.querySelectorAll('.skill-card').length===23);
+  await wait(()=>document.querySelectorAll('.skill-card').length===27);
   await w.loadFile(path.join(root,'index.html'));await wait(()=>document.getElementById('aiMagic-chat-input').checkVisibility()&&!document.getElementById('auth-gate').checkVisibility());
-  await run(()=>document.getElementById('skills-nav').click());await wait(()=>document.querySelectorAll('.skill-card').length===24);
+  await run(()=>document.getElementById('skills-nav').click());await wait(()=>document.querySelectorAll('.skill-card').length===28);
   assert.ok(await run(()=>document.querySelector('[data-skill-id="gmail-workflow"]').textContent.includes('Installed · Disabled')));
   await run(()=>document.querySelector('[data-skill-id="gmail-workflow"] button').click());
   const palettes=['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast'];
@@ -119,7 +119,7 @@ if(!process.versions.electron){
   await wait(()=>document.getElementById('skills-list').textContent.includes('Sign in')&&document.getElementById('skills-detail').hidden);
   release();defer=null;await delay(100);assert.equal(await run(()=>document.querySelectorAll('.skill-card').length),0);
   auth=user('second@example.invalid');w.webContents.send('auth:session-changed',auth);
-  await wait(()=>document.querySelectorAll('.skill-card').length===24);
+  await wait(()=>document.querySelectorAll('.skill-card').length===28);
   assert.ok(await run(()=>document.querySelector('[data-skill-id="gmail-workflow"]').textContent.includes('Enabled')));
   assert.equal(changed.length,3);
   await run(()=>document.getElementById('skills-anthropic').click());
@@ -140,7 +140,7 @@ if(!process.versions.electron){
   await wait(()=>document.querySelector('[data-skill-id="anthropic-frontend-design"] .skill-toggle')?.textContent==='Enable');
   assert.deepEqual(changed.at(-1),{id:'anthropic-frontend-design',enabled:false});
   await run(()=>document.getElementById('skills-enabled').click());
-  await wait(()=>document.querySelectorAll('.skill-card').length===23);
+  await wait(()=>document.querySelectorAll('.skill-card').length===27);
   assert.equal(external,0);w.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
 }
