@@ -26,4 +26,6 @@ test('negative styling constraints in original masterclass prompt keep real Powe
  assert.ok(r.guidance('Create a PDF. Do not use a generic corporate PDF template.','pdf').includes('PDF guidance'));
  assert.equal(r.guidance('Create a PowerPoint without using the PowerPoint skill','pptx').includes('PowerPoint · PPTX guidance:'),false);
  assert.equal(r.guidance('Make a PDF. Do not use PDF.','pdf').includes('PDF guidance:'),false);
+ for(const constraint of ['Do not use PDF as a source.','Do not use PDF code examples.','Do not use the PDF file.','Do not use a generic PDF template.'])assert.ok(r.guidance('Create a PDF. '+constraint,'pdf').includes('PDF guidance:'),constraint);
+ assert.ok(r.guidanceDetails('Create a PowerPoint. Do not use a PowerPoint file.','pptx').entries.some(x=>x.id==='aimagic-visual-presentation'));
 });

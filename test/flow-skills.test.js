@@ -103,6 +103,32 @@ test('automatic selection applies relevant guidance without a skill keyword, wit
  r.set({id:'anthropic-frontend-design',enabled:false});assert.deepEqual(r.select('Make a good-looking website for a bakery'),[]);
 });
 
+test('bare negative use excludes a format without disabling requested output for file, template or source constraints',()=>{
+ const {registry:r}=fixture();
+ const cases=[
+  ['Make a PDF. Do not use PDF.','pdf','anthropic-pdf',false],
+  ['Make a PDF without using PDF format','pdf','anthropic-pdf',false],
+  ['Make a PDF; do not use PDF code examples','pdf','anthropic-pdf',true],
+  ['Make a PDF; avoid a corporate PDF template','pdf','anthropic-pdf',true],
+  ["Make a PDF report; don't use PDF as a source",'pdf','anthropic-pdf',true],
+  ["Make a PDF report; don't use the PDF",'pdf','anthropic-pdf',true],
+  ['Create a PDF; do not use PDF file','pdf','anthropic-pdf',true],
+  ['Create a PPTX deck; do not use PowerPoint','pptx','anthropic-pptx',false],
+  ['Create a PPTX deck; do not use PowerPoint','pptx','aimagic-visual-presentation',false],
+  ['Create a PowerPoint deck; do not use a powerpoint file','pptx','anthropic-pptx',true],
+  ['Create a PowerPoint deck; do not use a powerpoint file','pptx','aimagic-visual-presentation',true],
+  ['Create a PowerPoint deck; do not use a corporate powerpoint template','pptx','anthropic-pptx',true],
+  ['Create a PowerPoint deck without using the PowerPoint skill','pptx','anthropic-pptx',false],
+  ['Create a DOCX report; do not use DOCX','docx','anthropic-docx',false],
+  ['Create a DOCX report; do not use Word file','docx','anthropic-docx',true],
+  ['Create an XLSX workbook; avoid using XLSX format','xlsx','anthropic-xlsx',false],
+  ['Create an XLSX workbook; do not use an Excel file as source','xlsx','anthropic-xlsx',true],
+ ];
+ for(const [prompt,format,id,expected] of cases){
+  assert.equal(r.guidanceDetails(prompt,format).entries.some(s=>s.id===id),expected,prompt+' / '+id);
+ }
+});
+
 test('typed and Quick Ask request policies inject matched static guidance and preserve no-tool capabilities',()=>{
  const {registry:r}=fixture();
  const {composeAssistantInstruction,assistantModeNote}=require('../flow-assistant-answer-policy');
