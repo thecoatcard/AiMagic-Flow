@@ -93,6 +93,13 @@ test('automatic selection applies relevant guidance without a skill keyword, wit
  assert.equal(r.guidance('Make Java study notes without using skills','pdf'),'');
  assert.equal(r.guidance('Make Java study notes without any skills','pdf'),'');
  assert.equal(r.select('Make a PDF without using the PDF skill').some(s=>s.id==='anthropic-pdf'),false);
+ assert.equal(r.select('Create a PowerPoint deck; do not use a powerpoint file').some(s=>s.id==='anthropic-pptx'),true);
+ assert.ok(r.guidance('Create a PowerPoint deck; do not use a powerpoint file','pptx'));
+ assert.equal(r.select("Make a PDF report; don't use the PDF as a source").some(s=>s.id==='anthropic-pdf'),true);
+ assert.equal(r.select("Make a PDF report; don't use the PDF").some(s=>s.id==='anthropic-pdf'),true);
+ assert.equal(r.select('Make a PDF report without using a PDF file').some(s=>s.id==='anthropic-pdf'),true);
+ assert.equal(r.select('Create a deck, do not create a PDF').some(s=>s.id==='anthropic-pdf'),false);
+ assert.equal(r.select('Summarize notes, no PowerPoint').some(s=>s.id==='anthropic-pptx'),false);
  r.set({id:'anthropic-frontend-design',enabled:false});assert.deepEqual(r.select('Make a good-looking website for a bakery'),[]);
 });
 

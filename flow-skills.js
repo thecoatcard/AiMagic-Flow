@@ -50,7 +50,7 @@ function excluded(s,text) {
    // For document skills accept an explicit skill reference or a direct bare
    // format object, rather than any matching noun anywhere in the clause.
    if(s.category==='Documents'&&!/\bskills?\b/i.test(clause)){
-     const object=clause.trim().replace(/^(?:(?:use|using|apply|applying|load|loading|enable|create|make|generate|export|produce|write|save)\s+)?(?:(?:an?|the|any)\s+)?/i,'');
+     const object=clause.trim().replace(/^(?:(?:apply|applying|load|loading|enable|create|make|generate|export|produce|write|save)\s+)?(?:(?:an?|the|any)\s+)?/i,'');
      const format=s.trigger?.exec(object);
      if(!format||format.index!==0||!/^\s*(?:(?:files?|format|presentation|slide deck|document|workbook|spreadsheet)\s*)?$/i.test(object.slice(format[0].length)))continue;
    }
