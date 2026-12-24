@@ -106,6 +106,7 @@ export interface FlowEngineOptions {
     refresh?: () => Promise<string | null>;
   };
   onQuickAskStart?: () => void;
+  onPrivateClipboardUncertain?: () => void;
   onQuickAskStatus?: (status: unknown) => void;
   onQuickAskAnswer?: (question: string, answer: string) => void;
   reviewQuickAsk?: () => boolean | undefined;
@@ -306,12 +307,15 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       })),
     done: (id: string) => {const lease=requireLease();memory.set(clearReminder(memory.get(lease),id,new Date()),lease);},
     snooze: (id: string) => {const lease=requireLease();memory.set(snoozeReminder(memory.get(lease),id,new Date(),10),lease);},
-  }, () => !liveVoice && !chatVoice && !debugStt && dictation.state==='idle');
+  }, () => !liveVoice && !chatVoice && !debugStt && dictation.state==='idle', {
+    getOwnerLease:ownerAt,isOwnerCurrent:(lease:any)=>opts.owner?.session.isCurrent(lease)===true,
+    copyOwnedText:(text:string,lease:any)=>inserter.copyTextOwned(text,()=>opts.owner?.session.isCurrent(lease)===true),
+  });
   // Load the answer card while the app is idle, so the first answer shows at once.
   setTimeout(() => answers.warm(), 2000).unref?.();
   const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
   const inserter=new Inserter(()=>{const generation=account;return ()=>generation===account&&signedIn();},
-    (current:any,work:any)=>opts.owner?.session.effect(current,work)??work(),(work:any)=>opts.owner?.session.cleanup(work)??work());
+    (current:any,work:any)=>opts.owner?.session.effect(current,work)??work(),(work:any)=>opts.owner?.session.cleanup(work)??work(),()=>opts.onPrivateClipboardUncertain?.());
   let status = { state: 'hidden', canCopy: false, canRetry: false };
   const showStatus = (s: any) => {
     status = { ...s, canCopy: Boolean(dictation.canCopy), canRetry: Boolean(dictation.recovery) };

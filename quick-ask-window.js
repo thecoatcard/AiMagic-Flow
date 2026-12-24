@@ -24,9 +24,10 @@ function boundsFor(anchor, area, preferred = MAX_SIZE) {
 
 // Trusted, dedicated window. It exposes only decisions for the currently pending
 // Quick Ask card, cancellation, and the visible answer's Copy/Read controls.
-function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, anchor, theme, state, decide,
-  cancel, speak, stopSpeech, onUnavailable = () => {} }) {
+function createQuickAskWindow({ BrowserWindow, ipcMain, screen, anchor, theme, state, decide,
+  cancel, speak, stopSpeech, getOwnerLease=()=>null, isOwnerCurrent=()=>false, copyOwnedText=()=>false, onUnavailable = () => {} }) {
   let win = null, ready = false, view = null, lastResult = null, suppressed = false;
+  let resultOwner=null;
   let focusPending = false, desiredSize = COMPACT_SIZE, layoutRevision = 0;
   const rendererOwn = e => !!win && !win.isDestroyed() && ready
     && e?.sender === win.webContents && e?.senderFrame === win.webContents.mainFrame;
@@ -101,10 +102,10 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
     view = null;
     if (win && !win.isDestroyed()) win.hide();
   }
-  function reset() { close(); lastResult = null; }
+  function reset() { close(); lastResult = null; resultOwner=null; }
   function begin() {
     stopSpeech?.();
-    suppressed = false; lastResult = null; desiredSize = COMPACT_SIZE;
+    suppressed = false; lastResult = null; resultOwner=getOwnerLease(); desiredSize = COMPACT_SIZE;
     view = { kind:'working', status:'Listening' };
     notify(snapshot()); hideProgress();
   }
@@ -141,7 +142,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
     notify(snapshot()); show();
   }
   function review() {
-    if (!lastResult) return false;
+    if (!lastResult || !isOwnerCurrent(resultOwner)) return false;
     suppressed = false;
     view = lastResult;
     notify(snapshot()); show(true);
@@ -167,14 +168,14 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
     return { ok: decide(action.id, action.decision, action.trust === true, active.id) === true };
   });
   ipcMain.handle('quick-ask-panel:close', e => { if (!own(e)) return false; close(); return true; });
-  ipcMain.handle('quick-ask-panel:copy', e => {
-    if (!own(e) || view?.kind !== 'result') return false;
-    clipboard.writeText(view.answer); return true;
+  ipcMain.handle('quick-ask-panel:copy', (e, revision) => {
+    if (!own(e) || revision!==layoutRevision || view?.kind !== 'result' || !isOwnerCurrent(resultOwner)) return false;
+    return copyOwnedText(view.answer,resultOwner);
   });
-  ipcMain.handle('quick-ask-panel:speak', e => {
-    if (!own(e) || view?.kind !== 'result') return false;
+  ipcMain.handle('quick-ask-panel:speak', (e, revision) => {
+    if (!own(e) || revision!==layoutRevision || view?.kind !== 'result' || !isOwnerCurrent(resultOwner)) return false;
     const result = view;
-    return !!speak?.(result.answer, error => { if (view === result && !suppressed) send({ type:'speech-ended', ...(error==='unavailable'&&{error}) }); });
+    return !!speak?.(result.answer, error => { if (view === result && !suppressed && isOwnerCurrent(resultOwner)) send({ type:'speech-ended', ...(error==='unavailable'&&{error}) }); });
   });
   ipcMain.handle('quick-ask-panel:stop-speech', e => { if (!own(e)) return false; stopSpeech?.(); return true; });
   return { begin, status, event, answer, focus: () => show(true), review, reset, themeChanged: () => notify({type:'theme',theme:theme()}) };

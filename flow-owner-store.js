@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),{createHash,randomUUID}=require('node:crypto');
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const MAX=16*1024*1024;
-const kinds=new Set(['memory','history','usage','personal']);
+const kinds=new Set(['memory','history','usage','personal','export-journal']);
 const legacyNames=new Set(['memory.json','history.json','usage.json','flow-config.json']);
 const unavailable=()=>Object.assign(Error('Secure local storage is unavailable or damaged. Existing data was preserved.'),{code:'FLOW_PRIVATE_STORAGE'});
 function directory(dir){
@@ -55,6 +55,20 @@ function createOwnerStore({root,session,crypto,beforeExportPublish}){
       remove(){const {file,data}=read();if(data===null)return false;session.requireCurrent(lease);fs.unlinkSync(file);return true;},
     });
   }
+  const validEntry=e=>!!e&&typeof e.tmp==='string'&&typeof e.target==='string'&&path.isAbsolute(e.tmp)&&path.isAbsolute(e.target)&&path.dirname(e.tmp)===path.dirname(e.target)&&e.tmp!==e.target&&/^\.flow-export-[0-9a-f-]{36}\.tmp$/i.test(path.basename(e.tmp))&&/^\d+$/.test(e.dev)&&/^[1-9]\d*$/.test(e.ino);
+  const journal=lease=>bind(lease,'export-journal',v=>Array.isArray(v)&&v.length<=20&&v.every(validEntry));
+  function removeOwnExport(entry){
+    let st;try{st=fs.lstatSync(entry.tmp,{bigint:true});}catch(e){if(e.code==='ENOENT')return true;throw e;}
+    if(!st.isFile()||st.isSymbolicLink()||String(st.dev)!==entry.dev||String(st.ino)!==entry.ino)return false;
+    fs.unlinkSync(entry.tmp);return true;
+  }
+  function cleanupInterruptedExports(lease){
+    const records=journal(lease),entries=records.get()||[],remaining=[];
+    for(const entry of entries){session.requireCurrent(lease);if(!removeOwnExport(entry))remaining.push(entry);}
+    if(entries.length!==remaining.length)records.put(remaining);
+    if(remaining.length)throw unavailable();
+  }
+  let exporting=false;
   async function exportOwned(lease,target,bytes){
     session.requireCurrent(lease);
     if(typeof target!=='string'||!path.isAbsolute(target)||!Buffer.isBuffer(bytes)||bytes.length>MAX)throw unavailable();
@@ -62,16 +76,31 @@ function createOwnerStore({root,session,crypto,beforeExportPublish}){
     // Stage privately, publish atomically only while the same lease is valid,
     // and never remove an existing target when the session changes.
     return session.effect(()=>session.isCurrent(lease),async()=>{
+      if(exporting)throw unavailable();exporting=true;
       const tmp=path.join(path.dirname(target),'.flow-export-'+randomUUID()+'.tmp');
+      let entry=null,created=false;
       try{
-        const fd=await fs.promises.open(tmp,'wx',0o600);
-        try{await fd.writeFile(bytes);await fd.sync();}finally{await fd.close();}
+        cleanupInterruptedExports(lease);
+        const fd=await fs.promises.open(tmp,'wx',0o600);created=true;
+        try{
+          const st=await fd.stat({bigint:true});entry={tmp,target,dev:String(st.dev),ino:String(st.ino)};
+          if(!validEntry(entry))throw unavailable();
+          const records=journal(lease);records.put([...(records.get()||[]),entry]);
+          await fd.writeFile(bytes);await fd.sync();
+        }finally{await fd.close();}
         if(beforeExportPublish)await beforeExportPublish();
         session.requireCurrent(lease);fs.renameSync(tmp,target);return true;
-      }finally{try{fs.unlinkSync(tmp);}catch{}}
+      }finally{
+        try{
+          if(entry?removeOwnExport(entry):created?(fs.unlinkSync(tmp),true):true){
+            if(entry&&session.isCurrent(lease)){const records=journal(lease);records.put((records.get()||[]).filter(x=>x.tmp!==tmp));}
+          }
+        }catch{/* An encrypted journal entry is retained for exact owner recovery. */}
+        exporting=false;
+      }
     });
   }
-  return {bind,exportOwned};
+  return {bind,exportOwned,cleanupInterruptedExports};
 }
 // Device-owner recovery is deliberately separate from account-bound store. No
 // automatic assignment or discovery of archive content from the normal account UI.

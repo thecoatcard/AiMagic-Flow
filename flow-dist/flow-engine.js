@@ -27057,27 +27057,34 @@ var MAX_COPY = 1e5;
 var clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 var AnswerWindow = class {
   /** `anchor` returns the centre of the floating icon, which the card grows from. */
-  constructor(anchor, reminders, canSpeak = () => true) {
+  constructor(anchor, reminders, canSpeak = () => true, owner = {}) {
+    this.owner = owner;
     this.anchor = anchor;
     this.reminders = reminders;
     const mine = (e2) => !!this.win && e2.sender === this.win.webContents && e2.senderFrame === this.win.webContents.mainFrame;
+    const current3 = (e2) => mine(e2) && this.mode !== "none" && owner.isOwnerCurrent?.(this.displayLease) === true;
+    const copy = (text) => {
+      void Promise.resolve(owner.copyOwnedText?.(text, this.displayLease)).catch(() => {
+      });
+    };
     const isBox = (b) => typeof b === "object" && b !== null && ["left", "top", "width", "height"].every((k) => Number.isFinite(b[k]));
     import_electron5.ipcMain.on("answer:rect", (e2, b) => {
       if (!mine(e2) || !isBox(b)) return;
       this.box = b;
       if (!this.moved) this.placeCard();
     });
-    import_electron5.ipcMain.on("answer:copy", (e2) => mine(e2) && import_electron5.clipboard.writeText(this.answer));
+    import_electron5.ipcMain.on("answer:copy", (e2) => current3(e2) && copy(this.displayText));
     import_electron5.ipcMain.on("answer:copy-text", (e2, text) => {
-      if (mine(e2) && typeof text === "string") import_electron5.clipboard.writeText(text.slice(0, MAX_COPY));
+      if (current3(e2) && typeof text === "string") copy(text.slice(0, MAX_COPY));
     });
     import_electron5.ipcMain.on("answer:speak", (e2) => {
-      if (!mine(e2)) return;
+      if (!current3(e2)) return;
+      const lease = this.displayLease, win = this.win;
       const ended = () => {
-        if (this.win && !this.win.isDestroyed()) this.win.webContents.send("answer:speech-end");
+        if (this.win === win && !win.isDestroyed() && owner.isOwnerCurrent?.(lease)) win.webContents.send("answer:speech-end");
       };
       if (!canSpeak()) return ended();
-      if (!speak(spokenText(this.answer), ended, "answer-window")) ended();
+      if (!speak(spokenText(this.displayText), ended, "answer-window")) ended();
     });
     import_electron5.ipcMain.on("answer:stop", (e2) => mine(e2) && stopSpeaking("answer-window"));
     import_electron5.ipcMain.on("answer:close", (e2) => mine(e2) && this.close());
@@ -27111,11 +27118,11 @@ var AnswerWindow = class {
     });
     import_electron5.ipcMain.on(
       "reminder:done",
-      (e2) => mine(e2) && this.act(() => this.reminders.done(this.current))
+      (e2) => current3(e2) && this.act(() => this.reminders.done(this.current))
     );
     import_electron5.ipcMain.on(
       "reminder:snooze",
-      (e2) => mine(e2) && this.act(() => this.reminders.snooze(this.current))
+      (e2) => current3(e2) && this.act(() => this.reminders.snooze(this.current))
     );
   }
   anchor;
@@ -27172,6 +27179,8 @@ var AnswerWindow = class {
   }
   resetOwner() {
     this.close();
+    this.displayLease = null;
+    this.displayText = "";
     this.answer = "";
     this.current = "";
     this.dragFrom = null;
@@ -27188,6 +27197,8 @@ var AnswerWindow = class {
     stopSpeaking("answer-window");
     this.cancelHide();
     this.mode = "none";
+    this.displayLease = null;
+    this.displayText = "";
     this.current = "";
     this.moved = null;
     this.gate?.release();
@@ -27266,10 +27277,13 @@ var AnswerWindow = class {
     if (!this.win || this.win.isDestroyed()) this.create();
   }
   send(payload) {
+    const lease = this.owner.getOwnerLease?.();
+    this.displayLease = lease;
+    this.displayText = payload.answer;
     const win = this.win && !this.win.isDestroyed() ? this.win : this.create();
     if (!this.moved) this.placeCard();
     void this.ready?.then(() => {
-      if (win !== this.win || win.isDestroyed()) return;
+      if (win !== this.win || win.isDestroyed() || this.displayLease !== lease || this.mode === "none") return;
       win.webContents.send("answer:show", { ...payload, ...this.lastPlaced });
       win.showInactive();
     });
@@ -28560,10 +28574,12 @@ async function captureSnapshot() {
   return version === clipboardVersion() ? { saved, version, at: Date.now() } : null;
 }
 var Inserter = class {
-  constructor(captureGuard = () => () => true, runEffect = (_current, work) => work(), runCleanup = (work) => work()) {
+  constructor(captureGuard = () => () => true, runEffect = (_current, work) => work(), runCleanup = (work) => work(), onCopyUncertain = () => {
+  }) {
     this.captureGuard = captureGuard;
     this.runEffect = runEffect;
     this.runCleanup = runCleanup;
+    this.onCopyUncertain = onCopyUncertain;
   }
   resetOwner() {
     this.prepared = null;
@@ -28656,12 +28672,14 @@ var Inserter = class {
       const saved = await this.takeSnapshot();
       this.checkGuard(current3);
       const before = clipboardVersion();
+      if (!Number.isInteger(before)) return false;
       await import_electron32.clipboard.writeText(text);
       if (this.pending) clearTimeout(this.pending.timer);
       this.pending = null;
       const version = clipboardVersion();
       if (current3()) return true;
-      if (Number.isInteger(before) && Number.isInteger(version) && version - before >>> 0 === 1 && await import_electron32.clipboard.readText() === text && clipboardVersion() === version) await restore(saved);
+      if (Number.isInteger(version) && version - before >>> 0 === 1 && await import_electron32.clipboard.readText() === text && clipboardVersion() === version) await restore(saved);
+      else if (await import_electron32.clipboard.readText() === text) this.onCopyUncertain();
       return false;
     }));
   }
@@ -29412,7 +29430,11 @@ function startFlowEngine(opts = {}) {
       const lease = requireLease();
       memory.set(snoozeReminder(memory.get(lease), id, /* @__PURE__ */ new Date(), 10), lease);
     }
-  }, () => !liveVoice && !chatVoice && !debugStt && dictation.state === "idle");
+  }, () => !liveVoice && !chatVoice && !debugStt && dictation.state === "idle", {
+    getOwnerLease: ownerAt,
+    isOwnerCurrent: (lease) => opts.owner?.session.isCurrent(lease) === true,
+    copyOwnedText: (text, lease) => inserter.copyTextOwned(text, () => opts.owner?.session.isCurrent(lease) === true)
+  });
   setTimeout(() => answers.warm(), 2e3).unref?.();
   const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
   const inserter = new Inserter(
@@ -29421,7 +29443,8 @@ function startFlowEngine(opts = {}) {
       return () => generation === account && signedIn();
     },
     (current3, work) => opts.owner?.session.effect(current3, work) ?? work(),
-    (work) => opts.owner?.session.cleanup(work) ?? work()
+    (work) => opts.owner?.session.cleanup(work) ?? work(),
+    () => opts.onPrivateClipboardUncertain?.()
   );
   let status = { state: "hidden", canCopy: false, canRetry: false };
   const showStatus = (s2) => {

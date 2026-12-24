@@ -197,6 +197,15 @@ const engineOwnerSession = createOwnerSession({
 const engineOwnerStore = require('./flow-owner-store').createOwnerStore({
   root:path.join(app.getPath('userData'),'private-engine-v1'),session:engineOwnerSession,crypto:safeStorage,
 });
+function invalidateEngineIdentityForRefresh(){
+  // A credential refresh can lose the authenticated account proof without a
+  // normal sign-out. Fence all old operations before publishing replacement auth.
+  sessionGuard.bump();refreshInFlight=null;
+  abortAllRuns();chatTitleGenerator.cancel();toolContinuations.clear();
+  resetEngineOwner();autoConsentGeneration++;flowApprovals.cancelAll('identity-change');
+  composioTools.clear();controlTool.clear();controlController.endSession('identity-change');
+  generatedFiles.clear();artifactOpener.clear();files.clearLongCheckpoints();
+}
 function resetEngineOwner(){
   verifiedEngineIdentity=null;engineOwnerSession.revoke();
   flowEngine?.resetSession();quickAsk?.cancelAll();quickAskPanel?.reset();readAloud.stop();void liveVoiceService?.end('account-change');
@@ -216,7 +225,7 @@ async function verifyRestoredEngineIdentity(){
 let ownerDrainInFlight=null;
 function syncEngineOwner(){
   const previous=engineOwnerSession.capture(),next=engineOwnerSession.sync();
-  if(previous!==next)flowEngine?.resetSession();
+  if(previous!==next){flowEngine?.resetSession();if(next){try{engineOwnerStore.cleanupInterruptedExports(next);}catch{showToast("An interrupted private export could not be cleaned safely. Review the selected export folder.");}}}
   flowEngine?.refreshOwner?.();
   if(!next&&hasGatewayAuth()&&verifiedEngineIdentity&&engineOwnerSession.hasEffects()&&!ownerDrainInFlight){
     ownerDrainInFlight=engineOwnerSession.drain().finally(()=>{
@@ -682,10 +691,10 @@ async function refreshGatewayAccessToken() {
       });
       // The user signed out or signed in again while this call was running. Drop the result.
       if (!sessionGuard.isCurrent(generation)) return null;
-      const priorOwner=engineOwnerSession.capture();
+      const priorOwner=verifiedEngineIdentity;
       const oldVerifiedId=verifiedEngineIdentity?.accountId||gatewayAuth.user?.accountId;
       if(oldVerifiedId&&refreshed.user?.accountId&&oldVerifiedId!==refreshed.user.accountId){revokeLocalSession();return null;}
-      if(priorOwner&&(priorOwner.accountId!==refreshed.user?.accountId||priorOwner.issuer!==refreshed.gatewayUrl.replace(/\/+$/,'')||priorOwner.installationId!==refreshed.installationId))resetEngineOwner();
+      if(priorOwner&&(priorOwner.accountId!==refreshed.user?.accountId||priorOwner.issuer!==refreshed.gatewayUrl.replace(/\/+$/,'')||priorOwner.installationId!==refreshed.installationId))invalidateEngineIdentityForRefresh();
       gatewayAuth = {
         ...gatewayAuth,
         baseUrl: refreshed.gatewayUrl,
@@ -1322,8 +1331,9 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   chatTitleGenerator.cancel();
   const generation = sessionGuard.current();
   const usageOwner=engineOwnerSession.capture();
+  const runCurrent=()=>sessionGuard.isCurrent(generation)&&!signingOut&&engineOwnerSession.isCurrent(usageOwner);
   const emit = (channel, value) => {
-    if (sessionGuard.isCurrent(generation) && !signingOut) {
+    if (runCurrent()) {
       if (voice) { if(voice.active())voice.emit(channel,value); }
       else if (quick) quick.emit(channel, value);
       else sendWindowMessage(channel, { requestId, value });
@@ -1337,8 +1347,9 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   const reportActivity = (message) => { if (quick || message==='Synthesizing retrieved sources') send('chat:activity', { message }); };
   const telemetry = createChatPerformance({ emit:send });
   const skillReceipts = createSkillReceiptTracker((id,name) => telemetry.appliedSkill(id,name));
-  const measuredStream = params => { if(!params.signal?.aborted)skillReceipts.observe(params.systemInstruction); return telemetry.measureStream(streamFlowChat,{...params,onAdmissionWaiting:waiting=>send('chat:activity',{message:waiting?'Waiting for available AI capacity':null,admissionWait:true})}); };
+  const measuredStream = params => { if(!runCurrent())return Promise.reject(Object.assign(Error('Private session changed.'),{name:'AbortError'})); if(!params.signal?.aborted)skillReceipts.observe(params.systemInstruction); return telemetry.measureStream(streamFlowChat,{...params,onAdmissionWaiting:waiting=>send('chat:activity',{message:waiting?'Waiting for available AI capacity':null,admissionWait:true})}); };
   if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
+  if(!runCurrent()){eventBatcher?.close();return {aborted:true,sources:[]};}
 
   // Repair is a separate foreground, read-only model route. Do not cancel or
   // compete with another active chat, Quick Ask or Live Voice request.
@@ -1451,7 +1462,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   let potentialWrite = false;
   const continuationLedger=createContinuationLedger();
   const rememberContinuation=checkpoint=>{
-    if(!continuationKey||!checkpoint||!sessionGuard.isCurrent(generation)||signingOut)return;
+    if(!continuationKey||!checkpoint||!runCurrent())return;
     toolContinuations.set(continuationKey,{at:Date.now(),lastPrompt:prompt,checkpoint});
     while(toolContinuations.size>8)toolContinuations.delete(toolContinuations.keys().next().value);
   };
@@ -1466,7 +1477,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   const durable=continuationKey&&/\bnotion\b/i.test(continuation?.originalPrompt||prompt)&&/\bnotes?\b/i.test(continuation?.originalPrompt||prompt);
   function persistTask(checkpoint){
     if(!durable)return true;
-    if(!sessionGuard.isCurrent(generation)||signingOut||controller.signal.aborted)return false;
+    if(!runCurrent()||controller.signal.aborted)return false;
     const saved={at:Date.now(),lastPrompt:prompt,checkpoint};
     privateVault.put('task',conversationId,saved);
     toolContinuations.set(continuationKey,saved);
@@ -1485,12 +1496,13 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         // checkpoint. A read-only explanation never saves permission to act.
         if(potentialWrite)persistTask(checkpoint.readUnavailable?{blocked:true}:checkpoint);
       },
-      isUserRequestCurrent:()=>sessionGuard.isCurrent(generation)&&!signingOut&&!controller.signal.aborted,
+      isUserRequestCurrent:()=>runCurrent()&&!controller.signal.aborted,
       onActivity: reportActivity,
       sendText: (text) => {
         if(!exportApp)send('chat:chunk', text);
       },
       streamTurn: ({ text, history: turnHistory, images: turnImages, final, signal }) => {
+        if(!runCurrent())throw Object.assign(Error('Private session changed.'),{name:'AbortError'});
         const auth = requireSignedInGatewayAuth();
         return streamFlowChatChunks({
           gatewayUrl: auth.gatewayUrl,
@@ -1510,6 +1522,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       handle: (call, ctx) => telemetry.trackTool(toolName(call), async () => {
         // The review event is on a separate channel. Publish buffered answer text first.
         eventBatcher?.flush();
+        if(!runCurrent()||ctx.signal?.aborted)return {status:'not_run'};
         if(exportApp&&!['composio_search','composio_propose_action'].includes(call.name))return {status:'not_run'};
         if(comparison&&call.name==='composio_propose_action'&&!comparison.allows(call.args||{}))return {status:'not_run',reason:'scope_mismatch'};
         if (call.name === 'control_start') {
@@ -1517,7 +1530,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           const prior = potentialWrite;
           potentialWrite = true;
           if (runEntry) runEntry.potentialWrite = true;
-          const out = await controlTool.handle(call, { ...ctx, source: 'text' });
+          const out = await controlTool.handle(call, { ...ctx, isWorkflowCurrent:()=>runCurrent()&&!ctx.signal?.aborted&&ctx.isWorkflowCurrent?.()!==false, source: 'text' });
           if (out?.status === 'not_run') { potentialWrite = prior; if (runEntry) runEntry.potentialWrite = prior; }
           continuationLedger.record(call,out);
           return out;
@@ -1525,7 +1538,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         if (call.name !== 'web_search') {
           if (!useApps) return { source: 'composio', status: 'error', message: 'Connected apps are turned off.' };
           let verifiedRead=false;
-          const out = await composioTools.handle(call, { ...ctx, conversationId, readOnlyExport:exportApp,
+          const out = await composioTools.handle(call, { ...ctx, isWorkflowCurrent:()=>runCurrent()&&!ctx.signal?.aborted&&ctx.isWorkflowCurrent?.()!==false, conversationId, readOnlyExport:exportApp,
             onContinuationRead:value=>{verifiedRead=value===true;ctx.onContinuationRead?.(value);},
             beforeWrite:()=>persistTask({blocked:true}), onPotentialWrite: () => { potentialWrite = true; if (runEntry) runEntry.potentialWrite = true; } });
           if(comparison&&call.name==='composio_propose_action'){
@@ -1551,7 +1564,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
         }
       }, ctx.signal),
     });
-    if(!result.aborted&&sessionGuard.isCurrent(generation)&&!signingOut){
+    if(!result.aborted&&runCurrent()){
       // Preserve an existing verified long-write continuation; never convert an
       // uncertain/declined mutation into a read-only replay opportunity.
       const safeReadCheckpoint=!potentialWrite&&!continuationLedger.blocked&&continuationLedger.checkpoint(prompt);
@@ -1610,7 +1623,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       return {...result,usage:usage?{promptTokenCount:usage.inputTokens,candidatesTokenCount:usage.outputTokens}:null,sources:[]};
     })() : format ? await (async () => {
       const signal=controller.signal;
-      const current=()=>!signal.aborted&&sessionGuard.isCurrent(generation)&&!signingOut;
+      const current=()=>!signal.aborted&&runCurrent();
       const evidence=[],sources=[],cards=[],pageTargetNotes=[];
       // Stable owner + conversation identity lets the same explicitly retried
       // request resume after restart; generation/current guards ensure an
@@ -1624,7 +1637,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       }:null;
       const bundle=createArtifactBundle({deliverables:format.deliverables,formats:format.formats,scope:initialScope,currentScope:resumeScope,prompt,store:generatedFiles,signal,onStage:(label,task,s)=>telemetry.trackTool(label,task,s)});
       cards.push(...bundle.reusedCards);
-      const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>{if(ext==='xlsx'&&format.source==='history')files.validateExactHistoryWorkbook(raw,prompt,evidence);return generatedFiles.create(files.annotateArtifactLimitations(raw,ext,prompt),ext,opts);},opts?.signal)};
+      const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>{if(!current())throw Object.assign(Error('Private session changed.'),{name:'AbortError'});if(ext==='xlsx'&&format.source==='history')files.validateExactHistoryWorkbook(raw,prompt,evidence);return generatedFiles.create(files.annotateArtifactLimitations(raw,ext,prompt),ext,opts);},opts?.signal)};
       let detailedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[],researchResult=null;
       const localNewsPlan=()=>{
         const selected=skills.guidanceDetails(prompt,'pptx').entries.find(x=>x.id==='anthropic-pptx');
@@ -1650,7 +1663,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           reportActivity('Collecting verified app records');
           if(format.apps){
             const retrieved=await require('./chat-app-comparison').runAppComparison({prompt,signal,chatId:appsChatId,isCurrent:()=>current()&&flowGates.isOn('apps')&&!controller.signal.aborted,
-              handle:(call,ctx)=>telemetry.trackTool(toolName(call),()=>{eventBatcher?.flush();return composioTools.handle(call,ctx);},ctx.signal)});
+              handle:(call,ctx)=>telemetry.trackTool(toolName(call),()=>{eventBatcher?.flush();if(!current())return {status:'not_run'};return composioTools.handle(call,{...ctx,isWorkflowCurrent:()=>current()&&ctx.isWorkflowCurrent?.()!==false});},ctx.signal)});
             if(retrieved.status==='cancelled')return {aborted:true,sources:[]};
             if(retrieved.status!=='ok')return finish(retrieved.message+' No file was created.');
             evidence.push(...retrieved.evidence);
@@ -1825,11 +1838,11 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     // verified reads succeeded. Repair only that visual, with no tools or
     // new conversation turn. Never repair an uncertain/cancelled action.
     if(!quick&&!format&&!documentAttachments&&!images.length&&!potentialWrite&&!continuationLedger.blocked&&
-       !response.aborted&&!controller.signal.aborted&&sessionGuard.isCurrent(generation)&&!signingOut&&completedVisualRepairPlan(response.text,prompt)){
+       !response.aborted&&!controller.signal.aborted&&runCurrent()&&completedVisualRepairPlan(response.text,prompt)){
       const repaired=await telemetry.trackTool('Repair diagram',async()=>{
         const outcome=await repairCompletedVisual({
           answer:response.text,request:prompt,stream:measuredStream,auth:requireSignedInGatewayAuth(),signal:controller.signal,
-          scopeCurrent:()=>sessionGuard.isCurrent(generation)&&!signingOut
+          scopeCurrent:()=>runCurrent()
         });
         return {...outcome,status:outcome.recovered?'done':controller.signal.aborted?'cancelled':'failed'};
       },controller.signal);
@@ -1875,11 +1888,11 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       } else send('chat:done', null);
     } else {
       const unsafeReplay=potentialWrite||continuationLedger.blocked;
-      if(!quick && sessionGuard.isCurrent(generation)&&!signingOut&&!controller.signal.aborted){
+      if(!quick && runCurrent()&&!controller.signal.aborted){
         await resolveChatOutcome(e,{signal:controller.signal,lookup:(id,signal)=>fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId:id,signal})});
         if(e&&typeof e==='object'&&!unsafeReplay&&!documentAttachments&&!images.length&&!controller.signal.aborted) e.textResumeAllowed=true;
       }
-      if(controller.signal.aborted||!sessionGuard.isCurrent(generation)||signingOut){if(unsafeReplay)send('chat:error',chatFailureMessage({code:'REQUEST_CANCELLED'},'Stopped before the final answer was confirmed.',true));else send('chat:done',null);return;}
+      if(controller.signal.aborted||!runCurrent()){if(unsafeReplay)send('chat:error',chatFailureMessage({code:'REQUEST_CANCELLED'},'Stopped before the final answer was confirmed.',true));else send('chat:done',null);return;}
       const failure = chatFailureMessage(e, formatGatewayError(e), unsafeReplay);
       send('chat:error', quick ? failure.message : failure);
     }
@@ -1926,7 +1939,9 @@ app.whenReady().then(() => {
     getPending: () => flowApprovals.listPending(),
   });
   quickAskPanel = createQuickAskWindow({
-    BrowserWindow, ipcMain, screen, clipboard,
+    BrowserWindow, ipcMain, screen,
+    getOwnerLease:()=>engineOwnerSession.capture(),isOwnerCurrent:lease=>engineOwnerSession.isCurrent(lease),
+    copyOwnedText:(text,lease)=>flowEngine?.copyOwnedText(text,lease)??false,
     anchor: () => flowEngine?.getQuickAskAnchor(), theme: loadSavedTheme,
     state: () => quickAsk?.getState(),
     decide: (id, decision, trust, chatId) => flowApprovals.resolveFromUser(id, decision, { chatId, trust }),
@@ -1940,6 +1955,7 @@ app.whenReady().then(() => {
       session:engineOwnerSession,storage:engineOwnerStore,
       isTrustedFrame:e=>!!win&&!win.isDestroyed()&&e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame,
     },
+    onPrivateClipboardUncertain:()=>showToast("An interrupted copy may remain in the Windows clipboard. Review it before pasting.",5000),
     onQuickAskStart: () => quickAskPanel?.begin(),
     onQuickAskStatus: status => quickAskPanel?.status(status),
     onQuickAskAnswer: (question, answer) => quickAskPanel?.answer(question, answer),

@@ -18,6 +18,7 @@ function load(name, mocks = {}) {
   const mod = { exports: {} };
   cache.get(name)(mod, id => {
     if (id === 'node:path') return path;
+    if (['node:child_process','node:fs/promises','node:os'].includes(id)) return require(id);
     assert.ok(Object.hasOwn(mocks, id), 'unmocked import: ' + id);
     return mocks[id];
   }, __dirname);
@@ -281,4 +282,27 @@ test('Live Voice commands after the page is destroyed do nothing', async () => {
   mic.flush();
   mic.setMuted(true);
   assert.equal(sent.length, before);
+});
+test('owner-private copy fails closed when native clipboard sequence cannot be verified',async()=>{
+ const {state,inserter}=editor();state.version=undefined;
+ assert.equal(await inserter.copyTextOwned('private fixture'),false);
+ assert.equal(state.text,'original');
+});
+
+test('answer/reminder popup copy uses captured owner lease and drains a delayed native write',async()=>{
+ const {createOwnerSession}=require('../../flow-owner-session');
+ const {state,Inserter}=editor();const ipcMain=new EventEmitter();
+ const {AnswerWindow}=load('answer-window.js',{electron:{ipcMain}});
+ let identity={issuer:'https://fixture.example',accountId:'A',installationId:'install'};
+ const owner=createOwnerSession({identity:()=>identity}),a=owner.sync();
+ const inserter=new Inserter(()=>()=>owner.isCurrent(a),(current,work)=>owner.effect(current,work),work=>owner.cleanup(work));
+ let pending,entered,release;const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ state.beforeWrite=async text=>{if(text==='A reminder'){entered();await gate;}};
+ const answer=new AnswerWindow(()=>({x:0,y:0}),{},()=>true,{getOwnerLease:()=>owner.capture(),isOwnerCurrent:lease=>owner.isCurrent(lease),copyOwnedText:(text,lease)=>pending=inserter.copyTextOwned(text,()=>owner.isCurrent(lease))});
+ const webContents={mainFrame:{}};answer.win={webContents};answer.mode='reminder';answer.displayLease=a;answer.displayText='A reminder';
+ const sender={sender:webContents,senderFrame:webContents.mainFrame};
+ ipcMain.emit('answer:copy',{sender:webContents,senderFrame:{}});assert.equal(pending,undefined);
+ ipcMain.emit('answer:copy',sender);await started;identity={...identity,accountId:'B'};owner.revoke();assert.equal(owner.sync(),null);
+ const first=pending;ipcMain.emit('answer:copy-text',sender,'late A text');assert.equal(pending,first);
+ release();assert.equal(await pending,false);await owner.drain();assert.equal(owner.sync().accountId,'B');assert.equal(state.text,'original');
 });

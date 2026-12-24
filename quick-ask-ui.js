@@ -140,13 +140,13 @@
     api.ready().then(ev=>{if(initial===revision)receive(ev);}).catch(()=>{});
     $('qa-close').addEventListener('click',()=>void api.close());
     window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();void api.close();}});
-    $('qa-copy').addEventListener('click',async()=>{try{if(await api.copy())setCopied(true);}catch{}});
+    $('qa-copy').addEventListener('click',async()=>{try{if(await api.copy(layoutRevision))setCopied(true);}catch{}});
     $('qa-speak').addEventListener('click',async()=>{
       const attempt=++speechRevision;
       if(speaking){setSpeaking(false);try{await api.stopSpeech();}catch{}return;}
       status.textContent='Done';
       setSpeaking(true);
-      let accepted=false;try{accepted=await api.speak()===true;}catch{}
+      let accepted=false;try{accepted=await api.speak(layoutRevision)===true;}catch{}
       // A terminal event or another click can arrive before IPC resolves.
       if(attempt===speechRevision&&!accepted){setSpeaking(false);status.textContent='Natural voice unavailable. Try again.';scheduleMeasure();}
     });

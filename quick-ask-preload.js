@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('quickAskPanel', {
   onEvent: cb => ipcRenderer.on('quick-ask-panel:event', (_e,event)=>cb(event)),
   decide: (id,decision,trust,chatId) => ipcRenderer.invoke('quick-ask-panel:decide',{id,decision,trust:trust===true,chatId}),
   close: () => ipcRenderer.invoke('quick-ask-panel:close'),
-  copy: () => ipcRenderer.invoke('quick-ask-panel:copy'),
-  speak: () => ipcRenderer.invoke('quick-ask-panel:speak'),
+  copy: revision => ipcRenderer.invoke('quick-ask-panel:copy',revision),
+  speak: revision => ipcRenderer.invoke('quick-ask-panel:speak',revision),
   stopSpeech: () => ipcRenderer.invoke('quick-ask-panel:stop-speech'),
 });

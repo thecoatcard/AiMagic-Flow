@@ -93,3 +93,14 @@ test('login and refresh preserve only a server-bound Flow immutable identity, no
    assert.equal(refresh.user.accountId,expected);
  }
 });
+test('encrypted interrupted-export journal cleans only same-owner exact inode, not target or replacement',t=>{
+ const f=fixture(t),a=f.login('A'),target=path.join(f.root,'chosen.json');
+ fs.writeFileSync(target,'unrelated target');
+ const entry=name=>{const tmp=path.join(f.root,'.flow-export-'+crypto.randomUUID()+'.tmp');fs.writeFileSync(tmp,name);const st=fs.lstatSync(tmp,{bigint:true});return {tmp,target,dev:String(st.dev),ino:String(st.ino)};};
+ const exact=entry('private temporary'),foreign=entry('different temporary');foreign.ino=String(BigInt(foreign.ino)+1n);
+ f.storage.bind(a,'export-journal').put([exact,foreign]);
+ const b=f.login('B');f.storage.cleanupInterruptedExports(b);assert.ok(fs.existsSync(exact.tmp));
+ const a2=f.login('A');assert.throws(()=>f.storage.cleanupInterruptedExports(a2),/storage/i);
+ assert.ok(!fs.existsSync(exact.tmp));assert.equal(fs.readFileSync(foreign.tmp,'utf8'),'different temporary');assert.equal(fs.readFileSync(target,'utf8'),'unrelated target');
+ assert.deepEqual(f.storage.bind(a2,'export-journal').get(),[foreign]);
+});

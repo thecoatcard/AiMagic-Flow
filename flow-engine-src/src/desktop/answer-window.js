@@ -16,25 +16,29 @@ var MAX_COPY = 1e5;
 var clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 var AnswerWindow = class {
   /** `anchor` returns the centre of the floating icon, which the card grows from. */
-  constructor(anchor, reminders, canSpeak=()=>true) {
+  constructor(anchor, reminders, canSpeak=()=>true, owner={}) {
+    this.owner=owner;
     this.anchor = anchor;
     this.reminders = reminders;
     const mine=(e2)=>!!this.win&&e2.sender===this.win.webContents&&e2.senderFrame===this.win.webContents.mainFrame;
+    const current=(e2)=>mine(e2)&&this.mode!=="none"&&owner.isOwnerCurrent?.(this.displayLease)===true;
+    const copy=(text)=>{void Promise.resolve(owner.copyOwnedText?.(text,this.displayLease)).catch(()=>{});};
     const isBox = (b) => typeof b === "object" && b !== null && ["left", "top", "width", "height"].every((k) => Number.isFinite(b[k]));
     import_electron5.ipcMain.on("answer:rect", (e2, b) => {
       if (!mine(e2) || !isBox(b)) return;
       this.box = b;
       if (!this.moved) this.placeCard();
     });
-    import_electron5.ipcMain.on("answer:copy", (e2) => mine(e2) && import_electron5.clipboard.writeText(this.answer));
+    import_electron5.ipcMain.on("answer:copy", (e2) => current(e2) && copy(this.displayText));
     import_electron5.ipcMain.on("answer:copy-text", (e2, text) => {
-      if (mine(e2) && typeof text === "string") import_electron5.clipboard.writeText(text.slice(0, MAX_COPY));
+      if (current(e2) && typeof text === "string") copy(text.slice(0, MAX_COPY));
     });
     import_electron5.ipcMain.on("answer:speak", (e2) => {
-      if (!mine(e2)) return;
-      const ended=()=>{if (this.win && !this.win.isDestroyed()) this.win.webContents.send("answer:speech-end");};
+      if (!current(e2)) return;
+      const lease=this.displayLease, win=this.win;
+      const ended=()=>{if (this.win===win && !win.isDestroyed() && owner.isOwnerCurrent?.(lease)) win.webContents.send("answer:speech-end");};
       if(!canSpeak())return ended();
-      if(!speak(spokenText(this.answer),ended,'answer-window'))ended();
+      if(!speak(spokenText(this.displayText),ended,'answer-window'))ended();
     });
     import_electron5.ipcMain.on("answer:stop", (e2) => mine(e2) && stopSpeaking('answer-window'));
     import_electron5.ipcMain.on("answer:close", (e2) => mine(e2) && this.close());
@@ -68,11 +72,11 @@ var AnswerWindow = class {
     });
     import_electron5.ipcMain.on(
       "reminder:done",
-      (e2) => mine(e2) && this.act(() => this.reminders.done(this.current))
+      (e2) => current(e2) && this.act(() => this.reminders.done(this.current))
     );
     import_electron5.ipcMain.on(
       "reminder:snooze",
-      (e2) => mine(e2) && this.act(() => this.reminders.snooze(this.current))
+      (e2) => current(e2) && this.act(() => this.reminders.snooze(this.current))
     );
   }
   anchor;
@@ -128,7 +132,7 @@ var AnswerWindow = class {
     return true;
   }
   resetOwner(){
-    this.close();this.answer="";this.current="";this.dragFrom=null;this.iconHover=false;this.cardHover=false;
+    this.close();this.displayLease=null;this.displayText="";this.answer="";this.current="";this.dragFrom=null;this.iconHover=false;this.cardHover=false;
     const win=this.win;this.gate?.stop();this.gate=null;this.win=null;this.ready=null;
     if(win&&!win.isDestroyed())win.destroy();
   }
@@ -136,6 +140,7 @@ var AnswerWindow = class {
     stopSpeaking('answer-window');
     this.cancelHide();
     this.mode = "none";
+    this.displayLease=null;this.displayText="";
     this.current = "";
     this.moved = null;
     this.gate?.release();
@@ -214,10 +219,12 @@ var AnswerWindow = class {
     if (!this.win || this.win.isDestroyed()) this.create();
   }
   send(payload) {
+    const lease=this.owner.getOwnerLease?.();
+    this.displayLease=lease;this.displayText=payload.answer;
     const win = this.win && !this.win.isDestroyed() ? this.win : this.create();
     if (!this.moved) this.placeCard();
     void this.ready?.then(() => {
-      if (win!==this.win||win.isDestroyed()) return;
+      if (win!==this.win||win.isDestroyed()||this.displayLease!==lease||this.mode==="none") return;
       win.webContents.send("answer:show", { ...payload, ...this.lastPlaced });
       win.showInactive();
     });

@@ -110,7 +110,7 @@ async function captureSnapshot() {
 }
 
 var Inserter = class {
-  constructor(captureGuard=()=>()=>true,runEffect=(_current,work)=>work(),runCleanup=work=>work()){this.captureGuard=captureGuard;this.runEffect=runEffect;this.runCleanup=runCleanup;}
+  constructor(captureGuard=()=>()=>true,runEffect=(_current,work)=>work(),runCleanup=work=>work(),onCopyUncertain=()=>{}){this.captureGuard=captureGuard;this.runEffect=runEffect;this.runCleanup=runCleanup;this.onCopyUncertain=onCopyUncertain;}
   resetOwner(){
     this.prepared=null;this.lastInsertAt=0;this.lastWindowId=undefined;
     const pending=this.pending;
@@ -188,6 +188,7 @@ var Inserter = class {
       this.checkGuard(current);
       const saved=await this.takeSnapshot();this.checkGuard(current);
       const before=clipboardVersion();
+      if(!Number.isInteger(before))return false;
       await import_electron3.clipboard.writeText(text);
       if(this.pending)clearTimeout(this.pending.timer);this.pending=null;
       const version=clipboardVersion();
@@ -195,7 +196,8 @@ var Inserter = class {
       // A native asynchronous write can finish after sign-out, but the next
       // private owner is held locked until this effect drains. Restore only
       // if a known clipboard version and exact text still prove our copy.
-      if(Number.isInteger(before)&&Number.isInteger(version)&&((version-before)>>>0)===1&&await import_electron3.clipboard.readText()===text&&clipboardVersion()===version)await restore(saved);
+      if(Number.isInteger(version)&&((version-before)>>>0)===1&&await import_electron3.clipboard.readText()===text&&clipboardVersion()===version)await restore(saved);
+      else if(await import_electron3.clipboard.readText()===text)this.onCopyUncertain();
       return false;
     }));
   }
