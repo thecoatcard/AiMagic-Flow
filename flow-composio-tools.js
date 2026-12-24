@@ -7,7 +7,7 @@
 
 const { clipUtf8 } = require('./gateway-client');
 const { hashArgs } = require('./flow-approvals');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const { scopedComparisonRead } = require('./chat-app-comparison');
 const { createReadProvenance, SEARCH: PROVENANCE_SEARCH, BLOCKS: PROVENANCE_BLOCKS, PROOF_REQUIRED, hasDetail: hasProvenanceDetail } = require('./flow-read-provenance');
 const { withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection, gmailSubjectDateOnly, gmailSubjectDateLimit } = require('./flow-auto-approval');
@@ -333,31 +333,236 @@ function describeArgs(args) {
 function classifyFailure(err) {
   const status = Number(err?.status) || 0;
   const code = String(err?.code || '');
+  const name = String(err?.name || '');
   if (code === 'COMPOSIO_REVIEW_REQUIRED' || (status === 409 && code === 'COMPOSIO_REVIEW_REQUIRED')) return { kind: 'review_required', ran: false };
   if (status === 429 || code === 'COMPOSIO_LIMIT' || code === 'QUOTA_EXCEEDED') return { kind: 'quota', ran: false };
+  if (code === 'COMPOSIO_ACCOUNT_MISMATCH') return { kind: 'account_mismatch', ran: false };
   if (code === 'COMPOSIO_ACCOUNT_SCOPE_MISMATCH') return { kind: 'scope_mismatch', ran: false };
   if (code === 'COMPOSIO_CONNECTION_REQUIRED') return { kind: 'connection_required', ran: false };
-  if (status === 401 || status === 403) return { kind: 'access_denied', ran: false };
+  if (status === 401 || code === 'UNAUTHORIZED' || code === 'TOKEN_EXPIRED') return { kind: 'auth_expired', ran: false };
+  if (status === 403 || code === 'FORBIDDEN' || code === 'CAPABILITY_DENIED') return { kind: 'access_denied', ran: false };
+  if (status === 404 || code === 'COMPOSIO_TOOL_NOT_FOUND' || code === 'TOOL_NOT_FOUND') return { kind: 'tool_unavailable', ran: false };
+  if (code === 'COMPOSIO_SCHEMA_TOO_LARGE' || code === 'SCHEMA_TOO_LARGE') return { kind: 'schema_too_large', ran: false };
+  if (code === 'COMPOSIO_SCHEMA_MISMATCH' || code === 'SCHEMA_MISMATCH') return { kind: 'schema_mismatch', ran: false };
+  if (code === 'COMPOSIO_SCHEMA_UNSUPPORTED' || code === 'SCHEMA_UNSUPPORTED' || code === 'COMPOSIO_TOOL_SCHEMA_INVALID') return { kind: 'schema_unsupported', ran: false };
   if (status === 422 || code === 'COMPOSIO_ACTION_REJECTED') return { kind: 'rejected', ran: false };
   if (status === 400) return { kind: 'invalid', ran: false };
   if (status === 503 && code === 'COMPOSIO_UNAVAILABLE') return { kind: 'unavailable', ran: false };
   // These broker errors occur before the action executes.
   if (status === 503 && code === 'COMPOSIO_SESSION_PENDING') return { kind: 'session_pending', ran: false };
   if (status === 503 && code === 'COMPOSIO_SESSION_UNCONFIRMED') return { kind: 'session_unconfirmed', ran: false };
+  if (name === 'TimeoutError' || code === 'TIMEOUT' || code === 'ETIMEDOUT' || status === 504) return { kind: 'timeout', ran: null };
+  if (status === 502 || status === 503 || code === 'COMPOSIO_ERROR' || code === 'GATEWAY_UNAVAILABLE') return { kind: 'provider_api_error', ran: null };
   return { kind: 'uncertain', ran: null };
 }
 
 const FAILURE_TEXT = {
   quota: 'The connected app usage limit was reached. Nothing was changed. Try again later.',
+  auth_expired: 'Your session expired. Sign in again before using this connected app. Nothing was changed.',
   access_denied: 'Access to this app was denied or revoked. Reconnect the app in Settings, Apps. Nothing was changed.',
+  account_mismatch: 'The connected account does not match the active signed-in account. Nothing was changed.',
   scope_mismatch: 'Connected-app ownership could not be verified. Nothing was changed. Contact support; do not retry automatically.',
   connection_required: 'Connect your own account for this app in Settings, Apps. Nothing was changed.',
+  tool_unavailable: 'This connected-app action is not available from the provider. Nothing was changed.',
+  schema_unsupported: 'The provider schema for this action uses unsupported features. Nothing was changed.',
+  schema_too_large: 'The provider schema for this action exceeds the safe size limit. Nothing was changed.',
+  schema_mismatch: 'The returned provider schema did not match the requested action. Nothing was changed.',
   rejected: 'The app rejected this action. Nothing was changed. Do not retry the same action.',
   invalid: 'The request was not valid. Nothing was changed.',
   unavailable: 'Connected apps are not available right now. Nothing was changed.',
   session_pending: 'Connected apps are being prepared. Nothing was changed. Wait a few seconds, then try again.',
   session_unconfirmed: 'Connected-app setup could not be confirmed. Nothing was changed. Contact support before reconnecting; do not retry automatically.',
+  timeout: 'The connected-app request timed out before it could be confirmed.',
+  provider_api_error: 'The connected-app service returned an upstream error. Please try again later.',
+  uncertain: 'The outcome of this connected-app request could not be confirmed.',
 };
+
+const DRAFT_TTL_MS = 15 * 60_000;
+const WRITE_FENCE_TTL_MS = 15 * 60_000;
+const GMAIL_DRAFT_CREATE = new Set(['GMAIL_CREATE_EMAIL_DRAFT', 'GMAIL_CREATE_DRAFT']);
+const GMAIL_DRAFT_SEND = new Set(['GMAIL_SEND_EMAIL', 'GMAIL_SEND_DRAFT']);
+const sha256Text = (v) => createHash('sha256').update(String(v ?? ''), 'utf8').digest('hex');
+const normEmailField = (v) => typeof v === 'string' ? v.trim().toLowerCase() : '';
+const extractDraftFields = (args) => {
+  const to = normEmailField(args?.recipient_email ?? args?.to ?? '');
+  const cc = Array.isArray(args?.cc) ? args.cc.map(normEmailField).filter(Boolean).sort().join(',') : normEmailField(args?.cc ?? '');
+  const bcc = Array.isArray(args?.bcc) ? args.bcc.map(normEmailField).filter(Boolean).sort().join(',') : normEmailField(args?.bcc ?? '');
+  const subject = String(args?.subject ?? '').trim();
+  const body = typeof args?.body === 'string' ? args.body : '';
+  const draftId = typeof (args?.draft_id ?? args?.draftId) === 'string' ? String(args.draft_id ?? args.draftId).trim() : null;
+  return { draftId: draftId || null, to, cc, bcc, subject, body, bodyHash: sha256Text(body) };
+};
+const extractReturnedDraftId = (data) => {
+  const cand = data?.id ?? data?.draft_id ?? data?.draftId ?? data?.draft?.id ?? data?.data?.id ?? null;
+  return typeof cand === 'string' && cand.trim() && cand.length <= 160 ? cand.trim() : null;
+};
+
+// Immutable short-TTL reviewed-draft binding scoped by account + conversationId.
+// Follow-up "fine send it" validates against these exact reviewed fields and
+// flags/blocks silent drift while keeping manual review mandatory.
+function createReviewedDraftStore({ store = null, ttlMs = DRAFT_TTL_MS, now = Date.now } = {}) {
+  const memory = new Map();
+  const keyOf = (account, conversationId) => hashArgs(['reviewed-draft', String(account || ''), String(conversationId || '')]);
+  function read(account, conversationId) {
+    if (!account || !conversationId) return null;
+    const key = keyOf(account, conversationId);
+    const raw = store ? store.get(key) : memory.get(key);
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.account !== String(account)) return null;
+    if (!Number.isFinite(raw.expiresAt) || now() > raw.expiresAt) {
+      if (store) store.remove(key); else memory.delete(key);
+      return null;
+    }
+    return raw;
+  }
+  function save({ account, conversationId, args, draftId = null, schemaVersion = '' }) {
+    if (!account || !conversationId || !isPlainObject(args)) return null;
+    const fields = extractDraftFields(args);
+    const record = Object.freeze({
+      draftId: draftId || fields.draftId || null,
+      to: fields.to,
+      cc: fields.cc,
+      bcc: fields.bcc,
+      subject: fields.subject,
+      body: fields.body,
+      bodyHash: fields.bodyHash,
+      account: String(account),
+      schemaVersion: String(schemaVersion || ''),
+      expiresAt: now() + ttlMs,
+    });
+    const key = keyOf(account, conversationId);
+    if (store) store.put(key, record); else {
+      memory.set(key, record);
+      while (memory.size > 64) memory.delete(memory.keys().next().value);
+    }
+    return record;
+  }
+  function validate({ account, conversationId, tool, args }) {
+    const draft = read(account, conversationId);
+    if (!draft) return { ok: true, draft: null, bound: false };
+    if (draft.account !== String(account)) return { ok: false, reason: 'account_mismatch', diffs: ['account'], draft: null };
+    const candidate = extractDraftFields(args);
+    const diffs = [];
+    if (tool === 'GMAIL_SEND_DRAFT') {
+      if (draft.draftId && candidate.draftId && candidate.draftId !== draft.draftId) diffs.push('draftId');
+      if (draft.draftId && !candidate.draftId) diffs.push('draftId');
+    } else {
+      if (draft.to && candidate.to !== draft.to) diffs.push('to');
+      if (candidate.cc !== draft.cc) diffs.push('cc');
+      if (candidate.bcc !== draft.bcc) diffs.push('bcc');
+      if (draft.subject && candidate.subject !== draft.subject) diffs.push('subject');
+      if (draft.bodyHash && candidate.bodyHash !== draft.bodyHash) diffs.push('bodyHash');
+    }
+    return diffs.length ? { ok: false, reason: 'draft_mismatch', diffs, draft } : { ok: true, draft, bound: true };
+  }
+  function clear(account, conversationId) {
+    if (!account) { memory.clear(); return; }
+    if (conversationId) {
+      const key = keyOf(account, conversationId);
+      if (store) store.remove(key); else memory.delete(key);
+      return;
+    }
+    for (const [key, val] of memory) if (val?.account === String(account)) memory.delete(key);
+  }
+  return { save, get: read, validate, clear };
+}
+
+function sanitizeVerificationTerm(value, max = 120) {
+  return stripControl(String(value ?? '')).replace(/[\r\n"\\]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+function buildVerificationDescriptor(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const parts = [];
+  const to = sanitizeVerificationTerm(entry.recipient, 120);
+  const subject = sanitizeVerificationTerm(entry.subject, 100);
+  if (to) parts.push(`to:${to}`);
+  if (subject) parts.push(`subject:"${subject}"`);
+  const filter = parts.length ? parts.join(' ') + ' ' : '';
+  return {
+    tool: 'GMAIL_FETCH_EMAILS',
+    readOnly: true,
+    folders: ['in:sent', 'in:drafts'],
+    query: `in:sent ${filter}newer_than:1d`.trim(),
+    draftsQuery: `in:drafts ${filter}newer_than:1d`.trim(),
+    actionKey: String(entry.actionKey || ''),
+    recordedAt: Number(entry.sentAt) || 0,
+    expiresAt: Number(entry.expiresAt) || 0,
+    status: String(entry.status || 'unknown'),
+    autoReplayAllowed: false,
+  };
+}
+
+// Durable 15-minute write-attempt fence so uncertain send attempts survive
+// restarts, block duplicate replay, and expose a read-only verification descriptor.
+function createWriteAttemptFence({ store = null, ttlMs = WRITE_FENCE_TTL_MS, now = Date.now } = {}) {
+  const memory = new Map();
+  function actionKeyFor({ account, tool, exactArgs }) {
+    const recipient = normEmailField(exactArgs?.recipient_email ?? exactArgs?.to ?? '');
+    const subject = String(exactArgs?.subject ?? '').trim().slice(0, 160);
+    const bodyHash = typeof exactArgs?.body === 'string' ? sha256Text(exactArgs.body) : '';
+    const draftId = typeof (exactArgs?.draft_id ?? exactArgs?.draftId) === 'string' ? String(exactArgs.draft_id ?? exactArgs.draftId).trim() : '';
+    if (GMAIL_TRANSMISSION.test(tool)) {
+      return hashArgs(['write-fence', String(account || ''), tool, draftId || recipient, subject, draftId ? '' : bodyHash]);
+    }
+    return hashArgs(['write-fence', String(account || ''), tool, exactArgs]);
+  }
+  function load(key) {
+    const rec = store ? store.get(key) : memory.get(key);
+    if (!rec || typeof rec !== 'object') return null;
+    if (!Number.isFinite(rec.expiresAt) || now() > rec.expiresAt) {
+      if (store) store.remove(key); else memory.delete(key);
+      return null;
+    }
+    return rec;
+  }
+  function persist(key, rec) {
+    if (store) store.put(key, rec); else {
+      memory.set(key, rec);
+      while (memory.size > 200) memory.delete(memory.keys().next().value);
+    }
+    return rec;
+  }
+  function check({ account, tool, exactArgs }) {
+    if (!account || !tool) return null;
+    const key = actionKeyFor({ account, tool, exactArgs });
+    const rec = load(key);
+    if (!rec || rec.account !== String(account)) return null;
+    return rec.status === 'pending' || rec.status === 'unknown' ? rec : null;
+  }
+  function recordState({ account, chatId, tool, exactArgs, status }) {
+    if (!account || !tool) return null;
+    const key = actionKeyFor({ account, tool, exactArgs });
+    const sentAt = now();
+    const rec = {
+      actionKey: key,
+      account: String(account),
+      chatId: String(chatId || '').slice(0, 120),
+      tool: String(tool).slice(0, 120),
+      recipient: normEmailField(exactArgs?.recipient_email ?? exactArgs?.to ?? '').slice(0, 160),
+      subject: sanitizeVerificationTerm(exactArgs?.subject ?? '', 160),
+      sentAt,
+      expiresAt: sentAt + ttlMs,
+      status,
+    };
+    return persist(key, rec);
+  }
+  function release({ account, tool, exactArgs }) {
+    if (!account || !tool) return;
+    const key = actionKeyFor({ account, tool, exactArgs });
+    if (store) store.remove(key); else memory.delete(key);
+  }
+  function clear() { memory.clear(); }
+  return {
+    actionKeyFor,
+    check,
+    markPending: (info) => recordState({ ...info, status: 'pending' }),
+    markDone: (info) => recordState({ ...info, status: 'done' }),
+    markUnknown: (info) => recordState({ ...info, status: 'unknown' }),
+    release,
+    clear,
+    verificationFor: buildVerificationDescriptor,
+  };
+}
 
 // Notion accepts at most 100 children per request and 2,000 characters per
 // rich-text text.content item. Return actionable pre-dispatch feedback rather
@@ -398,12 +603,16 @@ function createComposioTools({
   now = Date.now,
   record = () => {},
   onActionFinished = () => {},
+  draftStore = null,
+  writeFence = null,
 }) {
   let scopeAccount = '';
   let scopeEpoch = 0;
   let discovered = new Map();
   let searchReuse = new Map();
   let executed = new Map(); // chatId|callId -> promise of result, so one call id never runs twice
+  const drafts = draftStore || createReviewedDraftStore({ now });
+  const fence = writeFence || createWriteAttemptFence({ now });
 
   const provenance=createReadProvenance({now});
   const resetState = () => { scopeEpoch++; discovered = new Map(); searchReuse = new Map(); executed = new Map(); provenance.clear(); };
@@ -421,13 +630,26 @@ function createComposioTools({
       const toolMatches = meta?.tool === tool;
       const known = toolMatches && typeof meta?.readOnly === 'boolean';
       const readOnly = known && meta.readOnly === true;
+      const schemaStatus = meta?.tool !== undefined && !toolMatches ? 'mismatch' : meta?.schemaStatus;
       return { known, toolMatches, version, readOnly, verifiedRead: readOnly && !!version && safeReadName(tool),
         verifiedWrite: known && meta.readOnly === false && !!version,
-        schemaStatus: meta?.tool !== undefined && !toolMatches ? 'unsupported' : meta?.schemaStatus,
+        schemaStatus,
+        errorKind: meta?.tool !== undefined && !toolMatches ? 'schema_mismatch' : undefined,
+        httpStatus: 200,
         inputSchema: toolMatches && isPlainObject(meta?.inputSchema) ? meta.inputSchema : null };
     } catch (err) {
       if (err?.status === 401 || err?.status === 403) throw err;
-      return { known: false, version: null, readOnly: false, verifiedRead: false, verifiedWrite: false };
+      const classified = classifyFailure(err);
+      const httpStatus = Number(err?.status) || 0;
+      const schemaStatus = classified.kind === 'tool_unavailable' ? 'not_found'
+        : classified.kind === 'schema_too_large' ? 'too_large'
+        : classified.kind === 'schema_unsupported' ? 'unsupported'
+        : classified.kind === 'schema_mismatch' ? 'mismatch'
+        : undefined;
+      return {
+        known: false, toolMatches: false, version: null, readOnly: false, verifiedRead: false, verifiedWrite: false,
+        schemaStatus, errorKind: classified.kind, httpStatus,
+      };
     }
   }
 
@@ -539,7 +761,11 @@ function createComposioTools({
             const prior = discovered.get(tool);
             if (prior) discovered.set(tool,{ ...prior, schema:meta.inputSchema });
           } else {
-            item.schemaStatus = ['too_large','unsupported'].includes(meta.schemaStatus) ? meta.schemaStatus : 'unavailable';
+            if (meta.errorKind) {
+              item.errorKind = meta.errorKind;
+              if (meta.httpStatus) item.httpStatus = meta.httpStatus;
+            }
+            item.schemaStatus = ['too_large','unsupported','not_found','mismatch'].includes(meta.schemaStatus) ? meta.schemaStatus : (meta.errorKind && !['schema_unsupported','schema_too_large','schema_mismatch','tool_unavailable'].includes(meta.errorKind) ? 'error' : 'unavailable');
             // A fresh authoritative failure for the requested Gmail mutation
             // must not be obscured by stale discovery metadata.
             if(gmailWriteTargets.includes(item)){
@@ -565,9 +791,15 @@ function createComposioTools({
         }
         if (voicePlan && apps?.isDisabled?.('googlesheets')) return envelope({status:'not_run',reason:'app_disabled',message:'Google Sheets is turned off in Flow Settings. No action was taken.'});
         const ready = (gmailWriteTargets.length?gmailWriteTargets:tools).filter(item=>tools.includes(item)&&item.schemaStatus==='available').length;
+        const gmailFailure = gmailWriteTargets.find(item => item.errorKind && item.errorKind !== 'schema_unsupported' && item.errorKind !== 'schema_too_large' && item.errorKind !== 'schema_mismatch');
+        const gmailMessage = ready
+          ? 'Use only the exact returned Gmail action schema. Preparing or finding a draft is not permission to send it. A send always requires review.'
+          : gmailFailure && FAILURE_TEXT[gmailFailure.errorKind]
+            ? FAILURE_TEXT[gmailFailure.errorKind]
+            : 'The requested Gmail draft or send action was found, but its exact provider schema was not available. Do not guess arguments or substitute a send for a draft. No email action was taken.';
         note({kind:'search',outcome:'ok',ms:now()-started,cacheHit:hit});
         return envelope({status:'ok',tools,discoveryStatus:ready?'ready':tools.length?'needs_narrower_search':'empty',
-          ...(gmailWriteTargets.length&&{message:ready?'Use only the exact returned Gmail action schema. Preparing or finding a draft is not permission to send it. A send always requires review.':'The requested Gmail draft or send action was found, but its exact provider schema was not available. Do not guess arguments or substitute a send for a draft. No email action was taken.'}),
+          ...(gmailWriteTargets.length&&{message:gmailMessage}),
           ...(voicePlan && {targetToolkit:'googlesheets',message:ready?'Use the returned exact Sheets read actions and their schemas. Search by title, list tabs, then get values as needed. Discovery is not proof of account access.':tools.length?'Relevant actions were discovered but their schemas are not ready; search for an exact Sheets action. Do not report a connection error.':'No relevant Google Sheets read actions were found in this discovery response. Try a specific capability query such as google sheets search spreadsheets by name, get sheet names, or get range values. This is not a connection error.'})});
       }
       // Include a compact schema for the first few results so the model need not guess arguments.
@@ -588,9 +820,7 @@ function createComposioTools({
     } catch (err) {
       const kind = classifyFailure(err).kind;
       note({ kind: 'search', outcome: kind, ms: now() - started });
-      if (kind === 'access_denied') return envelope({ status: 'error', message: FAILURE_TEXT.access_denied });
-      if (kind === 'quota') return envelope({ status: 'error', message: FAILURE_TEXT.quota });
-      if (kind === 'session_pending' || kind === 'session_unconfirmed' || kind === 'unavailable' || kind === 'scope_mismatch' || kind === 'connection_required')
+      if (kind === 'auth_expired' || kind === 'access_denied' || kind === 'account_mismatch' || kind === 'quota' || kind === 'session_pending' || kind === 'session_unconfirmed' || kind === 'unavailable' || kind === 'scope_mismatch' || kind === 'connection_required' || kind === 'tool_unavailable' || kind === 'timeout' || kind === 'provider_api_error')
         return envelope({ status: 'error', reason: kind, message: FAILURE_TEXT[kind] });
       return envelope({ status: 'error', message: 'Could not search connected apps. Try again.' });
     }
@@ -654,9 +884,54 @@ function createComposioTools({
       if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
       // A missing schema must not be silently authorized. Known malformed
       // arguments are refused; otherwise an unverified action needs review.
-      if(GMAIL_EXACT_WRITE_SCHEMA.has(tool)&&(!meta.verifiedWrite||meta.schemaStatus!=='available'||!isPlainObject(meta.inputSchema)))
+      // Preserve real transport/quota/session/timeout/auth errors instead of
+      // misreporting them as "schema unavailable".
+      if (GMAIL_EXACT_WRITE_SCHEMA.has(tool) && (!meta.verifiedWrite || meta.schemaStatus !== 'available' || !isPlainObject(meta.inputSchema))) {
+        if (meta.errorKind && FAILURE_TEXT[meta.errorKind] && !['schema_unsupported','schema_too_large','schema_mismatch'].includes(meta.errorKind)) {
+          return finish(envelope({
+            status: 'error',
+            reason: meta.errorKind,
+            ...(meta.httpStatus ? { httpStatus: meta.httpStatus } : {}),
+            message: FAILURE_TEXT[meta.errorKind],
+          }), meta.errorKind, toolkit);
+        }
         return finish(notRun('schema_unverified','The exact Gmail draft/send schema is unavailable. This action was not run. Do not guess, switch from draft to direct send, or retry this action automatically.'),'schema_unavailable',toolkit);
-      if (meta.schemaStatus && meta.schemaStatus !== 'available') return finish(envelope({ status: 'error', reason:'schema_unverified', message: 'The action schema could not be verified. No action was taken. Search for a different suitable action.' }), 'schema_unavailable', toolkit);
+      }
+      if (meta.schemaStatus && meta.schemaStatus !== 'available') {
+        const schemaReason = meta.errorKind && ['tool_unavailable','schema_unsupported','schema_too_large','schema_mismatch'].includes(meta.errorKind) ? meta.errorKind : 'schema_unverified';
+        return finish(envelope({ status: 'error', reason: schemaReason, message: FAILURE_TEXT[schemaReason] || 'The action schema could not be verified. No action was taken. Search for a different suitable action.' }), 'schema_unavailable', toolkit);
+      }
+      // Enforce immutable reviewed-draft binding on follow-up Gmail sends while
+      // keeping manual review mandatory for transmission.
+      const draftScopeId = ctx.conversationId || chatId;
+      let boundDraft = null;
+      if (GMAIL_DRAFT_SEND.has(tool)) {
+        const check = drafts.validate({ account, conversationId: draftScopeId, tool, args: exactArgs });
+        if (!check.ok) {
+          return finish(envelope({
+            status: 'not_run',
+            reason: check.reason,
+            mismatchedFields: check.diffs,
+            message: check.reason === 'account_mismatch'
+              ? FAILURE_TEXT.account_mismatch
+              : `The send arguments differ from the reviewed draft (${check.diffs.join(', ')}). Nothing was sent. Review and create an updated draft first.`,
+          }), check.reason, toolkit);
+        }
+        boundDraft = check.draft;
+      }
+      // Enforce durable 15-minute write-attempt fence before dispatching writes.
+      if (!meta.verifiedRead && GMAIL_TRANSMISSION.test(tool)) {
+        const existingFence = fence.check({ account, tool, exactArgs });
+        if (existingFence) {
+          const verification = fence.verificationFor(existingFence);
+          return finish(envelope({
+            status: 'not_run',
+            reason: 'write_fenced',
+            verification,
+            message: 'A recent send attempt with these details has an unconfirmed outcome. Check Sent or Drafts before trying again; automatic replay is blocked.',
+          }), 'write_fenced', toolkit);
+        }
+      }
       if(comparisonRead&&(!meta.verifiedRead||meta.schemaStatus!=='available'||!isPlainObject(meta.inputSchema)))
         return finish(notRun('schema_unverified','The comparison needs a verified read schema. No action was taken.'),'schema_unavailable',toolkit);
       if(ctx.readOnlyExport && (!meta.verifiedRead || !tool.startsWith(ctx.readOnlyExport+'_')))
@@ -727,7 +1002,7 @@ function createComposioTools({
         verifiedSchema: meta.schemaStatus === 'available' && automaticSchemaMatch(meta.inputSchema,exactArgs),
         verifiedConnection: false, verifiedReadConnection: false,
         withinUserRequest: isUserRequestCurrent() && (directScope || !!derivedMarker),
-        forceManual: attempt !== 0, signal,
+        forceManual: attempt !== 0 || GMAIL_TRANSMISSION.test(tool) || !!boundDraft, signal,
       };
       // A catalogue flag or model-provided account ID is never ownership
       // proof. Ask the authenticated broker for an exact personal connection
@@ -783,23 +1058,44 @@ function createComposioTools({
         if(decision.automatic===true && !meta.verifiedRead && canAutoApprove?.(proof)!==true)
           return finish(notRun('cancelled','Routine write approval was turned off before dispatch. Nothing was changed.'),'cancelled',toolkit);
         if (!meta.verifiedRead) try { ctx.onPotentialWrite?.(); } catch {}
+        const trackFence = !meta.verifiedRead && GMAIL_TRANSMISSION.test(tool);
+        if (trackFence) fence.markPending({ account, chatId, tool, exactArgs });
         const res = await request('/v1/composio/execute', {
           method: 'POST',
           body: { tool, arguments: exactArgs, ...((decision.automatic===true||comparisonRead)&&readConnectionMarker&&{readConnectionMarker}) },
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
-        if (!ownerStillValid()) return finish(envelope({ status: 'unknown', message: 'The request left Flow before the account or setting changed. Its outcome is unconfirmed. Do not retry automatically.' }), 'status_unknown', toolkit);
-        if (res?.resultType === 'blocked' && res.successful !== true) return finish(notRun('provider_blocked', 'The provider blocked this action before execution. Do not retry automatically.'), 'provider_blocked', toolkit);
+        if (!ownerStillValid()) {
+          const entry = trackFence ? fence.markUnknown({ account, chatId, tool, exactArgs }) : null;
+          return finish(envelope({ status: 'unknown', ...(entry && { verification: fence.verificationFor(entry) }), message: 'The request left Flow before the account or setting changed. Its outcome is unconfirmed. Do not retry automatically.' }), 'status_unknown', toolkit);
+        }
+        if (res?.resultType === 'blocked' && res.successful !== true) {
+          if (trackFence) fence.release({ account, tool, exactArgs });
+          return finish(notRun('provider_blocked', 'The provider blocked this action before execution. Do not retry automatically.'), 'provider_blocked', toolkit);
+        }
         const explicitResult=Object.hasOwn(res??{},'resultType');
         if (res && (res.resultType === 'failed' && res.successful !== true || !explicitResult && res.successful === false)) {
+          if (trackFence) fence.release({ account, tool, exactArgs });
           return finish(envelope({
             status: 'failed',
             message: 'The app reported that the action did not succeed.',
             error: subjectDateOnly?null:boundData(res.error ?? null, 1024),
           }), 'app_failed', toolkit);
         }
-        if (explicitResult ? res.resultType !== 'completed'||res.successful===false : res?.successful!==true)
-          return finish(envelope({ status: 'unknown', message: 'The provider did not confirm completion. Do not retry automatically.' }), 'status_unknown', toolkit);
+        if (explicitResult ? res.resultType !== 'completed'||res.successful===false : res?.successful!==true) {
+          const entry = trackFence ? fence.markUnknown({ account, chatId, tool, exactArgs }) : null;
+          return finish(envelope({ status: 'unknown', ...(entry && { verification: fence.verificationFor(entry) }), message: 'The provider did not confirm completion. Do not retry automatically.' }), 'status_unknown', toolkit);
+        }
+        if (trackFence) fence.markDone({ account, chatId, tool, exactArgs });
+        if (GMAIL_DRAFT_CREATE.has(tool) && decision.decision === 'approved') {
+          drafts.save({
+            account,
+            conversationId: draftScopeId,
+            args: exactArgs,
+            draftId: extractReturnedDraftId(res?.data ?? res),
+            schemaVersion: meta.version || '',
+          });
+        }
         // Keep opaque IDs in a separate bounded structured list, never parse
         // tool instruction text or the truncated preview. Server receipt
         // proves the very same connection was used for the successful read.
@@ -833,6 +1129,7 @@ function createComposioTools({
           continue;
         }
         if (f.ran === false) {
+          if (!meta.verifiedRead && GMAIL_TRANSMISSION.test(tool)) fence.release({ account, tool, exactArgs });
           return finish(envelope({
             status: 'error', reason: f.kind,
             message: FAILURE_TEXT[f.kind] || 'This action changed and needs review again. Nothing was changed.',
@@ -842,8 +1139,10 @@ function createComposioTools({
         if (meta.verifiedRead) {
           return finish(envelope({ status: 'error', reason: 'uncertain', message: 'Could not read the result. This was a read-only action, so it is safe to try again.' }), 'uncertain_read', toolkit);
         }
+        const entry = GMAIL_TRANSMISSION.test(tool) ? fence.markUnknown({ account, chatId, tool, exactArgs }) : null;
         return finish(envelope({
           status: 'unknown',
+          ...(entry && { verification: fence.verificationFor(entry) }),
           message: 'Status unknown. The action may have completed. Ask the user to check the destination in the app. Do not retry unless they ask.',
         }), 'status_unknown', toolkit);
       }
@@ -1091,4 +1390,5 @@ async function runToolLoop({
 module.exports = {
   MAX_TOOL_ROUNDS, MAX_CALLS_PER_ROUND, MAX_TOTAL_TOOL_CALLS, notionWriteProblem, RESULT_BYTES, TOOL_RESULTS_MARKER, FUNCTION_DECLARATIONS,
   toolkitOf, voiceSheetIntent, parseSearch, checkArgs, boundData, classifyFailure, createComposioTools, toolActivityLabel, runToolLoop,
+  createReviewedDraftStore, createWriteAttemptFence, buildVerificationDescriptor, FAILURE_TEXT,
 };

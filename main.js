@@ -63,14 +63,14 @@ const { flowGates } = require('./flow-gates');
 const { createApprovals } = require('./flow-approvals');
 const { createSkills, createSkillReceiptTracker } = require('./flow-skills');
 const { createAutoApprovalPolicy } = require('./flow-auto-approval');
-const { createComposioTools, runToolLoop } = require('./flow-composio-tools');
+const { createComposioTools, runToolLoop, createReviewedDraftStore, createWriteAttemptFence } = require('./flow-composio-tools');
 const { createQuickAsk } = require('./quick-ask');
 const { createQuickAskWindow } = require('./quick-ask-window');
 const { createLiveVoiceService } = require('./flow-voice-wiring');
 const { createReadAloud } = require('./flow-read-aloud');
 const { createChatEventBatcher } = require('./chat-event-batcher');
 const { createChatPerformance, toolName } = require('./chat-performance');
-const { chatFailureMessage, resolveChatOutcome } = require('./chat-error-policy');
+const { classifyRuntimeError, chatFailureMessage, resolveChatOutcome } = require('./chat-error-policy');
 const {createContinuationLedger,selectContinuation,completeReadContinuation,TEXT_ONLY_NOTE}=require('./flow-chat-continuation');
 const { createControlStartTool, CONTROL_ROUTING_NOTE } = require('./flow-control-tool');
 const {
@@ -83,7 +83,7 @@ const {
 } = require('./chat-web-search');
 const { planNewsSearch, collectNewsEvidence } = require('./chat-news-search');
 const {searchBingRss}=require('./chat-public-rss');
-const { publicQueryAllowed, searchStatusMessage } = require('./chat-query-plan');
+const { publicQueryAllowed, searchStatusMessage, standalonePublicDate } = require('./chat-query-plan');
 const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsVisibleSourceSlides,newsCoverageError,shouldComposeNewsLocally}=require('./chat-artifact-news');
 const {collectResearchArtifact,validateResearchArtifact}=require('./chat-research-artifact');
 const {artifactIntentCandidate,classifySemanticArtifact}=require('./chat-artifact-semantic-intent');
@@ -111,8 +111,49 @@ let toastHideTimer = null;
 let windowOpacity = 1;
 let toastOpacity = 1;
 let typingProc = null;
-let chatAbort = null;
+const MAX_CONCURRENT_CHATS = 2;
+const activeRuns = new Map(); // requestId -> { controller, conversationId, owner, generation, source, startedAt, potentialWrite }
 let flowEngine = null;
+
+function hasActiveRun({ owner, generation, source } = {}) {
+  for (const entry of activeRuns.values()) {
+    if (generation !== undefined && entry.generation !== generation) continue;
+    if (owner !== undefined && entry.owner !== owner) continue;
+    if (source !== undefined && entry.source !== source) continue;
+    return true;
+  }
+  return false;
+}
+function activeRunList() {
+  const owner = approvalAccount();
+  const generation = sessionGuard.current();
+  if (!hasGatewayAuth() || signingOut || !owner) return [];
+  const runs = [];
+  for (const [id, entry] of activeRuns) {
+    if (entry.generation !== generation || entry.owner !== owner) continue;
+    runs.push({
+      requestId: id,
+      conversationId: entry.conversationId || null,
+      source: entry.source,
+      potentialWrite: entry.potentialWrite === true,
+      startedAt: entry.startedAt,
+    });
+  }
+  return runs;
+}
+function abortRun(runKey) {
+  const entry = activeRuns.get(runKey);
+  if (!entry) return false;
+  activeRuns.delete(runKey);
+  entry.controller.abort();
+  return true;
+}
+function abortAllRuns() {
+  for (const [id, entry] of activeRuns) {
+    activeRuns.delete(id);
+    entry.controller.abort();
+  }
+}
 
 const DEFAULT_SHORTCUTS = {
   toggleWindow: 'Alt+Space',
@@ -407,6 +448,13 @@ let liveVoiceService = null;
 const readAloud = createReadAloud({getEngine:()=>flowEngine,liveActive:()=>liveVoiceService?.audioBusy()===true});
 // Timing and outcome only. No bodies, arguments or tokens.
 const composioStats = [];
+const vaultTaskAdapter = (prefix) => ({
+  get: (key) => privateVault.get('task', `${prefix}:${String(key).slice(0, 64)}`),
+  put: (key, val) => { try { privateVault.put('task', `${prefix}:${String(key).slice(0, 64)}`, val); } catch {} },
+  remove: (key) => { try { privateVault.remove('task', `${prefix}:${String(key).slice(0, 64)}`); } catch {} },
+});
+const reviewedDraftStore = createReviewedDraftStore({ store: vaultTaskAdapter('rd') });
+const writeAttemptFence = createWriteAttemptFence({ store: vaultTaskAdapter('wf') });
 const composioTools = createComposioTools({
   apps: flowApps,
   isAppsAvailable: () => hasGatewayAuth() && flowGates.isOn('apps'),
@@ -415,6 +463,8 @@ const composioTools = createComposioTools({
   requestApproval: (req) => flowApprovals.request(req),
   canAutoApprove: autoApproval.shouldApprove,
   onActionFinished: sendApprovalEvent,
+  draftStore: reviewedDraftStore,
+  writeFence: writeAttemptFence,
   record: (entry) => { composioStats.push({ ...entry, at: Date.now() }); if (composioStats.length > 100) composioStats.shift(); },
   request: async (apiPath, { method, body, signal } = {}) => {
     const auth = requireSignedInGatewayAuth();
@@ -524,8 +574,7 @@ function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   quickAsk?.cancelAll();
   quickAskPanel?.reset();
   refreshInFlight = null;
-  chatAbort?.abort();
-  chatAbort = null;
+  abortAllRuns();
   readAloud.stop();
   flowEngine?.resetSession();
   flowApps.clear();
@@ -1014,11 +1063,12 @@ function formatGatewayError(err) {
   const code = err?.code || '';
   const status = err?.status || 0;
   const msg = err?.message || String(err || 'AiMagic gateway request failed.');
+  const claimRef = typeof err?.claimRef === 'string' && /^[A-Za-z0-9_-]{4,40}$/.test(err.claimRef) ? ` Reference: ${err.claimRef}.` : '';
   if (code === 'COMPOSIO_UNAVAILABLE') return 'Connected apps need setup. Ask your server administrator to configure Composio.';
   if (code === 'COMPOSIO_AUTH') return 'The connected apps service rejected its API key. Ask your administrator to check the Composio configuration.';
   if (code === 'COMPOSIO_ERROR') return 'Connected apps are temporarily unavailable. Try Refresh in a moment.';
-  if (code === 'COMPOSIO_SESSION_PENDING') return 'Connected apps are being prepared. Wait a few seconds, then try Refresh.';
-  if (code === 'COMPOSIO_SESSION_UNCONFIRMED') return 'Connected-app setup could not be confirmed. Contact support before reconnecting.';
+  if (code === 'COMPOSIO_SESSION_PENDING') return `Connected apps are being prepared. Wait a few seconds, then try Refresh.${claimRef}`;
+  if (code === 'COMPOSIO_SESSION_UNCONFIRMED') return `Connected-app setup could not be confirmed. Contact support before reconnecting.${claimRef}`;
   if (code === 'COMPOSIO_LIMIT') return 'The connected-app usage limit was reached. Try again when the plan resets.';
   if (code === 'COMPOSIO_ACCOUNT_SCOPE_MISMATCH') return 'Connected-app ownership could not be verified. Contact support; do not reconnect until resolved.';
   if (code === 'COMPOSIO_CONNECTION_REQUIRED') return 'Connect your own account for this app in Settings, Apps before trying again.';
@@ -1030,6 +1080,9 @@ function formatGatewayError(err) {
   }
   if (status === 429 && err?.quotaReason === 'concurrent') {
     return 'Another AI request is still running. Wait for it to finish or stop it, then try again.';
+  }
+  if (err?.staleSlot === true && (status === 429 || code === 'REQUEST_PENDING')) {
+    return 'An earlier request slot appears stuck. Wait a moment or check active requests before trying again.';
   }
   if (code === 'QUOTA_EXCEEDED' || code === 'RATE_LIMITED' || status === 429) {
     return 'Rate limit or quota exceeded. Please wait and try again.';
@@ -1137,10 +1190,19 @@ liveVoiceService = createLiveVoiceService({
   // Finalized user speech enters the exact typed chat request pipeline.
   // A provider-generated tool call never grants authority.
   runWorkflow:async({prompt,history,requestId,chatId,conversationId,controller,active,emit,setSpeechAllowed})=>{
-    if(!active()||chatAbort||quickAsk?.getState()){
+    const owner = approvalAccount();
+    const generation = sessionGuard.current();
+    const sameConversationBusy = [...activeRuns.values()].some(r => r.owner === owner && r.generation === generation && r.conversationId === conversationId);
+    const totalBusy = [...activeRuns.values()].filter(r => r.owner === owner && r.generation === generation).length;
+    if(!active()||sameConversationBusy||totalBusy>=MAX_CONCURRENT_CHATS||quickAsk?.getState()){
       emit('chat:error',{message:'Another request is still working. Wait or stop it before asking again.',retrySafe:false});return;
     }
     if(require('./flow-schedule-intent').scheduleIntent(prompt)){
+      const hint = require('./flow-schedule-intent').validateScheduleHint(prompt);
+      if (hint.ambiguousClock) {
+        emit('chat:done', hint.reason);
+        return;
+      }
       emit('chat:task-preview',require('./flow-schedule-intent').scheduleText(prompt));
       emit('chat:done','Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');
       return;
@@ -1152,11 +1214,21 @@ liveVoiceService = createLiveVoiceService({
   getWorkflowTools:async(auth,signal)=>{
     // Read capability before negotiating a voice session; do not retry a paid
     // session allocation with different tools after an ambiguous failure.
+    // Always surface the negotiated workflowMode explicitly instead of silently returning [].
     try{
       const metadata=await fetchFlowCapabilities({...auth,signal:AbortSignal.any([signal,AbortSignal.timeout(2500)].filter(Boolean))});
       const operation=metadata?.operations?.find(x=>x.operation==='flow_voice'&&x.enabled===true);
-      return operation?.tools?.includes('flow_workflow')?['flow_workflow']:[];
-    }catch{return [];}
+      if(operation?.tools?.includes('flow_workflow')){
+        sendWindowMessage('voice:event',{type:'workflow-mode',mode:'shared'});
+        return ['flow_workflow'];
+      }
+      const mode=Array.isArray(operation?.tools)&&operation.tools.length?'legacy':'unavailable';
+      sendWindowMessage('voice:event',{type:'workflow-mode',mode,reason:mode==='legacy'?'workflow_tool_not_advertised':'no_voice_tools_advertised'});
+      return [];
+    }catch(err){
+      sendWindowMessage('voice:event',{type:'workflow-mode',mode:'unavailable',reason:classifyRuntimeError(err).code.toLowerCase()});
+      return [];
+    }
   },
   speakWorkflow:async(text,signal,provenance)=>{
     // Never route source records or secrets into a separate provider request.
@@ -1186,7 +1258,7 @@ liveVoiceService = createLiveVoiceService({
 
 // Streams a generation through the AiMagic gateway to the renderer: chat:chunk / chat:done / chat:error.
 const chatTitleGenerator = require('./chat-title').createGenerator({
-  getScope:()=>sessionGuard.current(),idleDelayMs:8000,isAvailable:()=>hasGatewayAuth()&&!signingOut&&!chatAbort&&!quickAsk?.getState()&&!liveVoiceService?.active(),
+  getScope:()=>sessionGuard.current(),idleDelayMs:8000,isAvailable:()=>hasGatewayAuth()&&!signingOut&&!hasActiveRun({generation:sessionGuard.current()})&&!quickAsk?.getState()&&!liveVoiceService?.active(),
   generate:async ({text,systemInstruction,signal,tools})=>{
     const auth=requireSignedInGatewayAuth();
     return streamFlowChat({gatewayUrl:auth.gatewayUrl,accessToken:auth.accessToken,onUnauthorizedRefresh:auth.onUnauthorizedRefresh,
@@ -1219,29 +1291,49 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
 
   // Repair is a separate foreground, read-only model route. Do not cancel or
   // compete with another active chat, Quick Ask or Live Voice request.
+  const owner = approvalAccount();
   if(visualRepair!==undefined){
-    if(quick||chatAbort||quickAsk?.getState()||liveVoiceService?.audioBusy()){
+    if(quick||hasActiveRun({owner,generation})||quickAsk?.getState()||liveVoiceService?.audioBusy()){
       send('chat:error',{message:'Finish the current request before regenerating a visual.',retrySafe:false});eventBatcher?.close();return;
     }
     const plan=prepareVisualRegeneration(visualRepair);
     if(!plan){send('chat:chunk',UNRECOVERED);send('chat:done',UNRECOVERED);eventBatcher?.close();return;}
-    const controller=new AbortController();chatAbort=controller;
+    const controller=new AbortController();
+    const runKey=requestId||`repair-${require('crypto').randomUUID()}`;
+    activeRuns.set(runKey,{controller,conversationId:conversationId||null,owner,generation,source:'repair',startedAt:Date.now(),potentialWrite:false});
     try{
       const result=await runVisualRegeneration({plan,stream:measuredStream,auth:requireSignedInGatewayAuth(),signal:controller.signal});
       if(controller.signal.aborted||result.aborted){send('chat:done',null);return;}
       const usage=normalizeUsage(result.usage);if(usage)flowEngine.recordUsage(usage);
       telemetry.publishMetrics();send('chat:chunk',result.text);send('chat:done',result.text);
     }catch(error){if(controller.signal.aborted||error?.name==='AbortError')send('chat:done',null);else send('chat:error',{message:formatGatewayError(error),retrySafe:false});}
-    finally{eventBatcher?.close();if(chatAbort===controller)chatAbort=null;}
+    finally{eventBatcher?.close();if(activeRuns.get(runKey)?.controller===controller)activeRuns.delete(runKey);}
     return;
   }
 
-  if (!quick && chatAbort) {
-    chatAbort.abort();
-    chatAbort = null;
+  const runKey = !quick ? (typeof requestId === 'string' && requestId ? requestId : `chat-${require('crypto').randomUUID()}`) : null;
+  if (!quick) {
+    const convId = typeof conversationId === 'string' && conversationId ? conversationId : null;
+    // Enforce per-conversation exclusivity without aborting unrelated chats.
+    for (const [existingId, entry] of activeRuns) {
+      if (entry.generation !== generation || entry.owner !== owner) continue;
+      if (convId && entry.conversationId === convId) {
+        activeRuns.delete(existingId);
+        entry.controller.abort();
+      }
+    }
+    // Enforce advertised concurrency limit across independent conversations.
+    const ownerActiveCount = [...activeRuns.values()].filter(e => e.generation === generation && e.owner === owner).length;
+    if (ownerActiveCount >= MAX_CONCURRENT_CHATS) {
+      const limit = classifyRuntimeError({ status: 429, code: 'APP_CONCURRENCY', quotaReason: 'concurrent' });
+      send('chat:error', { code: limit.code, message: limit.message, retrySafe: false, waitRecommended: true });
+      eventBatcher?.close();
+      return;
+    }
   }
   const controller = voice?.controller || quick?.controller || new AbortController();
-  if (!quick) chatAbort = controller;
+  const runEntry = !quick ? { controller, conversationId: typeof conversationId === 'string' && conversationId ? conversationId : null, owner, generation, source: voice ? 'voice' : 'chat', startedAt: Date.now(), potentialWrite: false } : null;
+  if (runEntry) activeRuns.set(runKey, runEntry);
 
   // Stay inside the backend caps: last 40 turns and 256 KiB of history, 16 KiB system, 48 KiB text.
   const prompt = clipUtf8(rawPrompt, CHAT_LIMITS.text);
@@ -1272,14 +1364,20 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     continuation=selectContinuation({saved,previousUser,explicit:continuationIntent(prompt),continuationPrompt:prompt});
   }
   if(continuation?.blocked){
-    const message='An earlier action was not approved or its outcome may be uncertain. Check the exact destination before requesting a new specific change. No new action was run.';
+    const bm = continuation.blockedMeta;
+    const parts = [];
+    if (bm && typeof bm.tool === 'string' && /^[A-Za-z0-9_]{1,120}$/.test(bm.tool)) parts.push(`action: ${bm.tool}`);
+    if (bm && typeof bm.reason === 'string' && /^[A-Za-z0-9_]{1,48}$/.test(bm.reason)) parts.push(`reason: ${bm.reason}`);
+    if (bm && Number.isFinite(bm.at) && bm.at > 0) parts.push(`at: ${new Date(bm.at).toISOString()}`);
+    const detail = parts.length ? ` (${parts.join(', ')})` : '';
+    const message=`An earlier action${detail} was not approved or its outcome may be uncertain. Check the exact destination before requesting a new specific change. No new action was run.`;
     // Preserve the original timestamp and prompt so repeated "continue" attempts
     // do not extend the block indefinitely.
     if(continuationKey&&blockedSavedAt!==null&&Date.now()-blockedSavedAt<=15*60_000){
       toolContinuations.set(continuationKey,{at:blockedSavedAt,lastPrompt:blockedLastPrompt||prompt,checkpoint:continuation});
     }
     send('chat:chunk',message);send('chat:done',message);eventBatcher?.close();
-    if(chatAbort===controller)chatAbort=null;
+    if(runKey && activeRuns.get(runKey)?.controller===controller)activeRuns.delete(runKey);
     return;
   }
 
@@ -1296,7 +1394,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   let documentAttachments = null;
   if (attachments !== undefined) {
     try { documentAttachments = validateChatAttachments(attachments); }
-    catch (error) { if (chatAbort === controller) chatAbort = null; return send('chat:error', error.message); }
+    catch (error) { if (runKey && activeRuns.get(runKey)?.controller === controller) activeRuns.delete(runKey); return send('chat:error', error.message); }
   }
   let appsChatId = null;
   let potentialWrite = false;
@@ -1307,7 +1405,9 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     while(toolContinuations.size>8)toolContinuations.delete(toolContinuations.keys().next().value);
   };
   const blockContinuation=()=>{
-    if(potentialWrite||continuationLedger.blocked)rememberContinuation({blocked:true});
+    if(potentialWrite||continuationLedger.blocked){
+      rememberContinuation({blocked:true,...(continuationLedger.blockedMeta&&{blockedMeta:continuationLedger.blockedMeta})});
+    }
     else rememberContinuation(continuationLedger.checkpoint(prompt)|| (continuation?.mode==='text_only'?continuation:null));
   };
   const webSources = [];
@@ -1365,17 +1465,18 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           // Control can perform external changes later in the same request.
           const prior = potentialWrite;
           potentialWrite = true;
+          if (runEntry) runEntry.potentialWrite = true;
           const out = await controlTool.handle(call, { ...ctx, source: 'text' });
-          if (out?.status === 'not_run') potentialWrite = prior;
+          if (out?.status === 'not_run') { potentialWrite = prior; if (runEntry) runEntry.potentialWrite = prior; }
           continuationLedger.record(call,out);
           return out;
         }
         if (call.name !== 'web_search') {
           if (!useApps) return { source: 'composio', status: 'error', message: 'Connected apps are turned off.' };
           let verifiedRead=false;
-          const out = await composioTools.handle(call, { ...ctx, readOnlyExport:exportApp,
+          const out = await composioTools.handle(call, { ...ctx, conversationId, readOnlyExport:exportApp,
             onContinuationRead:value=>{verifiedRead=value===true;ctx.onContinuationRead?.(value);},
-            beforeWrite:()=>persistTask({blocked:true}), onPotentialWrite: () => { potentialWrite = true; } });
+            beforeWrite:()=>persistTask({blocked:true}), onPotentialWrite: () => { potentialWrite = true; if (runEntry) runEntry.potentialWrite = true; } });
           if(comparison&&call.name==='composio_propose_action'){
             const receipt=verifiedRead&&out.status==='done'&&out.result&&comparison.record(call.args.tool,out.result);
             return receipt?{status:'done',result:receipt}:{status:'not_run',reason:'scope_mismatch'};
@@ -1441,7 +1542,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     // actual renderer still validates this canonical flow-svg and owns export.
     const localVisual=!quick&&!documentAttachments&&!images.length&&!continuation&&!format&&!controller.signal.aborted?explicitFlowchartAnswer(prompt):null;
     if(localVisual){send('chat:chunk',localVisual);send('chat:done',localVisual);return;}
-    const useToolChat = continuation?.mode!=='text_only' && !directNews && !plainGreeting && (useApps || controlDeclarations.length > 0) && !format;
+    const directDate = !documentAttachments && !images.length && typeof standalonePublicDate === 'function' && standalonePublicDate(prompt) && !/\b(?:it|its|that|those|this|these|same|above|previous|earlier)\b/i.test(prompt);
+    const useToolChat = continuation?.mode!=='text_only' && !directNews && !plainGreeting && (useApps || controlDeclarations.length > 0) && !format && !directDate;
     if (useToolChat || format?.source==='apps' && useApps) {
       appsChatId = quick?.id || `chat-${requestId}-${require('crypto').randomUUID()}`;
       if(voice)voiceWorkflowChatIds.set(appsChatId,voice.chatId);
@@ -1626,7 +1728,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       contents: normalizedHistory,
       systemInstruction: buildSystemInstruction(assistantModeNote({mode:quick?'quick':'chat',web:!plainGreeting}), FOLLOWUP_RESEARCH_NOTE),
       signal: controller.signal,
-      capabilities: chatSearchCapabilities,
+      capabilities: directDate ? new Map() : chatSearchCapabilities,
       allowPublicNews: !images.length,
       newsResearch: async (plan,opts) => (await telemetry.trackTool('Search current news', () => collectNewsEvidence(plan,{...opts,withStatus:true}), opts.signal)).results,
       onGrounding: () => telemetry.observedTool('Google Search'),
@@ -1737,7 +1839,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       chatRequestIds.delete(appsChatId);
       voiceWorkflowChatIds.delete(appsChatId);
     }
-    if (chatAbort === controller) chatAbort = null;
+    if (runKey && activeRuns.get(runKey)?.controller === controller) activeRuns.delete(runKey);
   }
 }
 
@@ -1900,8 +2002,7 @@ app.whenReady().then(() => {
       quickAsk?.cancelAll();
       quickAskPanel?.reset();
       refreshInFlight = null;
-      chatAbort?.abort();
-      chatAbort = null;
+      abortAllRuns();
       readAloud.stop();
       flowEngine?.resetSession();
       flowApps.clear();
@@ -1932,8 +2033,7 @@ app.whenReady().then(() => {
     controlController.endSession('session_end');
     readAloud.stop();
     flowEngine?.resetSession();
-    chatAbort?.abort();
-    chatAbort = null;
+    abortAllRuns();
     quickAsk?.cancelAll();
     quickAskPanel?.reset();
     // Let a refresh that is already running finish first, so the logout uses the newest refresh token.
@@ -2207,17 +2307,32 @@ app.whenReady().then(() => {
   ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)?readAloud.stop('chat'):false);
   ipcMain.handle('chat:generate-title',(e,prompt)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?chatTitleGenerator.request(prompt,{reportDeferral:true}):null);
   ipcMain.on('chat:start', (e, req) => {
-    if (!fromMainWindow(e) || !req || typeof req !== 'object' || Array.isArray(req) || liveVoiceService?.active()) return;
+    if (!fromMainWindow(e) || !req || typeof req !== 'object' || Array.isArray(req)) return;
     startChat(req);
   });
-  ipcMain.on('chat:stop', (e) => {
+  ipcMain.on('chat:stop', (e, target) => {
     if (!fromMainWindow(e)) return;
-    if(liveVoiceService?.active())return;
-    files.clearLongCheckpoints();
-    if (chatAbort) {
-      chatAbort.abort();
-      chatAbort = null;
+    const reqId = typeof target === 'string' ? target : (target && typeof target === 'object' && typeof target.requestId === 'string' ? target.requestId : null);
+    const discardCheckpoint = !!(target && typeof target === 'object' && target.discardCheckpoint === true);
+    if (reqId) {
+      const entry = activeRuns.get(reqId);
+      abortRun(reqId);
+      if (discardCheckpoint && entry?.conversationId) {
+        toolContinuations.delete(`${entry.generation}:${entry.conversationId}`);
+      }
+      return;
     }
+    // Legacy no-arg chat:stop stops only the most recent active run (including a stuck shared voice workflow),
+    // and never wipes global long-artifact checkpoints unconditionally.
+    const latest = [...activeRuns.entries()].at(-1);
+    if (latest) {
+      const [id] = latest;
+      abortRun(id);
+    }
+  });
+  ipcMain.handle('chat:active-runs', (e) => {
+    if (!fromMainWindow(e)) return { ok: false, runs: [] };
+    return { ok: true, runs: activeRunList() };
   });
   ipcMain.on('window:hide', (e) => { if (fromMainWindow(e)) win.hide(); });
   ipcMain.on('window:minimize', (e) => { if (fromMainWindow(e)) win.minimize(); });

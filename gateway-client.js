@@ -368,6 +368,14 @@ async function readErrorResponse(response) {
     state: payload?.state || null,
     quotaReason: payload?.quota_reason || null,
   });
+  // Live limit_reason never authorizes a chat retry.
+  if (response.status === 429 && payload?.code === 'QUOTA_EXCEEDED' &&
+      ['concurrent','quota'].includes(payload.limit_reason)) error.liveLimitReason = payload.limit_reason;
+  if (response.status === 429 && payload?.limit_reason === 'recovering') error.staleSlot = true;
+  // Preserve opaque claimRef from Composio onboarding errors for support correlation.
+  if (typeof payload?.claimRef === 'string' && /^[A-Za-z0-9_-]{4,40}$/.test(payload.claimRef)) {
+    error.claimRef = payload.claimRef;
+  }
   // Fast admission refuses before reserving quota or recording an idempotency
   // receipt. A denial with a request ID is the legacy admission path and is NOT
   // retried here. Require the exact server-defined non-admission response.

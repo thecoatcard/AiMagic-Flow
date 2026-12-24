@@ -1231,3 +1231,14 @@ test('admission wait never retries a receipt, unknown response or another quota 
   let calls=0;await assert.rejects(streamFlowChat({gatewayUrl:'https://gateway.example.invalid',accessToken:'fixture',text:'Test admission',onAdmissionWaiting:()=>assert.fail('unexpected wait'),fetchImpl:async()=>{calls++;return response}}));assert.equal(calls,1);
  }
 });
+test('Live distinguishes quota, concurrency and unknown limits without retry or chat admission',async()=>{
+ const {friendlyError}=require('../flow-live-voice');
+ for(const [reason,pattern] of [['quota',/AiMagic usage/],['concurrent',/Another session/],['untrusted',/did not specify/]]){
+  let calls=0;
+  await assert.rejects(createFlowLiveSession({gatewayUrl:'https://gateway.aimagic.test',accessToken:'tok',installationId:'inst-1',operation:FLOW_OPERATIONS.VOICE,tools:['flow_delegate'],
+   fetchImpl:async()=>{calls++;return new Response(JSON.stringify({code:'QUOTA_EXCEEDED',error:'limited',session_id:'test',limit_reason:reason}),{status:429});}}),e=>{
+   assert.match(friendlyError(e),pattern);assert.ok(!e.preAdmissionConcurrent);return true;
+  });
+  assert.equal(calls,1);
+ }
+});
