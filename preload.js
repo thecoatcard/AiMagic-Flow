@@ -3,25 +3,29 @@ const { contextBridge, ipcRenderer } = require('electron');
 const on = (ch, cb) => ipcRenderer.on(ch, (_e, p) => cb(p));
 // A new renderer/reload must not reuse a prior in-flight request ID.
 let chatRequestId = null;
-const activeChatRequestIds = new Set();
 const nextChatRequestId=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`;
-const trackChatRequestId = (id) => {
-  chatRequestId = id;
-  activeChatRequestIds.add(id);
-  while (activeChatRequestIds.size > 16) activeChatRequestIds.delete(activeChatRequestIds.values().next().value);
-  return id;
-};
-const isTrackedChatRequestId = (id) => !!id && (activeChatRequestIds.has(id) || id === chatRequestId);
-const onChat = (channel, callback) => on(channel, ({ requestId, value }) => {
-  if (!isTrackedChatRequestId(requestId)) return;
-  callback(value);
-  if (channel === 'chat:done' || channel === 'chat:error') {
-    queueMicrotask(() => {
-      activeChatRequestIds.delete(requestId);
-      if (chatRequestId === requestId) chatRequestId = null;
-    });
-  }
+// The renderer still owns exactly one shared stream buffer. Navigation does not
+// replace its request ID; starting a new request invalidates every older ID.
+const trackChatRequestId = (id) => { chatRequestId = id; return id; };
+const isTrackedChatRequestId = (id) => !!id && id === chatRequestId;
+const onChat = (channel, callback) => on(channel, packet => {
+  if (!packet || !isTrackedChatRequestId(packet.requestId)) return;
+  // Retire before the terminal callback (which can synchronously start a new
+  // request); no late chunk, receipt or approval can reuse this final ID.
+  if (channel === 'chat:done' || channel === 'chat:error') chatRequestId = null;
+  callback(packet.value);
 });
+const stopChat = target => {
+  const explicit = typeof target === 'string' ? target : typeof target?.requestId === 'string' ? target.requestId : null;
+  const requestId = explicit || chatRequestId;
+  // Normal Stop keeps the ID until main reports terminal cancellation. Local
+  // abandon (delete/account switch) removes the renderer run immediately.
+  if (target?.abandon === true && isTrackedChatRequestId(requestId)) chatRequestId = null;
+  // Legacy no-ID stop is retained for a renderer that reloads interrupted
+  // history without a tracked local request, and stuck shared voice recovery.
+  const payload = requestId ? (target && typeof target === 'object' ? {requestId,...(target.discardCheckpoint === true && {discardCheckpoint:true})} : requestId) : undefined;
+  ipcRenderer.send('chat:stop',payload);
+};
 
 contextBridge.exposeInMainWorld('api', {
   status: () => ipcRenderer.invoke('auth:status'),
@@ -46,7 +50,7 @@ contextBridge.exposeInMainWorld('api', {
   autoApprovalSet: (enabled) => ipcRenderer.invoke('approval:auto-set', enabled === true),
   onAutoApprovalStatus: (cb) => on('approval:auto-status', cb),
   onConsentBackdrop: (cb) => on('consent:backdrop', cb),
-  onApproval: (cb) => on('approval:event', (evt) => { if (evt && (isTrackedChatRequestId(evt.requestId) || (evt.kind === 'control' && /^(desktop|browser)\./.test(evt.operation)))) cb(evt); }),
+  onApproval: (cb) => on('approval:event', (evt) => { if (evt && (isTrackedChatRequestId(evt.requestId) || (!evt.requestId && evt.kind === 'control' && /^(desktop|browser)\./.test(evt.operation)))) cb(evt); }),
   skills: {
     list: () => ipcRenderer.invoke('skills:list'),
     set: p => ipcRenderer.invoke('skills:set',p),
@@ -75,7 +79,7 @@ contextBridge.exposeInMainWorld('api', {
   capture: () => ipcRenderer.invoke('capture'),
   startChat: (req) => ipcRenderer.send('chat:start', { ...req, requestId: trackChatRequestId(nextChatRequestId()) }),
   generateChatTitle: (prompt) => ipcRenderer.invoke('chat:generate-title', prompt),
-  stopChat: (target) => ipcRenderer.send('chat:stop', target),
+  stopChat,
   getActiveRuns: () => ipcRenderer.invoke('chat:active-runs'),
   readAloud: (id,text) => ipcRenderer.invoke('chat:read-aloud',{id,text}),
   stopReadAloud: () => ipcRenderer.invoke('chat:stop-read-aloud'),

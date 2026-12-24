@@ -322,7 +322,7 @@ test('Bug G: Live Voice safeHistory retains up to 40 turns within 256 KiB and fi
   assert.doesNotMatch(notice.message, /secret note/i);
   const toolRes = events.find((e) => e.type === 'tool-res' && e.id === 'fd-1');
   assert.equal(toolRes.res.status, 'not_run');
-  assert.match(toolRes.res.message, /exit file discussion/i);
+  assert.deepEqual(toolRes.res, {status:'not_run'});
   await voice.end('test');
 });
 
@@ -402,7 +402,7 @@ test('Bug L: main.js chat:active-runs is owner/generation-scoped and redacted; g
 
 // -------------------- Wave 4 Integration Seams --------------------
 
-test('Seam 1: preload tracks concurrent chatRequestIds, forwards stopChat target, and exposes getActiveRuns', async () => {
+test('Seam 1: preload fences every event by the one current request ID and preserves scoped stop', async () => {
   const src = fs.readFileSync(require.resolve('../preload.js'), 'utf8');
   const exposed = new Map();
   const listeners = new Map();
@@ -443,23 +443,44 @@ test('Seam 1: preload tracks concurrent chatRequestIds, forwards stopChat target
   emit('approval:event', { requestId: 'req-1', id: 'ap1' });
   emit('approval:event', { requestId: 'req-2', id: 'ap2' });
   emit('approval:event', { requestId: 'req-stale', id: 'ap-stale' });
-  assert.deepEqual(chunks, ['A1', 'B1']);
-  assert.deepEqual(approvals.map((a) => a.id), ['ap1', 'ap2']);
+  assert.deepEqual(chunks, ['B1']);
+  assert.deepEqual(approvals.map((a) => a.id), ['ap2']);
 
   emit('chat:done', { requestId: 'req-1', value: 'Done A' });
   await new Promise((r) => queueMicrotask(r));
-  assert.deepEqual(done, ['Done A']);
+  assert.deepEqual(done, []);
   emit('chat:file', { requestId: 'req-1', value: { id: 'stale-file' } });
   emit('chat:file', { requestId: 'req-2', value: { id: 'live-file' } });
   assert.deepEqual(files.map((f) => f.id), ['live-file']);
 
   api.stopChat('req-2');
   api.stopChat({ requestId: 'req-2', discardCheckpoint: true });
-  assert.deepEqual(sent.slice(-2), [
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.slice(-2))), [
     ['chat:stop', 'req-2'],
     ['chat:stop', { requestId: 'req-2', discardCheckpoint: true }],
   ]);
 
+  const events=[];
+  for(const [method,channel] of [['onActivity','chat:activity'],['onToolActivity','chat:tool-activity'],['onChatMetrics','chat:metrics'],['onSources','chat:sources'],['onMarketQuote','chat:quote'],['onArtifactRecovery','chat:artifact-recovery'],['onError','chat:error']])api[method]((v)=>events.push([channel,v]));
+  for(const channel of ['chat:activity','chat:tool-activity','chat:metrics','chat:sources','chat:quote','chat:artifact-recovery','chat:error'])emit(channel,{requestId:'req-1',value:'stale'});
+  emit('approval:event',{requestId:'req-1',kind:'control',operation:'desktop.click',id:'stale-control'});
+  emit('approval:event',{kind:'control',operation:'desktop.click',id:'independent-control'});
+  assert.deepEqual(events,[]);assert.deepEqual(approvals.map(a=>a.id),['ap2','independent-control']);
+  emit('chat:metrics',{requestId:'req-2',value:'current'});
+  api.stopChat();assert.deepEqual(sent.at(-1),['chat:stop','req-2']);
+  emit('chat:done',{requestId:'req-2',value:null});
+  emit('chat:chunk',{requestId:'req-2',value:'post terminal'});
+  emit('chat:error',{requestId:'req-2',value:'duplicate terminal'});
+  assert.deepEqual(done,[null]);assert.deepEqual(chunks,['B1']);assert.deepEqual(events,[['chat:metrics','current']]);
+  api.startChat({prompt:'Third'});api.stopChat({abandon:true});
+  assert.equal(sent.at(-1)[0],'chat:stop');assert.equal(sent.at(-1)[1].requestId,'req-3');
+  emit('chat:chunk',{requestId:'req-3',value:'abandoned'});
+  api.startChat({prompt:'Fourth'});emit('chat:done',{requestId:'req-3',value:'stale termination'});
+  emit('chat:chunk',{requestId:'req-4',value:'D4'});emit('chat:error',{requestId:'req-4',value:'current error'});
+  emit('chat:file',{requestId:'req-4',value:{id:'late'}});
+  assert.deepEqual(chunks,['B1','D4']);assert.deepEqual(done,[null]);
+  assert.deepEqual(events,[['chat:metrics','current'],['chat:error','current error']]);
+  assert.deepEqual(files.map(f=>f.id),['live-file']);
   const active = await api.getActiveRuns();
   assert.deepEqual(active, { ok: true, runs: [{ requestId: 'r1' }] });
   assert.deepEqual(invoked, [['chat:active-runs', undefined]]);

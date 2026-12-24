@@ -824,7 +824,7 @@ function abortPendingChat(state, targetId = undefined) {
   const targets = targetId === null ? [...pendingChats.values()] : targetId ? [pendingChats.get(targetId)].filter(Boolean) : pendingChat ? [pendingChat] : [];
   if (!targets.length) return;
   chatStopRequested = true;
-  window.api.stopChat();
+  window.api.stopChat({abandon:true});
   for (const run of targets) {
     settlePendingRun(run, state);
     if (run.entry.visualRepair) settleVisualRegeneration(run, state);

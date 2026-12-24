@@ -13,14 +13,14 @@ if(!process.versions.electron){
   const root=path.resolve(__dirname,'..'),win=new BrowserWindow({show:false,width:1000,height:760,useContentSize:true,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
   let external=0,stops=0,account={authenticated:true,phase:'authenticated',email:'first@example.invalid',baseUrl:'https://fixture.invalid'};
   session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,cb)=>{external++;cb({cancel:true});});
-  const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true},requests=[],approvals=[];
+  const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true},requests=[],approvals=[],stopTargets=[];
   for(const[ch,fn] of Object.entries({
    'auth:session-status':()=>account,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),'shortcuts:get':()=>({shortcuts:{}}),
    'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false}),
    'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]}), 'chat:generate-title':()=>({title:'Fixture'}),
    'approval:resolve':p=>{approvals.push(p);return{ok:true}},
   }))ipcMain.handle(ch,(_e,...args)=>fn(...args));
-  ipcMain.on('chat:start',(_e,req)=>requests.push(req));ipcMain.on('chat:stop',()=>stops++);
+  ipcMain.on('chat:start',(_e,req)=>requests.push(req));ipcMain.on('chat:stop',(_e,target)=>{stops++;stopTargets.push(target);});
   const run=s=>win.webContents.executeJavaScript(s),wait=async s=>{const end=Date.now()+7000;while(!await run(s)){assert.ok(Date.now()<end,s);await delay(15);}};
   const request=async n=>{const end=Date.now()+7000;while(requests.length<n){assert.ok(Date.now()<end);await delay(15);}return requests[n-1];};
   const send=(id,ch,value)=>win.webContents.send(ch,{requestId:id,value});
@@ -82,7 +82,7 @@ if(!process.versions.electron){
   await run("startNewChat()");await say('Background cancellation fixture');const cancelled=await request(2);
   send(cancelled.requestId,'chat:chunk','STOP PARTIAL');await wait("chatStreamEl?.textContent.includes('STOP PARTIAL')");
   await run("startNewChat()");await say('Keep this other draft');
-  await run("document.getElementById('background-chat-stop').click()");await delay(25);assert.equal(stops,1);
+  await run("document.getElementById('background-chat-stop').click()");await delay(25);assert.equal(stops,1);assert.equal(stopTargets.at(-1),cancelled.requestId);
   send(cancelled.requestId,'chat:done',null);await wait("!chatStreaming&&document.getElementById('aiMagic-chat-input').value==='Keep this other draft'");
   await run("openConversation("+JSON.stringify(cancelled.conversationId)+")");
   await wait("document.getElementById('aiMagic-chat-messages').textContent.includes('STOP PARTIAL')&&document.getElementById('aiMagic-chat-messages').textContent.includes('Run stopped')");
@@ -157,6 +157,36 @@ if(!process.versions.electron){
   await wait("document.getElementById('aiMagic-chat-input').value==='Unsent draft for A'");
   assert.equal(await run("document.querySelector('.flow-attachment-chip.flow-attachment-restored .flow-attachment-name')?.textContent"),'draft-note.txt');
   assert.equal(await run("document.querySelector('.flow-attachment-chip.flow-attachment-restored')?.dataset.persisted"),'false');
+  // Deleting an active run abandons it immediately, before its main-process
+  // cancellation terminal arrives. Stale chunks and artifact receipts must
+  // never be forwarded to the next chat's single renderer buffer.
+  await run("startNewChat()");let old=await (async()=>{const n=requests.length+1;await say('Retire deleted run');return request(n)})();
+  send(old.requestId,'chat:chunk','OLD PARTIAL');await wait("chatStreamEl?.textContent.includes('OLD PARTIAL')");
+  await run("window.confirmFlowAction=async()=>true;deleteConversation("+JSON.stringify(old.conversationId)+")");
+  await wait("!chatStreaming&&!conversations.some(c=>c.id==="+JSON.stringify(old.conversationId)+")");
+  await delay(25);assert.equal(stopTargets.at(-1).requestId,old.requestId);
+  const nextIdx=requests.length+1;await say('New run after deletion');const current=await request(nextIdx);
+  send(old.requestId,'chat:chunk','STALE DELETE PRIVATE');
+  send(old.requestId,'chat:tool-activity',{id:'old-tool',phase:'start',label:'STALE TOOL'});
+  send(old.requestId,'chat:metrics',{tokensPerSecond:9999});
+  send(old.requestId,'chat:sources',[{title:'STALE SOURCE',url:'https://fixture.invalid/stale'}]);
+  send(old.requestId,'chat:file',{id:'stale-file',name:'STALE FILE',format:'pdf'});
+  win.webContents.send('approval:event',{type:'request',requestId:old.requestId,id:'stale-ap',chatId:old.conversationId,kind:'composio',operation:'GMAIL_SEND_EMAIL'});
+  send(old.requestId,'chat:error','STALE ERROR');send(old.requestId,'chat:done','STALE DONE');
+  send(current.requestId,'chat:chunk','NEW CURRENT');await wait("chatStreamEl?.textContent.includes('NEW CURRENT')");
+  assert.equal(await run("chatStreaming&&chatStreamBuffer==='NEW CURRENT'&&generatedFiles.length===0&&chatStreamSources.length===0&&!approvalCards.has('stale-ap')"),true);
+  assert.doesNotMatch(await run("document.getElementById('aiMagic-chat-messages').textContent"),/STALE DELETE|STALE TOOL|STALE SOURCE|STALE FILE|STALE ERROR|STALE DONE/);
+  send(current.requestId,'chat:done','NEW COMPLETED');await wait("!chatStreaming&&document.getElementById('aiMagic-chat-messages').textContent.includes('NEW COMPLETED')");
+  // Repeat the sequence across a real account change before the old terminal.
+  await run("startNewChat()");const oldAccIdx=requests.length+1;await say('Old account running');old=await request(oldAccIdx);
+  send(old.requestId,'chat:chunk','OLD ACCOUNT PARTIAL');await wait("chatStreamEl?.textContent.includes('OLD ACCOUNT PARTIAL')");
+  account={...account,email:'first@example.invalid'};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='first@example.invalid'&&!chatStreaming");
+  await delay(25);assert.equal(stopTargets.at(-1).requestId,old.requestId);
+  const newAccIdx=requests.length+1;await say('Current account run');const nextAcc=await request(newAccIdx);
+  send(old.requestId,'chat:chunk','STALE ACCOUNT PRIVATE');send(old.requestId,'chat:file',{id:'other-owner',name:'STALE OWNER FILE',format:'pdf'});send(old.requestId,'chat:done','STALE OWNER DONE');
+  send(nextAcc.requestId,'chat:chunk','CURRENT ACCOUNT');await wait("chatStreaming&&chatStreamBuffer==='CURRENT ACCOUNT'");
+  assert.equal(await run("generatedFiles.length===0"),true);send(nextAcc.requestId,'chat:done','CURRENT ACCOUNT DONE');await wait("!chatStreaming");
+  assert.doesNotMatch(await run("document.getElementById('aiMagic-chat-messages').textContent"),/STALE ACCOUNT PRIVATE|STALE OWNER/);
   assert.equal(external,0);console.log('Real navigation, busy draft, review isolation, original completion, scoped file count, restart interruption and cross-account stale event checks passed.');
   win.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
