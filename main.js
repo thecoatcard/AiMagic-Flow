@@ -436,17 +436,23 @@ function readSkillSettings() {
   catch(error) { if(error?.code==='ENOENT')return {}; throw error; }
 }
 const files = require('./chat-artifacts');
-const privateVault = require('./flow-vault').vault({
-  root:path.join(app.getPath('userData'),'private-workflows'),crypto:safeStorage,
-  owner:()=>hasGatewayAuth()&&!signingOut&&approvalAccount()
-    ? JSON.stringify([gatewayAuth.baseUrl,approvalAccount()]) : null,
+// This new namespace deliberately never resolves the previous email/alias vault.
+const privateWorkflows = require('./flow-private-workflows').createPrivateWorkflowScope({
+  root:path.join(app.getPath('userData'),'private-workflows-v2'),crypto:safeStorage,session:engineOwnerSession,
 });
-const generatedFiles = files.makeStore({
-  vault:privateVault,
-  owner: () => hasGatewayAuth() && !signingOut && approvalAccount()
-    ? JSON.stringify([gatewayAuth.baseUrl, approvalAccount(), sessionGuard.current()]) : null,
-});
-const artifactOpener = createArtifactOpener({store:generatedFiles,getWindow:()=>win,getGeneration:()=>sessionGuard.current(),root:path.join(app.getPath('userData'),'artifact-open-cache'),openPath:file=>shell.openPath(file)});
+let artifactStores=new WeakMap();
+function artifactStoreFor(lease){
+  engineOwnerSession.requireCurrent(lease);
+  let store=artifactStores.get(lease);
+  if(!store){store=files.makeStore({vault:privateWorkflows.bind(lease),owner:()=>engineOwnerSession.isCurrent(lease)?privateWorkflows.ownerKey(lease):null});artifactStores.set(lease,store);}
+  return store;
+}
+const generatedFiles = {
+  card:id=>artifactStoreFor(privateWorkflows.currentLease()).card(id),
+  read:id=>artifactStoreFor(privateWorkflows.currentLease()).read(id),
+  clear:()=>{artifactStores=new WeakMap();},
+};
+const artifactOpener = createArtifactOpener({store:generatedFiles,getWindow:()=>win,getGeneration:()=>engineOwnerSession.capture(),root:path.join(app.getPath('userData'),'artifact-open-cache-v2'),openPath:file=>shell.openPath(file)});
 const skills = createSkills({
   getAccount: () => String(approvalAccount()||''),
   isSignedIn: () => hasGatewayAuth() && !signingOut,
@@ -507,13 +513,13 @@ const composioStats = [];
 const vaultTaskAdapter = (prefix) => ({
   // The reviewed-send path must distinguish missing from unavailable or
   // corrupt storage. Never swallow a failed durable claim or binding write.
-  get: (key) => privateVault.get('task', `${prefix}:${String(key).slice(0, 64)}`, {strict:true}),
-  put: (key, val) => privateVault.put('task', `${prefix}:${String(key).slice(0, 64)}`, val, {strict:true}),
-  remove: (key) => privateVault.remove('task', `${prefix}:${String(key).slice(0, 64)}`, {strict:true}),
+  get: (key) => privateWorkflows.current().get('task', `${prefix}:${String(key).slice(0, 64)}`, {strict:true}),
+  put: (key, val) => privateWorkflows.current().put('task', `${prefix}:${String(key).slice(0, 64)}`, val, {strict:true}),
+  remove: (key) => privateWorkflows.current().remove('task', `${prefix}:${String(key).slice(0, 64)}`, {strict:true}),
 });
 const reviewedDraftStore = createReviewedDraftStore({ store: vaultTaskAdapter('rd') });
 const writeAttemptFence = createWriteAttemptFence({ store: vaultTaskAdapter('wf') });
-const composioTools = createComposioTools({
+const rawComposioTools = createComposioTools({
   apps: flowApps,
   isAppsAvailable: () => !!actionAccount() && hasGatewayAuth() && flowGates.isOn('apps'),
   getAccount: actionAccount,
@@ -527,6 +533,12 @@ const composioTools = createComposioTools({
   record: (entry) => { composioStats.push({ ...entry, at: Date.now() }); if (composioStats.length > 100) composioStats.shift(); },
   request: connectedHost.request,
 });
+const composioTools={...rawComposioTools,handle:(call,ctx)=>{
+  const lease=engineOwnerSession.capture();
+  if(!lease||ctx?.signal?.aborted||ctx?.isWorkflowCurrent?.()===false)return Promise.resolve({status:'not_run',reason:'verified_owner_unavailable'});
+  return privateWorkflows.withLease(lease,()=>rawComposioTools.handle(call,ctx));
+}};
+
 
 // Shared control (phase 4). Approvals come from flowApprovals. Adapters are injected below.
 // INJECTION POINT (phases 5 and 6): return a browser or desktop adapter (contract section 5).
@@ -1413,8 +1425,9 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   let blockedSavedAt=null,blockedLastPrompt=null;
   const previousUser=normalizedHistory.findLast(turn=>turn.role==='user')?.text;
   if(continuationKey){
-    const saved=toolContinuations.get(continuationKey)||
-      (continuationIntent(prompt)?privateVault.get('task',conversationId):null);
+    let saved;try {saved=toolContinuations.get(continuationKey)||(continuationIntent(prompt)?privateWorkflows.bind(usageOwner).get('task',conversationId):null);
+      if(saved!==null&&saved!==undefined&&(!saved.checkpoint||!Number.isFinite(saved.at)))throw Error('Invalid task checkpoint.');
+    }catch{send('chat:error',{message:'Secure task recovery is unavailable. The previous action was not repeated.',retrySafe:false});eventBatcher?.close();if(runKey&&activeRuns.get(runKey)?.controller===controller)activeRuns.delete(runKey);return;}
     blockedSavedAt=saved?.at??null;
     blockedLastPrompt=saved?.lastPrompt??null;
     toolContinuations.delete(continuationKey);
@@ -1474,7 +1487,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     if(!durable)return true;
     if(!runCurrent()||controller.signal.aborted)return false;
     const saved={at:Date.now(),lastPrompt:prompt,checkpoint};
-    privateVault.put('task',conversationId,saved);
+    privateWorkflows.bind(usageOwner).put('task',conversationId,saved);
     toolContinuations.set(continuationKey,saved);
     return true;
   }
@@ -1623,16 +1636,17 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       // Stable owner + conversation identity lets the same explicitly retried
       // request resume after restart; generation/current guards ensure an
       // in-flight old session can never read or write another account's vault.
-      const resumeScope=()=>current()&&approvalAccount()&&continuationKey?JSON.stringify([gatewayAuth.baseUrl,approvalAccount(),conversationId]):null;
+      const resumeScope=()=>current()&&continuationKey?JSON.stringify([privateWorkflows.ownerKey(usageOwner),usageOwner.installationId,conversationId]):null;
+      const runVault=privateWorkflows.bind(usageOwner),runStore=artifactStoreFor(usageOwner);
       const initialScope=resumeScope();
       const checkpointStore=initialScope?{
-        get:async key=>resumeScope()===initialScope?privateVault.get('artifact-checkpoint',key):null,
-        put:async(key,record)=>{if(resumeScope()!==initialScope)throw Error('Artifact scope changed.');privateVault.put('artifact-checkpoint',key,record);},
-        remove:async key=>{if(resumeScope()===initialScope)privateVault.remove('artifact-checkpoint',key);},
+        get:async key=>{if(resumeScope()!==initialScope)throw Error('Artifact scope changed.');return runVault.get('artifact-checkpoint',key);},
+        put:async(key,record)=>{if(resumeScope()!==initialScope)throw Error('Artifact scope changed.');runVault.put('artifact-checkpoint',key,record);},
+        remove:async key=>{if(resumeScope()!==initialScope)throw Error('Artifact scope changed.');runVault.remove('artifact-checkpoint',key);},
       }:null;
-      const bundle=createArtifactBundle({deliverables:format.deliverables,formats:format.formats,scope:initialScope,currentScope:resumeScope,prompt,store:generatedFiles,signal,onStage:(label,task,s)=>telemetry.trackTool(label,task,s)});
+      const bundle=createArtifactBundle({deliverables:format.deliverables,formats:format.formats,scope:initialScope,currentScope:resumeScope,prompt,store:runStore,signal,onStage:(label,task,s)=>telemetry.trackTool(label,task,s)});
       cards.push(...bundle.reusedCards);
-      const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>{if(!current())throw Object.assign(Error('Private session changed.'),{name:'AbortError'});if(ext==='xlsx'&&format.source==='history')files.validateExactHistoryWorkbook(raw,prompt,evidence);return generatedFiles.create(files.annotateArtifactLimitations(raw,ext,prompt),ext,opts);},opts?.signal)};
+      const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>{if(!current())throw Object.assign(Error('Private session changed.'),{name:'AbortError'});if(ext==='xlsx'&&format.source==='history')files.validateExactHistoryWorkbook(raw,prompt,evidence);return runStore.create(files.annotateArtifactLimitations(raw,ext,prompt),ext,opts);},opts?.signal)};
       let detailedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[],researchResult=null;
       const localNewsPlan=()=>{
         const selected=skills.guidanceDetails(prompt,'pptx').entries.find(x=>x.id==='anthropic-pptx');
@@ -2212,23 +2226,38 @@ app.whenReady().then(() => {
   const appsCall = async (fn) => {
     try { return { ok: true, ...(await fn()) }; } catch (err) { return { ok: false, error: formatGatewayError(err) }; }
   };
-  ipcMain.handle('chat:file-info',(e,id)=>fromSkillsWindow(e)?generatedFiles.card(id):null);
-  ipcMain.handle('chat:preview-slide',(e,id,index)=>fromSkillsWindow(e)?generatedFiles.preview(id,index):null);
-  ipcMain.handle('chat:delete-file',(e,id)=>{if(!fromSkillsWindow(e)||!generatedFiles.remove(id))return false;artifactOpener.revoke(id);return true;});
-  ipcMain.handle('chat:open-file', artifactOpener.handle);
-  ipcMain.handle('chat:download-file', files.downloadHandler({
-    store: generatedFiles, getWindow: () => win, getGeneration: () => sessionGuard.current(),
-    showSaveDialog: (parent, options) => dialog.showSaveDialog(parent, options),
-    getDownloadsPath: () => app.getPath('downloads'),
-  }));
+  const privateArtifactCall=(e,revision,fn,failed=null)=>{
+    if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(revision))return failed;
+    const lease=engineOwnerSession.capture();
+    try{return privateWorkflows.withLease(lease,()=>fn(lease,artifactStoreFor(lease)));}catch{return failed;}
+  };
+  ipcMain.handle('chat:file-info',(e,id,revision)=>privateArtifactCall(e,revision,(_lease,store)=>store.card(id)));
+  ipcMain.handle('chat:preview-slide',(e,id,index,revision)=>privateArtifactCall(e,revision,(_lease,store)=>store.preview(id,index)));
+  ipcMain.handle('chat:delete-file',(e,id,revision)=>privateArtifactCall(e,revision,(_lease,store)=>{if(!store.remove(id))return false;artifactOpener.revoke(id);return true;},false));
+  ipcMain.handle('chat:open-file',(e,id,revision)=>privateArtifactCall(e,revision,lease=>engineOwnerSession.effect(()=>engineOwnerSession.isCurrent(lease),()=>artifactOpener.handle(e,id)).catch(()=>({ok:false,cancelled:true})),{ok:false,cancelled:true}));
+  let artifactDownloadBusy=false;
+  ipcMain.handle('chat:download-file',(e,id,revision)=>privateArtifactCall(e,revision,async(lease,store)=>{
+    if(artifactDownloadBusy)return {ok:false,error:'Another file is being saved.'};artifactDownloadBusy=true;
+    try{
+      if(!win||!win.isFocused()||!win.isVisible())return {ok:false};
+      const card=store.card(id);if(!card)return {ok:false,error:'This generated file is no longer available.'};
+      const result=await dialog.showSaveDialog(win,{defaultPath:path.join(app.getPath('downloads'),card.name),filters:[{name:card.format.toUpperCase(),extensions:[card.format]}]});
+      if(result.canceled||!engineOwnerSession.isCurrent(lease))return {ok:false,cancelled:true};
+      const target=result.filePath;if(typeof target!=='string'||!path.isAbsolute(target)||path.extname(target).toLowerCase()!=='.'+card.format)return {ok:false,error:'Choose a filename with the original file extension.'};
+      const artifact=await store.read(id);if(!artifact||!engineOwnerSession.isCurrent(lease))return {ok:false,cancelled:true};
+      await engineOwnerStore.exportOwned(lease,target,artifact.bytes,{noReplace:true});
+      return engineOwnerSession.isCurrent(lease)?{ok:true}:{ok:false,cancelled:true};
+    }catch(error){return {ok:false,error:'Could not save the generated file. Choose a new filename and try again.'};}
+    finally{artifactDownloadBusy=false;}
+  },{ok:false,cancelled:true}));
   ipcMain.handle('skills:list', e => fromSkillsWindow(e) ? skills.list() : {ok:false,error:'Not allowed.'});
   ipcMain.handle('skills:set', (e,p) => fromSkillsWindow(e) ? skills.set(p) : {ok:false,error:'Not allowed.'});
-  ipcMain.handle('chat:download-asset', createChatAssetDownload({
-    getWindow: () => win, getGeneration: () => sessionGuard.current(),
-    getDownloadsPath: () => app.getPath('downloads'),
-    showSaveDialog: (parent, options) => dialog.showSaveDialog(parent, options),
-    writeFile: (file, content, encoding) => fs.promises.writeFile(file, content, encoding),
-  }));
+  const ownedAssetDownload=createChatAssetDownload({
+    getWindow:()=>win,getGeneration:()=>engineOwnerSession.capture(),getDownloadsPath:()=>app.getPath('downloads'),
+    showSaveDialog:(parent,options)=>dialog.showSaveDialog(parent,options),
+    writeFile:(file,content,encoding)=>engineOwnerStore.exportOwned(privateWorkflows.currentLease(),file,Buffer.from(content,encoding)),
+  });
+  ipcMain.handle('chat:download-asset',(e,request,revision)=>privateArtifactCall(e,revision,()=>ownedAssetDownload(e,request),{ok:false,cancelled:true}));
   const scopedAppsCall=(e,revision,fn)=>fromMainWindow(e)&&engineOwnerSession.matchesRevision(revision)
     ? appsCall(async()=>{const lease=engineOwnerSession.capture();engineOwnerSession.requireCurrent(lease);const result=await fn();engineOwnerSession.requireCurrent(lease);return result;})
     : {ok:false,error:'Verified account changed or unavailable. Refresh apps.'};

@@ -17,6 +17,7 @@ const invokeOwned=async(channel,...args)=>{
   if(sequence!==privateRevisionSequence)throw Error('Private storage session changed.');
   return result;
 };
+const invokeArtifact=async(channel,...args)=>{const sequence=privateRevisionSequence,revision=await initialPrivateRevision();if(sequence!==privateRevisionSequence||revision===null)throw Error('Private storage session changed.');const result=await ipcRenderer.invoke(channel,...args,revision);if(sequence!==privateRevisionSequence)throw Error('Private storage session changed.');return result;};
 const on = (ch, cb) => ipcRenderer.on(ch, (_e, p) => cb(p));
 // A new renderer/reload must not reuse a prior in-flight request ID.
 let chatRequestId = null;
@@ -108,7 +109,7 @@ contextBridge.exposeInMainWorld('api', {
   stopChatVoice: () => ipcRenderer.invoke('chat:voice-stop'),
   getChatVoiceText: () => ipcRenderer.invoke('chat:voice-text'),
   copyText:(text,ownerRevision)=>ipcRenderer.invoke('clipboard:write',text,ownerRevision),
-  downloadChatAsset: (request) => ipcRenderer.invoke('chat:download-asset', { kind:request?.kind, name:request?.name, content:request?.content }),
+  downloadChatAsset: (request) => invokeArtifact('chat:download-asset',{kind:request?.kind,name:request?.name,content:request?.content}),
   openExternal: (url) => ipcRenderer.invoke('links:open-external', url),
   getShortcuts: () => ipcRenderer.invoke('shortcuts:get'),
   setShortcuts: (patch) => ipcRenderer.invoke('shortcuts:set', patch),
@@ -128,11 +129,11 @@ contextBridge.exposeInMainWorld('api', {
   onChatMetrics: (cb) => onChat('chat:metrics', cb),
   onGeneratedFile: cb => onChat('chat:file', cb),
   onArtifactRecovery: cb => onChat('chat:artifact-recovery', cb),
-  fileInfo: id => ipcRenderer.invoke('chat:file-info',id),
-  previewSlide: (id,index) => ipcRenderer.invoke('chat:preview-slide',id,index),
-  deleteFile: id => ipcRenderer.invoke('chat:delete-file',id),
-  downloadFile: id => ipcRenderer.invoke('chat:download-file', id),
-  openGeneratedFile: id => ipcRenderer.invoke('chat:open-file', id),
+  fileInfo: id => invokeArtifact('chat:file-info',id),
+  previewSlide: (id,index) => invokeArtifact('chat:preview-slide',id,index),
+  deleteFile: id => invokeArtifact('chat:delete-file',id),
+  downloadFile: id => invokeArtifact('chat:download-file', id),
+  openGeneratedFile: id => invokeArtifact('chat:open-file', id),
   onSources: (cb) => onChat('chat:sources', cb),
   onMarketQuote: (cb) => onChat('chat:quote', cb),
   onDone: (cb) => onChat('chat:done', cb),

@@ -4,10 +4,9 @@ const hash=s=>createHash('sha256').update(s).digest('hex');
 function vault({root,owner,crypto,now=Date.now}){
   function locate(kind,id){
     const account=owner();
-    if(!account||!crypto.isEncryptionAvailable()||!['task','file','consent','artifact-checkpoint','artifact-bundle'].includes(kind)||typeof id!=='string'||!id||id.length>100)return null;
+    if(!account||!crypto.isEncryptionAvailable()||!['task','file','consent','artifact-checkpoint','artifact-bundle','workflow-run'].includes(kind)||typeof id!=='string'||!id||id.length>100)return null;
     const folder=path.join(root,hash(account));
-    fs.mkdirSync(folder,{recursive:true});
-    if([root,folder].some(dir=>fs.lstatSync(dir).isSymbolicLink()))throw Error('Invalid storage directory.');
+    for(const dir of [root,folder]){fs.mkdirSync(dir,{recursive:true});const st=fs.lstatSync(dir);if(!st.isDirectory()||st.isSymbolicLink()||path.resolve(fs.realpathSync(dir)).toLowerCase()!==path.resolve(dir).toLowerCase())throw Error('Invalid storage directory.');}
     const key=hash(JSON.stringify([account,kind,id]));
     return {key,file:path.join(folder,kind+'-'+key+'.bin'),folder};
   }
@@ -15,6 +14,7 @@ function vault({root,owner,crypto,now=Date.now}){
     const info=locate(kind,id);
     if(!info)throw Error('Secure local storage unavailable.');
     const {key,file,folder}=info;
+    if(kind==='workflow-run'&&Buffer.byteLength(JSON.stringify(value),'utf8')>2*1024*1024)throw Error('Workflow record exceeds secure storage limit.');
     if(kind==='artifact-checkpoint'){
       if(!Number.isFinite(value?.expires)||(value.expiresAt!==undefined&&value.expiresAt!==value.expires)||value.expires<=now()||value.expires-now()>86400000||Buffer.byteLength(JSON.stringify(value),'utf8')>2*1024*1024)throw Error('Invalid artifact checkpoint.');
       const records=fs.readdirSync(folder).filter(name=>/^artifact-checkpoint-[a-f0-9]{64}\.bin$/.test(name));
@@ -49,7 +49,7 @@ function vault({root,owner,crypto,now=Date.now}){
       let stat;try{stat=fs.lstatSync(info.file);}catch(e){if(e.code==='ENOENT')return null;throw e;}
       if(!stat.isFile()||stat.isSymbolicLink()||stat.size>40*1024*1024)throw Error();
       const data=JSON.parse(crypto.decryptString(fs.readFileSync(info.file)));
-      if(data.key!==info.key)throw Error();
+      if(data.key!==info.key||!Object.hasOwn(data,'value'))throw Error();
       if((kind==='file'||kind==='artifact-bundle')&&now()-data.at>=86400000){fs.unlinkSync(info.file);return null;}
       if(kind==='artifact-checkpoint'){
         if(!Number.isFinite(data.value?.expires)||(data.value.expiresAt!==undefined&&data.value.expiresAt!==data.value.expires)||!Number.isFinite(data.at))throw Error('Invalid artifact checkpoint.');

@@ -70,7 +70,7 @@ function createOwnerStore({root,session,crypto,beforeExportPublish}){
     if(remaining.length)throw unavailable();
   }
   let exporting=false;
-  async function exportOwned(lease,target,bytes){
+  async function exportOwned(lease,target,bytes,{noReplace=false}={}){
     session.requireCurrent(lease);
     if(typeof target!=='string'||!path.isAbsolute(target)||!Buffer.isBuffer(bytes)||bytes.length>MAX)throw unavailable();
     // The user selected the local plaintext export path in a native dialog.
@@ -90,7 +90,7 @@ function createOwnerStore({root,session,crypto,beforeExportPublish}){
           await fd.writeFile(bytes);await fd.sync();
         }finally{await fd.close();}
         if(beforeExportPublish)await beforeExportPublish();
-        session.requireCurrent(lease);fs.renameSync(tmp,target);return true;
+        session.requireCurrent(lease);if(noReplace)fs.linkSync(tmp,target);else fs.renameSync(tmp,target);return true;
       }finally{
         try{
           if(entry?removeOwnExport(entry):created?(fs.unlinkSync(tmp),true):true){
