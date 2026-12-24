@@ -62,9 +62,33 @@
   stop?.addEventListener('click', () => void set(false));
   window.api.onAutoApprovalStatus(value => { if (!disposed) { serial++; paint(value); } });
   window.api.onSessionChanged(() => { session++; hideConfirmation(); void sync(); });
-  document.getElementById('apps-chat-toggle')?.addEventListener('click', () => setTimeout(sync, 200));
+  const appsToggle = document.getElementById('apps-chat-toggle');
+  let appsToggleObserver = null;
+  function watchAppsToggleSettlement() {
+    if (!appsToggle || disposed) return;
+    appsToggleObserver?.disconnect();
+    let settled = false;
+    const sawBusy = appsToggle.disabled === true;
+    const finish = () => {
+      if (settled || disposed) return;
+      settled = true;
+      appsToggleObserver?.disconnect();
+      appsToggleObserver = null;
+      void sync();
+    };
+    const observer = new MutationObserver(() => {
+      if (appsToggle.disabled === false) finish();
+    });
+    appsToggleObserver = observer;
+    observer.observe(appsToggle, { attributes: true, attributeFilter: ['disabled', 'aria-checked'] });
+    queueMicrotask(() => {
+      // If the handler flipped aria-checked synchronously without disabling, sync right away.
+      if (!sawBusy && !appsToggle.disabled) finish();
+    });
+  }
+  appsToggle?.addEventListener('click', () => queueMicrotask(watchAppsToggleSettlement));
   window.addEventListener('focus', sync);
-  window.addEventListener('pagehide', () => { disposed = true; serial++; hideConfirmation(); }, { once: true });
+  window.addEventListener('pagehide', () => { disposed = true; serial++; appsToggleObserver?.disconnect(); appsToggleObserver = null; hideConfirmation(); }, { once: true });
   document.querySelectorAll('[data-settings-page="apps"]').forEach(el => el.addEventListener('click', sync));
   void sync();
 })();

@@ -69,3 +69,43 @@ test('maintenance dates cannot suppress the exact release evidence search',async
  const snippet='x'.repeat(750)+' '+stale.snippet+' '+primary.snippet;
  assert.equal(rankPublicEvidence([{...primary,snippet}],query,8,{exactDate:true})[0].dateEvidence.date,'Oct. 7, 2024');
 });
+test('standalone exact dates need one public synthesis without connected actions',async()=>{
+ const {standalonePublicDate}=require('../chat-query-plan');
+ const prompt='Search the web and verify the exact release date of Python 3.13.0. Give the day, month, year and cite the official source.';
+ assert.ok(standalonePublicDate(prompt));
+ assert.equal(planPublicSearch(prompt).query,'exact release date of Python 3.13.0');
+ for(const p of ['Search my inbox for the release date','Find the release date and send it to Gmail','When was our private release published?'])assert.equal(standalonePublicDate(p),false);
+ let calls=0,runs=0;
+ const result=await require('../chat-web-search').runChatWithWebSearch({model:'text_fast',prompt,contents:[],capabilities:new Map(),
+  callTool:async()=>{calls++;return {results:[primary]};},generateStream:async function*({tools,systemInstruction}){
+    runs++;assert.equal(tools,undefined);assert.match(systemInstruction,/Oct. 7, 2024/);yield {text:'October 7, 2024'};
+  }});
+ assert.equal(result.sources[0].url,primary.url);assert.equal(calls,1);assert.equal(runs,1);
+});
+test('exactDateExcerpt allows optional weekday token between event label and date',()=>{
+ const ev=exactDateExcerpt('Python 3.13.0 was released on Monday, October 7, 2024 with free-threaded support.','Python 3.13.0 release date');
+ assert.ok(ev);
+ assert.equal(ev.date,'October 7, 2024');
+ assert.equal(ev.kind,'event context');
+ const short=exactDateExcerpt('Launch date: Tuesday October 7, 2024.','launch date');
+ assert.ok(short);
+ assert.equal(short.kind,'event context');
+});
+test('news search flags bare ambiguous IT assumption and labels Google News RSS redirect sources',async()=>{
+ const {renderNewsDigest,runPublicNewsRequest}=require('../chat-news-search');
+ const now=Date.parse('2026-12-23T12:00:00Z');
+ const bare=planNewsSearch("today's news about IT",[],{now});
+ assert.equal(bare.ambiguousTerm,'IT');
+ assert.match(bare.assumption,/Information Technology.*film/i);
+ const explicit=planNewsSearch("today's IT industry news",[],{now});
+ assert.equal(explicit.ambiguousTerm,undefined);
+ const redirectUrl='https://news.google.com/rss/articles/CBMiVkFVX3lxTFBTZXh0ZW5kZWRyZWRpcmVjdDEyMzQ5?oc=5';
+ const story={title:'Major cloud software provider launches security update',url:redirectUrl,publisher:'Tech Daily',publisherHost:'techdaily.example',publishedAt:'2026-12-23T10:00:00.000Z',publishedDate:'2026-12-23',topic:bare.topics[0].name,source:'Google News RSS'};
+ const digest=renderNewsDigest(bare,[story]);
+ assert.match(digest,/Interpreted "IT" as Information Technology/);
+ assert.match(digest,/Open article via Google News/);
+ const run=await runPublicNewsRequest({plan:bare,research:async()=>[story]});
+ assert.equal(run.sources[0].redirectUrl,true);
+ assert.equal(run.sources[0].sourceLabel,'Google News RSS redirect');
+ assert.equal(run.sources[0].publisher,'Tech Daily');
+});

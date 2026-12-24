@@ -38,3 +38,45 @@ test('complete captured hierarchy multiline labels render; controls, unsafe colo
  for(const palette of [{surface:'#ffffff',primary:'url(https://evil.test)',terminal:'#123456'},{surface:'#ffffff',primary:'#123456',terminal:'#000000',style:'whatever'},{surface:'#fff',primary:'#123456',terminal:'#000000'},{surface:'#ffffff'}])assert.equal(renderDiagramSpec({...spec,palette}),null);
  assert.equal(renderDiagramSpec({...spec,orientation:'rotate(45)'}),null);
 });
+test('edge kinds render UML markers, wide Java generic labels grow box width without clipping, and invalid kinds fail',()=>{
+ const spec={type:'diagram',title:'Java Map & Collection',
+  nodes:[
+   {id:'col',label:'Collection<E>\n(Interface)',role:'primary'},
+   {id:'list',label:'List<E>\n(Interface)',role:'primary'},
+   {id:'chm',label:'ConcurrentHashMap<K,V>\n(Thread-safe Map)',role:'storage'},
+   {id:'map',label:'Map<K,V>\n(Interface)',role:'primary'},
+   {id:'helper',label:'EntryHelper\n(Component)',role:'neutral'},
+  ],
+  edges:[
+   {from:'list',to:'col',kind:'extends',label:'extends'},
+   {from:'chm',to:'map',kind:'implements',label:'implements'},
+   {from:'chm',to:'helper',kind:'composition',label:'owns'},
+   {from:'helper',to:'col',kind:'dependency',label:'uses'},
+  ],
+  palette:{surface:'#fffdd0',primary:'#800020',terminal:'#808000'}};
+ const parsed=parseDiagramSpec(spec),svg=renderDiagramSpec(spec);
+ assert.ok(parsed);assert.ok(validateSvg(svg));
+ assert.match(svg,/ConcurrentHashMap&lt;K,V&gt;/);
+ // Box width widens dynamically past 224 to fit ConcurrentHashMap<K,V> (22 units).
+ const rectWidth=Number(svg.match(/<rect x="\d+" y="\d+" width="(\d+)" height="86"/)[1]);
+ assert.ok(rectWidth>=260,'expected widened box width, got '+rectWidth);
+ // extends = solid + hollow triangle, implements = dashed + hollow triangle, dependency = dashed.
+ assert.ok((svg.match(/stroke-dasharray="6 4"/g)||[]).length===2);
+ assert.ok((svg.match(/fill="#fffdd0" stroke="[^"]+" stroke-width="2"/g)||[]).length===2);
+ assert.equal(renderDiagramSpec({...spec,edges:[{from:'list',to:'col',kind:'inherits'}]}),null);
+ // Strict validator in visual regeneration rejects <style>, <filter>, <use>, class, style.
+ const {validateStrictStaticSvg,validateRegeneratedVisual,prepareVisualRegeneration}=require('../chat-visual-regeneration');
+ const plan=prepareVisualRegeneration({kind:'flow-svg',source:'<svg viewBox="0 0 10 10"><text>A</text></svg>',request:'Draw diagram'});
+ for(const bad of [
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><style>.x{fill:red}</style><rect width="10" height="10"/></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><filter id="f"/><rect width="10" height="10"/></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><use href="#x"/></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect class="box" width="10" height="10"/></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect style="fill:red" width="10" height="10"/></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>',
+ ]){
+  assert.equal(validateStrictStaticSvg(bad),false,bad);
+  assert.equal(validateRegeneratedVisual('```flow-svg\n'+bad+'\n```',plan),null,bad);
+ }
+ assert.equal(validateStrictStaticSvg(svg),true);
+});

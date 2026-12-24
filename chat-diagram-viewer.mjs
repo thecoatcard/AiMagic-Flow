@@ -45,6 +45,41 @@ function intrinsic(svg) {
     throw new Error('Diagram size is unavailable.');
   return box;
 }
+function hasOpaqueFullBackgroundRect(svg, box) {
+  let first = svg.firstElementChild;
+  while (first && first.namespaceURI === SVG_NS && (first.localName === 'title' || first.localName === 'desc')) {
+    first = first.nextElementSibling;
+  }
+  if (!first || first.localName !== 'rect' || first.namespaceURI !== SVG_NS) return false;
+  if (first.hasAttribute('transform')) return false;
+  const rx = Number(first.getAttribute('rx') || 0), ry = Number(first.getAttribute('ry') || 0);
+  if ((Number.isFinite(rx) && rx > 0) || (Number.isFinite(ry) && ry > 0)) return false;
+  const dim = (attr, fallback, ref) => {
+    const raw = (first.getAttribute(attr) ?? '').trim();
+    if (!raw) return fallback;
+    if (raw.endsWith('%')) {
+      const pct = Number(raw.slice(0, -1));
+      return Number.isFinite(pct) ? (pct / 100) * ref : NaN;
+    }
+    return Number(raw);
+  };
+  const x = dim('x', 0, box.width), y = dim('y', 0, box.height);
+  const w = dim('width', NaN, box.width), h = dim('height', NaN, box.height);
+  if (![x, y, w, h].every(Number.isFinite)) return false;
+  if (x > box.x + 0.5 || y > box.y + 0.5 || x + w < box.x + box.width - 0.5 || y + h < box.y + box.height - 0.5) return false;
+  const opacity = first.getAttribute('opacity'), fillOpacity = first.getAttribute('fill-opacity');
+  if ((opacity !== null && Number(opacity) < 1) || (fillOpacity !== null && Number(fillOpacity) < 1)) return false;
+  const fill = (first.getAttribute('fill') || '').trim().toLowerCase();
+  if (!fill || fill === 'none' || fill === 'transparent' || fill.startsWith('url(')) return false;
+  if (/^#(?:[0-9a-f]{4})$/.test(fill) && fill[4] !== 'f') return false;
+  if (/^#(?:[0-9a-f]{8})$/.test(fill) && fill.slice(7) !== 'ff') return false;
+  const rgba = /^rgba?\(([^)]+)\)$/.exec(fill);
+  if (rgba) {
+    const parts = rgba[1].split(/[,\s/]+/).filter(Boolean);
+    if (parts.length === 4 && Number(parts[3]) < 1) return false;
+  }
+  return true;
+}
 function exportDiagram(svg) {
   const box=intrinsic(svg);
   const copy=verifyStatic(svg.cloneNode(true));
@@ -57,18 +92,21 @@ function exportDiagram(svg) {
     el.classList.remove('edge-animation-fast','edge-animation-slow');
   }
   // Standalone downloads should look like the displayed theme even when opened on a different background.
-  const background=document.createElementNS(SVG_NS,'rect');
-  background.setAttribute('x',String(box.x));background.setAttribute('y',String(box.y));
-  background.setAttribute('width',String(box.width));background.setAttribute('height',String(box.height));
-  // The SVG's own trusted Mermaid style reflects the theme; the current panel behind it is resolved locally.
-  const panel=svg.closest('.aiMagic-mermaid,.flow-diagram-viewport') || svg.parentElement;
-  const fill=panel ? getComputedStyle(panel).backgroundColor : '';
-  const rootProbe=document.createElement('span');rootProbe.hidden=true;rootProbe.style.color='var(--panel)';document.body.append(rootProbe);
-  const resolved=getComputedStyle(rootProbe).color;rootProbe.remove();
-  const color=/^rgb\(\d+,\s*\d+,\s*\d+\)$/.test(fill) ? fill : resolved;
-  if(/^rgb\(\d+,\s*\d+,\s*\d+\)$/.test(color))background.setAttribute('fill',color);
-  else background.setAttribute('fill','#ffffff');
-  copy.insertBefore(background,copy.firstChild);
+  // Skip adding a panel backdrop when the SVG already starts with an opaque full-viewBox rect.
+  if (!hasOpaqueFullBackgroundRect(copy, box)) {
+    const background=document.createElementNS(SVG_NS,'rect');
+    background.setAttribute('x',String(box.x));background.setAttribute('y',String(box.y));
+    background.setAttribute('width',String(box.width));background.setAttribute('height',String(box.height));
+    // The SVG's own trusted Mermaid style reflects the theme; the current panel behind it is resolved locally.
+    const panel=svg.closest('.aiMagic-mermaid,.flow-diagram-viewport') || svg.parentElement;
+    const fill=panel ? getComputedStyle(panel).backgroundColor : '';
+    const rootProbe=document.createElement('span');rootProbe.hidden=true;rootProbe.style.color='var(--panel)';document.body.append(rootProbe);
+    const resolved=getComputedStyle(rootProbe).color;rootProbe.remove();
+    const color=/^rgb\(\d+,\s*\d+,\s*\d+\)$/.test(fill) ? fill : resolved;
+    if(/^rgb\(\d+,\s*\d+,\s*\d+\)$/.test(color))background.setAttribute('fill',color);
+    else background.setAttribute('fill','#ffffff');
+    copy.insertBefore(background,copy.firstChild);
+  }
   const text=new XMLSerializer().serializeToString(copy);
   if(new TextEncoder().encode(text).length>MAX_EXPORT_BYTES)throw new Error('Diagram is too large to save as SVG.');
   return text;

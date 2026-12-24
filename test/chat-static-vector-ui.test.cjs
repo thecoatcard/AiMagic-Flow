@@ -235,6 +235,9 @@ if(!process.versions.electron){
    assert.equal(g.background,'#fffdd0');assert.deepEqual(g.x,[42,356,670,984]);assert.equal(new Set(g.y).size,1);assert.deepEqual(g.fill,['#808000','#800020','#800020','#808000']);assert.equal(g.arrows,3);
   }
   await run("window.savedVectors=[];document.querySelector('#out .flow-diagram-download').click()");await wait("savedVectors.length===1");const designedAsset=await run('savedVectors[0]');assert.ok(parseAsset(designedAsset));assert.match(designedAsset.content,/#fffdd0/);assert.match(designedAsset.content,/#800020/);assert.match(designedAsset.content,/#808000/);assert.match(designedAsset.content,/x="984" y="93"/);
+  // Export must not prepend a duplicate panel backdrop rect when the SVG already starts with an opaque full-viewBox rect.
+  const inlineRectCount=await run("document.querySelector('#out .flow-diagram-card svg').querySelectorAll('rect').length");
+  assert.equal((designedAsset.content.match(/<rect /g)||[]).length,inlineRectCount,'export rect count matches inline DOM (no duplicate backdrop)');
   // Regression: warm cream/burgundy/olive Start -> Validate -> Ship -> Done SVG
   // using <marker>, marker-end, Georgia serif, transform translate, and letter-spacing.
   const authoredFlow='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 180" width="760" height="180">'

@@ -59,7 +59,8 @@ if(!process.versions.electron){
   await delay(750);
   assert.equal(await run("document.querySelector('#aiMagic-chat-messages .aiMagic-approval-card')===null"),true);
   const stored=await run("localStorage.getItem(ownerHistoryKey(historyOwner))");assert.ok(stored.includes('FIRST PARTIAL')&&stored.includes('BACKGROUND')&&stored.includes('"attachmentCount":1'));
-  assert.ok(!stored.includes('private-fixture.txt')&&!stored.includes('private fixture bytes')&&!stored.includes(Buffer.from('private fixture bytes').toString('base64')));
+  // Sanitized metadata is persisted; raw bytes and base64 content are never stored.
+  assert.ok(stored.includes('"name":"private-fixture.txt"')&&stored.includes('"persisted":false')&&!stored.includes('private fixture bytes')&&!stored.includes(Buffer.from('private fixture bytes').toString('base64')));
   await run("document.getElementById('background-chat-return').click()");await wait("activeConversationId==="+JSON.stringify(origin)+"&&!!document.querySelector('#aiMagic-chat-messages .aiMagic-approval-card')&&chatStreamEl.textContent.includes('BACKGROUND')");
   assert.equal(await run("chatActivityView.head.textContent.includes('Synthesizing retrieved sources')"),true);
   assert.equal(await run("chatActivityView.model.steps.length"),1);
@@ -141,7 +142,21 @@ if(!process.versions.electron){
    const visual=await run("document.querySelector('.aiMagic-vector-fallback [role=status]').textContent");
    assert.doesNotMatch(visual,/Regenerating visual/);
    assert.match(visual,/Regeneration attempt finished|Regeneration ended without a confirmed replacement/);
+   const retryTitle=await run("document.querySelector('.flow-visual-regenerate').title");
+   assert.match(retryTitle,/single.*attempt/i);
   }
+  // Per-conversation unsent composer draft + attachment metadata chips survive switching chats.
+  const idxA=requests.length+1;await run("startNewChat()");await say('Chat A base');const ca=await request(idxA);send(ca.requestId,'chat:done','Done A');await wait("!chatStreaming");
+  const idxB=requests.length+1;await run("startNewChat()");await say('Chat B base');const cb=await request(idxB);send(cb.requestId,'chat:done','Done B');await wait("!chatStreaming");
+  await run("openConversation("+JSON.stringify(ca.conversationId)+")");
+  await run("(()=>{document.getElementById('aiMagic-chat-input').value='Unsent draft for A';const dt=new DataTransfer();dt.items.add(new File(['unsent bytes'],'draft-note.txt',{type:'text/plain'}));document.querySelector('.aimagic-composer').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}));})()");
+  await wait("document.querySelector('.flow-attachment-chip .flow-attachment-name')?.textContent==='draft-note.txt'");
+  await run("openConversation("+JSON.stringify(cb.conversationId)+")");
+  assert.equal(await run("document.getElementById('aiMagic-chat-input').value"),'');
+  await run("openConversation("+JSON.stringify(ca.conversationId)+")");
+  await wait("document.getElementById('aiMagic-chat-input').value==='Unsent draft for A'");
+  assert.equal(await run("document.querySelector('.flow-attachment-chip.flow-attachment-restored .flow-attachment-name')?.textContent"),'draft-note.txt');
+  assert.equal(await run("document.querySelector('.flow-attachment-chip.flow-attachment-restored')?.dataset.persisted"),'false');
   assert.equal(external,0);console.log('Real navigation, busy draft, review isolation, original completion, scoped file count, restart interruption and cross-account stale event checks passed.');
   win.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
