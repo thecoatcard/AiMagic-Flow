@@ -353,6 +353,7 @@ $('aimagic-goto-key').onclick = () => {
 const acctNumber = (n) => Number(n || 0).toLocaleString();
 let acctSession = null;
 let accountSessionRevision=0;
+let accountOwnerRevision=0;
 let acctOtpSent = false;
 let usageRequest = 0;
 
@@ -463,6 +464,7 @@ async function acctLoadUsage() {
 function acctApplySession(session) {
   const nextOwner=voiceHistoryOwner(session);
   if (acctSession?.authenticated && (!session?.authenticated || nextOwner !== voiceHistoryOwner(acctSession))) {
+    accountOwnerRevision++;
     invalidateVoiceBinding();
     usageRequest++;
     acctSetUsagePending('');
@@ -470,6 +472,24 @@ function acctApplySession(session) {
     $('acct-email-shown').textContent = '';
     setVoiceUi('idle');
     conversationSearchCache = new WeakMap();
+    newsLoadId++;
+    feedbackLoadId++;
+    referralsLoadId++;
+    if ($('news-feed')) $('news-feed').replaceChildren();
+    if ($('fb-list')) $('fb-list').replaceChildren();
+    helpSay('fb-msg', '');
+    $('fb-subject').value = '';
+    $('fb-body').value = '';
+    $('fb-send').disabled = false;
+    if ($('ref-list')) $('ref-list').replaceChildren();
+    if ($('ref-body')) $('ref-body').hidden = true;
+    if ($('ref-code')) $('ref-code').textContent = '';
+    if ($('ref-count')) $('ref-count').textContent = '';
+    if ($('ref-premium')) $('ref-premium').textContent = '';
+    $('ref-gift-email').value = '';
+    $('ref-gift').disabled = false;
+    helpSay('ref-msg', '');
+    helpSay('apps-msg', '');
     // An editable partial transcript and its chat context belong to the previous login.
     abortPendingChat('interrupted');
     startNewChat(false);
@@ -592,7 +612,7 @@ function scrollChatToBottom() {
 
 function pageIsActive(name) {
   const page = $('page-' + name);
-  return !page.hidden && $('settings-main').contains(page);
+  return !!page && !page.hidden && $('settings-main').contains(page);
 }
 
 function focusChatInput() {
@@ -2188,7 +2208,7 @@ function handleApprovalEvent(evt) {
       ? $('control-review') : chatStreamEl?.parentElement;
     if (!host || !window.FlowApprovalCard) return;
     const card = window.FlowApprovalCard.create(document, evt, async (id, decision, trust) => {
-      const res = await window.api.approvalResolve(id, decision, trust);
+      const res = await window.api.approvalResolve(id, decision, trust).catch(() => null);
       // Already closed (expired, edited or signed out): the card must not stay clickable.
       if (!res?.ok) { card.end('expired'); approvalCards.delete(evt.id); }
     });
@@ -2221,9 +2241,12 @@ const CONTROL_STATE_TEXT = {
   observing: 'Looking', proposing: 'Thinking', awaiting_approval: 'Waiting for your approval', executing: 'Working',
   verifying: 'Checking', paused: 'Paused', needs_user: 'Needs you', stopped: 'Stopped', done: 'Done', failed: 'Failed',
 };
+let controlHideTimer = 0;
 function controlUpdate(u) {
   const bar = $('control-bar');
   if (!bar || !u) return;
+  clearTimeout(controlHideTimer);
+  controlHideTimer = 0;
   const state = String(u.state || '');
   const ended = state === 'stopped' || state === 'done' || state === 'failed';
   for (const cards of [approvalCards, voiceCards]) {
@@ -2252,7 +2275,7 @@ function controlUpdate(u) {
   $('control-guidance').hidden = $('control-resume').hidden;
   if (ended || bar.dataset.task !== u.taskId) $('control-guidance').value = '';
   bar.dataset.task = u.taskId;
-  if (ended) setTimeout(() => { if ($('control-stop').hidden) bar.hidden = true; }, 6000);
+  if (ended) controlHideTimer = setTimeout(() => { controlHideTimer = 0; if ($('control-stop').hidden) bar.hidden = true; }, 6000);
 }
 if (window.controlApi) {
   window.controlApi.onUpdate(controlUpdate);
@@ -2261,7 +2284,7 @@ if (window.controlApi) {
   $('control-take').onclick = () => void window.controlApi.takeOver();
   $('control-resume').onclick = async () => {
     const input = $('control-guidance');
-    const result = await window.controlApi.resume(input.value);
+    const result = await window.controlApi.resume(input.value).catch(() => null);
     if (result?.ok) input.value = '';
   };
   $('control-guidance').onkeydown = event => {
@@ -2332,19 +2355,19 @@ function bindBrowserChoice() {
     $('browser-goal').hidden = !ready;
     $('browser-start').hidden = !ready;
   };
-  const pick = async (mode) => draw(await window.controlApi.browserSelect(mode).then((r) => ({ ok: r.ok, status: r.status })));
+  const pick = async (mode) => draw(await window.controlApi.browserSelect(mode).then((r) => ({ ok: r?.ok, status: r?.status })).catch(() => null));
   $('extension-open').onclick = async () => {
-    const result = await window.controlApi.setupExtension($('extension-browser').value);
-    $('browser-choice-line').textContent = result.ok
+    const result = await window.controlApi.setupExtension($('extension-browser').value).catch(() => null);
+    $('browser-choice-line').textContent = result?.ok
       ? 'If a new tab opened, go to ' + $('extension-browser').value + '://extensions/ and choose Load unpacked.'
-      : result.error;
+      : (result?.error || 'Could not open extension setup.');
   };
   $('browser-use-tab').onclick = () => void pick('existing');
   $('browser-open-flow').onclick = () => void pick('dedicated');
   $('browser-reset').onclick = async () => {
     if (!await window.confirmFlowAction('Delete the Flow browser profile?', 'Sign-ins saved in the Flow browser will be removed.', 'Delete profile')) return;
-    const r = await window.controlApi.browserResetProfile();
-    draw({ ok: r.ok, status: r.status });
+    const r = await window.controlApi.browserResetProfile().catch(() => null);
+    draw(r ? { ok: r.ok, status: r.status } : null);
   };
   $('browser-start').onclick = async () => {
     const goal = $('browser-goal').value.trim();
@@ -2675,7 +2698,7 @@ if (window.voiceApi) {
       const host = $('voice-approvals');
       if (!host || !window.FlowApprovalCard) return;
       const card = window.FlowApprovalCard.create(document, evt, async (id, decision, trust) => {
-        const res = await window.api.approvalResolve(id, decision, trust);
+        const res = await window.api.approvalResolve(id, decision, trust).catch(() => null);
         if (!res?.ok) { card.end('expired'); voiceCards.delete(evt.id); }
       });
       voiceCards.set(evt.id, card);
@@ -2967,7 +2990,7 @@ async function loadAnnouncements() {
   if (id !== newsLoadId) return; // a newer load took over
   if (!res?.ok) return newsNotice(feed, 'err', 'Could not load announcements', res?.error || 'Check your connection and try again.', true);
 
-  const items = res.items
+  const items = (Array.isArray(res.items) ? res.items : [])
     .map((a) => ({ ...a, ms: Date.parse(a.created_at) }))
     .sort((a, b) => (Number.isFinite(b.ms) ? b.ms : 0) - (Number.isFinite(a.ms) ? a.ms : 0));
   if (!items.length) return newsNotice(feed, 'empty', 'You are all caught up', 'New announcements from the team will show up here.');
@@ -2980,20 +3003,31 @@ async function loadAnnouncements() {
   if (newest) newsRemember(Math.max(newest, seen));
 }
 
+let feedbackLoadId = 0;
 async function loadFeedback() {
+  const id = ++feedbackLoadId;
   const res = await window.api.listFeedback().catch(() => null);
+  if (id !== feedbackLoadId) return;
   const list = $('fb-list');
   list.replaceChildren();
   if (!res?.ok) return helpSay('fb-msg', res?.error || 'Could not load your requests.', true);
-  if (!res.tickets.length) return helpEmpty(list, 'No requests yet.');
-  for (const t of res.tickets) helpItem(list, String(t.subject || 'Request'), '', `${String(t.status || 'open')} ${helpDate(t.created_at || t.createdAt)}`.trim());
+  const tickets = Array.isArray(res.tickets) ? res.tickets : [];
+  if (!tickets.length) return helpEmpty(list, 'No requests yet.');
+  for (const t of tickets) helpItem(list, String(t.subject || 'Request'), '', `${String(t.status || 'open')} ${helpDate(t.created_at || t.createdAt)}`.trim());
+}
+
+function accountActionScope() {
+  const owner = voiceHistoryOwner(acctSession), revision = accountOwnerRevision;
+  return () => owner === voiceHistoryOwner(acctSession) && revision === accountOwnerRevision;
 }
 
 async function sendFeedback() {
+  const current = accountActionScope();
   const btn = $('fb-send');
   btn.disabled = true;
   helpSay('fb-msg', 'Sending...');
   const res = await window.api.sendFeedback({ subject: $('fb-subject').value, description: $('fb-body').value }).catch(() => null);
+  if (!current()) return;
   btn.disabled = false;
   if (!res?.ok) return helpSay('fb-msg', res?.error || 'Could not send. Try again.', true);
   $('fb-subject').value = '';
@@ -3002,28 +3036,34 @@ async function sendFeedback() {
   void loadFeedback();
 }
 
+let referralsLoadId = 0;
 async function loadReferrals() {
+  const id = ++referralsLoadId;
   helpSay('ref-msg', 'Loading...');
   const res = await window.api.getReferrals().catch(() => null);
+  if (id !== referralsLoadId) return;
   if (!res?.ok) {
     $('ref-body').hidden = true;
     return helpSay('ref-msg', res?.error || 'Could not load referrals.', true);
   }
   helpSay('ref-msg', '');
   $('ref-body').hidden = false;
-  $('ref-code').textContent = res.me.referral_code || '-';
-  $('ref-count').textContent = String(res.me.referral_count || 0);
-  $('ref-premium').textContent = String(res.me.premium_referrals_count || 0);
+  $('ref-code').textContent = res.me?.referral_code || '-';
+  $('ref-count').textContent = String(res.me?.referral_count || 0);
+  $('ref-premium').textContent = String(res.me?.premium_referrals_count || 0);
   const list = $('ref-list');
   list.replaceChildren();
-  if (!res.referrals.length) return helpEmpty(list, 'No one yet.');
-  for (const r of res.referrals) helpItem(list, String(r.email_masked || ''), '', `${String(r.plan || 'free')} ${helpDate(r.created_at)}`.trim());
+  const referrals = Array.isArray(res.referrals) ? res.referrals : [];
+  if (!referrals.length) return helpEmpty(list, 'No one yet.');
+  for (const r of referrals) helpItem(list, String(r.email_masked || ''), '', `${String(r.plan || 'free')} ${helpDate(r.created_at)}`.trim());
 }
 
 async function giftReferral() {
+  const current = accountActionScope();
   const btn = $('ref-gift');
   btn.disabled = true;
   const res = await window.api.giftReferral({ email: $('ref-gift-email').value }).catch(() => null);
+  if (!current()) return;
   btn.disabled = false;
   if (!res?.ok) return helpSay('ref-msg', res?.error || 'Could not send the gift.', true);
   $('ref-gift-email').value = '';
@@ -3105,14 +3145,15 @@ async function loadApps({ more = false, refresh = false } = {}) {
   if (seq !== appsState.seq) return;
   if (!list?.ok) return helpSay('apps-msg', list?.error || 'Could not load apps.', true);
   helpSay('apps-msg', '');
-  appsState.all = more ? [...appsState.all, ...list.items] : list.items;
+  const items = Array.isArray(list.items) ? list.items : [];
+  appsState.all = more ? [...appsState.all, ...items] : items;
   appsState.cursor = list.cursor;
   renderApps();
   if (more) return;
   const feat = await window.api.appsFeatured({ refresh }).catch(() => null);
   if (seq !== appsState.seq) return;
   if (feat?.ok) {
-    appsState.featured = feat.items;
+    appsState.featured = Array.isArray(feat.items) ? feat.items : [];
     renderApps();
   }
 }
@@ -3122,37 +3163,48 @@ function watchConnection(slug) {
   clearInterval(appsState.pollTimer);
   appsState.pollUntil = Date.now() + 120000;
   helpSay('apps-msg', 'Finish authorization in your browser. This page updates when you return.');
-  appsState.pollTimer = setInterval(async () => {
+  const timer = appsState.pollTimer = setInterval(async () => {
+    if (appsState.pollTimer !== timer) return;
     if (Date.now() > appsState.pollUntil) {
-      clearInterval(appsState.pollTimer);
+      clearInterval(timer);
+      appsState.pollTimer = 0;
       return helpSay('apps-msg', 'Authorization timed out. Press Refresh after you finish, or try again.', true);
     }
     const res = await window.api.appsList({ search: slug }).catch(() => null);
-    if (res?.ok && res.items.some((i) => i.slug === slug && i.connected)) {
-      clearInterval(appsState.pollTimer);
+    if (appsState.pollTimer !== timer) return;
+    if (res?.ok && Array.isArray(res.items) && res.items.some((i) => i.slug === slug && i.connected)) {
+      clearInterval(timer);
+      appsState.pollTimer = 0;
       void loadApps({ refresh: true });
     }
   }, 4000);
 }
 
 async function connectApp(item) {
+  const current = accountActionScope();
   const res = await window.api.appsConnect(item.slug).catch(() => null);
+  if (!current()) return;
   if (!res?.ok) return helpSay('apps-msg', res?.error || 'Could not start authorization.', true);
   watchConnection(item.slug);
 }
 
 async function toggleApp(item) {
+  const current = accountActionScope();
   const res = await window.api.appsSetDisabled(item.slug, !item.disabled).catch(() => null);
+  if (!current()) return;
   if (!res?.ok) return helpSay('apps-msg', res?.error || 'Could not change this app.', true);
   void loadApps({ refresh: true });
 }
 
 async function disconnectApp(item) {
   if (!item.disconnectMarker) return helpSay('apps-msg', 'Refresh apps before reviewing this connection.', true);
+  const seq = appsState.seq;
+  const current = accountActionScope();
   const connection = item.connectionLabel ? ` (connection ending ${item.connectionLabel})` : '';
   const ok = await window.confirmFlowAction(`Disconnect ${item.name}${connection}?`, 'Disconnects from your AiMagic account, including CoatCard. To disable only Flow, choose Turn off in Flow.', 'Disconnect');
-  if (!ok) return;
+  if (!ok || !current() || seq !== appsState.seq) return;
   const res = await window.api.appsDisconnect(item.slug, item.disconnectMarker).catch(() => null);
+  if (!current() || seq !== appsState.seq) return;
   if (!res?.ok) return helpSay('apps-msg', res?.error || 'Could not disconnect.', true);
   void loadApps({ refresh: true });
 }
@@ -3179,7 +3231,10 @@ void syncAppsGate();
 $('apps-more').onclick = () => void loadApps({ more: true });
 window.addEventListener('focus', () => { if (pageIsActive('apps')) void loadApps({ refresh: true }); });
 window.api.onSessionChanged(() => {
+  clearTimeout(appsSearchTimer);
+  appsSearchTimer = 0;
   clearInterval(appsState.pollTimer);
+  appsState.pollTimer = 0;
   Object.assign(appsState, { search: '', cursor: null, all: [], featured: [], seq: appsState.seq + 1 });
   $('apps-search').value = '';
   const count = $('apps-connected-count'); if (count) count.textContent = '';
@@ -3197,5 +3252,10 @@ $('fb-send').onclick = () => void sendFeedback();
 $('ref-gift').onclick = () => void giftReferral();
 $('ref-copy').onclick = () => {
   const code = $('ref-code').textContent;
-  if (code && code !== '-') void window.api.copyText(code).then(() => helpSay('ref-msg', 'Code copied.'));
+  if (code && code !== '-') {
+    const current = accountActionScope();
+    void window.api.copyText(code)
+      .then((ok) => { if (current()) helpSay('ref-msg', ok === false ? 'Could not copy code.' : 'Code copied.', ok === false); })
+      .catch(() => { if (current()) helpSay('ref-msg', 'Could not copy code.', true); });
+  }
 };
