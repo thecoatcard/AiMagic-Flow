@@ -80,7 +80,9 @@ if(!process.versions.electron){
   await wait("!chatStreaming&&!!"+lastAI+"?.querySelector('.aiMagic-vector-fallback')");
   assert.equal(await run(lastAI+".querySelectorAll('.aiMagic-code-container').length"),0);
   win.reload();await wait(ready);await wait("activeConversationId==="+JSON.stringify(conversationId)+"&&document.querySelectorAll('.aiMagic-chat-message.ai').length===5");
-  await run("document.getElementById('aiMagic-chat-messages').scrollTop=0");
+  // Let the restored chat's scheduled initial scroll settle before the user scrolls to its first visual.
+   await run("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+   await run("document.getElementById('aiMagic-chat-messages').scrollTop=0");
   await wait("!!document.querySelectorAll('.aiMagic-chat-message.ai')[0].querySelector('.flow-diagram-card')&&!!document.querySelectorAll('.aiMagic-chat-message.ai')[0].querySelector('.aiMagic-vector-fallback')");
   assert.equal(await run("document.querySelectorAll('.aiMagic-chat-message.ai')[0].querySelectorAll('.aiMagic-code-container').length"),0);
   assert.equal(await run("document.querySelectorAll('.aiMagic-chat-message.ai')[1].querySelector('.aiMagic-download-btn').dataset.fileName"),'code.txt');
