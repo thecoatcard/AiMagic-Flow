@@ -48,13 +48,30 @@ const overrides=(path,type)=>'<Override PartName="/'+path+'" ContentType="'+PART
 async function attachNativeCharts(buffer,charts){
  const zip=await JSZip.loadAsync(buffer),grouped=new Map();
  const original=await zip.file('xl/styles.xml').async('string');
- // ExcelJS emits name before size. Order only the generated font records.
+ // ExcelJS emits name before size. Order only the generated font records,
+ // tolerating whitespace and attributes while failing closed on unknown children.
  const order='b i strike outline shadow condense extend u vertAlign sz color name family charset scheme'.split(' ');
- const styles=original.replace(/<font>([^]*?)<\/font>/g,(font,body)=>{
-  const parts=[...body.matchAll(/<(\w+)\b[^<>]*\/>/g)];
-  if(parts.map(p=>p[0]).join('')!==body||parts.some(p=>!order.includes(p[1])))throw Error('Unexpected workbook font.');
-  parts.sort((a,b)=>order.indexOf(a[1])-order.indexOf(b[1]));
-  return '<font>'+parts.map(p=>p[0]).join('')+'</font>';
+ const styles=original.replace(/<font(\s+[^<>]*)?>([^]*?)<\/font>/g,(font,attrs,body)=>{
+  if(!body.trim())return font;
+  const parts=[];let cursor=0;
+  while(cursor<body.length){
+   const rest=body.slice(cursor);
+   const ws=/^\s+/.exec(rest);
+   if(ws){cursor+=ws[0].length;continue;}
+   const self=/^<(\w+)(?:\s+[^<>]*)?\/>/.exec(rest);
+   if(self){
+    if(!order.includes(self[1]))throw Error('Unexpected workbook font.');
+    parts.push({tag:self[1],raw:self[0]});cursor+=self[0].length;continue;
+   }
+   const pair=/^<(\w+)(?:\s+[^<>]*)?>[^<]*<\/\1>/.exec(rest);
+   if(pair){
+    if(!order.includes(pair[1]))throw Error('Unexpected workbook font.');
+    parts.push({tag:pair[1],raw:pair[0]});cursor+=pair[0].length;continue;
+   }
+   throw Error('Unexpected workbook font.');
+  }
+  parts.sort((a,b)=>order.indexOf(a.tag)-order.indexOf(b.tag));
+  return '<font'+(attrs||'')+'>'+parts.map(p=>p.raw).join('')+'</font>';
  });
  if(styles!==original)zip.file('xl/styles.xml',styles);
  else if(!charts.length)return buffer;

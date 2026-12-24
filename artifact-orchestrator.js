@@ -382,7 +382,12 @@ async function runArtifactPlan({
 
   const assertActive = () => {
     if (signal?.aborted) {
-      throw orchestratorError('CANCELLED', 'Artifact orchestration was cancelled.', { metrics: finalizeMetrics() });
+      // Never clear durable checkpoints on cancellation; validated tasks stay
+      // available for explicit Resume until TTL, Discard, or confirmed publish.
+      throw orchestratorError('CANCELLED', 'Artifact orchestration was cancelled.', {
+        metrics: finalizeMetrics(),
+        ...(checkpointStore && { retainedCheckpoint: true }),
+      });
     }
     if (typeof isScopeCurrent === 'function' && isScopeCurrent() === false) {
       throw orchestratorError('SCOPE_CHANGED', 'Artifact orchestration scope is no longer current.', {

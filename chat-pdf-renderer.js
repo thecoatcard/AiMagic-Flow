@@ -5,7 +5,7 @@
 // Windows system fonts; model data cannot name paths, scripts, or resources.
 const path=require('node:path');
 const PDFDocument=require('pdfkit');
-const {pdfPalette}=require('./chat-artifact-palettes');
+const {pdfPalette,isPaper}=require('./chat-artifact-palettes');
 const display=value=>value==null?'':String(value);
 const fontError=()=>Object.assign(Error('A required Unicode font is unavailable on this PC.'),{code:'FLOW_ARTIFACT_FONT_UNAVAILABLE'});
 
@@ -42,9 +42,9 @@ function paragraphBlocks(paragraphs){
 // most two alternative readable densities; balance requested page count with
 // meaningful final-page fill. Every profile preserves the same validated plan.
 const PROFILES={
-  normal:{margin:49,body:10.8,bodyStep:15,proseGap:6,bulletGap:3,code:9.2,codeStep:13,codePad:10,table:9.2,tableStep:13,diagramMin:40,diagramGap:18},
-  compact:{margin:43,body:10.3,bodyStep:14,proseGap:5,bulletGap:2,code:9.0,codeStep:12,codePad:8,table:9.0,tableStep:12,diagramMin:36,diagramGap:15},
-  comfortable:{margin:52,body:11.5,bodyStep:16.5,proseGap:7,bulletGap:4,code:9.7,codeStep:14,codePad:11,table:9.8,tableStep:14,diagramMin:43,diagramGap:19},
+  normal:{name:'normal',margin:49,body:10.8,bodyStep:15,proseGap:6,bulletGap:3,code:9.2,codeStep:13,codePad:10,table:9.2,tableStep:13,diagramMin:40,diagramGap:18},
+  compact:{name:'compact',margin:43,body:10.3,bodyStep:14,proseGap:5,bulletGap:2,code:9.0,codeStep:12,codePad:8,table:9.0,tableStep:12,diagramMin:36,diagramGap:15},
+  comfortable:{name:'comfortable',margin:52,body:11.5,bodyStep:16.5,proseGap:7,bulletGap:4,code:9.7,codeStep:14,codePad:11,table:9.8,tableStep:14,diagramMin:43,diagramGap:19},
 };
 function pageDistance(count,[min,max]){return count<min?min-count:count>max?count-max:0;}
 const sparseTail=layout=>layout.pages>1&&layout.lastFill<.24;
@@ -52,31 +52,40 @@ function layoutScore(layout,targetPages){
   const distance=pageDistance(layout.pages,targetPages);
   // Do not inflate a study guide just to move one example to an almost
   // empty final page. A readable partly filled page is fine.
-  return distance+(sparseTail(layout)?1.5+(.24-layout.lastFill)*3:0);
+  return distance*3+(sparseTail(layout)?1.5+(.24-layout.lastFill)*3:0);
 }
-async function renderPdf(plan,{maxBytes=12*1024*1024,targetPages}={}){
+async function renderPdfWithMeta(plan,{maxBytes=12*1024*1024,targetPages,paper}={}){
+  if(isPaper(paper))plan={...plan,paper};
+  const validTarget=Array.isArray(targetPages)&&targetPages.length===2&&targetPages.every(n=>Number.isInteger(n)&&n>=1&&n<=40)&&targetPages[0]<=targetPages[1];
   const initial=await renderPdfProfile(plan,{maxBytes,profile:PROFILES.normal});
-  if(!Array.isArray(targetPages)||targetPages.length!==2||!targetPages.every(n=>Number.isInteger(n)&&n>=1&&n<=40)||targetPages[0]>targetPages[1])return initial.bytes;
+  const warnings=[];
+  const withMeta=layout=>({...layout,profile:layout.profile||PROFILES.normal.name,targetMet:validTarget?pageDistance(layout.pages,targetPages)===0:null,warnings});
+  if(!validTarget)return withMeta(initial);
   const distance=pageDistance(initial.pages,targetPages);
-  if(!distance&&!sparseTail(initial))return initial.bytes;
+  if(!distance&&!sparseTail(initial))return withMeta(initial);
   const profile=initial.pages<targetPages[0]?PROFILES.comfortable:PROFILES.compact;
   // No model retry or fabricated sections for a page-count mismatch. If an
   // alternative profile fails a byte/font/layout limit, retain the already
-  // complete normal document instead of failing an optional improvement.
+  // complete normal document and surface a structured warning.
   let best=initial;
   try{
     const alternative=await renderPdfProfile(plan,{maxBytes,profile});
     if(layoutScore(alternative,targetPages)<layoutScore(best,targetPages))best=alternative;
     if(profile!==PROFILES.compact&&sparseTail(best)){
-      const compact=await renderPdfProfile(plan,{maxBytes,profile:PROFILES.compact});
-      if(layoutScore(compact,targetPages)<layoutScore(best,targetPages))best=compact;
+      try{
+        const compact=await renderPdfProfile(plan,{maxBytes,profile:PROFILES.compact});
+        if(layoutScore(compact,targetPages)<layoutScore(best,targetPages))best=compact;
+      }catch(err){warnings.push('compact profile failed: '+String(err?.message||'render error').slice(0,160));}
     }
-  }catch{}
-  return best.bytes;
+  }catch(err){warnings.push(profile.name+' profile failed: '+String(err?.message||'render error').slice(0,160));}
+  return withMeta(best);
+}
+async function renderPdf(plan,options={}){
+  return (await renderPdfWithMeta(plan,options)).bytes;
 }
 
 async function renderPdfProfile(plan,{maxBytes,profile}){
-  const P=pdfPalette(plan.theme);
+  const P=pdfPalette(plan.theme,plan.paper);
   const doc=new PDFDocument({size:'A4',margin:0,bufferPages:true,info:{Title:plan.title,Producer:'AiMagic Flow'}});
   let total=0;const chunks=[];
   const output=new Promise((resolve,reject)=>{
@@ -167,7 +176,11 @@ async function renderPdfProfile(plan,{maxBytes,profile}){
     }
     const margin=profile.margin,top=60,bottom=doc.page.height-55,width=doc.page.width-margin*2,pageBody=bottom-top;
     let y=top;
-    function next(){doc.addPage();y=top;}
+    function paintPaper(){
+      if(P.paper&&P.paper.toUpperCase()!=='#FFFFFF')doc.save().rect(0,0,doc.page.width,doc.page.height).fill(P.paper).restore();
+    }
+    paintPaper();
+    function next(){doc.addPage();paintPaper();y=top;}
     function ensure(height){if(y+height>bottom&&y>top)next();}
     function textBlock(text,size,style='body',opts={}){
       const step=opts.step||Math.ceil(size*1.38),indent=opts.indent||0,lineWidth=width-indent;
@@ -186,9 +199,9 @@ async function renderPdfProfile(plan,{maxBytes,profile}){
       const size=profile.code,step=profile.codeStep,pad=profile.codePad,head=19;
       const rows=wrap(text,width-2*pad,size,'code');
       const fixed=head+2*pad;
-      // Short examples are indivisible; longer examples use the available
-      // area and break only when necessary, with >=3 lines either side.
-      const short=(fixed+rows.length*step)<=pageBody*0.36;
+      // Keep short and medium examples (<= 55% of page body) intact when
+      // they fit cleanly on one page; longer examples break with >=3 lines each side.
+      const short=(fixed+rows.length*step)<=pageBody*0.55;
       let cursor=0;
       while(cursor<rows.length){
         const remaining=rows.length-cursor;
@@ -232,7 +245,7 @@ async function renderPdfProfile(plan,{maxBytes,profile}){
         doc.roundedRect(nodeX,y,nodeWidth,h,6).fillAndStroke(P.stripe,P.rule);
         doc.circle(nodeX+20,y+h/2,12).fill(P.heading);
         const n=runs(String(index+1),'bold');
-        draw(n,nodeX+20-measured(n,9.5)/2,y+h/2-6,nodeWidth,9.5,P.white);
+        draw(n,nodeX+20-measured(n,9.5)/2,y+h/2-6,nodeWidth,9.5,P.onDark||P.white);
         row.forEach((line,k)=>draw(line,nodeX+40,y+(h-row.length*profile.bodyStep)/2+k*profile.bodyStep,nodeWidth-54,10.6,P.ink));y+=h;
       });
       y+=11;
@@ -256,9 +269,9 @@ async function renderPdfProfile(plan,{maxBytes,profile}){
         const height=count*step+2*pad;
         let x=margin;
         row.forEach((column,i)=>{
-          const fill=kind==='head'?P.heading:kind==='alt'?P.stripe:P.white;
+          const fill=kind==='head'?P.heading:kind==='alt'?P.stripe:(P.surface||P.white);
           doc.rect(x,y,widths[i],height).fillAndStroke(fill,P.rule);
-          for(let k=0;k<count;k++)if(column[offset+k])draw(column[offset+k],x+pad,y+pad+k*step,widths[i]-2*pad,size,kind==='head'?P.white:P.ink);
+          for(let k=0;k<count;k++)if(column[offset+k])draw(column[offset+k],x+pad,y+pad+k*step,widths[i]-2*pad,size,kind==='head'?(P.onDark||P.white):P.ink);
           x+=widths[i];
         });
         y+=height;
@@ -298,7 +311,7 @@ async function renderPdfProfile(plan,{maxBytes,profile}){
       if(first?.kind==='code'){
         const rows=wrap(first.text,width-2*profile.codePad,profile.code,'code').length;
         const height=19+2*profile.codePad+rows*profile.codeStep;
-        firstHeight=height<=pageBody*.36?height:19+2*profile.codePad+Math.min(3,rows)*profile.codeStep;
+        firstHeight=height<=pageBody*.55?height:19+2*profile.codePad+Math.min(3,rows)*profile.codeStep;
       }else if(first?.kind==='bullet'){
         const rows=wrap(first.text,width-15,profile.body,'body').length,full=rows*profile.bodyStep;
         firstHeight=full<=pageBody*.25?full:Math.min(2,rows)*profile.bodyStep;
@@ -355,7 +368,7 @@ async function renderPdfProfile(plan,{maxBytes,profile}){
       const pageLabel=runs(String(i-range.start+1)+' / '+range.count,'body');
       draw(pageLabel,margin+width-measured(pageLabel,9),h-31,width,9,P.muted);
     }
-    doc.end();return {bytes:await output,pages:range.count,lastFill};
+    doc.end();return {bytes:await output,pages:range.count,lastFill,profile:profile.name};
   }catch(err){doc.destroy(err);await output.catch(()=>{});throw err;}
 }
-module.exports={renderPdf,paragraphBlocks};
+module.exports={renderPdf,renderPdfWithMeta,paragraphBlocks};

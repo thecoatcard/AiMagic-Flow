@@ -96,7 +96,7 @@ test('PDF uses real native palette and shaded code, and Word and Excel preserve 
 test('first validated long-document palette remains fixed across later draft plans and a checkpoint resume',{skip:process.platform!=='win32'},async()=>{
  const prompt='Create a detailed 10-page PDF covering topic Alpha, topic Beta, topic Gamma, topic Delta.';
  const store=a.makeStore({owner:()=> 'fixture'});let fail=true,seen=0,final;
- const options={format:'pdf',prompt,resumeScope:'palette-fixture',currentScope:()=> 'palette-fixture',stream:async args=>{
+ const options={format:'pdf',prompt,resumeScope:'palette-fixture',currentScope:()=> 'palette-fixture',skipPageTargetCheck:true,stream:async args=>{
   const task=JSON.parse(args.text.split('\n')[0]);seen++;
   if(seen===1)assert.doesNotMatch(args.systemInstruction,/REQUIRED THEME:/);else assert.match(args.systemInstruction,/REQUIRED THEME: terracotta/);
   if(task.currentPart===2&&fail)throw Object.assign(Error('Temporary interruption'),{code:'PROVIDER_INTERRUPTED'});
@@ -112,4 +112,16 @@ test('first validated long-document palette remains fixed across later draft pla
   fail=false;const result=await a.generateArtifact(options);assert.equal(result.longDocument.resumedParts,1);
   assert.equal(final.theme,'terracotta');assert.ok(hasColor(pageContent((await store.read(result.card.id)).bytes),palette.pdfPalette('terracotta').heading));
  }finally{a.clearLongCheckpoints();}
+});
+test('generalized pdfStyle supports named paper/theme pairs through applyArtifactTheme and preserves onDark vs surface',()=>{
+ assert.deepEqual(palette.pdfStyle('with cream/forest-green theme'),{paper:'cream',theme:'forest'});
+ assert.deepEqual(palette.pdfStyle('Use ivory and plum palette'),{paper:'ivory',theme:'plum'});
+ assert.deepEqual(palette.pdfStyle('Design with parchment and terracotta colors'),{paper:'parchment',theme:'terracotta'});
+ assert.deepEqual(palette.pdfStyle('on sage paper'),{paper:'sage'});
+ assert.deepEqual(palette.pdfStyle('Avoid ivory and plum'),{});
+ assert.deepEqual(palette.pdfStyle('titled "cream and forest green"'),{});
+ const styled=palette.applyArtifactTheme({filename:'A.pdf',title:'A',sections:[]},'pdf','Use ivory and plum palette');
+ assert.equal(styled.theme,'plum');assert.equal(styled.paper,'ivory');
+ const p=palette.pdfPalette('plum','ivory');
+ assert.equal(p.paper,'#FFFFF0');assert.equal(p.surface,'#FFFFF0');assert.equal(p.onDark,'#FFFFFF');
 });

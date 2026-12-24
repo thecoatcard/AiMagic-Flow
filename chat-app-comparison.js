@@ -45,6 +45,7 @@ function actionFailure(stage,out,phase){
     app_disabled:'The connected app is disabled in Settings.',
     provider_blocked:'The connected app blocked the read before execution.',
     connection_required:'Connect the requested app in Settings first.',
+    missing_connection:'Connect the requested app in Settings first.',
     connection_unverified:'The personal app connection could not be verified; no unverified read result was used.',
     session_unconfirmed:'Connected-app session setup could not be confirmed.',
     session_pending:'Connected-app session setup is pending.',
@@ -54,6 +55,10 @@ function actionFailure(stage,out,phase){
     arguments_invalid:'The exact bounded read arguments did not match the provider schema.',
     scope_mismatch:'The proposed read did not match the original bounded comparison scope.',
     comparison_evidence_invalid:'The provider result did not confirm a unique requested spreadsheet or valid bounded records.',
+    ambiguous_spreadsheet:'Multiple spreadsheets share that exact name. Rename or specify a unique spreadsheet.',
+    ambiguous_tracker_tab:'Multiple spreadsheet tabs could match this tracker. Specify the exact tab name.',
+    provider_limit_exceeded:'The mail provider returned more messages than the bounded limit. No unverified records were used.',
+    unrecognized_messages:'The returned message records lacked recognizable subject metadata. No results were used.',
     comparison_receipt_unverified:'The provider did not confirm the same scoped read connection. No unverified result was used.',
     uncertain:'The read was not confirmed; no unverified result was used.',
     quota:'The connected-app request limit was reached.',
@@ -103,12 +108,23 @@ async function runAppComparison({prompt,signal,chatId,isCurrent=()=>!signal?.abo
         {...base,readOnlyExport:stage.app,comparisonReadPermit:token});
     }finally{permits.delete(token);}
     if(!current())return result('cancelled','The request was cancelled or the account changed.');
-    if(out?.status!=='done')return actionFailure(stage,out,'execute');
+    if(out?.status!=='done'){
+      const detail=scope.getFailureInfo?.();
+      if(detail&&(!out?.reason||out.reason==='comparison_evidence_invalid')){
+        if(detail.reason==='ambiguous_spreadsheet')return failure(stage,'ambiguous_spreadsheet','Multiple spreadsheets share that exact name. Rename or specify a unique spreadsheet.');
+        if(detail.reason==='ambiguous_tracker_tab'){
+          const tabs=Array.isArray(detail.tabs)?detail.tabs:[];
+          return {...failure(stage,'ambiguous_tracker_tab','Multiple spreadsheet tabs could match this tracker'+(tabs.length?': '+tabs.join(', '):'')+'. Specify the exact tab name.'),...(tabs.length&&{tabs})};
+        }
+        if(detail.reason==='provider_limit_exceeded')return failure(stage,'provider_limit_exceeded','The mail provider returned '+detail.returned+' messages, exceeding the bounded limit of '+detail.limit+'. No unverified records were used.');
+      }
+      return actionFailure(stage,out,'execute');
+    }
     if(!permit.used||!plain(permit.receipt)||!sameArgs(out.result,permit.receipt))return failure(stage,'comparison_receipt_unverified','The exact bounded read receipt was not verified.');
     if(i===0&&permit.receipt.verifiedMessages===0){
       const {returnedMessages,unrecognizedMessages}=permit.receipt;
       if(returnedMessages===0)return failure(stage,'no_results','Gmail returned no candidates for the scoped search. No matching messages could be verified.');
-      if(unrecognizedMessages===returnedMessages)return failure(stage,'comparison_evidence_invalid','The returned message records lacked recognizable subject metadata. No results were used.');
+      if(unrecognizedMessages===returnedMessages)return failure(stage,'unrecognized_messages','The returned message records lacked recognizable subject metadata. No results were used.');
       return failure(stage,'no_verified_messages','Gmail returned '+returnedMessages+' bounded candidates, but none could be verified as matching the requested topic and evidence requirements.');
     }
     next=permit.receipt;

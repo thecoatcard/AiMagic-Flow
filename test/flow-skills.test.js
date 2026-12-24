@@ -203,6 +203,7 @@ test('installed Visual Explanations exposes the exact production graph schema an
  assert.equal(composed.split(VISUAL_FORMAT_GUIDANCE).length-1,1);
  assert.ok(composed.includes(active.fragment));
  for(const prompt of ['Show me the SVG source code','Write Mermaid source code','Create a PDF with a diagram'])assert.ok(!r.guidanceDetails(prompt).entries.some(x=>x.id==='aimagic-visual-explanations'));
+ for(const prompt of ['Draw a diagram from my PDF','Using the attached Excel spreadsheet, create a chart explaining the trend','Using my DOCX, draw a diagram'])assert.ok(r.select(prompt).some(x=>x.id==='aimagic-visual-explanations'),prompt);
  const deck=r.guidanceDetails('Create an editable PPTX showing the service hierarchy','pptx');
  assert.ok(deck.entries.find(x=>x.id==='aimagic-visual-presentation')?.fragment.includes('Do not place chat flow-svg fences'));
  assert.ok(!deck.entries.some(x=>x.id==='aimagic-visual-explanations'));

@@ -39,3 +39,31 @@ test('XLSX native chart OPC package registers exact fixed drawing/chart content 
  assert.equal([...types].filter(([,v])=>v===DRAWING).length,2);
  assert.equal([...types].filter(([,v])=>v===CHART).length,3);
 });
+test('XLSX font canonicalizer tolerates attributes/whitespace and fails closed on unknown children',async()=>{
+ const {attachNativeCharts}=require('../chat-xlsx-native-charts');
+ const makeZip=async styles=>{
+  const zip=new JSZip();
+  zip.file('xl/styles.xml',styles);
+  zip.file('[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>');
+  return zip.generateAsync({type:'nodebuffer'});
+ };
+ const messy='<?xml version="1.0"?><styleSheet><fonts><font x="1">\n  <name val="Arial"/>\n  <sz val="11"></sz>\n  <b/>\n</font></fonts></styleSheet>';
+ const out=await attachNativeCharts(await makeZip(messy),[]);
+ const fixed=await (await JSZip.loadAsync(out)).file('xl/styles.xml').async('string');
+ assert.match(fixed,/<font x="1"><b\/><sz val="11"><\/sz><name val="Arial"\/><\/font>/);
+ const unknown='<?xml version="1.0"?><styleSheet><fonts><font><evil/><sz val="11"/></font></fonts></styleSheet>';
+ await assert.rejects(attachNativeCharts(await makeZip(unknown),[]),/Unexpected workbook font/);
+});
+test('XLSX compound disclosures supplement title is rejected on exact sheet count and fallback uses charcoal',async()=>{
+ const a=require('../chat-artifacts'),{THEMES,DEFAULT_THEME}=require('../chat-artifact-palettes');
+ assert.equal(DEFAULT_THEME,'charcoal');
+ const prompt='Create an XLSX with two sheets';
+ const bad={filename:'Book.xlsx',title:'Book',sheets:[{name:'One',headers:['A'],rows:[['1']]},{name:'Two',headers:['A'],rows:[['2']],supplements:[{title:'Notes & Disclosures',headers:['Note'],rows:[['Extra']]}]}]};
+ const ok={filename:'Book.xlsx',title:'Book',sheets:[{name:'One',headers:['A'],rows:[['1']]},{name:'Two',headers:['A'],rows:[['2']]}]};
+ let calls=0;
+ const res=await a.generateArtifact({format:'xlsx',prompt,store:a.makeStore({owner:()=> 'fixture'}),stream:async()=>({text:JSON.stringify(++calls===1?bad:ok)})});
+ assert.equal(calls,2);assert.equal(res.card.sheetCount,2);assert.equal(res.card.theme,'charcoal');
+ const bytes=await renderBuffer({filename:'Default.xlsx',title:'Default',sheets:[{name:'Data',headers:['A'],rows:[['1']]}]},'xlsx');
+ const styles=await (await JSZip.loadAsync(bytes)).file('xl/styles.xml').async('string');
+ assert.ok(styles.includes(THEMES.charcoal.dark));assert.ok(!styles.includes('193B65'));
+});

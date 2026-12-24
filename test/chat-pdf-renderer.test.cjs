@@ -144,3 +144,33 @@ test('long PDF running header appends ellipsis at grapheme boundary without over
   assert.ok(shortStreams[0].includes('Short Header Title'),'missing short header title');
   assert.ok(!hasEllipsis(shortStreams[0]),'short header should not contain ellipsis');
 });
+test('PDF paper and heading choices paint cream surface on non-striped table rows and return metadata',async()=>{
+ const {pdfStyle}=require('../chat-artifact-palettes');
+ const {renderPdfWithMeta}=require('../chat-pdf-renderer');
+ for(const p of ['with cream/forest-green theme','Use cream and forest green','forest green and cream palette'])
+   assert.deepEqual(pdfStyle(p),{paper:'cream',theme:'forest'});
+ for(const p of ['Avoid cream and forest green','A guide to cream','titled "cream and forest green"'])
+   assert.deepEqual(pdfStyle(p),{});
+ const store=require('../chat-artifacts').makeStore({owner:()=> 'test'});
+ const card=await store.create(JSON.stringify({filename:'Guide.pdf',title:'Guide',sections:[{heading:'Chapter',blocks:[{kind:'prose',text:'Example text. '.repeat(200)},{kind:'table',headers:['Col A','Col B'],rows:[['R1A','R1B'],['R2A','R2B']]}]}]}),'pdf',{style:pdfStyle('with cream/forest-green theme')});
+ assert.equal(card.theme,'forest');assert.equal(card.paper,'cream');
+ const bytes=(await store.read(card.id)).bytes;
+ const pages=pageContents(bytes).filter(x=>x.includes('0 0 595.28 841.89 re'));
+ assert.equal(pages.length,count(bytes));
+ for(const page of pages)assert.match(page,/1 0\.972549\d* 0\.905882\d* scn/);
+ const meta=await renderPdfWithMeta({title:'Meta',sections:[{heading:'One',blocks:[{kind:'prose',text:'Short text.'}]}]},{targetPages:[1,1],paper:'ivory'});
+ assert.ok(Buffer.isBuffer(meta.bytes));
+ assert.equal(meta.pages,1);
+ assert.equal(meta.profile,'normal');
+ assert.equal(meta.targetMet,true);
+ assert.ok(Array.isArray(meta.warnings));
+});
+test('medium code block (<= 55% page body) stays intact on a single page without splitting',{skip:process.platform!=='win32'},async()=>{
+ const filler=Array.from({length:30},(_,i)=>'Prose line '+i+' explaining the example carefully.').join('\n');
+ const code=Array.from({length:24},(_,i)=>'def step_'+String(i).padStart(2,'0')+'(): return '+i).join('\n');
+ const pdf=await renderPdf({title:'Code intact',sections:[{heading:'Example',blocks:[{kind:'prose',text:filler},{kind:'code',language:'python',text:code}]}]});
+ const streams=pageContents(pdf);
+ assert.ok(streams.length>=2);
+ assert.ok(streams[1].includes('step_00')&&streams[1].includes('step_23'),'expected full 24-line code block intact on page 2');
+ assert.ok(!streams[0].includes('CONTINUED')&&!streams[1].includes('CONTINUED'));
+});

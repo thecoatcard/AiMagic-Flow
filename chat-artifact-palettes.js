@@ -70,17 +70,83 @@ function explicitPptxPalette(prompt){
  if(!colors.background||!colors.accent||!colors.text)throw paletteError('Specify at least primary background, primary accent and primary text as six-digit HEX colors.');
  return validateCustomPalette({background:colors.background,surface:colors.surface||colors.background,accent:colors.accent,secondaryAccent:colors.secondaryAccent||colors.accent,text:colors.text,muted:colors.muted||colors.text,error:colors.error||colors.accent});
 }
-function applyArtifactTheme(plan,format,prompt,locked=null,forcedPalette=undefined){
- if(!themedFormat(format))return plan;
- const theme=(isTheme(locked)?locked:null)||explicitArtifactTheme(prompt)||(isTheme(plan.theme)?plan.theme:DEFAULT_THEME);
- const palette=format==='pptx'?(forcedPalette===undefined?explicitPptxPalette(prompt):forcedPalette):null;
- const {customPalette:unused,...rest}=plan;
- return {...rest,theme,...(palette&&{customPalette:validateCustomPalette(palette)})};
+const PAPER_COLORS=Object.freeze({white:'#FFFFFF',cream:'#FFF8E7',ivory:'#FFFFF0',parchment:'#F7F1E1',sand:'#F8F3EA',sage:'#F2F6F3',slate:'#F1F5F9'});
+const isPaper=name=>typeof name==='string'&&Object.hasOwn(PAPER_COLORS,name);
+const paperHex=name=>isPaper(name)?PAPER_COLORS[name]:PAPER_COLORS.white;
+const PAPER_ALIASES=Object.freeze([
+ ['cream',/\bcream(?:[ -]colou?red)?\b/i],
+ ['ivory',/\bivory\b/i],
+ ['parchment',/\bparchment\b/i],
+ ['sand',/\bsand(?:stone)?\b/i],
+ ['sage',/\bsage\b/i],
+ ['slate',/\b(?:soft\s+slate|light\s+slate|slate\s+(?:paper|background))\b/i],
+ ['white',/\bwhite\b/i],
+]);
+const THEME_ALIASES=Object.freeze([
+ ['forest',/\b(?:forest(?:[ -]green)?|emerald|moss)\b/i],
+ ['navy',/\b(?:navy(?:[ -]blue)?|deep[ -]blue)\b/i],
+ ['teal',/\bteal\b/i],
+ ['charcoal',/\b(?:charcoal|graphite)\b/i],
+ ['berry',/\b(?:berry|burgundy|rose)\b/i],
+ ['amber',/\b(?:amber|ochre|gold)\b/i],
+ ['plum',/\b(?:plum|violet|purple)\b/i],
+ ['terracotta',/\b(?:terracotta|clay|rust)\b/i],
+]);
+function pdfStyle(prompt){
+ const text=String(prompt||'').replace(/\b(?:titled|named|called|entitled)\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\u201c[^\u201d\r\n]*\u201d)/gi,' ').replace(/["\u201c][^"\u201d\r\n]*["\u201d]/g,' ');
+ const styleCue=/\b(?:use|using|with|in|apply|prefer|background|paper|theme|palette|colou?rs?|design)\b/i;
+ const negated=(index,wordRe)=>{
+  const before=text.slice(Math.max(0,index-48),index);
+  return /\b(?:not|avoid|never|without|don['\u2019]t|do\s+not)\b[^.;\n]{0,40}$/i.test(before)||
+   new RegExp('\\b(?:not|avoid|never|without|don[\'\u2019]t|do\\s+not)\\b[^.;\\n]{0,50}'+wordRe.source,'i').test(text.slice(Math.max(0,index-50),index+40));
+ };
+ // First match affirmative explicit paper + theme pairs (e.g. "cream/forest-green",
+ // "ivory and plum", "parchment with terracotta").
+ const pairSep=/\s*(?:\/|&|and|with|,)\s*/i;
+ let paper=null,theme=null;
+ for(const [pName,pRe] of PAPER_ALIASES){
+  for(const [tName,tRe] of THEME_ALIASES){
+   const fwd=new RegExp('('+pRe.source+')'+pairSep.source+'('+tRe.source+')','ig');
+   const rev=new RegExp('('+tRe.source+')'+pairSep.source+'('+pRe.source+')','ig');
+   for(const m of [...text.matchAll(fwd),...text.matchAll(rev)]){
+    const win=text.slice(Math.max(0,m.index-28),m.index+m[0].length+28);
+    if(!styleCue.test(win))continue;
+    if(/\b(?:not|avoid|never|without|don['\u2019]t|do\s+not)\b[^.;\n]{0,40}$/i.test(text.slice(Math.max(0,m.index-44),m.index)))continue;
+    if(negated(m.index,pRe)||negated(m.index,tRe))continue;
+    paper=pName;theme=tName;break;
+   }
+   if(paper)break;
+  }
+  if(paper)break;
+ }
+ if(!paper){
+  for(const [pName,pRe] of PAPER_ALIASES){
+   const re=new RegExp('('+pRe.source+')\\s+(?:paper|background)\\b','ig');
+   for(const m of text.matchAll(re)){
+    if(negated(m.index,pRe))continue;
+    paper=pName;break;
+   }
+   if(paper)break;
+  }
+ }
+ return {...(paper&&{paper}),...(theme&&{theme})};
 }
-const LEGACY_PDF=Object.freeze({ink:'#243447',heading:'#163553',muted:'#52667A',rule:'#DCE5EE',code:'#EFF4F8',codeInk:'#1C3850',stripe:'#F4F7FA',white:'#FFFFFF'});
-const pdfPalette=name=>{
- if(!isTheme(name)||name==='navy')return LEGACY_PDF;
+function applyArtifactTheme(plan,format,prompt,locked=null,forcedPalette=undefined,forcedPaper=null){
+ if(!themedFormat(format))return plan;
+ const style=format==='pdf'?pdfStyle(prompt):{};
+ const theme=(isTheme(locked)?locked:null)||explicitArtifactTheme(prompt)||style.theme||(isTheme(plan.theme)?plan.theme:DEFAULT_THEME);
+ const paper=format==='pdf'?((isPaper(forcedPaper)?forcedPaper:null)||style.paper||(isPaper(plan.paper)?plan.paper:null)):null;
+ const palette=format==='pptx'?(forcedPalette===undefined?explicitPptxPalette(prompt):forcedPalette):null;
+ const {customPalette:unused,paper:unusedPaper,...rest}=plan;
+ return {...rest,theme,...(paper&&paper!=='white'&&{paper}),...(palette&&{customPalette:validateCustomPalette(palette)})};
+}
+const LEGACY_PDF=Object.freeze({ink:'#243447',heading:'#163553',muted:'#52667A',rule:'#DCE5EE',code:'#EFF4F8',codeInk:'#1C3850',stripe:'#F4F7FA',white:'#FFFFFF',paper:'#FFFFFF',surface:'#FFFFFF',onDark:'#FFFFFF'});
+const pdfPalette=(name,paper=null)=>{
+ const bg=isPaper(paper)&&paper!=='white'?PAPER_COLORS[paper]:null;
+ if(!isTheme(name)||name==='navy'){
+  return bg?{...LEGACY_PDF,paper:bg,surface:bg}:LEGACY_PDF;
+ }
  const t=THEMES[name],hex=color=>'#'+color;
- return {ink:hex(t.ink),heading:hex(t.dark),muted:hex(t.dark),rule:hex(t.soft),code:hex(t.soft),codeInk:hex(t.ink),stripe:hex(t.paper),white:'#FFFFFF'};
+ return {ink:hex(t.ink),heading:hex(t.dark),muted:hex(t.dark),rule:hex(t.soft),code:hex(t.soft),codeInk:hex(t.ink),stripe:hex(t.paper),white:'#FFFFFF',paper:bg||'#FFFFFF',surface:bg||'#FFFFFF',onDark:'#FFFFFF'};
 };
-module.exports={THEMES,THEME_NAMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme,pdfPalette,explicitPptxPalette,validateCustomPalette,contrast};
+module.exports={PAPER_COLORS,isPaper,paperHex,pdfStyle,THEMES,THEME_NAMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme,pdfPalette,explicitPptxPalette,validateCustomPalette,contrast};

@@ -156,6 +156,12 @@ test('job email comparison never leaks or misreports a different role at the sam
  const resolved=collect('Acme Software Engineer application confirmation',rows);
  assert.match(JSON.stringify(resolved),/Software Engineer/);
  assert.doesNotMatch(JSON.stringify(resolved),/Account Manager|Rejected/);
- assert.deepEqual(collect('Acme application confirmation',rows),[]);
- assert.deepEqual(collect('Acme Software Engineer application confirmation',[rows[1]]),[]);
+ const ambig=collect('Acme application confirmation',rows);
+ assert.equal(ambig.length,2);
+ assert.match(JSON.stringify(ambig),/Ambiguous/);
+ assert.doesNotMatch(JSON.stringify(ambig),/Account Manager|Rejected/);
+ const mismatch=collect('Acme Software Engineer application confirmation',[rows[1]]);
+ assert.equal(mismatch.length,2);
+ assert.match(JSON.stringify(mismatch),/Ambiguous/);
+ assert.doesNotMatch(JSON.stringify(mismatch),/Account Manager|Rejected/);
 });

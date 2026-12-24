@@ -126,7 +126,11 @@ function matches(s,text,{verifiedToolkits=[]}={}){
    if(!skillMention(s,text)||wantsSvgSource(text)||wantsMermaidSource(text))return false;
    // Do not select design guidance for a definition, quoted sample, coding
    // task, or a separate document deliverable with its own format guidance.
-   if(/^\s*(?:what (?:is|are|does)|define|meaning of|how does|summari[sz]e|translate|the following|quoted)\b/i.test(text)||/\b(?:pptx?|powerpoint|slide deck|pdf|docx|xlsx|spreadsheet|word document|program|script|function|parser|library)\b/i.test(text))return false;
+   // Allow input-only document references (e.g. explaining a PDF with a diagram).
+   const docSkillIds=new Set(['anthropic-pdf','anthropic-docx','anthropic-pptx','anthropic-xlsx','aimagic-visual-presentation']);
+   const docSkills=[...SKILLS.filter(d=>docSkillIds.has(d.id)),{id:'aimagic-spreadsheet-ref',name:'Spreadsheet',category:'Documents',trigger:/\bspreadsheet\b/i}];
+   const hasOutputDoc=docSkills.some(d=>d.trigger?.test(text)&&!inputOnlyDocument(d,text));
+   if(/^\s*(?:what (?:is|are|does)|define|meaning of|how does|summari[sz]e|translate|the following|quoted)\b/i.test(text)||hasOutputDoc||/\b(?:program|script|function|parser|library)\b/i.test(text))return false;
    return /\b(?:draw|create|make|design|build|prepare|produce|generate|show|display|illustrate|visuali[sz]e|explain|give|use|plot|render|convert)\b/i.test(text)||/^\s*(?:a\s+)?(?:svg|diagram|daigram|chart|graph|schematic|infographic|timeline)\b/i.test(text);
  }
  if(s.toolkit==='aimagic'){

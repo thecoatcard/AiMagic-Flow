@@ -103,18 +103,23 @@ test('unknown/declined/absent connection never turns into a successful compariso
   assert.equal(f.execute().length,count,JSON.stringify(options));
  }
 });
-test('zero results, duplicate tracker, incorrect returned range and unrelated roles are separate non-success outcomes',async()=>{
+test('zero results, duplicate tracker, incorrect returned range and unrelated roles are separate outcomes',async()=>{
  for(const [over,status,count]of[
   [{payloads:{[GMAIL]:{messages:[]}}},'no_results',1],
   [{payloads:{[GMAIL]:{messages:[{subject:'Unrelated private mail',preview:'No receipt'}]}}},'no_verified_messages',1],
-  [{payloads:{[GMAIL]:{messages:[{messageId:'no-recognized-subject'}]}}},'comparison_evidence_invalid',1],
-  [{payloads:{[SEARCH]:{files:[{id:ID,name:'Job Application Tracker'},{id:'sheetIdOther1234',name:'Job Application Tracker'}]}}},'comparison_evidence_invalid',2],
+  [{payloads:{[GMAIL]:{messages:[{messageId:'no-recognized-subject'}]}}},'unrecognized_messages',1],
+  [{payloads:{[SEARCH]:{files:[{id:ID,name:'Job Application Tracker'},{id:'sheetIdOther1234',name:'Job Application Tracker'}]}}},'ambiguous_spreadsheet',2],
   [{payloads:{[VALUES]:{range:'Other!A1:L100',values:[['Company','Role'],['Acme','Software Engineer']]}}},'comparison_evidence_invalid',4],
-  [{payloads:{[VALUES]:{range:'Applications!A1:L100',values:[['Company','Role','Status'],['Acme','Account Manager','Applied']]}}},'no_matches',4],
  ]){
    const f=fixture(over);const result=await f.run();
    assert.equal(result.status,status,JSON.stringify(result));assert.equal(f.execute().length,count);assert.deepEqual(result.evidence,[]);
  }
+ const unmatched=fixture({payloads:{[VALUES]:{range:'Applications!A1:L100',values:[['Company','Role','Status'],['Acme','Account Manager','Applied']]}}});
+ const unmatchedRes=await unmatched.run();
+ assert.equal(unmatchedRes.status,'ok',JSON.stringify(unmatchedRes));
+ assert.equal(unmatched.execute().length,4);
+ assert.match(JSON.stringify(unmatchedRes.evidence),/Ambiguous/);
+ assert.doesNotMatch(JSON.stringify(unmatchedRes.evidence),/Account Manager/);
 });
 test('mixed writes, unsupported negations and forged permit cannot grant scoped comparison authority',async()=>{
  const f=fixture();
@@ -144,8 +149,8 @@ test('orders dated matches newest first, carries only authoritative source IDs a
  const result=await f.run();assert.equal(result.status,'ok',JSON.stringify(result));
  assert.equal(f.execute()[3].body.arguments.range,"'Job Applications'!A1:L100");
  assert.match(result.evidence[0].text,/mail_new_1234/);assert.match(result.evidence[1].text,/mail_old_1234/);assert.match(result.evidence[2].text,/mail_nodate_1234/);
- assert.doesNotMatch(JSON.stringify(result),/OtherCo|mail_unmatched_1/);
- assert.match(result.evidence.at(-1).text,/requested 5 recent messages, provider returned 4, 4 relevant records verified and 3 matched/);
+ assert.match(result.evidence[3].text,/mail_unmatched_1/);assert.match(result.evidence[3].text,/Unmatched/);
+ assert.match(result.evidence.at(-1).text,/requested 5 recent messages, provider returned 4, 4 relevant records verified and 3 matched\. Unmatched messages: 1/);
  assert.match(result.evidence.at(-1).text,/exact newest order cannot be confirmed/);
 });
 test('generalizes named email topics and sheet names without job-specific target authority',async()=>{
@@ -294,15 +299,52 @@ test('scoped Gmail criteria cover ordinary receipt subject styles, typo and inte
  assert.doesNotMatch(JSON.stringify(result.evidence),/synthetic_04|synthetic_05|Hiring Portal|personal loan/);
 });
 
-test('job-receipt tracker requires employer plus exact role or application reference and refuses bare generic thanks',async()=>{
- for(const [message,rows] of [
-   [{subject:'Your application for Northstar Labs',preview:'Review details in the portal.'},[['Company','Role','Status'],['Northstar Labs','Founding Engineer','Applied']]],
-   [{subject:'Application confirmation for Northstar Labs',preview:'Your application was received.'},[['Company','Status'],['Northstar Labs','Applied']]],
-   [{subject:'Application confirmation',preview:'Application ID ABC123 was received.'},[['Company','Role','Application ID'],['Northstar Labs','Engineer','ABC123']]],
+test('job-receipt tracker requires employer plus exact role or application reference for a match and labels unconfirmed rows ambiguous',async()=>{
+ for(const [message,rows,expectedStatus,evidencePattern] of [
+   [{subject:'Your application for Northstar Labs',preview:'Review details in the portal.'},[['Company','Role','Status'],['Northstar Labs','Founding Engineer','Applied']],'no_verified_messages',null],
+   [{subject:'Application confirmation for Northstar Labs',preview:'Your application was received.'},[['Company','Status'],['Northstar Labs','Applied']],'ok',/Ambiguous/],
+   [{subject:'Application confirmation',preview:'Application ID ABC123 was received.'},[['Company','Role','Application ID'],['Northstar Labs','Engineer','ABC123']],'ok',/Unmatched/],
  ]){
    const f=fixture({payloads:{[GMAIL]:{messages:[message]},[VALUES]:{range:'Applications!A1:D2',values:rows}}});
    const out=await f.run();
-   assert.ok(['no_verified_messages','no_matches'].includes(out.status),JSON.stringify(out));
-   assert.deepEqual(out.evidence,[]);
+   assert.equal(out.status,expectedStatus,JSON.stringify(out));
+   if(evidencePattern)assert.match(JSON.stringify(out.evidence),evidencePattern);
+   else assert.deepEqual(out.evidence,[]);
  }
+});
+test('Bug C exact prompt without my/our/connected routes cleanly, separates tab/limit failures, tightens welcome exclusion and emits all-unmatched evidence',async()=>{
+ const {routeFiles}=require('../chat-artifacts');
+ const exactPrompt='Find the five most recent job application confirmation emails, compare them against the Job Application Tracker spreadsheet, and create a downloadable PDF summary. Read only.';
+ const route=routeFiles(exactPrompt);
+ assert.deepEqual(route,{formats:['pdf'],source:'apps',app:'GMAIL',apps:['GMAIL','GOOGLESHEETS'],limit:5,synthesize:true});
+ for(const negative of [
+  'Explain how to compare job application confirmation emails against the Job Application Tracker spreadsheet and create a PDF.',
+  'Find the five most recent job application confirmation emails, compare them against the Job Application Tracker spreadsheet, and send a reply.',
+  'Find the five most recent job application confirmation emails, compare them against the Job Application Tracker spreadsheet, and create a PDF and DOCX.',
+ ]){
+  const r=routeFiles(negative);
+  assert.ok(!r||r.error||r.source!=='apps',negative+' -> '+JSON.stringify(r));
+ }
+ const okRun=fixture({payloads:{[GMAIL]:{messages:[
+  {messageId:'unmatched_01',subject:'Your application for Zenith Corp - Engineer',preview:'Application received.'},
+  {messageId:'welcome_bad_1',subject:'Welcome to LinkedIn — complete your job application profile',preview:'Application received.'},
+  {messageId:'welcome_ok_1',subject:'Welcome! Your application for Orbit Labs was received',preview:'Thank you for applying.'},
+ ]},[VALUES]:{range:'Applications!A1:D2',values:[['Company','Role','Status'],['Other','Manager','Applied']]}}});
+ const res=await okRun.run(exactPrompt);
+ assert.equal(res.status,'ok',JSON.stringify(res));
+ const serialized=JSON.stringify(res.evidence);
+ assert.match(serialized,/unmatched_01/);
+ assert.match(serialized,/welcome_ok_1/);
+ assert.doesNotMatch(serialized,/welcome_bad_1/);
+ assert.match(serialized,/0 matched\. Unmatched messages: 2/);
+ // Ambiguous tracker tabs report distinct status with bounded sanitized tab names.
+ const tabRun=fixture({payloads:{[NAMES]:{spreadsheet_id:ID,sheet_names:['Applications','Job Applications','Notes']}}});
+ const tabRes=await tabRun.run(exactPrompt);
+ assert.equal(tabRes.status,'ambiguous_tracker_tab',JSON.stringify(tabRes));
+ assert.deepEqual(tabRes.tabs,['Applications','Job Applications']);
+ // Provider limit exceeded returns distinct status.
+ const overLimit=fixture({payloads:{[GMAIL]:{messages:Array.from({length:6},(_,i)=>({messageId:'msg_'+i,subject:'Acme Software Engineer application confirmation',preview:'Received'}))}}});
+ const overRes=await overLimit.run(exactPrompt);
+ assert.equal(overRes.status,'provider_limit_exceeded',JSON.stringify(overRes));
+ assert.match(overRes.message,/returned 6 messages, exceeding the bounded limit of 5/);
 });

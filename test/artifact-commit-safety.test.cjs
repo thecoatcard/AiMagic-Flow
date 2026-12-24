@@ -9,7 +9,7 @@ function response(format,p){
   const task=JSON.parse(p.text.split('\n')[0]);
   if(format==='pptx'){
     const [first,last]=task.slideRange;
-    return{text:JSON.stringify({filename:'Weather.pptx',title:'Weather and climate',theme:'forest',slides:Array.from({length:last-first+1},(_,i)=>({title:'Weather '+(first+i),body:task.group+' explanation '+(first+i),notes:i===0?task.assignedTopics.join(' '):''}))})};
+    return{text:JSON.stringify({filename:'Weather.pptx',title:'Weather and climate',theme:'forest',slides:Array.from({length:last-first+1},(_,i)=>({title:'Weather '+(first+i),body:(task.group+' '+task.assignedTopics.filter((_,j)=>j%(last-first+1)===i).join(' ')+' explanation '+(first+i)).slice(0,220),notes:''}))})};
   }
   const topics=task.assignedTopics;
   return{text:JSON.stringify({filename:'Weather.pdf',title:'Weather and climate',sections:topics.map(topic=>{
@@ -119,7 +119,7 @@ test('real owner-scoped vault preserves independent worker receipts and native P
   const {adapter,records,owner,v,setAccount}=fakeVault(t);
   const scope=()=>owner()+'/wave',ID='11111111-1111-4111-8111-111111111111';
   const prompt='Create a 20-page PDF covering weather basics, climate models, coastal risks, adaptation planning, rainfall patterns, ocean currents, storm systems, flood risk.';
-  const options=()=>({format:'pdf',prompt,artifactConcurrency:2,resumeScope:scope(),currentScope:scope,checkpointStore:adapter,store:a.makeStore({owner,vault:v})});
+  const options=()=>({format:'pdf',prompt,artifactConcurrency:2,resumeScope:scope(),currentScope:scope,checkpointStore:adapter,skipPageTargetCheck:true,store:a.makeStore({owner,vault:v})});
   const calls=[];
   await assert.rejects(a.generateArtifact({...options(),stream:async p=>{
     const part=JSON.parse(p.text.split('\n')[0]).currentPart;calls.push(part);

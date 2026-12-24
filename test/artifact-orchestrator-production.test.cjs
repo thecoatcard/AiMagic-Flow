@@ -100,7 +100,7 @@ test('bounded document workers overlap only after a shared theme is locked and m
   const disk=new Map(),scope='wave-owner/chat',calls=[],finished=[];let active=0,max=0;
   const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
   const request='Create a 20-page PDF covering weather basics, climate models, coastal risks, adaptation planning, rainfall patterns, ocean currents, storm systems, flood risk.';
-  const result=await a.generateArtifact({format:'pdf',prompt:request,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,
+  const result=await a.generateArtifact({format:'pdf',prompt:request,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,skipPageTargetCheck:true,
     store:{create:async(raw,ext)=>a.parsePlan(raw,ext)},
     stream:async p=>{
       const part=JSON.parse(p.text.split('\n')[0]).currentPart;
@@ -124,7 +124,7 @@ test('a successful later document worker survives an earlier unresolved delivery
   const disk=new Map(),scope='wave-owner/chat',ID='11111111-1111-4111-8111-111111111111',calls=[];
   const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
   const request='Create a 20-page PDF covering weather basics, climate models, coastal risks, adaptation planning, rainfall patterns, ocean currents, storm systems, flood risk.';
-  const opts={format:'pdf',prompt:request,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,
+  const opts={format:'pdf',prompt:request,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,skipPageTargetCheck:true,
     store:{create:async(raw,ext)=>a.parsePlan(raw,ext)}};
   await assert.rejects(a.generateArtifact({...opts,stream:async p=>{
     const part=JSON.parse(p.text.split('\n')[0]).currentPart;calls.push(part);

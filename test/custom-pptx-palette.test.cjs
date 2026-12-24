@@ -36,7 +36,7 @@ test('original exact 100–150-slide prompt yields real 125-slide editable nativ
  const store=a.makeStore({owner:()=> 'long-custom-fixture'});let calls=0;
  const result=await a.generateArtifact({format:'pptx',prompt:exact,store,stream:async params=>{
   calls++;const ctx=JSON.parse(params.text.split('\nGenerate only this assigned slide group.')[0]);const [first,last]=ctx.slideRange;
-  return {text:JSON.stringify({filename:'section.pptx',title:'Java Streams Course',theme:calls%2?'forest':'navy',slides:Array.from({length:last-first+1},(_,i)=>({title:'Lesson '+(first+i),body:'Practical Java Streams lesson '+(first+i),notes:i===0?[ctx.group,...ctx.assignedTopics].join(' '):'Example' }))})};
+  return {text:JSON.stringify({filename:'section.pptx',title:'Java Streams Course',theme:calls%2?'forest':'navy',slides:Array.from({length:last-first+1},(_,i)=>({title:'Lesson '+(first+i),body:(ctx.group+' '+ctx.assignedTopics.filter((_,j)=>j%(last-first+1)===i).join(' ')+' lesson '+(first+i)).slice(0,220),notes:'Example'}))})};
  }});
  assert.ok(calls>12);assert.equal(result.card.slideCount,125);const bytes=(await store.read(result.card.id)).bytes;const zip=await require('jszip').loadAsync(bytes);const files=Object.keys(zip.files).filter(n=>/^ppt\/slides\/slide\d+\.xml$/.test(n));assert.equal(files.length,125);
  for(const n of files){const xml=await zip.file(n).async('string');assert.ok(xml.includes('val="0D1117"')&&xml.includes('val="F89820"')&&xml.includes('val="F0F6FC"'),n);}

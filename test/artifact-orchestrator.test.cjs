@@ -328,6 +328,29 @@ test('(g) cancellation and account switch abort cleanly without publishing', asy
   assert.equal(published, false);
 });
 
+test('(g2) cancellation retains validated durable checkpoints for explicit resume', async () => {
+  const adapter = memoryAdapter();
+  const cp = createScopedCheckpointStore(adapter, { accountKey: 'a', promptHash: 'p', runId: 'cancel-run' });
+  const controller = new AbortController();
+  await assert.rejects(
+    runArtifactPlan({
+      plan: { tasks: [makeTask('t1'), makeTask('t2', ['t1'])] },
+      checkpointStore: cp,
+      signal: controller.signal,
+      executeTask: async task => {
+        if (task.id === 't2') controller.abort();
+        return { sections: [{ heading: task.id, paragraphs: ['saved'] }] };
+      },
+      publish: async () => assert.fail('must not publish on cancel'),
+    }),
+    e => e.code === 'CANCELLED' && e.retainedCheckpoint === true
+  );
+  const retained = await cp.read();
+  assert.ok(retained);
+  assert.ok(retained.completed.t1);
+  assert.equal(retained.completed.t2, undefined);
+});
+
 test('(h) quota (429), timeout, and unknown_delivery persist paused state with no blind replay', async () => {
   for (const [label, err] of [
     ['quota', Object.assign(new Error('Too many requests'), { status: 429 })],

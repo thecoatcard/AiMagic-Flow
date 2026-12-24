@@ -7,7 +7,7 @@ function fixture(params,{wrong=false,omit=false,omitTopics=false,duplicate=false
  const [first,last]=context.slideRange,count=last-first+1;
  assert.equal(params.responseFormat,'json');assert.deepEqual(params.tools,[]);assert.deepEqual(params.history,[]);assert.ok(count<=10);assert.match(params.systemInstruction,new RegExp('Exactly '+count+' slides'));
  assert.ok(context.assignedTopics.every(topic=>context.groupBrief.includes(topic)));
- return {text:JSON.stringify({filename:'ignored.pptx',title:'Technical Course',theme:'navy',slides:Array.from({length:wrong?count-1:count},(_,i)=>({title:duplicate?'Repeated slide':'Topic '+(first+i),body:duplicate?'Repeated explanation':omit?'Unrelated topic '+(first+i):context.group+' explanation '+(first+i),notes:duplicate?'': 'Worked fixture '+(first+i)+(i===0&&!omitTopics?' '+context.assignedTopics.join(' '):'')}))}),usage:{inputTokens:1,outputTokens:2}};
+ return {text:JSON.stringify({filename:'ignored.pptx',title:'Technical Course',theme:'navy',slides:Array.from({length:wrong?count-1:count},(_,i)=>({title:duplicate?'Repeated slide':'Topic '+(first+i),body:duplicate?'Repeated explanation':omit?'Unrelated topic '+(first+i):context.group+(i===0&&!omitTopics?' '+context.assignedTopics.join(' '):'')+' explanation '+(first+i),notes:duplicate?'':'Worked fixture '+(first+i)}))}),usage:{inputTokens:1,outputTokens:2}};
 }
 test('large deck supports bounded ranges and preserves existing small model caps',()=>{
  const spec=a.longPptxSpec('pptx',prompt);assert.equal(spec.target,120);assert.equal(spec.min,100);assert.equal(spec.max,140);assert.equal(spec.modules.length,12);
@@ -101,7 +101,7 @@ test('persistent checkpoint exact scope and deadline validation, cancel cleanup 
  assert.equal(first,1);assert.equal(disk.size,0);
  disk.set(key,record);let resumed;const cancel=new AbortController();
  await a.generateArtifact({...opts,resumeScope:scope,signal:cancel.signal,stream:async p=>{resumed=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]).slideRange[0];cancel.abort();return {aborted:true};}});
- assert.equal(resumed,11);assert.equal(disk.size,0);
+ assert.equal(resumed,11);assert.equal(disk.size,1,'cancel retains durable deck checkpoint for Resume');
  disk.set(key,record);await assert.rejects(a.generateArtifact({...opts,resumeScope:scope,stream:async()=>{throw new Error('unknown');}}));
  assert.equal(disk.size,1);assert.equal(disk.get(key).value.paused.kind,'unknown');assert.equal(disk.get(key).value.paused.requestId,null);a.clearLongCheckpoints();
 });
@@ -163,7 +163,7 @@ test('exact masterclass first invalid plan splits once without repeating the ful
    const [first,last]=c.slideRange;
    if(calls.length===1)return {text:'{"truncated fixture'};
    successful.push(c);
-   return {text:JSON.stringify({filename:'fixture.pptx',title:'Java Streams Course',theme:'charcoal',slides:Array.from({length:last-first+1},(_,i)=>({title:'Lesson '+(first+i),body:c.group+' explanation '+(first+i),notes:i===0?c.assignedTopics.join(' '):'Fixture'}))})};
+   return {text:JSON.stringify({filename:'fixture.pptx',title:'Java Streams Course',theme:'charcoal',slides:Array.from({length:last-first+1},(_,i)=>({title:'Lesson '+(first+i),body:(c.group+' '+c.assignedTopics.filter((_,j)=>j%(last-first+1)===i).join(' ')+' explanation '+(first+i)).slice(0,220),notes:'Fixture'}))})};
  }});
  assert.equal(result.card.slides.length,125);assert.equal(successful[0].slideRange[0],1);assert.ok(successful[0].slideRange[1]<calls[0].slideRange[1]);
  assert.equal(successful[1].slideRange[1],calls[0].slideRange[1]);assert.equal(stages.filter(n=>n==='Recover first slide group in two smaller groups').length,1);
@@ -198,7 +198,7 @@ test('one 150-slide module splits to 16 consistently numbered durable groups and
  const response=p=>{
    const c=JSON.parse(p.text.split('\nGenerate only this assigned slide group.')[0]);
    const [first,last]=c.slideRange;
-   return {text:JSON.stringify({filename:'fixture.pptx',title:'Fixture',theme:'forest',slides:Array.from({length:last-first+1},(_,i)=>({title:'Lesson '+(first+i),body:c.group+' explanation '+(first+i),notes:i===0?c.assignedTopics.join(' '):''}))})};
+   return {text:JSON.stringify({filename:'fixture.pptx',title:'Fixture',theme:'forest',slides:Array.from({length:last-first+1},(_,i)=>({title:'Lesson '+(first+i),body:c.group+(i===0?' '+c.assignedTopics.join(' '):'')+' explanation '+(first+i),notes:''}))})};
  };
  await assert.rejects(a.generateArtifact({...opts,stream:async p=>{calls++;if(calls===1)return {text:'invalid'};if(calls===3)throw Object.assign(Error('quota'),{status:429});return response(p);}}),e=>e.resumeParts===1);
  assert.equal(disk.size,1,'checkpoint survives split with 16 segments');
@@ -336,11 +336,58 @@ test('a cross-worker duplicate slide triggers repair of only the offending group
    const context=JSON.parse(p.text.split('\n')[0]),first=context.slideRange[0];calls.push(first);
    const response=fixture(p);
    if(first===11||first===21&&++secondAttempt===1){
-    const raw=JSON.parse(response.text);raw.slides[0]={title:'Shared concept',body:'Repeated across workers',notes:context.group+' '+context.assignedTopics.join(' ')};response.text=JSON.stringify(raw);
+    const raw=JSON.parse(response.text);raw.slides[0]={title:'Shared concept',body:'Repeated across workers',notes:'Fixture'};raw.slides[1].body=(raw.slides[1].body+' '+context.group+' '+context.assignedTopics.join(' ')).slice(0,220);response.text=JSON.stringify(raw);
    }
    return response;
   }});
  assert.equal(calls.filter(n=>n===11).length,1);assert.equal(calls.filter(n=>n===21).length,2);
  assert.equal(result.card.slides.filter(s=>s.title==='Shared concept').length,1);
  assert.equal(result.card.slides.length,120);assert.equal(disk.size,0);
+});
+test('Bug E: exactPptxSlideCount handles space-separated and descriptive modifiers without matching ranges',()=>{
+ assert.equal(a.exactPptxSlideCount('Create a 2 slide deck on testing'),2);
+ assert.equal(a.exactPptxSlideCount('Create a 2-slide study deck on Java'),2);
+ assert.equal(a.exactPptxSlideCount('Create a 5-slide AI news presentation'),5);
+ assert.equal(a.exactPptxSlideCount('Create a 3-5 slide deck on testing'),null);
+ assert.equal(a.exactPptxSlideCount('Create about 5 slide deck on testing'),null);
+ assert.equal(a.exactPptxSlideCount('Create at least 2 slide presentation on testing'),null);
+});
+test('Bug E: semantic topicCovered accepts reordered/pluralized visible text and rejects notes-only or missing numeric tokens',()=>{
+ assert.equal(a.topicCovered('Python 3.13 release notes','release note for python 3 13',''),true);
+ assert.equal(a.topicCovered('Python 3.13 release notes','release note for python 3 12',''),false);
+ assert.equal(a.topicCovered('stream pipelines','unrelated slide body','stream pipelines'),false);
+});
+test('Bug E: isolatedSlideFailures repairs up to 3 defective slides keeping valid siblings untouched',()=>{
+ const context={slideRange:[1,10]};
+ const deck={filename:'Fix.pptx',title:'Fix',theme:'forest',slides:Array.from({length:10},(_,i)=>({title:'Slide '+(i+1),body:'Valid '+i}))};
+ deck.slides[1].visual={kind:'unknown'};
+ deck.slides[4].visual={kind:'unknown'};
+ const req=JSON.stringify(context)+'\nPrompt';
+ const found=a.isolatedSlideFailures(JSON.stringify(deck),10,req);
+ assert.ok(found);
+ assert.deepEqual(found.indices,[1,4]);
+ assert.equal(JSON.parse(found.text.split('\n')[0]).siblingTitles.length,8);
+ deck.slides[6].visual={kind:'unknown'};
+ deck.slides[8].visual={kind:'unknown'};
+ assert.equal(a.isolatedSlideFailures(JSON.stringify(deck),10,req),null,'more than 3 bad slides cannot use compact patch');
+});
+test('Bug E: validateLongDeckCheckpoint rejects cross-sibling duplicate slides inside saved wave',async()=>{
+ a.clearLongCheckpoints();
+ const disk=new Map();
+ const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const opts={format:'pptx',prompt,resumeScope:'dup-wave-cp',currentScope:()=> 'dup-wave-cp',checkpointStore,store:{create:async()=>assert.fail('must not publish')}};
+ let calls=0;
+ await assert.rejects(a.generateArtifact({...opts,stream:async p=>fixture(p,{wrong:++calls>1})}),e=>e.resumeParts===1);
+ const [key,record]=[...disk.entries()][0];
+ const q0=record.value.queue[0],q1=record.value.queue[1];
+ const dupSlide={title:'Dup across siblings',body:'Identical content '+q0.heading+' '+q1.heading+' '+q0.topics.join(' ')+' '+q1.topics.join(' '),notes:''};
+ const makeGroup=q=>({filename:'g.pptx',title:'Technical Course',theme:record.value.theme,slides:[dupSlide,...Array.from({length:q.count-1},(_,i)=>({title:'Unique '+q.heading+' '+i,body:'Body '+q.heading+' '+i}))]});
+ record.value.wave=[
+  {key:q0.heading+':1',state:'validated',result:{card:makeGroup(q0),usage:null}},
+  {key:q1.heading+':1',state:'validated',result:{card:makeGroup(q1),usage:null}},
+ ];
+ disk.set(key,record);
+ a.clearLongCheckpoints();
+ await assert.rejects(a.generateArtifact({...opts,stream:async()=>assert.fail('corrupt duplicate wave must fail closed')}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
+ a.clearLongCheckpoints();
 });

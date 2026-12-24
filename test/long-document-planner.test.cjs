@@ -37,7 +37,7 @@ test('explicit Java 15–20 page curriculum uses four independent validated call
   assert.equal(result.longDocument.parts,4);assert.deepEqual(result.longDocument.targetPages,[15,20]);
   assert.ok(result.longDocument.words>=3600);assert.deepEqual(result.usage,{input_tokens:400,output_tokens:4000});
   assert.deepEqual(finalPlan.sections.map(s=>s.heading),topics);
-  assert.deepEqual(stages,['Write document part 1 of 4','Write document part 2 of 4','Write document part 3 of 4','Write document part 4 of 4','Render complete long document']);
+  assert.deepEqual(stages,['Write document part 1 of 4','Write document part 2 of 4','Write document part 3 of 4','Write document part 4 of 4','Verify PDF page target before saving','Render complete long document']);
   const file=await store.read(result.card.id);assert.equal(file.bytes.subarray(0,5).toString(),'%PDF-');
   if(process.env.FLOW_LONG_DOC_FIXTURE)await fs.writeFile(process.env.FLOW_LONG_DOC_FIXTURE,file.bytes);
 });
@@ -405,5 +405,44 @@ test('long DOCX recovers from truncated first part via bounded split without was
     }));
     assert.equal(guardCalls,1,kind);
   }
+  a.clearLongCheckpoints();
+});
+test('pre-publish page-range gate blocks out-of-range PDF after 1 bounded repair pass without persisting to vault',{skip:process.platform!=='win32'},async()=>{
+  a.clearLongCheckpoints();
+  const prompt='Create a 10–12 page PDF covering topic Alpha, topic Beta, topic Gamma.';
+  let saves=0,repairs=0;
+  const stream=async args=>{
+    if(args.text.includes('"action":"expand"')){repairs++;return {text:JSON.stringify({filename:'Repaired.pdf',title:'Repaired',sections:[{heading:'topic Alpha',blocks:[{kind:'prose',text:'Short repaired text.'}]}]})};}
+    const task=JSON.parse(args.text.split('\n')[0]);
+    const sections=task.assignedTopics.map(t=>({heading:t,blocks:[{kind:'prose',text:Array.from({length:Math.ceil(task.approximateWordTarget/task.assignedTopics.length/10)},(_,i)=>t+' concise sentence number '+i+' with example.').join(' ')}]}));
+    return {text:JSON.stringify({filename:'Short.pdf',title:'Short doc',sections})};
+  };
+  await assert.rejects(
+    a.generateArtifact({format:'pdf',prompt,resumeScope:'page-gate-scope',currentScope:()=> 'page-gate-scope',stream,store:{create:async()=>{saves++;return {id:'should-not-exist'};}}}),
+    e=>e.code==='FLOW_ARTIFACT_PAGE_TARGET'&&e.documentRecovery==='page-target'&&e.actualPages<10
+  );
+  assert.equal(saves,0,'must never persist out-of-range PDF to vault');
+  assert.equal(repairs,1,'at most 1 bounded repair pass');
+  a.clearLongCheckpoints();
+});
+test('readerSectionHeadings scrubs Part N scaffolding and signal.aborted retains durable document checkpoint',async()=>{
+  const scrubbed=a.readerSectionHeadings([{heading:'Part 1: Test Planning',blocks:[{kind:'prose',text:'Text'}]},{heading:'Section II - Unit Tests',blocks:[{kind:'prose',text:'Text'}]}]);
+  assert.deepEqual(scrubbed.map(s=>s.heading),['Test Planning','Unit Tests']);
+  a.clearLongCheckpoints();
+  const disk=new Map();
+  const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+  const ctl=new AbortController();
+  const res=await a.generateArtifact({format:'pdf',prompt:exact,resumeScope:'cancel-doc',currentScope:()=> 'cancel-doc',runId:'run-abc-123',checkpointStore,signal:ctl.signal,
+    stream:async args=>{
+      const t=JSON.parse(args.text.split('\n')[0]);
+      if(t.currentPart===2){ctl.abort();return {aborted:true,text:''};}
+      return {text:JSON.stringify(partPlan(args))};
+    },store:{create:async()=>assert.fail('must not publish on cancel')}});
+  assert.equal(res,null);
+  assert.equal(disk.size,1,'durable checkpoint must be retained on cancel');
+  const saved=[...disk.values()][0].completed.state;
+  assert.equal(saved.runId,'run-abc-123');
+  assert.equal(saved.completed,1);
+  assert.ok(!/^Part \d+$/.test(saved.outline.parts[0].heading),'internal placeholder heading replaced with topic label');
   a.clearLongCheckpoints();
 });
