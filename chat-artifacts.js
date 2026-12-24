@@ -402,11 +402,16 @@ function comparisonScope(prompt,limit){
   const jobReceipt=terms.includes('job')&&terms.includes('application')&&terms.includes('confirmation');
   const gmailQuery=jobReceipt
     ? [...terms.filter(word=>!['job','application','confirmation'].includes(word)),
-       '{job role position hiring recruitment employment career}',
+       '{job role position hiring recruitment employment career candidate recruiter recruiting subject:"your application for" subject:"application received" subject:"application recieved" subject:"thank you for your interest"}',
        '{application applying}',
-       '{confirmation confirmed received submitted acknowledged receipt "thank you for applying" "thanks for applying" "thank you for your application"}'].join(' ')
+       '{confirmation confirmed received recieved submitted acknowledged receipt "thank you for applying" "thanks for applying" "thank you for your application" "thank you for your interest"}',
+       '-subject:"application for a personal loan" -subject:"application for a mortgage" -subject:"college admission application" -subject:"university admission application"'].join(' ')
     : query;
-  const confirmationProof=value=>/\b(?:received|submitted|confirmation|confirmed|acknowledged|receipt|thank(?:s| you) for (?:applying|your application))\b/.test(normalize(value));
+  const confirmationProof=value=>{
+    const text=normalize(value);
+    return /\b(?:received|recieved|submitted|confirmation|confirmed|acknowledged|receipt|thank(?:s| you) for (?:applying|your application))\b/.test(text)||
+      jobReceipt&&/\bthank(?:s| you) for your interest\b/.test(text)&&/\b(?:application|applying)\b/.test(text);
+  };
   const mail=[],rows=[];
   let sheetId=null,tab=null,ambiguous=false,requested=false,returnedMessages=0,datesComplete=true;
   const permittedKeys=(a,keys)=>Object.keys(a).every(k=>keys.includes(k));
@@ -488,7 +493,8 @@ function comparisonScope(prompt,limit){
           const meta=[m.sender,m.from].map(clean).filter(Boolean);
           const text=normalize(heading+' '+preview+' '+body);
           if(sensitive.test(heading+' '+preview+' '+body+' '+meta.join(' ')))return [];
-          if(jobReceipt&&/\b(?:rejected|not selected|unsuccessful|withdrawn|application status update|interview invitation|not received)\b/i.test(heading))return [];
+          if(jobReceipt&&(/\b(?:rejected|not selected|unsuccessful|withdrawn|application status update|interview invitation|not received|not recieved|(?:college|university) admission application|application for (?:a |the )?(?:personal loan|credit card|mortgage))\b/i.test(heading)||
+            /^welcome\b/i.test(heading)&&!/(?:application|applying)\b/i.test(heading)))return [];
           const relevant=/\bapplication\b/.test(query)?/\b(?:application|applying)\b/.test(text)&&
             (!/\bconfirmation\b/.test(query)||confirmationProof(text)):
             terms.every(word=>text.includes(word.replace(/s$/,'')));
@@ -520,6 +526,7 @@ function comparisonScope(prompt,limit){
       const messages=mail.map(item=>matchText(item.heading+' '+item.text+' '+item.additional));
       const header=rows[0].map(normalize);
       const keys=header.map((v,i)=>identity.test(v)?i:-1).filter(i=>i>=0);
+      const employers=header.map((v,i)=>/^(?:company|company name|employer|organization|organisation)$/i.test(v)?i:-1).filter(i=>i>=0);
       const project=row=>header.map((v,i)=>identity.test(v)||allowedColumn.test(v)?String(row[i]??'').replace(/[\t\r\n]/g,' '):null).filter(v=>v!==null).join('\t');
       const matchCell=(row,index,message)=>{
         const cell=normalize(row[index]).replace(/[^\p{L}\p{N}]+/gu,' ').trim();
@@ -529,7 +536,9 @@ function comparisonScope(prompt,limit){
       const references=header.map((v,i)=>/^(?:reference|application id|order id)$/i.test(v)?i:-1).filter(i=>i>=0);
       const matched=new Set(),matchedMail=[];let unmatched=0,uncertain=0;
       for(const [mailIndex,message] of messages.entries()){
-        const candidates=rows.slice(1).map((row,i)=>({row,i})).filter(({row})=>keys.some(index=>matchCell(row,index,message)));
+        // A job-receipt candidate must name the actual employer in the
+        // selected data, not merely a generic platform or coincidental ID.
+        const candidates=rows.slice(1).map((row,i)=>({row,i})).filter(({row})=>(jobReceipt?employers:keys).some(index=>matchCell(row,index,message)));
         if(!candidates.length){unmatched++;continue;}
         // Employer alone is not proof of the requested role, including when
         // other applications were not entered in the selected tracker.
@@ -551,7 +560,7 @@ function comparisonScope(prompt,limit){
           matchedMail.push({heading,text:extra?text+'\nAdditional matched message excerpt: '+extra:text});
         };
         if(verified.length===1)keep(verified[0]);
-        else if(candidates.length===1&&!roles.some(index=>normalize(candidates[0].row[index]))&&!references.some(index=>normalize(candidates[0].row[index])))keep(candidates[0]);
+        else if(!jobReceipt&&candidates.length===1&&!roles.some(index=>normalize(candidates[0].row[index]))&&!references.some(index=>normalize(candidates[0].row[index])))keep(candidates[0]);
         else uncertain++;
       }
       const matches=[...matched].sort((a,b)=>a-b).map(i=>'Row '+(i+2)+'\t'+project(rows[i+1]));

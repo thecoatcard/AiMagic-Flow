@@ -5,7 +5,7 @@ const {runAppComparison,safeComparisonText}=require('../chat-app-comparison');
 const {createComposioTools}=require('../flow-composio-tools');
 const {createAutoApprovalPolicy,withinUserRequest}=require('../flow-auto-approval');
 const PROMPT='Look for my five most recent job application confirmation emails in Gmail. Compare them with the Job Application Tracker spreadsheet and create a downloadable PDF summary of the matched roles and status. Read only; do not send emails or change the spreadsheet.';
-const GMAIL_QUERY='{job role position hiring recruitment employment career} {application applying} {confirmation confirmed received submitted acknowledged receipt "thank you for applying" "thanks for applying" "thank you for your application"}';
+const GMAIL_QUERY='{job role position hiring recruitment employment career candidate recruiter recruiting subject:"your application for" subject:"application received" subject:"application recieved" subject:"thank you for your interest"} {application applying} {confirmation confirmed received recieved submitted acknowledged receipt "thank you for applying" "thanks for applying" "thank you for your application" "thank you for your interest"} -subject:"application for a personal loan" -subject:"application for a mortgage" -subject:"college admission application" -subject:"university admission application"';
 const GMAIL='GMAIL_FETCH_EMAILS', SEARCH='GOOGLESHEETS_SEARCH_SPREADSHEETS', NAMES='GOOGLESHEETS_GET_SHEET_NAMES', VALUES='GOOGLESHEETS_VALUES_GET';
 const ID='sheetId1234567', G='a'.repeat(64), S='b'.repeat(64);
 const schema=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
@@ -245,4 +245,64 @@ test('projection refuses implicit body access when provider lacks a verified ver
  assert.equal(result.status,'ok',JSON.stringify(result));
  assert.equal(f.execute()[0].body.arguments.include_payload,false);
  assert.equal(Object.hasOwn(f.execute()[0].body.arguments,'verbose'),false);
+});
+
+
+test('scoped Gmail criteria cover ordinary receipt subject styles, typo and interest idiom without accepting non-job or platform mail',async()=>{
+ const candidates=[
+   {messageId:'synthetic_01',subject:'Your application for Northstar Labs - Founding Engineer',
+    messageText:'Thank you for applying to Northstar Labs. We will review your application.',messageTimestamp:'2026-12-21T10:00:00Z'},
+   {messageId:'synthetic_02',subject:'Application Recieved - Software Engineer',
+    messageText:'Your application to Cedar Systems was recieved. We will review it.',messageTimestamp:'2026-12-20T10:00:00Z'},
+   {messageId:'synthetic_03',subject:'Orchid Labs - Thank you for your interest!',
+    messageText:'Our team will review your application for Backend Developer.',messageTimestamp:'2026-12-19T10:00:00Z'},
+   {messageId:'synthetic_04',subject:'Welcome to Hiring Portal',messageText:'Thanks for applying! Set up your candidate account and profile.'},
+   {messageId:'synthetic_05',subject:'Your application for a personal loan',messageText:'Your application was received.'},
+ ];
+ // Small independent evaluator of the documented Gmail syntax used here:
+ // whitespace groups are AND, alternatives in braces OR, subject:"..."
+ // only matches the subject. This tests the intended recall logic without
+ // claiming to reproduce the provider's search engine or using a mailbox.
+ const termMatches=(term,m)=>{
+   const subject=term.startsWith('subject:');
+   const needle=term.replace(/^subject:/,'').replace(/^"|"$/g,'').toLowerCase();
+   const text=(subject?m.subject:m.subject+' '+m.messageText).toLowerCase();
+   return text.includes(needle);
+ };
+ const queryMatches=(query,m)=>{
+   const groups=[...query.matchAll(/\{([^}]+)\}/g)].map(x=>x[1].match(/subject:"[^"]+"|"[^"]+"|[^\s]+/g));
+   const excludes=[...query.matchAll(/-subject:"([^"]+)"/g)].map(x=>'subject:"'+x[1]+'"');
+   return groups.every(g=>g.some(term=>termMatches(term,m)))&&!excludes.some(term=>termMatches(term,m));
+ };
+ const f=fixture({provider:(tool,args)=>{
+   if(tool!==GMAIL)return undefined;
+   assert.equal(args.query,GMAIL_QUERY);
+   assert.equal(args.max_results,5);
+   const matches=candidates.filter(m=>queryMatches(args.query,m));
+   assert.deepEqual(matches.map(m=>m.messageId),['synthetic_01','synthetic_02','synthetic_03','synthetic_04']);
+   return {messages:matches.slice(0,args.max_results)};
+ },payloads:{
+   [VALUES]:{range:'Applications!A1:D5',values:[['Company','Role','Status'],
+      ['Northstar Labs','Founding Engineer','Applied'],['Cedar Systems','Software Engineer','Applied'],
+      ['Orchid Labs','Backend Developer','Applied'],['Hiring Portal','Candidate','Applied']]}
+ }});
+ const result=await f.run();
+ assert.equal(result.status,'ok',JSON.stringify(result));
+ assert.equal(f.execute().length,4);
+ assert.equal(result.evidence.length,4);
+ assert.match(JSON.stringify(result.evidence),/synthetic_01.*synthetic_02.*synthetic_03/s);
+ assert.doesNotMatch(JSON.stringify(result.evidence),/synthetic_04|synthetic_05|Hiring Portal|personal loan/);
+});
+
+test('job-receipt tracker requires employer plus exact role or application reference and refuses bare generic thanks',async()=>{
+ for(const [message,rows] of [
+   [{subject:'Your application for Northstar Labs',preview:'Review details in the portal.'},[['Company','Role','Status'],['Northstar Labs','Founding Engineer','Applied']]],
+   [{subject:'Application confirmation for Northstar Labs',preview:'Your application was received.'},[['Company','Status'],['Northstar Labs','Applied']]],
+   [{subject:'Application confirmation',preview:'Application ID ABC123 was received.'},[['Company','Role','Application ID'],['Northstar Labs','Engineer','ABC123']]],
+ ]){
+   const f=fixture({payloads:{[GMAIL]:{messages:[message]},[VALUES]:{range:'Applications!A1:D2',values:rows}}});
+   const out=await f.run();
+   assert.ok(['no_verified_messages','no_matches'].includes(out.status),JSON.stringify(out));
+   assert.deepEqual(out.evidence,[]);
+ }
 });

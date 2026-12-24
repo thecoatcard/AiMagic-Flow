@@ -126,7 +126,7 @@ test('comparison inputs stay scoped to Gmail and a unique spreadsheet, output de
    assert.match(scopedGmail.query,/\{application applying\}/);
    assert.equal(allows('GMAIL_FETCH_EMAILS',{query:'job application confirmation',max_results:5}),false);
    assert.equal(allows('GMAIL_FETCH_EMAILS',scopedGmail),true);
-   assert.deepEqual(scope.record('GMAIL_FETCH_EMAILS',{messages:[{subject:'Application',snippet:'Received by Meridian'},{subject:'Private',snippet:'Hidden'}]}),{verifiedMessages:1,returnedMessages:2,unrecognizedMessages:0});
+   assert.deepEqual(scope.record('GMAIL_FETCH_EMAILS',{messages:[{subject:'Application',snippet:'Received by Meridian for Software Engineer'},{subject:'Private',snippet:'Hidden'}]}),{verifiedMessages:1,returnedMessages:2,unrecognizedMessages:0});
    const name='Job Application Tracker';
    assert.equal(allows('GOOGLESHEETS_SEARCH_SPREADSHEETS',{query:'Tracker',search_type:'name',max_results:5}),false);
    assert.equal(allows('GOOGLESHEETS_SEARCH_SPREADSHEETS',{query:name,search_type:'name',max_results:5}),true);
@@ -135,7 +135,7 @@ test('comparison inputs stay scoped to Gmail and a unique spreadsheet, output de
    scope.record('GOOGLESHEETS_GET_SHEET_NAMES',{sheet_names:['Applications','Interviews']});
    assert.equal(allows('GOOGLESHEETS_VALUES_GET',{spreadsheet_id:'1',range:'Applications!A1:X1000'}),false);
    assert.equal(allows('GOOGLESHEETS_VALUES_GET',{spreadsheet_id:'1',range:'Applications!A1:L100'}),!duplicate);
-   scope.record('GOOGLESHEETS_VALUES_GET',{range:'Applications!A1:L100',values:[['Company','Status','Notes'],['Meridian','Applied','Private'],['Private','Hidden']]});
+   scope.record('GOOGLESHEETS_VALUES_GET',{range:'Applications!A1:L100',values:[['Company','Role','Status','Notes'],['Meridian','Software Engineer','Applied','Private'],['Private','Unknown','Hidden']]});
    const evidence=scope.evidence();assert.equal(evidence.length,duplicate?0:2);
    assert.doesNotMatch(JSON.stringify(evidence),/Hidden|Private/);
  }
