@@ -397,6 +397,16 @@ function comparisonScope(prompt,limit){
     ??prompt.match(/\bgmail\s+([a-z-]+)\s+(?:with|against|and)\b/i)?.[1];
   const terms=normalize(subject).split(' ').filter(x=>x.length>=3&&!/^(?:the|most|recent|newest|latest|gmail|one|two|three|four|five|six|seven|eight|nine|ten)$/.test(x));
   const query=terms.join(' ');
+  // Gmail ANDs bare words. Preserve every remaining topic term and the
+  // requested result ceiling while permitting ordinary receipt synonyms.
+  const jobReceipt=terms.includes('job')&&terms.includes('application')&&terms.includes('confirmation');
+  const gmailQuery=jobReceipt
+    ? [...terms.filter(word=>!['job','application','confirmation'].includes(word)),
+       '{job role position hiring recruitment employment career}',
+       '{application applying}',
+       '{confirmation confirmed received submitted acknowledged receipt "thank you for applying" "thanks for applying" "thank you for your application"}'].join(' ')
+    : query;
+  const confirmationProof=value=>/\b(?:received|submitted|confirmation|confirmed|acknowledged|receipt|thank(?:s| you) for (?:applying|your application))\b/.test(normalize(value));
   const mail=[],rows=[];
   let sheetId=null,tab=null,ambiguous=false,requested=false,returnedMessages=0,datesComplete=true;
   const permittedKeys=(a,keys)=>Object.keys(a).every(k=>keys.includes(k));
@@ -405,12 +415,12 @@ function comparisonScope(prompt,limit){
   return {
     ready:!!name&&!!query,
     request(app){
-      return app==='GMAIL'?JSON.stringify({query,max_results:limit}):JSON.stringify({query:name,search_type:'name',max_results:5});
+      return app==='GMAIL'?JSON.stringify({query:gmailQuery,max_results:limit}):JSON.stringify({query:name,search_type:'name',max_results:5});
     },
     allows({tool,arguments:a}){
       if(!name||!query||!a||ambiguous)return false;
       if(tool==='GMAIL_FETCH_EMAILS'){
-        if(requested||!permittedKeys(a,['query','max_results'])||a.max_results!==limit||normalize(a.query)!==query)return false;
+        if(requested||!permittedKeys(a,['query','max_results'])||a.max_results!==limit||a.query!==gmailQuery)return false;
         return true;
       }
       if(tool==='GOOGLESHEETS_SEARCH_SPREADSHEETS')return !sheetId&&permittedKeys(a,['query','search_type','max_results'])&&
@@ -455,30 +465,39 @@ function comparisonScope(prompt,limit){
         // Only confirmed topic-matching subject, sender/date and short excerpt
         // enter the file workflow. Opaque provider IDs, HTML, payload and
         // unrelated metadata never reach the synthesis model.
+        let unrecognizedMessages=0;
         const items=messages.slice(0,limit).flatMap(m=>{
-          if(!m||typeof m!=='object')return [];
+          if(!m||typeof m!=='object'){unrecognizedMessages++;return [];}
           const heading=clean(m.subject);
-          const content=[m.snippet,m.messageText,m.body?.text,m.body,m.text].map(clean).find(Boolean)||'';
-          const reportedDate=[m.messageTimestamp,m.date,m.internalDate,m.timestamp,m.receivedAt,m.receivedDate].find(v=>typeof v==='string'&&v.trim()||typeof v==='number'&&Number.isFinite(v));
+          if(!heading){unrecognizedMessages++;return [];}
+          // Keep the preview and body excerpt separate. The actual role can
+          // occur outside the preview; neither raw payload nor HTML is used.
+          const plainExcerpt=value=>typeof value==='string'&&!/<(?:[a-z!]|\/[a-z])[^>]*>/i.test(value)?clean(value):'';
+          const preview=[m.preview,m.snippet].map(plainExcerpt).find(Boolean)||'';
+          const body=[m.messageText,m.message_text,m.body?.text,m.text,m.body].map(plainExcerpt).find(Boolean)||'';
+          const content=preview||body;
+          const reportedDate=[m.messageTimestamp,m.message_timestamp,m.date,m.internalDate,m.internal_date,m.timestamp,m.receivedAt,m.receivedDate].find(v=>typeof v==='string'&&v.trim()||typeof v==='number'&&Number.isFinite(v));
           const value=typeof reportedDate==='string'?reportedDate.trim().slice(0,100):reportedDate;
           const numeric=typeof value==='number'?value:typeof value==='string'&&/^\d{10,13}$/.test(value)?Number(value):null;
           const timestamp=numeric!==null?(numeric<1e11?numeric*1000:numeric):typeof value==='string'?Date.parse(value):NaN;
           const dateVerified=Number.isFinite(timestamp)&&timestamp>=0&&timestamp<=Date.now()+300_000;
           if(!dateVerified)datesComplete=false;
           const dateLabel=dateVerified?'Message date: '+new Date(timestamp).toISOString():'Message date unavailable or unverified';
-          const messageId=typeof m.messageId==='string'&&/^[A-Za-z0-9_-]{8,128}$/.test(m.messageId)?'Gmail message ID: '+m.messageId:null;
+          const id=m.messageId??m.message_id;
+          const messageId=typeof id==='string'&&/^[A-Za-z0-9_-]{8,128}$/.test(id)?'Gmail message ID: '+id:null;
           const meta=[m.sender,m.from].map(clean).filter(Boolean);
-          const text=normalize(heading+' '+content);
-          if(!heading||sensitive.test(heading+' '+content+' '+meta.join(' ')))return [];
+          const text=normalize(heading+' '+preview+' '+body);
+          if(sensitive.test(heading+' '+preview+' '+body+' '+meta.join(' ')))return [];
+          if(jobReceipt&&/\b(?:rejected|not selected|unsuccessful|withdrawn|application status update|interview invitation|not received)\b/i.test(heading))return [];
           const relevant=/\bapplication\b/.test(query)?/\b(?:application|applying)\b/.test(text)&&
-            (!/\bconfirmation\b/.test(query)||/\b(?:received|submitted|confirmation|confirmed|thank(?:s| you) for applying)\b/.test(text)):
+            (!/\bconfirmation\b/.test(query)||confirmationProof(text)):
             terms.every(word=>text.includes(word.replace(/s$/,'')));
-          if(!relevant)return [];
-          return [{heading,text:[...meta,dateLabel,messageId,content?'Message excerpt':'Subject metadata only',content||heading].filter(Boolean).join('\n'),timestamp:dateVerified?timestamp:null}];
+          if(!relevant||jobReceipt&&terms.filter(word=>!['job','application','confirmation'].includes(word)).some(word=>!text.includes(word)))return [];
+          return [{heading,text:[...meta,dateLabel,messageId,content?'Message excerpt':'Subject metadata only',content||heading].filter(Boolean).join('\n'),additional:preview&&body!==preview?body:'',timestamp:dateVerified?timestamp:null}];
         });
         items.sort((a,b)=>(b.timestamp??-1)-(a.timestamp??-1));
         mail.push(...items.map(({timestamp,...item})=>item));
-        return {verifiedMessages:mail.length};
+        return {verifiedMessages:mail.length,returnedMessages,unrecognizedMessages};
       }
       if(tool==='GOOGLESHEETS_VALUES_GET'&&sheetId&&tab){
         const range=data.valueRange??data;
@@ -497,7 +516,8 @@ function comparisonScope(prompt,limit){
     },
     evidence(){
       if(ambiguous||!mail.length||!sheetId||!tab||!rows.length)return [];
-      const messages=mail.map(item=>' '+normalize(item.heading+' '+item.text).replace(/[^\p{L}\p{N}]+/gu,' ')+' ');
+      const matchText=value=>' '+normalize(value).replace(/[^\p{L}\p{N}]+/gu,' ')+' ';
+      const messages=mail.map(item=>matchText(item.heading+' '+item.text+' '+item.additional));
       const header=rows[0].map(normalize);
       const keys=header.map((v,i)=>identity.test(v)?i:-1).filter(i=>i>=0);
       const project=row=>header.map((v,i)=>identity.test(v)||allowedColumn.test(v)?String(row[i]??'').replace(/[\t\r\n]/g,' '):null).filter(v=>v!==null).join('\t');
@@ -516,8 +536,22 @@ function comparisonScope(prompt,limit){
         const byReference=candidates.filter(({row})=>references.some(index=>matchCell(row,index,message)));
         const byRole=candidates.filter(({row})=>roles.some(index=>matchCell(row,index,message)));
         const verified=byReference.length?byReference:byRole;
-        if(verified.length===1){matched.add(verified[0].i);matchedMail.push(mail[mailIndex]);}
-        else if(candidates.length===1&&!roles.some(index=>normalize(candidates[0].row[index]))&&!references.some(index=>normalize(candidates[0].row[index]))){matched.add(candidates[0].i);matchedMail.push(mail[mailIndex]);}
+        const keep=({row,i})=>{
+          matched.add(i);
+          const {heading,text,additional}=mail[mailIndex];
+          const primary=matchText(heading+' '+text);
+          // Only include a bounded additional body excerpt if the existing
+          // evidence cannot establish the exact tracker identity or role.
+          const needed=[...keys,...roles,...references].filter(index=>matchCell(row,index,message)&&!matchCell(row,index,primary));
+          const needsReceipt=/\bconfirmation\b/.test(query)&&!confirmationProof(primary);
+          const extra=additional&&(needed.length||needsReceipt)?additional.split(/(?<=[.!?])\s+/).filter(segment=>{
+            const normalized=matchText(segment);
+            return needed.some(index=>matchCell(row,index,normalized))||needsReceipt&&confirmationProof(normalized);
+          }).join(' ').slice(0,1000):'';
+          matchedMail.push({heading,text:extra?text+'\nAdditional matched message excerpt: '+extra:text});
+        };
+        if(verified.length===1)keep(verified[0]);
+        else if(candidates.length===1&&!roles.some(index=>normalize(candidates[0].row[index]))&&!references.some(index=>normalize(candidates[0].row[index])))keep(candidates[0]);
         else uncertain++;
       }
       const matches=[...matched].sort((a,b)=>a-b).map(i=>'Row '+(i+2)+'\t'+project(rows[i+1]));

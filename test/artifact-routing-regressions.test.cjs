@@ -121,8 +121,12 @@ test('comparison inputs stay scoped to Gmail and a unique spreadsheet, output de
    assert.equal(allows('GMAIL_FETCH_EMAILS',{query:'application',max_results:6}),false);
    assert.equal(allows('GMAIL_FETCH_EMAILS',{query:'in:anywhere',max_results:5}),false);
    assert.equal(allows('GMAIL_FETCH_EMAILS',{query:'job application confirmation',max_results:5,page_token:'private'}),false);
-   assert.equal(allows('GMAIL_FETCH_EMAILS',{query:'job application confirmation',max_results:5}),true);
-   assert.deepEqual(scope.record('GMAIL_FETCH_EMAILS',{messages:[{subject:'Application',snippet:'Received by Meridian'},{subject:'Private',snippet:'Hidden'}]}),{verifiedMessages:1});
+   const scopedGmail=JSON.parse(scope.request('GMAIL'));
+   assert.equal(scopedGmail.max_results,5);
+   assert.match(scopedGmail.query,/\{application applying\}/);
+   assert.equal(allows('GMAIL_FETCH_EMAILS',{query:'job application confirmation',max_results:5}),false);
+   assert.equal(allows('GMAIL_FETCH_EMAILS',scopedGmail),true);
+   assert.deepEqual(scope.record('GMAIL_FETCH_EMAILS',{messages:[{subject:'Application',snippet:'Received by Meridian'},{subject:'Private',snippet:'Hidden'}]}),{verifiedMessages:1,returnedMessages:2,unrecognizedMessages:0});
    const name='Job Application Tracker';
    assert.equal(allows('GOOGLESHEETS_SEARCH_SPREADSHEETS',{query:'Tracker',search_type:'name',max_results:5}),false);
    assert.equal(allows('GOOGLESHEETS_SEARCH_SPREADSHEETS',{query:name,search_type:'name',max_results:5}),true);

@@ -5,6 +5,7 @@ const {runAppComparison,safeComparisonText}=require('../chat-app-comparison');
 const {createComposioTools}=require('../flow-composio-tools');
 const {createAutoApprovalPolicy,withinUserRequest}=require('../flow-auto-approval');
 const PROMPT='Look for my five most recent job application confirmation emails in Gmail. Compare them with the Job Application Tracker spreadsheet and create a downloadable PDF summary of the matched roles and status. Read only; do not send emails or change the spreadsheet.';
+const GMAIL_QUERY='{job role position hiring recruitment employment career} {application applying} {confirmation confirmed received submitted acknowledged receipt "thank you for applying" "thanks for applying" "thank you for your application"}';
 const GMAIL='GMAIL_FETCH_EMAILS', SEARCH='GOOGLESHEETS_SEARCH_SPREADSHEETS', NAMES='GOOGLESHEETS_GET_SHEET_NAMES', VALUES='GOOGLESHEETS_VALUES_GET';
 const ID='sheetId1234567', G='a'.repeat(64), S='b'.repeat(64);
 const schema=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
@@ -62,7 +63,7 @@ function fixture(over={}){
       if(over.cancel===tool){controller.abort();}
       if(over.swapAccount===tool){account='account-2';active=false;}
       return {successful:true,resultType:'completed',readConnectionMarker:over.badReceipt===tool?'e'.repeat(64):opts.body.readConnectionMarker,
-        data:over.payloads?.[tool]??payloads[tool]};
+        data:over.provider?.(tool,opts.body.arguments)??over.payloads?.[tool]??payloads[tool]};
     }
     throw Error(path);
   },
@@ -79,7 +80,7 @@ test('exact Test14 comparison uses existing verified read path and direct bounde
  assert.equal(safeComparisonText(PROMPT),true);
  const f=fixture();const result=await f.run();assert.equal(result.status,'ok',JSON.stringify(result));
  assert.deepEqual(f.execute().map(c=>c.body.tool),[GMAIL,SEARCH,NAMES,VALUES]);
- assert.deepEqual(f.execute()[0].body.arguments,{query:'job application confirmation',max_results:5,include_payload:true,user_id:'me',verbose:false});
+ assert.deepEqual(f.execute()[0].body.arguments,{query:GMAIL_QUERY,max_results:5,include_payload:true,user_id:'me',verbose:true});
  assert.deepEqual(f.execute()[1].body.arguments,{query:'Job Application Tracker',search_type:'name',max_results:5});
  assert.deepEqual(f.execute()[3].body.arguments,{spreadsheet_id:ID,range:"'Applications'!A1:L100"});
  assert.equal(f.approvals.length,4);assert.ok(f.approvals.every(a=>a.verifiedConnection&&a.verifiedSchema&&a.verifiedReadConnection&&a.withinUserRequest&&a.verifiedRead));
@@ -105,6 +106,8 @@ test('unknown/declined/absent connection never turns into a successful compariso
 test('zero results, duplicate tracker, incorrect returned range and unrelated roles are separate non-success outcomes',async()=>{
  for(const [over,status,count]of[
   [{payloads:{[GMAIL]:{messages:[]}}},'no_results',1],
+  [{payloads:{[GMAIL]:{messages:[{subject:'Unrelated private mail',preview:'No receipt'}]}}},'no_verified_messages',1],
+  [{payloads:{[GMAIL]:{messages:[{messageId:'no-recognized-subject'}]}}},'comparison_evidence_invalid',1],
   [{payloads:{[SEARCH]:{files:[{id:ID,name:'Job Application Tracker'},{id:'sheetIdOther1234',name:'Job Application Tracker'}]}}},'comparison_evidence_invalid',2],
   [{payloads:{[VALUES]:{range:'Other!A1:L100',values:[['Company','Role'],['Acme','Software Engineer']]}}},'comparison_evidence_invalid',4],
   [{payloads:{[VALUES]:{range:'Applications!A1:L100',values:[['Company','Role','Status'],['Acme','Account Manager','Applied']]}}},'no_matches',4],
@@ -155,7 +158,7 @@ test('generalizes named email topics and sheet names without job-specific target
  }});
  const result=await f.run(prompt);
  assert.equal(result.status,'ok',JSON.stringify(result));
- assert.deepEqual(f.execute()[0].body.arguments,{query:'vendor receipt',max_results:3,include_payload:true,user_id:'me',verbose:false});
+ assert.deepEqual(f.execute()[0].body.arguments,{query:'vendor receipt',max_results:3,include_payload:true,user_id:'me',verbose:true});
  assert.equal(f.execute()[1].body.arguments.query,'Orders');
  assert.match(JSON.stringify(result.evidence),/ABC123.*Paid/s);
 });
@@ -201,3 +204,45 @@ test('verified comparison evidence feeds the tool-free PDF synthesis and real na
  assert.match(pageText,/ActualText/);assert.ok((pageText.match(/ActualText/g)||[]).length>=5);
 });
 
+
+
+test('receipt synonym query and both provider body flags resolve ordinary ATS titles without expanding the exact cap',async()=>{
+ // Public Composio contract: verbose=false fetches metadata only, whereas
+ // verbose=true plus include_payload=true exposes the body. A Gmail bare
+ // three-word query needs all three words; this receipt contains only a
+ // synonym for confirmation. Role is present in the body, not the preview.
+ const f=fixture({provider:(tool,args)=>{
+   if(tool!==GMAIL)return undefined;
+   const searchable='Thank you for applying to Acme for the Software Engineer position. Your application was received.';
+   if(args.query==='job application confirmation')return {messages:[]};
+   assert.equal(args.query,GMAIL_QUERY);
+   assert.ok(/position/.test(searchable)&&/application/.test(searchable)&&/received/.test(searchable));
+   assert.equal(args.max_results,5);
+   return {messages:[
+    {messageId:'provider_ats_id_1234',subject:'Thank you for applying',sender:'Acme recruiting',
+      messageTimestamp:'2026-12-20T10:00:00Z',preview:'Your application was received.',
+      ...(args.verbose&&args.include_payload?{messageText:searchable+' UNRELATED OPTIONAL FOOTER.'}:{})},
+    {message_id:'provider_alias_1234',subject:'Acme Software Engineer application received',
+      message_timestamp:'2026-12-19T10:00:00Z',preview:'Thank you for your application.'},
+    {subject:'Application rejected',preview:'Acme Software Engineer application received.'},
+    {subject:'Verification code',preview:'Acme Software Engineer application received. Password secret'},
+    {subject:'Unrelated personal mail',preview:'Private content'},
+   ]};
+ }});
+ const result=await f.run();
+ assert.equal(result.status,'ok',JSON.stringify(result));
+ assert.equal(f.execute().length,4);
+ assert.match(result.evidence[0].text,/provider_ats_id_1234/);
+ assert.match(result.evidence[0].text,/Additional matched message excerpt:.*Software Engineer/);
+ assert.match(result.evidence[1].text,/provider_alias_1234/);
+ assert.doesNotMatch(JSON.stringify(result.evidence),/Password secret|Private content|rejected|UNRELATED OPTIONAL FOOTER/);
+ assert.match(result.evidence.at(-1).text,/provider returned 5, 2 relevant records verified and 2 matched/);
+});
+
+test('projection refuses implicit body access when provider lacks a verified verbose boolean',async()=>{
+ const f=fixture({meta:{[GMAIL]:{inputSchema:schema({query:str,max_results:int,user_id:str,include_payload:bool})}}});
+ const result=await f.run();
+ assert.equal(result.status,'ok',JSON.stringify(result));
+ assert.equal(f.execute()[0].body.arguments.include_payload,false);
+ assert.equal(Object.hasOwn(f.execute()[0].body.arguments,'verbose'),false);
+});

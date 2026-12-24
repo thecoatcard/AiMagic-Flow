@@ -634,9 +634,15 @@ function createComposioTools({
         const properties=meta.inputSchema.properties||{};
         const required=Array.isArray(meta.inputSchema.required)?meta.inputSchema.required:[];
         const projected={...comparisonRead.args};
-        if(Object.hasOwn(properties,'include_payload'))projected.include_payload=!subjectDateOnly;
+        // Composio Fetch emails returns metadata with verbose=false even
+        // when include_payload is true. A bounded role comparison needs
+        // receipt text when role details occur outside the subject/preview.
+        // The provider's verified schema, requested topic and original cap
+        // remain binding; subject/date-only requests never fetch bodies.
+        const contentAllowed=!subjectDateOnly&&properties.include_payload?.type==='boolean'&&properties.verbose?.type==='boolean';
+        if(properties.include_payload?.type==='boolean')projected.include_payload=contentAllowed;
         if(required.includes('user_id'))projected.user_id='me';
-        if(required.includes('verbose'))projected.verbose=false;
+        if(properties.verbose?.type==='boolean')projected.verbose=contentAllowed;
         exactArgs=projected;
       }
       if(subjectDateOnly&&tool!=='GMAIL_FETCH_EMAILS'&&meta.verifiedRead)

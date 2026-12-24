@@ -105,7 +105,12 @@ async function runAppComparison({prompt,signal,chatId,isCurrent=()=>!signal?.abo
     if(!current())return result('cancelled','The request was cancelled or the account changed.');
     if(out?.status!=='done')return actionFailure(stage,out,'execute');
     if(!permit.used||!plain(permit.receipt)||!sameArgs(out.result,permit.receipt))return failure(stage,'comparison_receipt_unverified','The exact bounded read receipt was not verified.');
-    if(i===0&&permit.receipt.verifiedMessages===0)return failure(stage,'no_results','No matching confirmation messages were found within the requested search limit.');
+    if(i===0&&permit.receipt.verifiedMessages===0){
+      const {returnedMessages,unrecognizedMessages}=permit.receipt;
+      if(returnedMessages===0)return failure(stage,'no_results','Gmail returned no candidates for the scoped search. No matching messages could be verified.');
+      if(unrecognizedMessages===returnedMessages)return failure(stage,'comparison_evidence_invalid','The returned message records lacked recognizable subject metadata. No results were used.');
+      return failure(stage,'no_verified_messages','Gmail returned '+returnedMessages+' bounded candidates, but none could be verified as matching the requested topic and evidence requirements.');
+    }
     next=permit.receipt;
   }
   const evidence=scope.evidence();
