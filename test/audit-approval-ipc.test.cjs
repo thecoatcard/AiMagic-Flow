@@ -3,6 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
+const {createOwnerSession}=require('../flow-owner-session');
 const main=fs.readFileSync(require.resolve('../main.js'),'utf8'), renderer=fs.readFileSync(require.resolve('../renderer.js'),'utf8');
 const section=(source,from,to)=>{const a=source.indexOf(from),b=source.indexOf(to,a);assert.ok(a>=0&&b>a);return source.slice(a,b);};
 const pending=section(main,"  ipcMain.handle('approval:pending'","  ipcMain.handle('gates:get'");
@@ -10,14 +11,17 @@ const chat=section(main,"  ipcMain.on('chat:start'","  ipcMain.on('window:hide'"
 function control(id='review',step=2){return{id,kind:'control',operation:'desktop.click',chatId:'control:task-1',callId:'task-1:'+step,expiresAt:Date.now()+30000};}
 function handlers({state={taskId:'task-1',step:2,state:'awaiting_approval'},items=[],signedIn=true,signingOut=false,voiceActive=false}={}){
  const map={},calls=[];const runs=new Map([['run-1',{controller:{abort:()=>calls.push(['abort','run-1'])},conversationId:'c1',owner:'a',generation:1,source:voiceActive?'voice':'chat',startedAt:1,potentialWrite:false}]]);
- const env={ipcMain:{on:(k,fn)=>map[k]=fn,handle:(k,fn)=>map[k]=fn},fromMainWindow:e=>e?.sender==='main'&&e?.frame==='top',hasGatewayAuth:()=>signedIn,signingOut,liveVoiceService:{active:()=>voiceActive},controlController:{getState:()=>state},flowApprovals:{listPending:()=>items},startChat:req=>calls.push(['start',req]),files:{clearLongCheckpoints:()=>calls.push(['clear'])},activeRuns:runs,activeRunList:()=>[...runs.entries()].map(([requestId,r])=>({requestId,conversationId:r.conversationId,source:r.source,potentialWrite:r.potentialWrite,startedAt:r.startedAt})),abortRun:id=>{const e=runs.get(id);if(!e)return false;runs.delete(id);e.controller.abort();return true;},toolContinuations:new Map()};
- vm.runInNewContext(pending+chat,env);return{map,calls,runs};
+ const engineOwnerSession=createOwnerSession({identity:()=>signedIn?{issuer:'https://fixture.example',accountId:'fixture-owner',installationId:'fixture-install'}:null});
+ engineOwnerSession.sync();
+ const env={engineOwnerSession,ipcMain:{on:(k,fn)=>map[k]=fn,handle:(k,fn)=>map[k]=fn},fromMainWindow:e=>e?.sender==='main'&&e?.frame==='top',hasGatewayAuth:()=>signedIn,signingOut,liveVoiceService:{active:()=>voiceActive},controlController:{getState:()=>state},flowApprovals:{listPending:()=>items},startChat:req=>calls.push(['start',req]),files:{clearLongCheckpoints:()=>calls.push(['clear'])},activeRuns:runs,activeRunList:()=>[...runs.entries()].map(([requestId,r])=>({requestId,conversationId:r.conversationId,source:r.source,potentialWrite:r.potentialWrite,startedAt:r.startedAt})),abortRun:id=>{const e=runs.get(id);if(!e)return false;runs.delete(id);e.controller.abort();return true;},toolContinuations:new Map()};
+ vm.runInNewContext(pending+chat,env);return{map,calls,runs,ownerRevision:engineOwnerSession.revision()};
 }
 const top={sender:'main',frame:'top'};
 test('only main top frame can start or cancel a chat; malformed payload does nothing',()=>{
- const{map,calls}=handlers();for(const e of [{sender:'other',frame:'top'},{sender:'main',frame:'subframe'}]){map['chat:start'](e,{prompt:'x'});map['chat:stop'](e);}
+ const{map,calls,ownerRevision}=handlers();for(const e of [{sender:'other',frame:'top'},{sender:'main',frame:'subframe'}]){map['chat:start'](e,{prompt:'x',ownerRevision});map['chat:stop'](e);}
  for(const req of [null,[],42,'bad'])map['chat:start'](top,req);assert.deepEqual(calls,[]);
- map['chat:start'](top,{prompt:'ok'});map['chat:stop'](top);assert.deepEqual(calls,[['start',{prompt:'ok'}],['abort','run-1']]);
+ for(const revision of [undefined,null,ownerRevision+1])map['chat:start'](top,{prompt:'private stale',ownerRevision:revision});assert.deepEqual(calls,[]);
+ map['chat:start'](top,{prompt:'ok',ownerRevision});map['chat:stop'](top);assert.deepEqual(calls,[['start',{prompt:'ok',ownerRevision}],['abort','run-1']]);
  assert.equal(map['chat:active-runs']({sender:'main',frame:'subframe'}).ok,false);
 });
 test('chat:stop can stop a stuck shared voice workflow and never wipes global checkpoints',()=>{
