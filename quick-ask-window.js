@@ -59,8 +59,9 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
     if (!win || win.isDestroyed()) {
       ready = false;
       try {
+        const at = anchor() || screen.getCursorScreenPoint();
         win = new BrowserWindow({
-          ...boundsFor(anchor() || screen.getCursorScreenPoint(), screen.getDisplayNearestPoint(anchor() || screen.getCursorScreenPoint()).workArea, preferred()),
+          ...boundsFor(at, screen.getDisplayNearestPoint(at).workArea, preferred()),
           show: false, frame: false, transparent: true, resizable: false, movable: false, minimizable: false,
           maximizable: false, skipTaskbar: true, alwaysOnTop: true, focusable: true,
           backgroundColor: '#00000000',
@@ -84,7 +85,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
           if (suppressed || !revealable()) { hideProgress(); return; }
           send(snapshot());
           show(focusPending);
-        }).catch(() => { if (created === win) { close(); created.destroy(); onUnavailable(); } });
+        }).catch(() => { if (created === win) { close(); if (!created.isDestroyed()) created.destroy(); onUnavailable(); } });
       } catch { close(); onUnavailable(); }
       return;
     }
@@ -147,7 +148,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, clipboard, ancho
     return true;
   }
   ipcMain.handle('quick-ask-panel:ready', e => {
-    if (!win || e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) return null;
+    if (!win || win.isDestroyed() || e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame) return null;
     return snapshot();
   });
   // Resize is a passive, scoped request. Renderer measurements never decide the

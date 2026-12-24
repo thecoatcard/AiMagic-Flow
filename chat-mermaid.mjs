@@ -28,7 +28,7 @@ function cleanRenderedSvg(svg, palette, shapes) {
   if (element.localName !== 'svg' || parsed.querySelector('parsererror')) throw new Error('Invalid diagram');
   // Mermaid strict mode already sanitizes its SVG. Keep this second boundary for static diagrams:
   // no external resources, click targets, scripts/HTML or event attributes.
-  for (const node of element.querySelectorAll('script, foreignObject, iframe, object, embed, image, animate, animateMotion, animateTransform, set')) node.remove();
+  for (const node of element.querySelectorAll('script, foreignObject, iframe, object, embed, image, animate, animateMotion, animateTransform, set, video, audio')) node.remove();
   for (const link of element.querySelectorAll('a')) link.replaceWith(...link.childNodes);
   for (const node of [element, ...element.querySelectorAll('*')]) {
     for (const attr of Array.from(node.attributes)) {
@@ -39,10 +39,10 @@ function cleanRenderedSvg(svg, palette, shapes) {
   }
   // Fragments produced by Mermaid are safe to reference locally. Other URL-bearing CSS is forbidden.
   for (const node of element.querySelectorAll('style')) {
-    if (/@import\b|url\(\s*['"]?(?!#)/i.test(node.textContent)) {
-      // Quoted local fragments are used by some Mermaid renderers; check all URLs explicitly.
-      const urls = [...node.textContent.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)];
-      if (/\@import\b/i.test(node.textContent) || urls.some(v=>!/^#[\w.-]+$/.test(v[2]))) throw new Error('External diagram style');
+    const cleanCss = node.textContent.replace(/\/\*[\s\S]*?\*\//g, '');
+    const urls = [...cleanCss.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)];
+    if (/\/\*|\*\/|\\|@(?:import|font-face|namespace)\b|image-set\s*\(/i.test(cleanCss) || urls.some(v=>!/^#[\w.-]+$/.test(v[2]))) {
+      throw new Error('External diagram style');
     }
   }
   const svgNS = 'http://www.w3.org/2000/svg';

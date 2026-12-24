@@ -19,15 +19,14 @@ function vault({root,owner,crypto,now=Date.now}){
       if(!Number.isFinite(value?.expires)||value.expires<=now()||value.expires-now()>86400000||Buffer.byteLength(JSON.stringify(value),'utf8')>2*1024*1024)throw Error('Invalid artifact checkpoint.');
       const records=fs.readdirSync(folder).filter(name=>/^artifact-checkpoint-[a-f0-9]{64}\.bin$/.test(name));
       let live=0;
-      for(const name of records){const candidate=path.join(folder,name),stat=fs.lstatSync(candidate);if(stat.isSymbolicLink()||!stat.isFile())continue;if(now()-stat.mtimeMs>=86400000)fs.unlinkSync(candidate);else live++;}
+      for(const name of records){const candidate=path.join(folder,name);try{const stat=fs.lstatSync(candidate);if(stat.isSymbolicLink()||!stat.isFile())continue;if(now()-stat.mtimeMs>=86400000)fs.unlinkSync(candidate);else live++;}catch(e){if(e.code!=='ENOENT')throw e;}}
       if(live>=8&&!fs.existsSync(file))throw Error('Too many pending artifact checkpoints.');
     }
     if(kind==='file'||kind==='artifact-bundle'){
       for(const name of fs.readdirSync(folder)){
         if(!(kind==='file'?/^file-[a-f0-9]{64}\.bin$/:/^artifact-bundle-[a-f0-9]{64}\.bin$/).test(name))continue;
         const candidate=path.join(folder,name);
-        const info=fs.lstatSync(candidate);
-        if(info.isFile()&&now()-info.mtimeMs>=86400000)fs.unlinkSync(candidate);
+        try{const info=fs.lstatSync(candidate);if(info.isFile()&&now()-info.mtimeMs>=86400000)fs.unlinkSync(candidate);}catch(e){if(e.code!=='ENOENT')throw e;}
       }
     }
     if(kind==='artifact-bundle'&&!fs.existsSync(file)&&fs.readdirSync(folder).filter(name=>/^artifact-bundle-[a-f0-9]{64}\.bin$/.test(name)).length>=20)

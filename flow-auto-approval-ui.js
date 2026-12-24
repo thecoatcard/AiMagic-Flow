@@ -4,7 +4,7 @@
   const status = document.getElementById('auto-approval-status');
   const banner = document.getElementById('auto-approval-banner');
   const stop = document.getElementById('auto-approval-stop');
-  if (!toggle || !window.api?.autoApprovalStatus) return;
+  if (!toggle || !status || !banner || !window.api?.autoApprovalStatus) return;
   window.api.onConsentBackdrop?.(open => document.documentElement.classList.toggle('consent-dialog-open', open === true));
   let current = { enabled: false, available: false, configured: false };
   toggle.disabled = true;
@@ -34,11 +34,11 @@
   async function set(enabled) {
     if (busy || disposed) return;
     busy = true; serial++; paint(current);
-    try { const result = await window.api.autoApprovalSet(enabled); if (result?.ok || result?.storageError) paint(result); }
+    try { const result = await window.api.autoApprovalSet(enabled); if (!disposed && (result?.ok || result?.storageError)) paint(result); }
     catch {} finally { busy = false; await sync(); }
   }
   toggle.addEventListener('click', () => void set(!current.configured));
-  stop.addEventListener('click', () => void set(false));
+  stop?.addEventListener('click', () => void set(false));
   window.api.onAutoApprovalStatus(value => { serial++; paint(value); });
   window.api.onSessionChanged(() => { if (!busy) void sync(); });
   document.getElementById('apps-chat-toggle')?.addEventListener('click', () => setTimeout(sync, 200));

@@ -148,7 +148,7 @@ function createReadProvenance({now=Date.now}={}){
     }
     return s;
   }
-  function current(s,ctx){return !!s&&scopes.get(s.chatId)===s&&now()-s.at<=TTL&&!ctx.signal?.aborted&&ctx.isUserRequestCurrent?.()===true;}
+  function current(s,ctx){return !!s&&scopes.get(s.chatId)===s&&now()-s.at<=TTL&&!ctx?.signal?.aborted&&ctx?.isUserRequestCurrent?.()===true;}
   function lookup(s,tool,args,ctx){
     if(GITHUB_READS.has(tool))return lookupGit(s,tool,args,ctx);
     if(!current(s,ctx))return null;

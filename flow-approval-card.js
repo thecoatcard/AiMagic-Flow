@@ -118,16 +118,17 @@
       status.textContent = text;
       card.classList.add('is-settled');
     };
-    const decide = (decision) => {
+    const decide = (choice) => {
       if (settled) return;
       lock('Sending your decision...');
-      Promise.resolve().then(() => onDecide(evt.id, decision, !!trustBox?.checked)).catch(() => end('expired'));
+      Promise.resolve().then(() => onDecide(evt.id, choice, !!trustBox?.checked)).catch(() => { if (!decision) end('expired'); });
     };
     approve.addEventListener('click', () => decide('approved'));
     cancel.addEventListener('click', () => decide('declined'));
 
     // A review being approved is not proof an action ran. Keep it until the completion event.
     const end = (value) => {
+      if (removed) return;
       decision = Object.hasOwn(END_TEXT, value) ? value : 'cancelled';
       lock(END_TEXT[decision]);
       if (decision !== 'approved') dismiss();

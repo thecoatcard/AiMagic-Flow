@@ -9,7 +9,7 @@
  function imageDimensions(mime,b){
   let w=0,h=0;
   if(mime==='image/png'&&b.length>=24&&b[8]===0&&b[9]===0&&b[10]===0&&b[11]===13&&[73,72,68,82].every((v,i)=>b[12+i]===v)){const dv=new DataView(b.buffer,b.byteOffset,b.byteLength);w=dv.getUint32(16);h=dv.getUint32(20);}
-  else if(mime==='image/jpeg'){let i=2;const sof=new Set([192,193,194,195,197,198,199,201,202,203,205,206,207]);while(i+3<b.length){if(b[i++]!==255)break;while(b[i]===255)i++;const m=b[i++];if(m===218||m===217)break;if(m===1||m>=208&&m<=215)continue;const n=b[i]*256+b[i+1];if(n<2||i+n>b.length)break;if(sof.has(m)&&n>=8){h=b[i+3]*256+b[i+4];w=b[i+5]*256+b[i+6];break;}i+=n;}}
+  else if(mime==='image/jpeg'){let i=2;const sof=new Set([192,193,194,195,197,198,199,201,202,203,205,206,207]);while(i+3<b.length){if(b[i++]!==255)break;while(i<b.length&&b[i]===255)i++;if(i+3>b.length)break;const m=b[i++];if(m===218||m===217)break;if(m===1||m>=208&&m<=215)continue;const n=b[i]*256+b[i+1];if(n<2||i+n>b.length)break;if(sof.has(m)&&n>=8){h=b[i+3]*256+b[i+4];w=b[i+5]*256+b[i+6];break;}i+=n;}}
   if(!w||!h||w>8192||h>8192||w*h>16*1024*1024)throw Error('Choose a valid image no larger than 16 megapixels.');
   return {width:w,height:h};
  }
@@ -27,18 +27,19 @@
   if(typeof createImageBitmap!=='function'||typeof document==='undefined')throw Error('This image is too large for Live Voice on this device.');
   const factor=Math.min(1,1600/Math.max(width,height));const w=Math.max(1,Math.round(width*factor)),h=Math.max(1,Math.round(height*factor));
   const bitmap=await createImageBitmap(new Blob([bytes],{type:mime}),{resizeWidth:w,resizeHeight:h,resizeQuality:'high'});
+  let canvas=null;
   try{
-   const canvas=document.createElement('canvas');const ctx=canvas.getContext('2d');if(!ctx)throw Error('Could not prepare this image.');
+   canvas=document.createElement('canvas');const ctx=canvas.getContext('2d');if(!ctx)throw Error('Could not prepare this image.');
    for(const scale of [1,.8,.6,.45]){
     if(!current())throw Error('The call or selection changed.');
     canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
     for(const quality of [.85,.70,.55,.4]){
      const output=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));if(!current())throw Error('The call or selection changed.');
-     if(output&&output.size>0&&output.size<=MAX_IMAGE){const image=new Uint8Array(await output.arrayBuffer());checkBytes('image/jpeg',image);canvas.width=canvas.height=1;return image;}
+     if(output&&output.size>0&&output.size<=MAX_IMAGE){const image=new Uint8Array(await output.arrayBuffer());checkBytes('image/jpeg',image);return image;}
     }
    }
-   canvas.width=canvas.height=1;throw Error('Could not compress the image for Live Voice.');
-  }finally{bitmap.close();}
+   throw Error('Could not compress the image for Live Voice.');
+  }finally{if(canvas)canvas.width=canvas.height=1;bitmap.close();}
  }
  async function read(f,current){
   let mime=checkFile(f);if(!current())throw Error('The call or selection changed.');

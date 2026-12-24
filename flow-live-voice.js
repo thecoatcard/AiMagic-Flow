@@ -456,7 +456,7 @@ function createLiveVoice({
         }
         completeTurn(run);
       },
-      onAttachmentResult: frame => {if(live(run,seq)&&run.attachmentPending?.id===frame.id)settleAttachment(run,frame.status==='sent'?{ok:true}:{ok:false,error:frame.status==='busy'?'Finish the current tool request before adding a file.':'File limit reached for this discussion.'});},
+      onAttachmentResult: frame => {if(live(run,seq)&&frame?.id!==undefined&&run.attachmentPending?.id===frame.id)settleAttachment(run,frame.status==='sent'?{ok:true}:{ok:false,error:frame.status==='busy'?'Finish the current tool request before adding a file.':'File limit reached for this discussion.'});},
       onTranscript: (frame) => { if (live(run, seq)) transcript(run, frame); },
       onVoiceActivity: (frame)=>{if(live(run,seq))noteActivity(run,frame);},
       onToolCall: (frame) => { if (live(run, seq)) handleToolCall(run, seq, frame); },

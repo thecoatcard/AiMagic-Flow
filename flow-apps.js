@@ -45,17 +45,20 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now }) {
     return new Set(key ? store.read(key) : []);
   };
 
-  const shape = (item, disabled) => ({
-    slug: String(item.slug || ''),
-    name: String(item.name || item.slug || ''),
-    logo: typeof item.logo === 'string' ? item.logo : '',
-    connected: !!item.connected,
-    connectionState: ['connected','disconnected','pending','unknown','no-auth'].includes(item.connectionState) ? item.connectionState : item.connected ? 'connected' : 'disconnected',
-    noAuth: !!item.isNoAuth,
-    disabled: disabled.has(item.slug),
-    disconnectMarker: item.connected === true && MARKER.test(item.disconnectMarker || '') ? item.disconnectMarker : null,
-    connectionLabel: item.connected === true && typeof item.accountId === 'string' && /^[a-zA-Z0-9_-]{6,128}$/.test(item.accountId) ? item.accountId.slice(-6) : null,
-  });
+  const shape = (item, disabled) => {
+    const slug = cleanSlug(item.slug) || String(item.slug || '');
+    return {
+      slug,
+      name: String(item.name || slug || ''),
+      logo: typeof item.logo === 'string' ? item.logo : '',
+      connected: !!item.connected,
+      connectionState: ['connected','disconnected','pending','unknown','no-auth'].includes(item.connectionState) ? item.connectionState : item.connected ? 'connected' : 'disconnected',
+      noAuth: !!item.isNoAuth,
+      disabled: disabled.has(slug),
+      disconnectMarker: item.connected === true && MARKER.test(item.disconnectMarker || '') ? item.disconnectMarker : null,
+      connectionLabel: item.connected === true && typeof item.accountId === 'string' && /^[a-zA-Z0-9_-]{6,128}$/.test(item.accountId) ? item.accountId.slice(-6) : null,
+    };
+  };
 
   async function page({ search = '', cursor = '', slugs = null } = {}) {
     const key = syncAccount();

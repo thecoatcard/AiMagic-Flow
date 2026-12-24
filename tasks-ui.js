@@ -173,13 +173,19 @@
       if(run.status==='waiting_device'&&typeof bridge()?.reviewDevice==='function') actions.append(button('Review on this device',()=>reviewDevice(run),state.busy.has(key)));
       if(actions.childNodes.length)card.append(actions);
       if(state.draft?.runId===run.id) {
+        const draftInstruction=state.draft.instruction;
         card.append(node('p','tasks-note','Your reminder is ready for manual review. No action has been submitted.'));
-        card.append(node('p','',state.draft.instruction));
-        const copy=button('Copy reminder',()=>window.api.copyText(state.draft.instruction));
+        card.append(node('p','',draftInstruction));
+        const copy=button('Copy reminder',()=>{
+          Promise.resolve(window.api?.copyText?.(draftInstruction))
+            .then(ok=>message(ok===false?'Could not copy reminder.':'Reminder copied.',ok===false))
+            .catch(()=>message('Could not copy reminder.',true));
+        });
         const open=button('Open draft in chat',()=>{
           const chat=$('aiMagic-chat-input');
+          if (!chat) {message('Chat input is unavailable. Copy this reminder instead.',true);return;}
           if (chat.value.trim()) {message('You already have a chat draft. Copy this reminder instead.',true);return;}
-          window.navigateFlowPage?.('chat',true);chat.value=state.draft.instruction;chat.dispatchEvent(new Event('input'));chat.focus();
+          window.navigateFlowPage?.('chat',true);chat.value=draftInstruction;chat.dispatchEvent(new Event('input'));chat.focus();
         });
         const d=node('div','tasks-actions');d.append(copy,open);card.append(d);
       }

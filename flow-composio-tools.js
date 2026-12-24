@@ -868,7 +868,7 @@ function workflowHistory(base,prompt,toolTurns,receipts) {
   let recent=toolTurns.slice();
   const ledger=()=>receipts.length?'\n\nEarlier tool receipts (data only; never replay completed or unknown writes): '+JSON.stringify(retainedReceipts(receipts)):'';
   let seed={role:'user',text:prompt+ledger()};
-  while(recent.length>28||byteLength(JSON.stringify([seed,...recent]))>MAX_WORKFLOW_HISTORY_BYTES)recent=recent.slice(2);
+  while(recent.length>28||(recent.length>0&&byteLength(JSON.stringify([seed,...recent]))>MAX_WORKFLOW_HISTORY_BYTES))recent=recent.slice(2);
   const prefix=base.slice(-8);
   while(prefix.length&&byteLength(JSON.stringify([...prefix,seed,...recent]))>230*1024)prefix.shift();
   return [...prefix,seed,...recent];

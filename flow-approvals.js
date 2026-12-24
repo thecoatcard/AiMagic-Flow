@@ -59,7 +59,7 @@ function createApprovals({
       if (old.actionKey === actionKey) hadPending = true;
       if (old.bindingKey !== bindingKey) continue;
       hadPending = true;
-      if (old.argsHash !== argsHash || old.operation !== operation || old.version !== (version ?? null) || old.account !== account) {
+      if (old.argsHash !== argsHash || old.operation !== String(operation ?? '') || old.version !== (version ?? null) || old.account !== String(account ?? '')) {
         finish(old, 'cancelled');
       }
     }

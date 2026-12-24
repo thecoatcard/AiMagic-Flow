@@ -58,6 +58,7 @@ function createLiveVoiceService({
     emit: (event) => send('voice:event', event),
     connect: async (handlers) => {
       const auth = getAuth();
+      if (!auth) throw Object.assign(new Error('Sign in to AiMagic first.'), { status: 401, code: 'UNAUTHORIZED' });
       return createLiveSession({
         gatewayUrl: auth.gatewayUrl,
         accessToken: auth.accessToken,
@@ -98,6 +99,7 @@ function createLiveVoiceService({
 
   // The window went away or reloaded: nothing may keep listening.
   function bindWindow(win) {
+    if (!win || win.isDestroyed?.() || !win.webContents) return;
     const end = () => void service.end('window-gone');
     win.webContents.on('render-process-gone', end);
     win.webContents.on('did-start-loading', end);

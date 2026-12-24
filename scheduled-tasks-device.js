@@ -84,9 +84,9 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
         refreshed=true;
         const next=await s.refresh(token).catch(()=>null);
         if(!guard())return ERROR(STALE);
-        if(next){token=typeof next==='string'?next:next.accessToken; if(token)continue;}
+        if(next){token=typeof next==='string'?next:next.accessToken; if(token){try{await response.body?.cancel?.();}catch{}continue;}}
       }
-      if([502,503,504].includes(response.status) && retrySafe && attempt<2){await delay(250*(attempt+1));continue;}
+      if([502,503,504].includes(response.status) && retrySafe && attempt<2){try{await response.body?.cancel?.();}catch{}await delay(250*(attempt+1));continue;}
       if((response.status===404 && (route==='' || route==='?includeDeleted=1' || route==='/preview' || route==='/device/heartbeat')) || response.status===501) {
         return ERROR(UNAVAILABLE,{unavailable:true});
       }
@@ -180,7 +180,7 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
     let changed=false;
     for(const item of beat.pending.slice(0,500)) {
       if(!valid())return;
-      if(!isId(item.taskId)||!isId(item.runId)||seen.has(item.runId))continue;
+      if(!item||!isId(item.taskId)||!isId(item.runId)||seen.has(item.runId))continue;
       if(seen.size>=1000)seen.delete(seen.values().next().value);
       seen.add(item.runId);changed=true;
     }

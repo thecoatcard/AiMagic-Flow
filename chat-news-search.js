@@ -63,7 +63,8 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   // Preserve named subjects instead of forcing every country query into
   // generic politics/policy buckets. Exclude only the words used to request
   // a broad briefing, not the actual news topic.
-  const subject = (techScope?text.replace(/\bIT\b/g,' technology '):text).replace(YEAR_RANGE,' ').replace(SINGLE_YEAR,' ').replace(/\b(?:[0-9]+|one|two|three|four|five|six|seven|eight|nine)[ -]+slide[s]?\b/gi,' ').replace(/\b(?:20\d{2}|slide[s]?|pptx?|powerpoint|deck|editable|story|stories|sources?|urls?|dates?|articles?|dated|major|recent|latest|presentation|requested|create|provide|related|include|including|containing|one|two|three|four|five|six|seven|eight|nine|[0-9]+)\b/gi,' ').replace(country.re || /$^/g,' ').toLowerCase()
+  const countryRe=country.re?new RegExp(country.re.source,country.re.flags.includes('g')?country.re.flags:country.re.flags+'g'):/$^/g;
+  const subject = (techScope?text.replace(/\bIT\b/g,' technology '):text).replace(YEAR_RANGE,' ').replace(SINGLE_YEAR,' ').replace(/\b(?:[0-9]+|one|two|three|four|five|six|seven|eight|nine)[ -]+slide[s]?\b/gi,' ').replace(/\b(?:20\d{2}|slide[s]?|pptx?|powerpoint|deck|editable|story|stories|sources?|urls?|dates?|articles?|dated|major|recent|latest|presentation|requested|create|provide|related|include|including|containing|one|two|three|four|five|six|seven|eight|nine|[0-9]+)\b/gi,' ').replace(countryRe,' ').toLowerCase()
     .match(/[a-z0-9][a-z0-9-]{1,}/g)?.filter(w=>!NEWS_FILLER.has(w))||[];
   const topicTerms=[...new Set(subject)].filter(w=>!techScope||!['it','technology','information','tech','industry','sector','world','global','international'].includes(w));
   const explicitTopic=topicTerms.length>0;
@@ -94,7 +95,7 @@ function xmlText(value) {
     .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi,(all,key)=>{
       const map={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
       if(map[key.toLowerCase()]!==undefined)return map[key.toLowerCase()];
-      const code=key.startsWith('#x')?parseInt(key.slice(2),16):Number(key.slice(1));
+      const code=key.toLowerCase().startsWith('#x')?parseInt(key.slice(2),16):Number(key.slice(1));
       return Number.isInteger(code)&&code>0&&code<=0x10ffff?String.fromCodePoint(code):' ';
     }).replace(/\s+/g,' ').trim();
 }
@@ -200,9 +201,12 @@ function relativeOrAbsoluteDate(snippet,now){
   if(!date)return {ms:NaN};
   // A calendar date reported by a search source is not a local-midnight
   // instant. Parse in UTC to preserve its day and retain it separately.
-  const raw=date[0].replace(/\./g,''),ms=Date.parse(raw.match(/^20\d{2}-/)?raw:raw+' GMT');
+  const raw=date[0].replace(/\./g,''),isoMatch=raw.match(/^(20\d{2})-(\d{2})-(\d{2})$/),ms=Date.parse(isoMatch?raw:raw+' GMT');
   if(!Number.isFinite(ms))return {ms:NaN};
-  return {ms,publishedDate:new Date(ms).toISOString().slice(0,10)};
+  const parsed=new Date(ms);
+  if(isoMatch){if(parsed.getUTCFullYear()!==Number(isoMatch[1])||parsed.getUTCMonth()+1!==Number(isoMatch[2])||parsed.getUTCDate()!==Number(isoMatch[3]))return {ms:NaN};}
+  else{const day=Number(raw.match(/\b(\d{1,2})\b/)?.[1]);if(!day||parsed.getUTCDate()!==day)return {ms:NaN};}
+  return {ms,publishedDate:parsed.toISOString().slice(0,10)};
 }
 function filterSearchArticles(results,plan,topic){
   return (Array.isArray(results)?results:[]).flatMap(r=>{

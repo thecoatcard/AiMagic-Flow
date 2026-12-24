@@ -17,15 +17,19 @@ function verifyStatic(svg) {
       svg.querySelector('script, a, foreignObject, iframe, object, embed, image, animate, animateMotion, animateTransform, set, video, audio'))
     throw new Error('This diagram contains unsupported content.');
   const externalUrl = value => [...value.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)].some(match=>!/^#[\w.-]+$/.test(match[2]));
+  const unsafeCss = value => {
+    const clean = value.replace(/\/\*[\s\S]*?\*\//g, '');
+    return /\/\*|\*\/|\\|@(?:import|font-face|namespace)\b|image-set\s*\(/i.test(clean) || externalUrl(clean);
+  };
   for (const el of [svg, ...svg.querySelectorAll('*')]) {
     if (el.namespaceURI !== SVG_NS) throw new Error('This diagram contains unsupported content.');
     for (const attr of el.attributes) {
       const name=attr.localName.toLowerCase();
       if (name.startsWith('on') || (name==='href' && !/^#[\w.-]+$/.test(attr.value)) ||
           name==='src' || (name==='base' && attr.namespaceURI==='http://www.w3.org/XML/1998/namespace') ||
-          externalUrl(attr.value)) throw new Error('This diagram contains unsupported links.');
+          (name==='style' ? unsafeCss(attr.value) : externalUrl(attr.value))) throw new Error('This diagram contains unsupported links.');
     }
-    if(el.localName==='style' && (/@import\b/i.test(el.textContent)||externalUrl(el.textContent))) throw new Error('This diagram contains unsupported styles.');
+    if(el.localName==='style' && unsafeCss(el.textContent)) throw new Error('This diagram contains unsupported styles.');
   }
   return svg;
 }

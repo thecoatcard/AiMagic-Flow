@@ -107,7 +107,7 @@
         const card=FlowApprovalCard.create(document,ev,async(id,decision,trust)=>{
           if(bound!==activeId)return;
           const result=await api.decide(id,decision,trust,bound);
-          if(!result?.ok){card.end('expired');card.dismiss(true);cards.delete(ev.id);}
+          if(!result?.ok&&cards.get(ev.id)===card){card.end('expired');card.dismiss(true);cards.delete(ev.id);}
         });
         cards.set(ev.id,card);$('qa-cards').append(card.el);content.scrollTop=content.scrollHeight;
       } else if(ev.type==='resolved'){
@@ -140,7 +140,7 @@
     api.ready().then(ev=>{if(initial===revision)receive(ev);}).catch(()=>{});
     $('qa-close').addEventListener('click',()=>void api.close());
     window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();void api.close();}});
-    $('qa-copy').addEventListener('click',async()=>{if(await api.copy())setCopied(true);});
+    $('qa-copy').addEventListener('click',async()=>{try{if(await api.copy())setCopied(true);}catch{}});
     $('qa-speak').addEventListener('click',async()=>{
       const attempt=++speechRevision;
       if(speaking){setSpeaking(false);try{await api.stopSpeech();}catch{}return;}

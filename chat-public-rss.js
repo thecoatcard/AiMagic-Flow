@@ -2,7 +2,7 @@
 // Alternate fixed-host public RSS search. RSS index timestamps on generic web
 // search are NOT publication or event dates; preserve them only for news RSS.
 const HOST='https://www.bing.com';
-function rssText(value){return String(value||'').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,'$1').replace(/<[^>]+>/g,' ').replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi,(all,key)=>{const known={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};if(known[key.toLowerCase()]!==undefined)return known[key.toLowerCase()];const cp=key.startsWith('#x')?parseInt(key.slice(2),16):Number(key.slice(1));return Number.isInteger(cp)&&cp>0&&cp<=0x10ffff?String.fromCodePoint(cp):' ';}).replace(/\s+/g,' ').trim();}
+function rssText(value){return String(value||'').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,'$1').replace(/<[^>]+>/g,' ').replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi,(all,key)=>{const known={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};if(known[key.toLowerCase()]!==undefined)return known[key.toLowerCase()];const cp=key.toLowerCase().startsWith('#x')?parseInt(key.slice(2),16):Number(key.slice(1));return Number.isInteger(cp)&&cp>0&&cp<=0x10ffff?String.fromCodePoint(cp):' ';}).replace(/\s+/g,' ').trim();}
 const tag=(xml,name)=>rssText(xml.match(new RegExp('<'+name+'(?:\\s[^>]*)?>([\\s\\S]*?)<\\/'+name+'>','i'))?.[1]||'');
 function directLink(raw,news){
  try{let url=new URL(raw);if(news&&['www.bing.com','bing.com'].includes(url.hostname)&&url.pathname.toLowerCase()==='/news/apiclick.aspx'){url=new URL(url.searchParams.get('url')||'');}

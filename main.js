@@ -363,8 +363,7 @@ const skills = createSkills({
   store: {
     read: key => readSkillSettings()[key],
     write: (key,value) => {
-      const all=readSkillSettings(); all[key]=value; const tmp=skillsFile()+'.tmp';
-      fs.writeFileSync(tmp,JSON.stringify(all)); fs.renameSync(tmp,skillsFile());
+      const all=readSkillSettings(); all[key]=value; writeJsonAtomic(skillsFile(), all);
     },
   },
 });
@@ -718,14 +717,14 @@ function loadWindowBounds() {
 function saveWindowBounds() {
   if (!win || win.isDestroyed()) return;
   try {
-    fs.writeFileSync(boundsFile(), JSON.stringify(win.getNormalBounds()));
+    writeJsonAtomic(boundsFile(), win.getNormalBounds());
   } catch {}
 }
 
 function resetWindowPosition() {
   const b = getDefaultBounds();
   if (!win || win.isDestroyed()) {
-    try { fs.writeFileSync(boundsFile(), JSON.stringify(b)); } catch {}
+    try { writeJsonAtomic(boundsFile(), b); } catch {}
     showWindow();
     return;
   }
@@ -753,7 +752,7 @@ function loadAppShortcuts() {
 
 function saveAppShortcuts() {
   try {
-    fs.writeFileSync(shortcutsFile(), JSON.stringify(appShortcuts, null, 2));
+    writeJsonAtomic(shortcutsFile(), appShortcuts);
   } catch {}
 }
 
@@ -1134,7 +1133,7 @@ async function* streamFlowChatChunks(params, stream = streamFlowChat) {
 liveVoiceService = createLiveVoiceService({
   skillHint: (text, context) => skills.voiceHint(text, context),
   ipcMain,
-  fromMainWindow: (e) => !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame,
+  fromMainWindow: (e) => !!win && !win.isDestroyed() && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame,
   getEngine: () => flowEngine,
   beforeAudioStart: () => readAloud.stop(),
   gates: flowGates,
@@ -1740,19 +1739,24 @@ app.whenReady().then(() => {
     }
   };
 
-  ipcMain.handle('auth:status', () => hasGatewayAuth());
-  ipcMain.on('settings:theme', (_event, mode) => {
+  const fromMainWindow = (e) => !!win && !win.isDestroyed() && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame;
+  const fromSkillsWindow = fromMainWindow;
+
+  ipcMain.handle('auth:status', (e) => fromMainWindow(e) ? hasGatewayAuth() : false);
+  ipcMain.on('settings:theme', (event, mode) => {
+    if (!fromMainWindow(event)) return;
     if (isThemeId(mode)) {
       nativeTheme.themeSource = THEME_NATIVE_SOURCE[mode];
       saveTheme(mode);
       quickAskPanel?.themeChanged();
     }
   });
-  ipcMain.handle('gateway:status', checkGatewayStatus);
-  ipcMain.handle('aimagic:key-test', checkGatewayStatus);
-  ipcMain.handle('auth:session-status', () => getPublicSessionStatus());
+  ipcMain.handle('gateway:status', (e) => fromMainWindow(e) ? checkGatewayStatus() : { ok: false, status: 'unavailable', capabilities: { http: false, live: false }, error: 'Not allowed.' });
+  ipcMain.handle('aimagic:key-test', (e) => fromMainWindow(e) ? checkGatewayStatus() : { ok: false, status: 'unavailable', capabilities: { http: false, live: false }, error: 'Not allowed.' });
+  ipcMain.handle('auth:session-status', (e) => fromMainWindow(e) ? getPublicSessionStatus() : { authenticated: false, phase: 'signed_out' });
 
-  ipcMain.handle('auth:request-otp', async (_e, payload) => {
+  ipcMain.handle('auth:request-otp', async (e, payload) => {
+    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     try {
       // The renderer must not pick the server. Only the main-process base URL is used.
       const gatewayUrl = normalizeGatewayUrl(gatewayAuth.baseUrl || DEFAULT_GATEWAY_URL);
@@ -1763,7 +1767,8 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('auth:verify-otp', async (_e, payload) => {
+  ipcMain.handle('auth:verify-otp', async (e, payload) => {
+    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     files.clearLongCheckpoints();
     if (signingOut) return { ok: false, error: 'Please wait for sign-out to finish.' };
     const generation = sessionGuard.current();
@@ -1807,6 +1812,14 @@ app.whenReady().then(() => {
       chatAbort = null;
       readAloud.stop();
       flowEngine?.resetSession();
+      flowApps.clear();
+      controlController.endSession('session_end');
+      selectedWindowId = '';
+      void browserMode.signOut();
+      autoConsentGeneration++;
+      flowApprovals.cancelAll('account-change');
+      composioTools.clear(); toolContinuations.clear();
+      controlTool.clear();
       gatewayAuth = next;
       authRestoring = false;
       scheduleGatewayRefresh(res.accessExpiresIn);
@@ -1818,7 +1831,8 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('auth:logout', async () => {
+  ipcMain.handle('auth:logout', async (e) => {
+    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     if (signingOut) return { ok: false, error: 'Sign-out in progress.' };
     signingOut = true;
     files.clearLongCheckpoints();
@@ -1854,7 +1868,8 @@ app.whenReady().then(() => {
     return { ok: true, serverRevoked, warning };
   });
 
-  ipcMain.handle('usage:summary', async (_e, params) => {
+  ipcMain.handle('usage:summary', async (e, params) => {
+    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     try {
       const auth = requireSignedInGatewayAuth();
       const payload = await fetchFlowUsage({
@@ -1870,7 +1885,8 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('usage:events', async (_e, params) => {
+  ipcMain.handle('usage:events', async (e, params) => {
+    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     try {
       const auth = requireSignedInGatewayAuth();
       const payload = await fetchFlowUsageEvents({
@@ -1903,23 +1919,26 @@ app.whenReady().then(() => {
   };
   const cleanText = (v, max) => String(v ?? '').trim().slice(0, max);
 
-  ipcMain.handle('announcements:list', () => accountApi('/v1/announcements', {
+  ipcMain.handle('announcements:list', (e) => !fromMainWindow(e) ? { ok: false, error: 'Not allowed.' } : accountApi('/v1/announcements', {
     pick: (p) => ({ items: Array.isArray(p) ? p : Array.isArray(p?.announcements) ? p.announcements : [] }),
   }));
-  ipcMain.handle('referrals:get', async () => {
+  ipcMain.handle('referrals:get', async (e) => {
+    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     const [me, list] = await Promise.all([accountApi('/referrals/me'), accountApi('/referrals/list')]);
     if (!me.ok) return me;
-    return { ok: true, me: me.data, referrals: list.ok ? list.data.referrals || [] : [] };
+    return { ok: true, me: me.data, referrals: list.ok ? list.data?.referrals || [] : [] };
   });
-  ipcMain.handle('referrals:gift', (_e, params) => {
+  ipcMain.handle('referrals:gift', (e, params) => {
+    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     const email = cleanText(params?.email, 254).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, error: 'Enter a valid email address.' };
     return accountApi('/referrals/gift', { method: 'POST', body: { email } });
   });
-  ipcMain.handle('feedback:list', () => accountApi('/v1/tickets', {
+  ipcMain.handle('feedback:list', (e) => !fromMainWindow(e) ? { ok: false, error: 'Not allowed.' } : accountApi('/v1/tickets', {
     pick: (p) => ({ tickets: Array.isArray(p) ? p : Array.isArray(p?.tickets) ? p.tickets : [] }),
   }));
-  ipcMain.handle('feedback:send', (_e, params) => {
+  ipcMain.handle('feedback:send', (e, params) => {
+    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     const subject = cleanText(params?.subject, 120);
     const description = cleanText(params?.description, 4000);
     if (subject.length < 3) return { ok: false, error: 'Subject needs at least 3 characters.' };
@@ -1933,8 +1952,6 @@ app.whenReady().then(() => {
   const appsCall = async (fn) => {
     try { return { ok: true, ...(await fn()) }; } catch (err) { return { ok: false, error: formatGatewayError(err) }; }
   };
-  const fromMainWindow = (e) => !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame;
-  const fromSkillsWindow = fromMainWindow;
   ipcMain.handle('chat:file-info',(e,id)=>fromSkillsWindow(e)?generatedFiles.card(id):null);
   ipcMain.handle('chat:preview-slide',(e,id,index)=>fromSkillsWindow(e)?generatedFiles.preview(id,index):null);
   ipcMain.handle('chat:delete-file',(e,id)=>{if(!fromSkillsWindow(e)||!generatedFiles.remove(id))return false;artifactOpener.revoke(id);return true;});
@@ -2031,25 +2048,28 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('control:list-windows', (e) => fromMainWindow(e) ? desktopControl.listWindows() : { ok: false, error: 'Not allowed.', windows: [] });
   registerBrowserIpc({ setup: name => setupExtension(name, browserAssetsDir(), shell), ipcMain, fromMainWindow, browserMode, isGateOn: (g) => flowGates.isOn(g) });
-  ipcMain.handle('account:stats', fetchAccountStats);
-  ipcMain.on('flow:open-settings', () => flowEngine?.openSettings());
-  ipcMain.handle('chat:voice-start', () => flowEngine.startChatVoice());
-  ipcMain.handle('chat:voice-stop', () => flowEngine.stopChatVoice());
-  ipcMain.handle('chat:voice-text', () => flowEngine.getChatVoiceText?.() ?? '');
-  ipcMain.on('settings:window-opacity', (_e, pct) => {
+  ipcMain.handle('account:stats', (e) => fromMainWindow(e) ? fetchAccountStats() : { ok: false, error: 'Not allowed.' });
+  ipcMain.on('flow:open-settings', (e) => { if (fromMainWindow(e)) flowEngine?.openSettings(); });
+  ipcMain.handle('chat:voice-start', (e) => fromMainWindow(e) ? flowEngine.startChatVoice() : { ok: false, error: 'Not allowed.' });
+  ipcMain.handle('chat:voice-stop', (e) => fromMainWindow(e) ? flowEngine.stopChatVoice() : { ok: false, error: 'Not allowed.' });
+  ipcMain.handle('chat:voice-text', (e) => fromMainWindow(e) ? (flowEngine.getChatVoiceText?.() ?? '') : '');
+  ipcMain.on('settings:window-opacity', (e, pct) => {
+    if (!fromMainWindow(e)) return;
     windowOpacity = Math.max(0.1, Math.min(1, (Number(pct) || 100) / 100));
     if (win && !win.isDestroyed()) {
       win.setOpacity(windowOpacity);
     }
   });
-  ipcMain.on('settings:toast-opacity', (_e, pct) => {
+  ipcMain.on('settings:toast-opacity', (e, pct) => {
+    if (!fromMainWindow(e)) return;
     toastOpacity = Math.max(0.1, Math.min(1, (Number(pct) || 100) / 100));
     if (toastWin && !toastWin.isDestroyed()) {
       toastWin.setOpacity(toastOpacity);
     }
   });
-  ipcMain.handle('settings:get-startup', () => app.getLoginItemSettings().openAtLogin);
-  ipcMain.handle('settings:set-startup', (_e, enabled) => {
+  ipcMain.handle('settings:get-startup', (e) => fromMainWindow(e) ? app.getLoginItemSettings().openAtLogin : false);
+  ipcMain.handle('settings:set-startup', (e, enabled) => {
+    if (!fromMainWindow(e)) return false;
     app.setLoginItemSettings({ openAtLogin: !!enabled });
     updateTrayMenu();
     return app.getLoginItemSettings().openAtLogin;
@@ -2062,7 +2082,7 @@ app.whenReady().then(() => {
     return true;
   });
   ipcMain.handle('links:open-external', async (event, value) => {
-    if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || typeof value !== 'string' || value.length > 2048) return false;
+    if (!fromMainWindow(event) || typeof value !== 'string' || value.length > 2048) return false;
     try {
       const url = new URL(value);
       if (!['http:', 'https:', 'mailto:'].includes(url.protocol) || url.username || url.password) return false;
@@ -2072,25 +2092,27 @@ app.whenReady().then(() => {
       return false;
     }
   });
-  ipcMain.handle('capture', () => captureScreen());
-  ipcMain.handle('capture:list-windows', () => getCaptureManager().listWindows());
-  ipcMain.handle('capture:diagnose', (_e, hwnd) => {
+  ipcMain.handle('capture', (e) => fromMainWindow(e) ? captureScreen() : { success: false, error: 'Not allowed.' });
+  ipcMain.handle('capture:list-windows', (e) => fromMainWindow(e) ? getCaptureManager().listWindows() : { success: false, windows: [], error: 'Not allowed.' });
+  ipcMain.handle('capture:diagnose', (e, hwnd) => {
+    if (!fromMainWindow(e)) return { success: false, error: 'Not allowed.' };
     if (typeof hwnd !== 'string' && typeof hwnd !== 'number') {
       return { success: false, errorCode: 'ERR_INVALID_INPUT', error: 'Invalid window handle.' };
     }
     return getCaptureManager().diagnoseWindow(String(hwnd));
   });
-  ipcMain.handle('capture:window', (_e, hwnd) => {
+  ipcMain.handle('capture:window', (e, hwnd) => {
+    if (!fromMainWindow(e)) return { success: false, error: 'Not allowed.' };
     if (typeof hwnd !== 'string' && typeof hwnd !== 'number') {
       return { success: false, errorCode: 'ERR_INVALID_INPUT', error: 'Invalid window handle.' };
     }
     return captureScreen({ target: { windowHandle: String(hwnd) } });
   });
   ipcMain.handle('chat:read-aloud',(e,req)=>{
-    if(!fromMainWindow(e)||e.senderFrame!==win.webContents.mainFrame||typeof req?.id!=='string'||req.id.length>80)return false;
+    if(!fromMainWindow(e)||typeof req?.id!=='string'||req.id.length>80||typeof req?.text!=='string')return false;
     return readAloud.start('chat',req.text,error=>sendWindowMessage('chat:read-aloud-ended',{id:req.id,...(error&&{error})}));
   });
-  ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?readAloud.stop('chat'):false);
+  ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)?readAloud.stop('chat'):false);
   ipcMain.handle('chat:generate-title',(e,prompt)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?chatTitleGenerator.request(prompt,{reportDeferral:true}):null);
   ipcMain.on('chat:start', (e, req) => {
     if (!fromMainWindow(e) || !req || typeof req !== 'object' || Array.isArray(req)) return;
@@ -2104,17 +2126,17 @@ app.whenReady().then(() => {
       chatAbort = null;
     }
   });
-  ipcMain.on('window:hide', () => win && !win.isDestroyed() && win.hide());
-  ipcMain.on('window:minimize', () => win && !win.isDestroyed() && win.minimize());
-  ipcMain.on('window:toggle-maximize', () => {
-    if (!win || win.isDestroyed()) return;
+  ipcMain.on('window:hide', (e) => { if (fromMainWindow(e)) win.hide(); });
+  ipcMain.on('window:minimize', (e) => { if (fromMainWindow(e)) win.minimize(); });
+  ipcMain.on('window:toggle-maximize', (e) => {
+    if (!fromMainWindow(e)) return;
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
   });
-  ipcMain.handle('window:is-maximized', () => !!win && !win.isDestroyed() && win.isMaximized());
-  ipcMain.on('window:reset', resetWindowPosition);
-  ipcMain.on('window:resize', (_e, w, h) => {
-    if (!win || win.isDestroyed()) return;
+  ipcMain.handle('window:is-maximized', (e) => fromMainWindow(e) && win.isMaximized());
+  ipcMain.on('window:reset', (e) => { if (fromMainWindow(e)) resetWindowPosition(); });
+  ipcMain.on('window:resize', (e, w, h) => {
+    if (!fromMainWindow(e)) return;
     const nw = Number(w), nh = Number(h);
     if (!Number.isFinite(nw) || !Number.isFinite(nh)) return;
     const [bx, by] = win.getPosition();
@@ -2124,12 +2146,13 @@ app.whenReady().then(() => {
 
   let lastShortcutReg = { ok: true, failed: [], shortcuts: { ...DEFAULT_SHORTCUTS } };
 
-  ipcMain.handle('shortcuts:get', () => ({
+  ipcMain.handle('shortcuts:get', (e) => !fromMainWindow(e) ? { ok: false, error: 'Not allowed.' } : ({
     shortcuts: { ...appShortcuts },
     defaults: { ...DEFAULT_SHORTCUTS },
     failed: lastShortcutReg.failed,
   }));
-  ipcMain.handle('shortcuts:set', (_e, patch) => {
+  ipcMain.handle('shortcuts:set', (e, patch) => {
+    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     if (!patch || typeof patch !== 'object') return { ok: false, error: 'Invalid shortcut.' };
     const next = { ...appShortcuts };
     const changedKeys = [];
@@ -2163,7 +2186,8 @@ app.whenReady().then(() => {
     updateTrayMenu();
     return res;
   });
-  ipcMain.handle('shortcuts:reset', () => {
+  ipcMain.handle('shortcuts:reset', (e) => {
+    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     appShortcuts = { ...DEFAULT_SHORTCUTS };
     saveAppShortcuts();
     updateTrayMenu();
@@ -2343,6 +2367,14 @@ async function toggleTypingMode() {
       env: { ...process.env, AIMAGIC_HOOK_CS: csPath },
     }
   );
+  proc.stdin.on('error', () => {});
+  proc.on('error', () => {
+    if (typingProc === proc) {
+      typingProc = null;
+      updateTrayMenu();
+    }
+    showToast('Typing Mode failed.', 2500);
+  });
   proc.stdin.write(b64 + '\n');
   proc.stdin.end();
 

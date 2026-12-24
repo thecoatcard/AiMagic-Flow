@@ -435,9 +435,11 @@
           li.append(icon, state, label, time);
           this.list.append(li);
           row = this.rows[i] = { li, state, label, time };
+          if(step.kind==='skill')row.li.dataset.kind='skill';
+        }
+        if (row.label.textContent !== step.label) {
           row.label.textContent = step.label;
           row.label.title = step.label;
-          if(step.kind==='skill')row.li.dataset.kind='skill';
         }
         if (row.li.dataset.status !== step.status) {
           row.li.dataset.status = step.status;

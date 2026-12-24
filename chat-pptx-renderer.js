@@ -59,10 +59,12 @@ function codeKeywordsFor(language){
  if(/^(?:rs|rust)$/.test(lang))return CODE_KEYWORDS.rust;
  return null;
 }
+const CODE_TOKENS=/\/\/.*$|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\b\d+(?:\.\d+)?\b|[A-Za-z_$][\w$]*|./g;
+const PY_CODE_TOKENS=/\/\/.*$|\/\*.*?(?:\*\/|$)|#.*$|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\b\d+(?:\.\d+)?\b|[A-Za-z_$][\w$]*|./g;
 function codeRuns(value,colors,language='java'){
- const tokens=value.match(/\/\/.*$|\/\*.*?(?:\*\/|$)|#.*$|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\b\d+(?:\.\d+)?\b|[A-Za-z_$][\w$]*|./g)||[];
  const keywords=codeKeywordsFor(language);
  const isPy=/^(?:py|python|python3)$/i.test(String(language||'').trim());
+ const tokens=value.match(isPy?PY_CODE_TOKENS:CODE_TOKENS)||[];
  const runs=[];
  for(const token of tokens){
   const isComment=/^\/[/*]/.test(token)||(isPy&&/^#/.test(token));
