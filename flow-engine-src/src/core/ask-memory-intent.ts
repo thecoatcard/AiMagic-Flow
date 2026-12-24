@@ -9,14 +9,14 @@ const memoryCommand=/^(?:remember|forget|remind me|save (?:a |this |the )?note|n
 /** Restrictive action-level language wins; preserve remembered factual negation and quotations. */
 function deniesMemoryAction(question:string):boolean{
  const q=unquoted(command(question)).replace(/’/g,"'");const direct=memoryCommand.test(q),frame=direct||memoryFrame.test(q);
- const negation=/\b(?:do\s+not|don't|never|without|no\s+need\s+to|avoid)\s+(?:(?:ever|actually|please|any longer)\s+)?(access(?:ing)?|read(?:ing)?|retriev(?:e|ing)|us(?:e|ing)|show(?:ing)?|list(?:ing)?|recall(?:ing)?|sav(?:e|ing)|stor(?:e|ing)|record(?:ing)?|remember(?:ing)?|forget(?:ting)?|delet(?:e|ing)|remov(?:e|ing)|cancel(?:ling)?|write|writing)\b([^;,.!?]*)/gi;
+ const negation=/\b(?:do\s+not|don't|never|without|no\s+need\s+to|avoid)\s+(?:(?:ever|actually|please|any longer)\s+)?(?:(want|allow|permit)\s+you\s+to\s+)?(access(?:ing)?|read(?:ing)?|retriev(?:e|ing)|us(?:e|ing)|show(?:ing)?|display(?:ing)?|reveal(?:ing)?|expos(?:e|ing)|shar(?:e|ing)|includ(?:e|ing)|list(?:ing)?|recall(?:ing)?|sav(?:e|ing)|stor(?:e|ing)|record(?:ing)?|remember(?:ing)?|forget(?:ting)?|delet(?:e|ing)|remov(?:e|ing)|cancel(?:ling)?|write|writing)\b([^;,.!?]*)/gi;
  for(const m of q.matchAll(negation)){
-  const prefix=q.slice(0,m.index).trimEnd(),tail=m[2]!.trim(),verb=m[1]!;
+  const prefix=q.slice(0,m.index).trimEnd(),directed=!!m[1],tail=m[3]!.trim(),verb=m[2]!;
   // A first/third-person statement inside remembered content is a fact, not a command to Flow.
-  if(direct&&/\b(?:i|we|he|she|they)\s*$/i.test(prefix))continue;
-  if(memoryFrame.test(tail)||frame&&/\b(?:this|that|it|them|these|those|anything|any of (?:it|them))\b/i.test(tail)||direct&&!tail&&/^(?:sav|stor|record|remember|forget|delet|remov|cancel|write|writ)/i.test(verb))return true;
+  if(direct&&!directed&&/\b(?:i|we|he|she|they)\s*$/i.test(prefix))continue;
+  if(memoryFrame.test(tail)||frame&&/\b(?:this|that|it|them|these|those|anything|any of (?:it|them))\b/i.test(tail)||frame&&/^(?:any|all|none)$/i.test(tail)||direct&&!tail&&/^(?:sav|stor|record|remember|forget|delet|remov|cancel|write|writ)/i.test(verb))return true;
  }
- return frame&&/(?:^|[;,]|\bbut\b)\s*(?:please\s+)?no\s+(?:access to\s+)?(?:my\s+|saved\s+)?(?:notes?|reminders?|memory)\b/i.test(q);
+ return direct&&/(?:[;,]|\bbut\b)\s*not\s+as\s+(?:a\s+|my\s+)?note\b/i.test(q)||frame&&/(?:^|[;,]|\bbut\b)\s*(?:please\s+)?no\s+(?:access to\s+)?(?:my\s+|saved\s+)?(?:notes?|reminders?|memory)\b/i.test(q);
 }
 function positiveRecall(question:string):{notes:boolean,reminders:boolean,personal:boolean}{
  const q=unquoted(command(question)).trim();

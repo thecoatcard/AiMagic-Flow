@@ -108,18 +108,19 @@ test('gateway does not dispatch private context after delayed access token or re
 test('negative and quoted memory requests cannot authorize even one-turn private retrieval or mutation',async()=>{
   const {selectAskMemory,explicitMemoryIntent}=load('src/core/ask-memory-intent.ts');
   const records={now,notes:[{id:'fixture',text:'Java streams confidential fixture',at:now.toISOString()}],reminders:[],useNotes:false,allowExplicitMemory:true};
-  for(const question of ['Do not show my notes about Java streams','Explain the phrase my notes on Java streams; do not access them','Explain the phrase "show my notes about Java streams"','What does "my notes about Java streams" mean?','Show my notes about Java streams, but don’t access them']){
+  for(const question of ['Do not show my notes about Java streams','Explain the phrase my notes on Java streams; do not access them','Explain the phrase "show my notes about Java streams"','What does "my notes about Java streams" mean?','Show my notes about Java streams, but don’t access them','Show my notes about Java streams, but don’t reveal them','Show my notes about Java streams, but I do not want you to access them']){
     assert.deepEqual(selectAskMemory(question,records),{notes:[],reminders:[]},question);assert.deepEqual(selectAskMemory(question,{...records,useNotes:true}),{notes:[],reminders:[]},question);
     let sent='';await askFlow(question,records,{config:defaultConfig(),client:{generate:async(_s,user)=>{sent=user;return 'ordinary fixture answer';}}});assert.doesNotMatch(sent,/confidential fixture/,question);
   }
-  for(const question of ['Remember Java streams, but do not save this','Remember Java streams, but don’t store it','Remember Java streams, no need to save this','Forget all my saved notes, but do not delete anything']){
+  for(const question of ['Remember Java streams, but do not save this','Remember Java streams, but don’t store it','Remember Java streams, no need to save this','Remember Java streams, but I don’t want you to save it','Remember Java streams, but not as a note','Forget all my saved notes, but do not delete anything']){
     assert.equal(explicitMemoryIntent(question,now)?.kind,'answer',question);
     let calls=0;const out=await askFlow(question,records,{config:defaultConfig(),client:{generate:async()=>{calls++;return '{"action":"remember","text":"fixture"}';}}});assert.equal(out.kind,'answer');assert.equal(calls,0);
   }
   assert.deepEqual(selectAskMemory('Show my notes about Java streams',records).notes.map(n=>n.id),['fixture']);
   let outbound;await askFlow('Show my notes about Java streams',records,{config:defaultConfig(),client:{generate:async(_system,user,_signal,options)=>{outbound={user,search:options.search};return 'Java streams fixture';}}});assert.match(outbound.user,/confidential fixture/);assert.equal(outbound.search,false);
-  for(const q of ['Do not show my notes about Java streams','Explain the phrase my notes on Java streams; do not access them','Show my notes about Java streams, but don’t access them']){let calls=0;const result=await askFlow(q,records,{config:defaultConfig(),client:{generate:async()=>{calls++;return 'fixture';}}});assert.equal(result.kind,'answer');assert.equal(calls,0,q);}
+  for(const q of ['Do not show my notes about Java streams','Explain the phrase my notes on Java streams; do not access them','Show my notes about Java streams, but don’t access them','Show my notes about Java streams, but don’t reveal them','Show my notes about Java streams, but I do not want you to access them']){let calls=0;const result=await askFlow(q,records,{config:defaultConfig(),client:{generate:async()=>{calls++;return 'fixture';}}});assert.equal(result.kind,'answer');assert.equal(calls,0,q);}
   assert.deepEqual(explicitMemoryIntent('Remember that Java streams are lazy',now),{kind:'remember',text:'Java streams are lazy'});
   assert.deepEqual(explicitMemoryIntent('Remember that I do not save files in Downloads',now),{kind:'remember',text:'I do not save files in Downloads'});
+  assert.deepEqual(explicitMemoryIntent('Remember that I do not want to save my notes externally',now),{kind:'remember',text:'I do not want to save my notes externally'});
   assert.deepEqual(explicitMemoryIntent('Remember the phrase "do not save this"',now),{kind:'remember',text:'the phrase "do not save this"'});
 });
