@@ -7,6 +7,26 @@ const {createApprovals}=require('../flow-approvals');
 const {createComposioTools}=require('../flow-composio-tools');
 const {createAutoApprovalPolicy}=require('../flow-auto-approval');
 const settle=async()=>{for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r));};
+function manualProofClock(){
+ let now=1000,sequence=0;const timers=new Map();
+ const timing={
+  now:()=>now,
+  setTimeout:(fn,delay)=>{const id=++sequence;timers.set(id,{fn,at:now+delay});return id;},
+  clearTimeout:id=>timers.delete(id),
+ };
+ // Advance the production proof timer without depending on CPU load or
+ // how long the fixture's asynchronous settle() takes on Windows.
+ const advance=ms=>{
+  const target=now+ms;
+  for(;;){
+   const due=[...timers].filter(([,timer])=>timer.at<=target).sort((a,b)=>a[1].at-b[1].at||a[0]-b[0])[0];
+   if(!due)break;
+   const [id,timer]=due;now=timer.at;timers.delete(id);timer.fn();
+  }
+  now=target;
+ };
+ return {timing,advance};
+}
 const READ='GMAIL_FETCH_EMAILS', THREAD='GMAIL_GET_THREAD', SEARCH='NOTION_SEARCH', BLOCK='NOTION_LIST_BLOCK_CHILDREN', SEND='GMAIL_REPLY_TO_THREAD';
 const GITHUB='GITHUB_GET_REPOSITORY_CONTENT',GIT_LIST='GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER',GIT_GET='GITHUB_GET_REPOSITORY';
 const SHEET='GOOGLESHEETS_GET_VALUES', DRIVE='GOOGLEDRIVE_LIST_FILES', SHEET_ID='fixture-sheet-id';
@@ -289,44 +309,63 @@ test('Notion native query -> page ID -> block content, no text chat fallback',as
  await h.svc.end();
 });
 test('native interim speech does not silently authorize a read; absent speech refuses stale proposals',async()=>{
- const h=fixture({progressTiming:{publicProofWaitMs:15}});await h.svc.start();
- assert.equal(await h.discover(),undefined);await new Promise(r=>setTimeout(r,45));await settle();
- assert.equal(h.session().frames.find(f=>f.id==='discover').response.status,'not_run');assert.equal(h.requests.length,0);
- h.speak('Check my Gmail unread');await h.discover('d2');h.session().h.onTurnComplete();
- h.speak('Check my Gmail unread',false);await h.action('r2',READ,{query:'is:unread'});assert.equal(h.executes.length,0);assert.equal(h.cards.length,1);
- h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();assert.equal(h.session().frames.find(f=>f.id==='r2').response.status,'not_run');await h.svc.end();
+ const clock=manualProofClock(),h=fixture({progressTiming:{...clock.timing,publicProofWaitMs:15}});await h.svc.start();
+ try{
+  assert.equal(await h.discover(),undefined);assert.equal(h.requests.length,0);
+  clock.advance(14);await settle();
+  assert.equal(h.session().frames.some(f=>f.id==='discover'),false);assert.equal(h.requests.length,0);
+  clock.advance(1);await settle();
+  const denied=h.session().frames.filter(f=>f.id==='discover');
+  assert.equal(denied.length,1);assert.deepEqual(denied[0].response,{
+   status:'not_run',outcome:'not_done',confirmed:false,message:'No completed spoken app request was available. Ask the user to repeat the app request; no app discovery or action was run.',
+  });
+  assert.equal(h.requests.length,0);assert.equal(h.executes.length,0);assert.equal(h.cards.length,0);
+  h.speak('Check my Gmail unread');await h.discover('d2');
+  assert.equal(h.session().frames.filter(f=>f.id==='discover').length,1,'late speech must not resurrect expired discovery');
+  h.session().h.onTurnComplete();
+  h.speak('Check my Gmail unread',false);await h.action('r2',READ,{query:'is:unread'});assert.equal(h.executes.length,0);assert.equal(h.cards.length,1);
+  h.approvals.resolveFromUser(h.cards[0].id,'declined');await settle();assert.equal(h.session().frames.find(f=>f.id==='r2').response.status,'not_run');
+ }finally{await h.svc.end();}
 });
 test('early native app discovery waits for genuine finalized same-utterance Sheets speech and dispatches exactly once',async()=>{
- const h=fixture({searchOverride:q=>compactResult(q===CANONICAL_SHEET_QUERY?[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]:[GMAIL_PEOPLE])});
+ const clock=manualProofClock(),h=fixture({progressTiming:{...clock.timing,publicProofWaitMs:15},searchOverride:q=>compactResult(q===CANONICAL_SHEET_QUERY?[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]:[GMAIL_PEOPLE])});
  await h.svc.start();
- assert.equal(await h.discover('early','find Google Sheet for job applications'),undefined);
- assert.equal(h.requests.length,0);
- h.speak('Find my Google Sheet for job applications',false);await settle();assert.equal(h.requests.length,0);
- h.speak('Find my Google Sheet for job applications');await settle();
- const found=h.session().frames.find(f=>f.id==='early')?.response;assert.equal(found.discoveryStatus,'ready');assert.deepEqual(found.tools.map(x=>x.tool),[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]);
- await h.discover('early','find Google Sheet for job applications');assert.equal(h.requests.filter(r=>r.path.includes('/search?')).length,1);
- assert.equal(h.executes.length,0);assert.equal(h.cards.length,0);await h.svc.end();
+ try{
+  assert.equal(await h.discover('early','find Google Sheet for job applications'),undefined);
+  assert.equal(h.requests.length,0);
+  h.speak('Find my Google Sheet for job applications',false);await settle();assert.equal(h.requests.length,0);
+  clock.advance(14);await settle();
+  assert.equal(h.session().frames.some(f=>f.id==='early'),false);assert.equal(h.requests.length,0);
+  h.speak('Find my Google Sheet for job applications');await settle();
+  const found=h.session().frames.find(f=>f.id==='early')?.response;assert.equal(found.discoveryStatus,'ready');assert.deepEqual(found.tools.map(x=>x.tool),[SHEET_SEARCH,SHEET_NAMES,SHEET_VALUES]);
+  clock.advance(2);await settle();
+  await h.discover('early','find Google Sheet for job applications');assert.equal(h.requests.filter(r=>r.path.includes('/search?')).length,1);
+  assert.equal(h.session().frames.filter(f=>f.id==='early').length,1);
+  assert.equal(h.executes.length,0);assert.equal(h.cards.length,0);
+ }finally{await h.svc.end();}
 });
 test('unfinalized native app discovery cannot use public activity evidence, manual public review or late stale speech',async()=>{
  for(const cancel of ['provider','turn','end','owner','markerless']){
-  const h=fixture({progressTiming:{manualPublicReview:true,publicProofWaitMs:30,activityProofSettleMs:5}});await h.svc.start();
-  assert.equal(await h.discover('pending','Google Sheets find spreadsheet'),undefined);
-  if(cancel==='markerless'){
+  const clock=manualProofClock(),h=fixture({progressTiming:{...clock.timing,manualPublicReview:true,publicProofWaitMs:30}});await h.svc.start();
+  try{
+   assert.equal(await h.discover('pending','Google Sheets find spreadsheet'),undefined);
+   if(cancel==='markerless'){
     h.session().h.onVoiceActivity({phase:'start',offset_ms:1000});
     h.session().h.onTranscript({role:'input',text:'Find my Google Sheet',final:true,start_ms:1000,end_ms:2000});
     h.session().h.onVoiceActivity({phase:'end',offset_ms:2000});
-  } else {
+   } else {
     if(cancel==='provider')h.session().h.onToolCancel({call_ids:['pending']});
     if(cancel==='turn')h.session().h.onTurnComplete();
     if(cancel==='owner')h.change();
     if(cancel==='end')await h.svc.end();
     h.speak('Find my Google Sheet');
-  }
-  await new Promise(r=>setTimeout(r,80));await settle();
-  assert.equal(h.requests.length,0,cancel);assert.equal(h.executes.length,0,cancel);assert.equal(h.cards.length,0,cancel);
-  assert.equal(h.events.some(e=>e.type==='public-query-review'),false,cancel);
-  if(cancel==='markerless')assert.equal(h.session().frames.find(f=>f.id==='pending')?.response.status,'not_run');
-  await h.svc.end();
+   }
+   clock.advance(30);await settle();
+   clock.advance(500);await settle();
+   assert.equal(h.requests.length,0,cancel);assert.equal(h.executes.length,0,cancel);assert.equal(h.cards.length,0,cancel);
+   assert.equal(h.events.some(e=>e.type==='public-query-review'),false,cancel);
+   if(cancel==='markerless')assert.equal(h.session().frames.find(f=>f.id==='pending')?.response.status,'not_run');
+  }finally{await h.svc.end();}
  }
 });
 test('native write is reviewed exactly once despite repeated call id and equivalent new id',async()=>{
