@@ -1451,8 +1451,8 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
         }
         raw=JSON.stringify(parsed);layoutRepaired=true;
       }
-      if(slideRange&&(parsed.slides.length<slideRange.min||parsed.slides.length>slideRange.max))bad('deckCount');
       if(requestedCount!==null&&parsed.slides.length!==requestedCount)throw Object.assign(artifactError('FLOW_ARTIFACT_PLAN_INVALID','The presentation did not match the requested exact slide count.'),{planReason:'exact slide count ('+requestedCount+' required)',documentReason:'deckCount'});
+      if(slideRange&&(parsed.slides.length<slideRange.min||parsed.slides.length>slideRange.max))bad('deckCount');
       if(themedFormat(format)){const styled=applyArtifactTheme(parsed,format,prompt,chosen,customPalette);if(styled.theme!==parsed.theme||styled.customPalette){raw=JSON.stringify(styled);parsed=parsePlan(raw,format,{trustedPalette:true});}}
       if(format==='xlsx')validateWorkbookModelPlan(parsed,sheetCount);
       validatePlan?.(parsed);
