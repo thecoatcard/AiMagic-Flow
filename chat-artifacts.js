@@ -416,7 +416,7 @@ function comparisonScope(prompt,limit){
       jobReceipt&&/\bthank(?:s| you) for your interest\b/.test(text)&&/\b(?:application|applying)\b/.test(text);
   };
   const mail=[],rows=[];
-  let sheetId=null,tab=null,ambiguous=false,requested=false,returnedMessages=0,datesComplete=true,failureInfo=null;
+  let sheetId=null,tab=null,ambiguous=false,requested=false,returnedMessages=0,datesComplete=true,failureInfo=null,coverage=null;
   const sanitizeTabName=value=>String(value||'').replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim().slice(0,60);
   const permittedKeys=(a,keys)=>Object.keys(a).every(k=>keys.includes(k));
   const identity=/^(?:company|company name|employer|organization|organisation|customer|client|reference|application id|order id)$/i;
@@ -424,6 +424,7 @@ function comparisonScope(prompt,limit){
   return {
     ready:!!name&&!!query,
     getFailureInfo:()=>failureInfo,
+    getCoverage:()=>coverage,
     request(app){
       return app==='GMAIL'?JSON.stringify({query:gmailQuery,max_results:limit}):JSON.stringify({query:name,search_type:'name',max_results:5});
     },
@@ -551,17 +552,12 @@ function comparisonScope(prompt,limit){
       };
       const roles=header.map((v,i)=>/^(?:role|position|job title|title)$/i.test(v)?i:-1).filter(i=>i>=0);
       const references=header.map((v,i)=>/^(?:reference|application id|order id)$/i.test(v)?i:-1).filter(i=>i>=0);
-      const matched=new Set(),matchedMail=[],unmatchedMail=[],ambiguousMail=[];let unmatched=0,uncertain=0;
+      const matched=new Set(),matchedMail=[];let unmatched=0,uncertain=0;
       for(const [mailIndex,message] of messages.entries()){
         // A job-receipt candidate must name the actual employer in the
         // selected data, not merely a generic platform or coincidental ID.
         const candidates=rows.slice(1).map((row,i)=>({row,i})).filter(({row})=>(jobReceipt?employers:keys).some(index=>matchCell(row,index,message)));
-        if(!candidates.length){
-          unmatched++;
-          const {heading,text}=mail[mailIndex];
-          unmatchedMail.push({heading,text:text+'\nComparison status: Unmatched (no matching tracker row found)'});
-          continue;
-        }
+        if(!candidates.length){unmatched++;continue;}
         // Employer alone is not proof of the requested role, including when
         // other applications were not entered in the selected tracker.
         const byReference=candidates.filter(({row})=>references.some(index=>matchCell(row,index,message)));
@@ -583,19 +579,16 @@ function comparisonScope(prompt,limit){
         };
         if(verified.length===1)keep(verified[0]);
         else if(!jobReceipt&&candidates.length===1&&!roles.some(index=>normalize(candidates[0].row[index]))&&!references.some(index=>normalize(candidates[0].row[index])))keep(candidates[0]);
-        else{
-          uncertain++;
-          const {heading,text}=mail[mailIndex];
-          ambiguousMail.push({heading,text:text+'\nComparison status: Ambiguous (employer matched '+candidates.length+' tracker row(s); role or reference could not be uniquely confirmed)'});
-        }
+        else uncertain++;
       }
       const matches=[...matched].sort((a,b)=>a-b).map(i=>'Row '+(i+2)+'\t'+project(rows[i+1]));
-      const statusLines=[
-        ...unmatchedMail.map(item=>'Unmatched: '+item.heading+' (no matching row in tracker)'),
-        ...ambiguousMail.map(item=>'Ambiguous: '+item.heading+' (employer matched; role/reference unconfirmed)'),
-      ];
-      const limits=['Coverage: requested '+limit+' recent messages, provider returned '+returnedMessages+', '+mail.length+' relevant records verified and '+matchedMail.length+' matched. Unmatched messages: '+unmatched+'; ambiguous matches withheld: '+uncertain+'.', datesComplete?'Dated records sorted newest first within the bounded returned search results.':'Some message dates were missing or unverified; exact newest order cannot be confirmed.'];
-      return [...matchedMail,...unmatchedMail,...ambiguousMail,{heading:name+' / '+tab,text:['Row\t'+project(rows[0]),...matches,...statusLines,...limits].join('\n')}];
+      // Search candidates are not authoritative employment records until the
+      // requested tracker independently confirms employer and role/reference.
+      // Do not send unmatched/ambiguous subjects, IDs, dates or snippets to
+      // synthesis, even when the provider query returned receipt-like mail.
+      coverage={requested:limit,returned:returnedMessages,candidates:mail.length,matched:matchedMail.length,unmatched,ambiguous:uncertain};
+      const limits=['Coverage: requested '+limit+' recent messages, provider returned '+returnedMessages+', '+mail.length+' receipt-like candidates and '+matchedMail.length+' verified matches. Unmatched candidates: '+unmatched+'; ambiguous candidates: '+uncertain+'. Unconfirmed message details withheld.', datesComplete?'Dated records sorted newest first within the bounded returned search results.':'Some message dates were missing or unverified; exact newest order cannot be confirmed.'];
+      return matches.length?[...matchedMail,{heading:name+' / '+tab,text:['Row\t'+project(rows[0]),...matches,...limits].join('\n')}]:[];
     }
   };
 }

@@ -130,7 +130,11 @@ async function runAppComparison({prompt,signal,chatId,isCurrent=()=>!signal?.abo
     next=permit.receipt;
   }
   const evidence=scope.evidence();
-  if(!evidence.length)return result('no_matches','No verified matching messages and rows were found in the uniquely named spreadsheet.');
+  if(!evidence.length){
+    const coverage=scope.getCoverage?.();
+    const detail=coverage?' Gmail returned '+coverage.returned+' bounded candidates; '+coverage.unmatched+' were unmatched and '+coverage.ambiguous+' were ambiguous after filtering. Unconfirmed message details were withheld.':'';
+    return result('no_matches','No verified matching messages and rows were found in the uniquely named spreadsheet.'+detail);
+  }
   return {status:'ok',evidence};
 }
 module.exports={runAppComparison,scopedComparisonRead,safeComparisonText};
