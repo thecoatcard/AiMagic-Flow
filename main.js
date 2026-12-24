@@ -208,7 +208,7 @@ function invalidateEngineIdentityForRefresh(){
   generatedFiles.clear();artifactOpener.clear();files.clearLongCheckpoints();
 }
 function resetEngineOwner(){
-  verifiedEngineIdentity=null;engineOwnerSession.revoke();
+  verifiedEngineIdentity=null;engineOwnerSession.revoke();preparedChat?.clear();
   flowEngine?.resetSession();quickAsk?.cancelAll();quickAskPanel?.reset();readAloud.stop();void liveVoiceService?.end('account-change');
   clearPrivateToast();stopTypingMode();
 }
@@ -226,7 +226,7 @@ async function verifyRestoredEngineIdentity(){
 let ownerDrainInFlight=null;
 function syncEngineOwner(){
   const previous=engineOwnerSession.capture(),next=engineOwnerSession.sync();
-  if(previous!==next){flowEngine?.resetSession();if(next){try{engineOwnerStore.cleanupInterruptedExports(next);}catch{showToast("An interrupted private export could not be cleaned safely. Review the selected export folder.");}}}
+  if(previous!==next){flowEngine?.resetSession();if(next){void artifactOpener?.sweep();try{engineOwnerStore.cleanupInterruptedExports(next);}catch{showToast("An interrupted private export could not be cleaned safely. Review the selected export folder.");}}}
   flowEngine?.refreshOwner?.();
   if(!next&&hasGatewayAuth()&&verifiedEngineIdentity&&engineOwnerSession.hasEffects()&&!ownerDrainInFlight){
     ownerDrainInFlight=engineOwnerSession.drain().finally(()=>{
@@ -452,9 +452,26 @@ function artifactStoreFor(lease){
 const generatedFiles = {
   card:id=>artifactStoreFor(privateWorkflows.currentLease()).card(id),
   read:id=>artifactStoreFor(privateWorkflows.currentLease()).read(id),
+  receipt:(id,expected)=>artifactStoreFor(privateWorkflows.currentLease()).receipt(id,expected),
+  bundleProof:id=>artifactStoreFor(privateWorkflows.currentLease()).bundleProof(id),
+  reservePublication:()=>artifactStoreFor(privateWorkflows.currentLease()).reservePublication(),
   clear:()=>{artifactStores=new WeakMap();},
 };
-const artifactOpener = createArtifactOpener({store:generatedFiles,getWindow:()=>win,getGeneration:()=>engineOwnerSession.capture(),root:path.join(app.getPath('userData'),'artifact-open-cache-v2'),openPath:file=>shell.openPath(file)});
+const artifactOpener = createArtifactOpener({store:generatedFiles,getWindow:()=>win,getGeneration:()=>engineOwnerSession.capture(),
+  captureOwner:()=>engineOwnerSession.capture(),isOwnerCurrent:lease=>engineOwnerSession.isCurrent(lease),
+  getJournal:lease=>{const vault=privateWorkflows.bind(lease);return {get:()=>vault.get('artifact-open-journal','open-copies-v1'),put:entries=>vault.put('artifact-open-journal','open-copies-v1',entries)};},
+  effect:(lease,current,work)=>engineOwnerSession.effect(()=>engineOwnerSession.isCurrent(lease)&&current(),work),
+  root:path.join(app.getPath('userData'),'artifact-open-cache-v2'),openPath:file=>shell.openPath(file)});
+async function verifyArtifactReceipt(lease,id,expected){
+  try{
+    const store=artifactStoreFor(lease),proof=expected||store.bundleProof(id);
+    if(!proof||proof.id!==id||!proof.sha256||!proof.planDigest||!proof.manifestDigest)return null;
+    const receipt=store.receipt(id,{sha256:proof.sha256,planDigest:proof.planDigest,requirementsDigest:proof.requirementsDigest,manifestDigest:proof.manifestDigest});
+    const record=await store.read(id);
+    if(!engineOwnerSession.isCurrent(lease)||!receipt||!record||record.card?.id!==id||record.validation?.sha256!==receipt.sha256||record.planDigest!==receipt.planDigest||record.requirementsDigest!==receipt.requirementsDigest||record.manifestDigest!==receipt.manifestDigest||record.bytes?.length!==receipt.bytes||require('crypto').createHash('sha256').update(record.bytes).digest('hex')!==receipt.sha256||!store.receipt(id,receipt))return null;
+    return {card:record.card,proof:{id,sha256:receipt.sha256,planDigest:receipt.planDigest,manifestDigest:receipt.manifestDigest,...(receipt.requirementsDigest&&{requirementsDigest:receipt.requirementsDigest})},bytes:record.bytes};
+  }catch{return null;}
+}
 const skills = createSkills({
   getAccount: () => String(approvalAccount()||''),
   isSignedIn: () => hasGatewayAuth() && !signingOut,
@@ -797,7 +814,7 @@ function getCaptureManager() {
   return captureManager;
 }
 
-// â”€â”€ Window Bounds Persistence & Multi-Monitor Clamping â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Window Bounds Persistence & Multi-Monitor Clamping ───────────────────────
 
 function getDefaultBounds() {
   const { workArea } = screen.getPrimaryDisplay();
@@ -901,12 +918,12 @@ function updateTrayMenu() {
   if (!tray || tray.isDestroyed()) return;
   const openAtLogin = app.getLoginItemSettings().openAtLogin;
   const typingActive = !!typingProc;
-  tray.setToolTip(typingActive ? 'AiMagic Flow â€” Typing Mode ON' : `AiMagic Flow â€” Ready (${appShortcuts.toggleWindow})`);
+  tray.setToolTip(typingActive ? 'AiMagic Flow — Typing Mode ON' : `AiMagic Flow — Ready (${appShortcuts.toggleWindow})`);
   const menu = Menu.buildFromTemplate([
     { label: `Show / Hide AiMagic Flow (${appShortcuts.toggleWindow})`, click: toggleWindow },
-    { label: 'AiMagic Flow Settings & Dictationâ€¦', click: () => flowEngine?.openSettings() },
+    { label: 'AiMagic Flow Settings & Dictation…', click: () => flowEngine?.openSettings() },
     { label: 'Copy Last Dictation', click: () => flowEngine?.copyLastDictation() },
-    { label: 'Review Answer or Reminderâ€¦', click: async () => {
+    { label: 'Review Answer or Reminder…', click: async () => {
       try {
         if (!await flowEngine?.reviewCard()) showToast('No answer or reminder to review.');
       } catch (error) {
@@ -944,7 +961,7 @@ function createTray() {
   updateTrayMenu();
 }
 
-// â”€â”€ Main Window â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Main Window ──────────────────────────────────────────────────────────────
 
 function createWindow() {
   if (win && !win.isDestroyed()) return win;
@@ -1268,7 +1285,9 @@ liveVoiceService = createLiveVoiceService({
     if(!engineOwnerSession.isCurrent(lease)||!finalizedEventId)throw Error('Verified finalized speech required.');
     const historyRunId=require('crypto').randomUUID(),historyAssistantMessageId=require('crypto').randomUUID();
     const input=historyStore.bindVoiceRun(lease,{chatId:conversationId,voiceChatId:chatId,eventId:finalizedEventId,runId:historyRunId,assistantMessageId:historyAssistantMessageId});
-    await startChat({prompt:input.text,requestId,conversationId,historyRunId,historyUserMessageId:input.id,historyAssistantMessageId},null,{chatId,controller,active,emit,setSpeechAllowed});
+    const token=preparedChat.prepare(lease,{prompt:input.text,conversationId,historyRunId,historyUserMessageId:input.id,historyAssistantMessageId});
+    const bound=preparedChat.consume(lease,token);
+    await startChat({...bound.request,requestId},null,{chatId,controller,active,emit,setSpeechAllowed},bound.bindingDigest);
   },
   shouldUseWorkflow:(text,history)=>!isBareChatGreeting({text,history}),
   workflowReviewCount:chatId=>flowApprovals.listPending().filter(p=>voiceWorkflowChatIds.get(p.chatId)===chatId).length,
@@ -1332,20 +1351,22 @@ const chatTitleGenerator = require('./chat-title').createGenerator({
 });
 const toolContinuations = new Map();
 const continuationIntent = text => /^(?:(?:yeah|yes|ok(?:ay)?|sure)[,\s]+)?(?:please\s+)?(?:continue|keep going|carry on|finish (?:it|the rest)|resume)(?:\s+please)?[.!?]*$/i.test(String(text||'').trim());
+const preparedChat=require('./flow-prepared-chat').createPreparedChat({session:engineOwnerSession,historyStore,privateWorkflows,prepareImage:prepareAiImagePayload,prepareVisual:prepareVisualRegeneration});
 const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
+  requirePrepared:true,
   session:engineOwnerSession,historyStore,privateWorkflows,
-  verifyArtifact:async(lease,id)=>{try {const store=artifactStoreFor(lease),card=store.card(id),record=await store.read(id);return engineOwnerSession.isCurrent(lease)&&card&&record?.bytes?.length?card:null;}catch{return null;}},
-  runRuntime:(req,host)=>{if(host.voice&&require('./flow-schedule-intent').scheduleIntent(req.prompt)){const hint=require('./flow-schedule-intent').validateScheduleHint(req.prompt);if(!hint.ambiguousClock)host.emit('chat:task-preview',require('./flow-schedule-intent').scheduleText(req.prompt));host.emit('chat:done',hint.ambiguousClock?hint.reason:'Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');return;}return startChatRuntime(req,null,host.voice,{...host,controller:{signal:host.signal,abort:host.abort}});},
+  verifyArtifact:verifyArtifactReceipt,
+  runRuntime:(req,host)=>{if(req.artifactResumeOnly===true){host.emit('chat:done','This older document checkpoint cannot be verified as the original protected run. No new model request or file write was started.');return;}if(host.voice&&require('./flow-schedule-intent').scheduleIntent(req.prompt)){const hint=require('./flow-schedule-intent').validateScheduleHint(req.prompt);if(!hint.ambiguousClock)host.emit('chat:task-preview',require('./flow-schedule-intent').scheduleText(req.prompt));host.emit('chat:done',hint.ambiguousClock?hint.reason:'Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');return;}return startChatRuntime(req,null,host.voice,{...host,controller:{signal:host.signal,abort:host.abort}});},
   stream:streamFlowChat,lookupStatus:params=>fetchFlowRecoveryStatus({...requireSignedInGatewayAuth(),...params}),recoverText:recoverFlowText,
 });
-async function startChat(req,quick=null,voice=null){
+async function startChat(req,quick=null,voice=null,bindingDigest=null){
   if(quick)return startChatRuntime(req,quick,voice);
   const lease=engineOwnerSession.capture(),controller=voice?.controller||new AbortController();
   const emit=(channel,value)=>{if(!engineOwnerSession.isCurrent(lease)||historyStore.isTombstoned(lease,req.historyRunId,req.conversationId))return;if(voice){if(voice.active())voice.emit(channel,value);}else sendWindowMessage(channel,{requestId:req.requestId,value});};
   try{
     const row=historyStore.input(lease,req.conversationId,req.historyUserMessageId,req.historyRunId,req.historyAssistantMessageId);
-    if(!row||row.text!==req.prompt||row.attachmentCount!==(Array.isArray(req.attachments)?Math.min(req.attachments.length,4):undefined)||Boolean(row.visualRepair)!==Boolean(req.visualRepair))throw Error('Protected request mismatch.');
-    await protectedHostWorkflow({lease,chatId:req.conversationId,runId:req.historyRunId,userMessageId:req.historyUserMessageId,assistantMessageId:req.historyAssistantMessageId,request:req,prompt:row.text,signal:controller.signal,emit,pureModel:!req.imageData&&!req.attachments&&!req.visualRepair&&isBareChatGreeting({text:row.text}),voice,abort:()=>controller.abort()});
+    if(!bindingDigest||!row||row.text!==req.prompt||row.attachmentCount!==(Array.isArray(req.attachments)?Math.min(req.attachments.length,4):undefined)||Boolean(row.visualRepair)!==Boolean(req.visualRepair))throw Error('Protected request mismatch.');
+    await protectedHostWorkflow({lease,chatId:req.conversationId,runId:req.historyRunId,userMessageId:req.historyUserMessageId,assistantMessageId:req.historyAssistantMessageId,request:req,prompt:row.text,signal:controller.signal,emit,preparedDigest:bindingDigest,pureModel:!req.imageData&&!req.attachments&&!req.visualRepair&&isBareChatGreeting({text:row.text}),voice,abort:()=>controller.abort()});
   }catch{emit('chat:error',{message:'Protected request or its result could not be verified. No automatic retry was attempted.',retrySafe:false});}
 }
 async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId, visualRepair, artifactResumeOnly }, quick = null, voice = null, host = null) {
@@ -1422,7 +1443,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
   // Stay inside the backend caps: last 40 turns and 256 KiB of history, 16 KiB system, 48 KiB text.
   const prompt = clipUtf8(rawPrompt, CHAT_LIMITS.text);
   const promptPolicy = {skillGuidance:skillReceipts.remember(skills.guidanceDetails(prompt,undefined,{mode:quick?'quick':'chat'})),catalog:skills.catalogNote(prompt),preference:rawSystemInstruction ? clipUtf8(rawSystemInstruction, 4096) : ''};
-  const buildSystemInstruction = (...notes) => composeAssistantInstruction({...promptPolicy,notes:quick||notes.some(n=>typeof n==='string'&&n.startsWith('READ-ONLY EXPORT:'))?notes:[CHAT_VISUAL_NOTE, wantsSvgSource(prompt) ? 'SVG SOURCE REQUEST: The current user explicitly requested SVG source. Output an svg code fence instead of a rendered vector for that request.' : 'SVG VIEW ONLY: For a requested visual, use a chart fence for verified numerical data (renders SVG), or flow-svg for static diagrams and illustrations. Mermaid is a complex-layout fallback or explicit format choice. Do not output raw svg source or duplicate source.',...notes]});
+  const buildSystemInstruction = (...notes) => composeAssistantInstruction({...promptPolicy,notes:quick||notes.some(n=>typeof n==='string'&&n.startsWith('READ-ONLY EXPORT:'))?notes:[...(host?.contextPolicy?[host.contextPolicy]:[]), CHAT_VISUAL_NOTE, wantsSvgSource(prompt) ? 'SVG SOURCE REQUEST: The current user explicitly requested SVG source. Output an svg code fence instead of a rendered vector for that request.' : 'SVG VIEW ONLY: For a requested visual, use a chart fence for verified numerical data (renders SVG), or flow-svg for static diagrams and illustrations. Mermaid is a complex-layout fallback or explicit format choice. Do not output raw svg source or duplicate source.',...notes]});
   const allTurns = [];
   if (Array.isArray(history)) {
     for (const item of history) {
@@ -1651,7 +1672,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
       // Stable owner + conversation identity lets the same explicitly retried
       // request resume after restart; generation/current guards ensure an
       // in-flight old session can never read or write another account's vault.
-      const resumeScope=()=>current()&&continuationKey?JSON.stringify([privateWorkflows.ownerKey(usageOwner),usageOwner.installationId,conversationId]):null;
+      const resumeScope=()=>current()&&continuationKey?JSON.stringify([privateWorkflows.ownerKey(usageOwner),usageOwner.installationId,conversationId,host?.runId??null]):null;
       const runVault=privateWorkflows.bind(usageOwner),runStore=artifactStoreFor(usageOwner);
       const initialScope=resumeScope();
       const checkpointStore=initialScope?{
@@ -1661,7 +1682,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
       }:null;
       const bundle=createArtifactBundle({deliverables:format.deliverables,formats:format.formats,scope:initialScope,currentScope:resumeScope,prompt,store:runStore,signal,onStage:(label,task,s)=>telemetry.trackTool(label,task,s)});
       cards.push(...bundle.reusedCards);
-      const documentStore={create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>{if(!current())throw Object.assign(Error('Private session changed.'),{name:'AbortError'});if(ext==='xlsx'&&format.source==='history')files.validateExactHistoryWorkbook(raw,prompt,evidence);return runStore.create(files.annotateArtifactLimitations(raw,ext,prompt),ext,opts);},opts?.signal)};
+      const documentStore={reservePublication:()=>runStore.reservePublication(),receipt:(id,expected)=>runStore.receipt(id,expected),bundleProof:id=>runStore.bundleProof(id),create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>{if(!current())throw Object.assign(Error('Private session changed.'),{name:'AbortError'});if(ext==='xlsx'&&format.source==='history')files.validateExactHistoryWorkbook(raw,prompt,evidence);return runStore.create(files.annotateArtifactLimitations(raw,ext,prompt),ext,opts);},opts?.signal)};
       let detailedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[],researchResult=null;
       const localNewsPlan=()=>{
         const selected=skills.guidanceDetails(prompt,'pptx').entries.find(x=>x.id==='anthropic-pptx');
@@ -1780,7 +1801,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
             const usage=normalizeUsage(result.usage);
             if(usage)flowEngine.recordUsage(usage,usageOwner);
             cards.push(result.card);
-            if(result.longDocument?.targetMet===false){const [min,max]=result.longDocument.targetPages;pageTargetNotes.push('The complete PDF is '+result.longDocument.actualPages+' pages (requested '+min+(max===min?'':'â€“'+max)+'). No filler was added and no content was removed to force pagination.');}
+            if(result.longDocument?.targetMet===false){const [min,max]=result.longDocument.targetPages;pageTargetNotes.push('The complete PDF is '+result.longDocument.actualPages+' pages (requested '+min+(max===min?'':'–'+max)+'). No filler was added and no content was removed to force pagination.');}
           }
           bundle.remember(cards.at(-1));
         }
@@ -2252,6 +2273,7 @@ app.whenReady().then(() => {
   };
   ipcMain.handle('history:chat-list',(e,options,revision)=>historyCall(e,revision,lease=>historyStore.list(lease,options)));
   ipcMain.handle('history:chat-page',(e,id,options,revision)=>historyCall(e,revision,lease=>historyStore.page(lease,id,options)));
+  ipcMain.handle('history:chat-prepare',(e,request,revision)=>historyCall(e,revision,lease=>preparedChat.prepare(lease,request)));
   ipcMain.handle('history:chat-recover',async(e,request,revision)=>{
     if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(revision)||hasActiveRun({generation:sessionGuard.current()})||!request||typeof request!=='object')return {ok:false};
     const lease=engineOwnerSession.capture();
@@ -2264,7 +2286,9 @@ app.whenReady().then(() => {
     if(Array.isArray(op?.messages))for(const message of op.messages){
       if(message?.role!=='user'||message?.run?.state!=='running'||message?.run?.seq!==1||Object.keys(message.run).some(key=>!['id','assistantMessageId','state','seq','startedAt','reportedActions'].includes(key))||message.run.reportedActions!==0||typeof message.run.id!=='string'||!/^[a-f0-9-]{36}$/i.test(message.run.id)||typeof message.run.assistantMessageId!=='string'||!/^[a-f0-9-]{36}$/i.test(message.run.assistantMessageId)||message.voiceCommit||message.voiceTurn||message.fileIds||message.sources||message.activity||message.quote||message.artifactRecovery)throw Error('Authoritative history projection required.');
     }
-    return historyStore.commit(lease,op);
+    const result=historyStore.commit(lease,op);
+    if(op?.delete===true)for(const [id,run] of activeRuns)if(run.conversationId===op.chatId&&run.generation===sessionGuard.current())abortRun(id);
+    return result;
   }));
   const privateArtifactCall=(e,revision,fn,failed=null)=>{
     if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(revision))return failed;
@@ -2280,11 +2304,11 @@ app.whenReady().then(() => {
     if(artifactDownloadBusy)return {ok:false,error:'Another file is being saved.'};artifactDownloadBusy=true;
     try{
       if(!win||!win.isFocused()||!win.isVisible())return {ok:false};
-      const card=store.card(id);if(!card)return {ok:false,error:'This generated file is no longer available.'};
+      const initial=await verifyArtifactReceipt(lease,id);const card=initial?.card;if(!card)return {ok:false,error:'This generated file is no longer available or its receipt cannot be verified.'};
       const result=await dialog.showSaveDialog(win,{defaultPath:path.join(app.getPath('downloads'),card.name),filters:[{name:card.format.toUpperCase(),extensions:[card.format]}]});
       if(result.canceled||!engineOwnerSession.isCurrent(lease))return {ok:false,cancelled:true};
       const target=result.filePath;if(typeof target!=='string'||!path.isAbsolute(target)||path.extname(target).toLowerCase()!=='.'+card.format)return {ok:false,error:'Choose a filename with the original file extension.'};
-      const artifact=await store.read(id);if(!artifact||!engineOwnerSession.isCurrent(lease))return {ok:false,cancelled:true};
+      const artifact=await verifyArtifactReceipt(lease,id,initial.proof);if(!artifact||!engineOwnerSession.isCurrent(lease))return {ok:false,cancelled:true};
       await engineOwnerStore.exportOwned(lease,target,artifact.bytes,{noReplace:true});
       return engineOwnerSession.isCurrent(lease)?{ok:true}:{ok:false,cancelled:true};
     }catch(error){return {ok:false,error:'Could not save the generated file. Choose a new filename and try again.'};}
@@ -2424,7 +2448,11 @@ app.whenReady().then(() => {
       if(typeof req.requestId==='string'&&req.requestId.length<=128)sendWindowMessage('chat:error',{requestId:req.requestId,value:{message:'Account identity changed or is unverified. No request was started.',retrySafe:false}});
       return;
     }
-    startChat(req);
+    try{
+      if(Object.keys(req).some(key=>!['ownerRevision','preparedId','requestId'].includes(key)))throw Error('Prepared request token required.');
+      const lease=engineOwnerSession.capture(),bound=preparedChat.consume(lease,req.preparedId);
+      startChat({...bound.request,requestId:req.requestId},null,null,bound.bindingDigest);
+    }catch{if(typeof req.requestId==='string')sendWindowMessage('chat:error',{requestId:req.requestId,value:{message:'Protected request could not be verified. No request was started.',retrySafe:false}});}
   });
   ipcMain.on('chat:stop', (e, target) => {
     if (!fromMainWindow(e)) return;
@@ -2557,7 +2585,7 @@ app.whenReady().then(() => {
   })();
 });
 
-// â”€â”€ Toast Overlay (non-focusable, click-through) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Toast Overlay (non-focusable, click-through) ──────────────────────────────
 
 function ensureToastWindow() {
   if (toastWin && !toastWin.isDestroyed()) return toastWin;
@@ -2653,7 +2681,7 @@ function showToast(message, autoHideMs = 2500) {
   } else sendMsg();
 }
 
-// â”€â”€ Trigger-Based Typing Mode (Alt+T toggles) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Trigger-Based Typing Mode (Alt+T toggles) ────────────────────────────────
 
 function stopTypingMode() {
   if (typingProc) {
@@ -2740,7 +2768,7 @@ async function toggleTypingMode() {
   });
 }
 
-// â”€â”€ Quick MCQ Solver (Alt+M) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Quick MCQ Solver (Alt+M) ──────────────────────────────────────────────────
 
 let mcqInFlight = false;
 
@@ -2768,7 +2796,7 @@ async function solveMcqFromScreen() {
       return;
     }
 
-    showToast('Solving MCQsâ€¦', 0);
+    showToast('Solving MCQs…', 0);
 
     const mcqPrompt =
       'Read the multiple choice question(s) visible in the screenshot and return ONLY the correct answer(s), with zero explanation or preamble.\n' +
@@ -2804,7 +2832,7 @@ async function solveMcqFromScreen() {
   }
 }
 
-// â”€â”€ Quick Coding Solver (Alt+C) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Quick Coding Solver (Alt+C) ───────────────────────────────────────────────
 
 let codingInFlight = false;
 
@@ -2833,12 +2861,12 @@ async function solveCodingFromScreen() {
       return;
     }
 
-    showToast('Solving codeâ€¦', 0);
+    showToast('Solving code…', 0);
 
     const codingPrompt =
       'Analyze the coding problem visible in the screenshot.\n' +
-      'IMPORTANT â€” PARTIAL / TRUNCATED QUESTION HANDLING: If only half or part of the problem is visible (e.g., scrolled mid-way, cut-off text, or only the function signature / starter code / sample test cases are shown), smartly infer and predict the complete problem requirements from all visible clues (problem title, partial description, function/class signature, parameter names/types, constraints, and sample inputs/outputs) before solving.\n' +
-      'OUTPUT RULES â€” follow strictly:\n' +
+      'IMPORTANT — PARTIAL / TRUNCATED QUESTION HANDLING: If only half or part of the problem is visible (e.g., scrolled mid-way, cut-off text, or only the function signature / starter code / sample test cases are shown), smartly infer and predict the complete problem requirements from all visible clues (problem title, partial description, function/class signature, parameter names/types, constraints, and sample inputs/outputs) before solving.\n' +
+      'OUTPUT RULES — follow strictly:\n' +
       '1. Output ONLY the complete, working, executable code.\n' +
       '2. Match the programming language and exact starter function/class signature visible on screen.\n' +
       '3. ZERO comments anywhere in the code (no //, /* */, #, --, <!-- -->).\n' +

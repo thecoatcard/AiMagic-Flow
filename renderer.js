@@ -922,10 +922,13 @@ async function chatSend(visualRepair=null) {
   resizeChatInput();
   inputEl.focus();
 
-  const historyToSend = !visualRepair&&chatHistory.length > 0 ? chatHistory.slice(-20).map(({role,text})=>({role,text})) : undefined;
   chatHistory.push(entry);historySendPending=true;
   const saving=saveChatHistory({scopeNew:true}),submittedChat=activeConversationId;let saved=false;try{saved=await saving;}finally{historySendPending=false;}
   if(!saved||acctSession?.privateStorageRevision!==ownerRevision||activeConversationId!==submittedChat){showComposerError('Request was not sent because protected history could not be saved.');return;}
+  historySendPending=true;let prepared;
+  try{prepared=await window.api.historyPrepare(ownerRevision,{historyRunId:runId,historyUserMessageId:entry.id,historyAssistantMessageId:assistantMessageId,prompt:rawPrompt||CHAT_DEFAULT_PROMPT,conversationId:submittedChat,imageData:attachedImage,...(attachments&&{attachments}),...(visualRepair&&{visualRepair}),...(resumeOnly&&{artifactResumeOnly:true})});}
+  catch{}finally{historySendPending=false;}
+  if(!prepared?.ok||!prepared.value||acctSession?.privateStorageRevision!==ownerRevision||activeConversationId!==submittedChat){showComposerError('Protected request could not be prepared. No request was started.');return;}
   composerDraftCache.delete(activeConversationId);
   unsentAttachmentMeta = [];
   setPendingRun({id:activeConversationId,owner:historyOwner,history:chatHistory,entry,assistantMessageId,rows:null});
@@ -940,17 +943,7 @@ async function chatSend(visualRepair=null) {
   chatStreamQuote = null;
   chatStreamEl = chatAppendBubble('ai', '', true, undefined, undefined, undefined, undefined, window.FlowSvgSourceIntent?.wantsSvgSource(displayText) === true, window.FlowSvgSourceIntent?.wantsMermaidSource(displayText) === true);
 
-  window.api.startChat({
-    ownerRevision,historyRunId:runId,historyUserMessageId:entry.id,historyAssistantMessageId:assistantMessageId,
-    prompt: rawPrompt || CHAT_DEFAULT_PROMPT,
-    conversationId: activeConversationId,
-    systemInstruction: visualRepair?undefined:CHAT_SYSTEM_INSTRUCTION,
-    history: historyToSend,
-    imageData: attachedImage,
-    ...(attachments ? { attachments } : {}),
-    ...(visualRepair ? {visualRepair} : {}),
-    ...(resumeOnly ? {artifactResumeOnly:true} : {}),
-  });
+  window.api.startChat({ownerRevision,preparedId:prepared.value});
   fileComposer.clear();
   unsentAttachmentMeta = [];
 

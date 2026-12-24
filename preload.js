@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('api', {
   historyList:(revision,options)=>invokeArtifact('history:chat-list',revision,options),
   historyPage:(revision,id,options)=>invokeArtifact('history:chat-page',revision,id,options),
   historyCommit:(revision,op)=>invokeArtifact('history:chat-commit',revision,op),
+  historyPrepare:(revision,request)=>invokeArtifact('history:chat-prepare',revision,request),
   historyRecover:(revision,request)=>invokeArtifact('history:chat-recover',revision,request),
   status: () => ipcRenderer.invoke('auth:status'),
   gatewayStatus: () => ipcRenderer.invoke('gateway:status'),

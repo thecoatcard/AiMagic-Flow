@@ -101,3 +101,24 @@ test('read-only resume restores exact missing UI output from complete local boun
  terminalFail=false;assert.equal((await run.resume(f.args)).state,'completed');assert.equal(calls.filter(c=>c==='POST').length,1);
  assert.equal(f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).id,f.args.assistantMessageId);assert.equal(f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).text,text);
 });
+test('original run recovers missing local native verification only, preserving validated synthesis and terminal sibling',async t=>{
+ const f=fixture(t),artifactId=randomUUID(),proof={id:artifactId,sha256:'a'.repeat(64),planDigest:'b'.repeat(64),manifestDigest:'c'.repeat(64)};
+ const original=f.privateWorkflows.workflowStore;let crash=true,runtimeCalls=0,localReads=0;
+ const wrapped={...f.privateWorkflows,workflowStore:{load:original.load,compareAndSet:(lease,id,revision,value)=>{
+  if(crash&&value.lastEvent?.stepId==='verify-artifacts'&&value.lastEvent.state==='validated'){crash=false;throw Error('simulated crash before durable native verification receipt');}
+  return original.compareAndSet(lease,id,revision,value);
+ }}};
+ const verifyArtifact=async(_lease,id,expected)=>{assert.equal(id,artifactId);localReads++;if(expected)assert.deepEqual(expected,proof);return {card:{id},proof};};
+ const run=f.make(async(_req,host)=>{runtimeCalls++;host.emit('chat:file',{id:artifactId});host.emit('chat:done','Generated file');},{privateWorkflows:wrapped,verifyArtifact});
+ await assert.rejects(run(f.args));const before=original.load(f.lease,f.args.runId).value;assert.equal(before.steps['host-request'].state,'validated');assert.equal(before.steps['verify-terminal'].state,'validated');assert.equal(before.steps['verify-artifacts'].state,'dispatching');
+ const readBefore=localReads;assert.equal((await run.resume(f.args)).state,'completed');
+ const after=original.load(f.lease,f.args.runId).value;assert.equal(after.steps['verify-terminal'].attempt.id,before.steps['verify-terminal'].attempt.id);assert.equal(after.steps['host-request'].attempt.id,before.steps['host-request'].attempt.id);assert.equal(runtimeCalls,1);assert.ok(localReads>readBefore);assert.equal(after.steps['verify-artifacts'].state,'validated');
+ assert.deepEqual(f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).fileIds,[artifactId]);
+});
+test('restart cannot recover a previous contextual response after context proof is gone, even when saved terminal journal exists',async t=>{
+ const f=fixture(t,{prompt:'continue',prior:[{id:randomUUID(),role:'model',text:'Prior contextual record'}]});
+ const proxy={...f.historyStore,projectTerminal:()=>{throw Error('simulated crash');}};
+ const run=f.make(async(_req,host)=>host.emit('chat:done','Context-derived result'),{historyStore:proxy});
+ await assert.rejects(run(f.args));assert.ok(f.privateWorkflows.workflowStore.load(f.lease,f.args.runId).value.contextRef);
+ assert.equal((await run.resume(f.args)).state,'unavailable');
+});
