@@ -599,6 +599,7 @@ async function streamFlowChat({
   admissionWaitMs = 60000,
   admissionRetryDelayMs = 1000,
   recovery,
+  noAmbiguousRetry=false,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -675,7 +676,7 @@ async function streamFlowChat({
       body,
       signal,
       ...(recovery&&{redirect:'error'}),
-    }, { timeoutMs: Infinity, totalTimeoutMs: Infinity, delaysMs: recovery?[]:[400], retryTimeout: false, retryJsonErrors: false });},
+    }, { timeoutMs: Infinity, totalTimeoutMs: Infinity, delaysMs: recovery||noAmbiguousRetry?[]:[400], retryTimeout: false, retryJsonErrors: false });},
   });
 
   let response;

@@ -3,11 +3,12 @@
 // approval arguments, or result payloads are stored in this metadata journal.
 const {randomUUID,createHash}=require('node:crypto');
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const USER_MESSAGE=/^(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|voice-[a-f0-9]{64})$/i;
 const DIGEST=/^[a-f0-9]{64}$/;
 const TOKEN=/^[A-Za-z0-9_-]{1,128}$/;
 const token=v=>typeof v==='string'&&TOKEN.test(v);
-const KINDS=new Set(['model','public_read','connected_read','local_verify','local_publish','reviewed_action','assemble']);
-const EFFECTS=new Set(['reviewed_action','local_publish']);
+const KINDS=new Set(['model','public_read','connected_read','local_verify','local_publish','reviewed_action','assemble','host_workflow']);
+const EFFECTS=new Set(['reviewed_action','local_publish','host_workflow']);
 const RECEIPTS=new Set(['model','evidence','artifact','action','verification']);
 const STATES=new Set(['ready','running','pending','dispatching','validated','paused','failed','cancelled','unknown','completed']);
 const exact=(v,allowed)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>allowed.includes(k));
@@ -80,7 +81,7 @@ function createWorkflowCoordinator({store,session,executeStep,authorizeStep,vali
   current(lease);if(await isTombstoned(lease,runId,chatId))throw err('WORKFLOW_DELETED','Workflow or conversation was deleted.');current(lease);
  }
  function checkSaved(value,lease,runId){
-  if(!exact(value,['v','runId','chatId','userMessageId','assistantMessageId','owner','originalEpoch','requestDigest','planDigest','contextRef','plan','steps','state','createdAt','deadline','limits','budget','seq','lastEvent'])||!plain(value)||value.v!==1||value.runId!==runId||!UUID.test(value.chatId)||!UUID.test(value.userMessageId)||!UUID.test(value.assistantMessageId)||!same(value.owner,scope(lease)))
+  if(!exact(value,['v','runId','chatId','userMessageId','assistantMessageId','owner','originalEpoch','requestDigest','planDigest','contextRef','plan','steps','state','createdAt','deadline','limits','budget','seq','lastEvent'])||!plain(value)||value.v!==1||value.runId!==runId||!UUID.test(value.chatId)||!USER_MESSAGE.test(value.userMessageId)||!UUID.test(value.assistantMessageId)||!same(value.owner,scope(lease)))
    throw err('WORKFLOW_SCOPE','Workflow owner scope mismatch.');
   if(!DIGEST.test(value.requestDigest)||!DIGEST.test(value.planDigest)||value.contextRef!==undefined&&!validRef(value.contextRef)||
     !STATES.has(value.state)||!Number.isSafeInteger(value.seq)||value.seq<1||value.seq>512||!eventValid(value.lastEvent)||value.lastEvent.seq!==value.seq||value.lastEvent.runId!==runId||value.lastEvent.chatId!==value.chatId||
@@ -118,11 +119,11 @@ function createWorkflowCoordinator({store,session,executeStep,authorizeStep,vali
    ...(stepId&&{stepId}),...(attemptId&&{attemptId}),...(summaryCode&&{summaryCode}),...(receiptRef&&{receiptRef:clone(receiptRef)})};
  }
  function publishEvent(event){try{emit(clone(event));}catch{/* UI failure does not roll back durable state. */}}
- async function create({lease,chatId,userMessageId,assistantMessageId,requestDigest,contextRef,steps}={}){
+ async function create({lease,runId:reservedRunId,chatId,userMessageId,assistantMessageId,requestDigest,contextRef,steps}={}){
   current(lease);
-  if(![chatId,userMessageId,assistantMessageId].every(x=>UUID.test(x))||new Set([chatId,userMessageId,assistantMessageId]).size!==3||
+  if((!UUID.test(chatId)||!USER_MESSAGE.test(userMessageId)||!UUID.test(assistantMessageId))||new Set([chatId,userMessageId,assistantMessageId]).size!==3||
     !DIGEST.test(requestDigest)||contextRef!==undefined&&!validRef(contextRef))throw bad('Invalid workflow identity or request digest.');
-  const plan=planSteps(steps),runId=randomUUID(),createdAt=now(),owner=scope(lease);
+  const plan=planSteps(steps),runId=reservedRunId===undefined?randomUUID():reservedRunId,createdAt=now(),owner=scope(lease);if(!UUID.test(runId))throw bad('Invalid reserved workflow identifier.');
   await alive(lease,runId,chatId);
   // Planning must be host-authorized; adapter rechecks before every dispatch.
   for(const step of plan){if(!await authorizeStep(clone(step),{phase:'plan',lease,runId,chatId,contextRef}))throw err('WORKFLOW_DENIED','Workflow capability was not authorized.');await alive(lease,runId,chatId);}
@@ -181,7 +182,7 @@ function createWorkflowCoordinator({store,session,executeStep,authorizeStep,vali
   const resultReceipt=async(step,r,attempt,{proof=false}={})=>{
    if(!validReceipt(r))return false;
    if(!proof){
-     const expected={model:['model'],public_read:['evidence'],connected_read:['evidence'],local_verify:['verification'],local_publish:['artifact'],reviewed_action:['action'],assemble:['verification','artifact']}[step.kind];
+     const expected={model:['model'],public_read:['evidence'],connected_read:['evidence'],local_verify:['verification'],local_publish:['artifact'],reviewed_action:['action'],assemble:['verification','artifact'],host_workflow:['verification']}[step.kind];
      if(!expected?.includes(r.kind))return false;
    }
    await check();
@@ -229,7 +230,7 @@ function createWorkflowCoordinator({store,session,executeStep,authorizeStep,vali
    }
    await check();
    const sameAttempt=run.value.steps[step.id].attempt?.state==='not_dispatched';
-   if(resuming&&step.kind==='reviewed_action'){run.blocked=true;return;}
+   if(resuming&&['reviewed_action','host_workflow'].includes(step.kind)){run.blocked=true;return;}
    let admitted=false;
    await commit('step','dispatching',step.id,v=>{
     const row=v.steps[step.id];
@@ -256,7 +257,7 @@ function createWorkflowCoordinator({store,session,executeStep,authorizeStep,vali
     result=await executeStep(clone(step),{lease,runId,chatId:run.value.chatId,attemptId:attempt.id,idempotencyKey:attempt.key,
       dependencyReceipts:step.dependsOn.map(dep=>clone(run.value.steps[dep].receipt)),contextRef,signal:effective,isCurrent,
       recordAttemptMetadata:async metadata=>{
-        if(step.kind!=='model'||!exact(metadata,['payloadDigest','requestId'])||!DIGEST.test(metadata.payloadDigest??'')||
+        if(!['model','host_workflow'].includes(step.kind)||!exact(metadata,['payloadDigest','requestId'])||!DIGEST.test(metadata.payloadDigest??'')||
           metadata.requestId!==undefined&&!UUID.test(metadata.requestId))throw bad('Invalid workflow gateway metadata.');
         await check();
         const old=run.value.steps[step.id].attempt;

@@ -19,7 +19,7 @@ const {
   proposeControlAction,
   checkFlowGatewayStatus,
   fetchFlowCapabilities,
-  fetchFlowRequestStatus,
+  fetchFlowRequestStatus, fetchFlowRecoveryStatus, recoverFlowText,
   createFlowLiveSession,
   requestFlowOtp,
   verifyFlowOtpAndLogin,
@@ -797,7 +797,7 @@ function getCaptureManager() {
   return captureManager;
 }
 
-// ── Window Bounds Persistence & Multi-Monitor Clamping ───────────────────────
+// â”€â”€ Window Bounds Persistence & Multi-Monitor Clamping â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 function getDefaultBounds() {
   const { workArea } = screen.getPrimaryDisplay();
@@ -901,12 +901,12 @@ function updateTrayMenu() {
   if (!tray || tray.isDestroyed()) return;
   const openAtLogin = app.getLoginItemSettings().openAtLogin;
   const typingActive = !!typingProc;
-  tray.setToolTip(typingActive ? 'AiMagic Flow — Typing Mode ON' : `AiMagic Flow — Ready (${appShortcuts.toggleWindow})`);
+  tray.setToolTip(typingActive ? 'AiMagic Flow â€” Typing Mode ON' : `AiMagic Flow â€” Ready (${appShortcuts.toggleWindow})`);
   const menu = Menu.buildFromTemplate([
     { label: `Show / Hide AiMagic Flow (${appShortcuts.toggleWindow})`, click: toggleWindow },
-    { label: 'AiMagic Flow Settings & Dictation…', click: () => flowEngine?.openSettings() },
+    { label: 'AiMagic Flow Settings & Dictationâ€¦', click: () => flowEngine?.openSettings() },
     { label: 'Copy Last Dictation', click: () => flowEngine?.copyLastDictation() },
-    { label: 'Review Answer or Reminder…', click: async () => {
+    { label: 'Review Answer or Reminderâ€¦', click: async () => {
       try {
         if (!await flowEngine?.reviewCard()) showToast('No answer or reminder to review.');
       } catch (error) {
@@ -944,7 +944,7 @@ function createTray() {
   updateTrayMenu();
 }
 
-// ── Main Window ──────────────────────────────────────────────────────────────
+// â”€â”€ Main Window â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 function createWindow() {
   if (win && !win.isDestroyed()) return win;
@@ -1217,7 +1217,7 @@ async function* streamFlowChatChunks(params, stream = streamFlowChat) {
   }).then(
     (result) => {
       // Only a confirmed visual repair can replace the streamed text prefix.
-      if(result?.replacedVisual===true&&typeof result.text==='string')queue.push({replacementText:result.text});
+      if((result?.replacedVisual===true||result?.recovered===true)&&typeof result.text==='string')queue.push({replacementText:result.text});
       const usage = normalizeUsage(result?.usage);
       if (usage) {
         queue.push({
@@ -1256,7 +1256,7 @@ async function* streamFlowChatChunks(params, stream = streamFlowChat) {
 liveVoiceService = createLiveVoiceService({
   // Finalized user speech enters the exact typed chat request pipeline.
   // A provider-generated tool call never grants authority.
-  runWorkflow:async({prompt,history,requestId,chatId,conversationId,controller,active,emit,setSpeechAllowed})=>{
+  runWorkflow:async({prompt,history,requestId,chatId,conversationId,finalizedEventId,controller,active,emit,setSpeechAllowed})=>{
     const owner = approvalAccount();
     const generation = sessionGuard.current();
     const sameConversationBusy = [...activeRuns.values()].some(r => r.owner === owner && r.generation === generation && r.conversationId === conversationId);
@@ -1264,17 +1264,11 @@ liveVoiceService = createLiveVoiceService({
     if(!active()||sameConversationBusy||totalBusy>=MAX_CONCURRENT_CHATS||quickAsk?.getState()){
       emit('chat:error',{message:'Another request is still working. Wait or stop it before asking again.',retrySafe:false});return;
     }
-    if(require('./flow-schedule-intent').scheduleIntent(prompt)){
-      const hint = require('./flow-schedule-intent').validateScheduleHint(prompt);
-      if (hint.ambiguousClock) {
-        emit('chat:done', hint.reason);
-        return;
-      }
-      emit('chat:task-preview',require('./flow-schedule-intent').scheduleText(prompt));
-      emit('chat:done','Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');
-      return;
-    }
-    await startChat({prompt,history,requestId,conversationId},null,{chatId,controller,active,emit,setSpeechAllowed});
+    const lease=engineOwnerSession.capture();
+    if(!engineOwnerSession.isCurrent(lease)||!finalizedEventId)throw Error('Verified finalized speech required.');
+    const historyRunId=require('crypto').randomUUID(),historyAssistantMessageId=require('crypto').randomUUID();
+    const input=historyStore.bindVoiceRun(lease,{chatId:conversationId,voiceChatId:chatId,eventId:finalizedEventId,runId:historyRunId,assistantMessageId:historyAssistantMessageId});
+    await startChat({prompt:input.text,requestId,conversationId,historyRunId,historyUserMessageId:input.id,historyAssistantMessageId},null,{chatId,controller,active,emit,setSpeechAllowed});
   },
   shouldUseWorkflow:(text,history)=>!isBareChatGreeting({text,history}),
   workflowReviewCount:chatId=>flowApprovals.listPending().filter(p=>voiceWorkflowChatIds.get(p.chatId)===chatId).length,
@@ -1338,14 +1332,31 @@ const chatTitleGenerator = require('./chat-title').createGenerator({
 });
 const toolContinuations = new Map();
 const continuationIntent = text => /^(?:(?:yeah|yes|ok(?:ay)?|sure)[,\s]+)?(?:please\s+)?(?:continue|keep going|carry on|finish (?:it|the rest)|resume)(?:\s+please)?[.!?]*$/i.test(String(text||'').trim());
-async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId, visualRepair, artifactResumeOnly }, quick = null, voice = null) {
+const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
+  session:engineOwnerSession,historyStore,privateWorkflows,
+  verifyArtifact:async(lease,id)=>{try {const store=artifactStoreFor(lease),card=store.card(id),record=await store.read(id);return engineOwnerSession.isCurrent(lease)&&card&&record?.bytes?.length?card:null;}catch{return null;}},
+  runRuntime:(req,host)=>{if(host.voice&&require('./flow-schedule-intent').scheduleIntent(req.prompt)){const hint=require('./flow-schedule-intent').validateScheduleHint(req.prompt);if(!hint.ambiguousClock)host.emit('chat:task-preview',require('./flow-schedule-intent').scheduleText(req.prompt));host.emit('chat:done',hint.ambiguousClock?hint.reason:'Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');return;}return startChatRuntime(req,null,host.voice,{...host,controller:{signal:host.signal,abort:host.abort}});},
+  stream:streamFlowChat,lookupStatus:params=>fetchFlowRecoveryStatus({...requireSignedInGatewayAuth(),...params}),recoverText:recoverFlowText,
+});
+async function startChat(req,quick=null,voice=null){
+  if(quick)return startChatRuntime(req,quick,voice);
+  const lease=engineOwnerSession.capture(),controller=voice?.controller||new AbortController();
+  const emit=(channel,value)=>{if(!engineOwnerSession.isCurrent(lease)||historyStore.isTombstoned(lease,req.historyRunId,req.conversationId))return;if(voice){if(voice.active())voice.emit(channel,value);}else sendWindowMessage(channel,{requestId:req.requestId,value});};
+  try{
+    const row=historyStore.input(lease,req.conversationId,req.historyUserMessageId,req.historyRunId,req.historyAssistantMessageId);
+    if(!row||row.text!==req.prompt||row.attachmentCount!==(Array.isArray(req.attachments)?Math.min(req.attachments.length,4):undefined)||Boolean(row.visualRepair)!==Boolean(req.visualRepair))throw Error('Protected request mismatch.');
+    await protectedHostWorkflow({lease,chatId:req.conversationId,runId:req.historyRunId,userMessageId:req.historyUserMessageId,assistantMessageId:req.historyAssistantMessageId,request:req,prompt:row.text,signal:controller.signal,emit,pureModel:!req.imageData&&!req.attachments&&!req.visualRepair&&isBareChatGreeting({text:row.text}),voice,abort:()=>controller.abort()});
+  }catch{emit('chat:error',{message:'Protected request or its result could not be verified. No automatic retry was attempted.',retrySafe:false});}
+}
+async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId, visualRepair, artifactResumeOnly }, quick = null, voice = null, host = null) {
   chatTitleGenerator.cancel();
   const generation = sessionGuard.current();
   const usageOwner=engineOwnerSession.capture();
-  const runCurrent=()=>sessionGuard.isCurrent(generation)&&!signingOut&&engineOwnerSession.isCurrent(usageOwner);
+  const runCurrent=()=>sessionGuard.isCurrent(generation)&&!signingOut&&engineOwnerSession.isCurrent(usageOwner)&&(!host||host.guard());
   const emit = (channel, value) => {
     if (runCurrent()) {
-      if (voice) { if(voice.active())voice.emit(channel,value); }
+      if(host){host.emit(channel,value);}
+      else if (voice) { if(voice.active())voice.emit(channel,value); }
       else if (quick) quick.emit(channel, value);
       else sendWindowMessage(channel, { requestId, value });
     }
@@ -1358,7 +1369,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
   const reportActivity = (message) => { if (quick || message==='Synthesizing retrieved sources') send('chat:activity', { message }); };
   const telemetry = createChatPerformance({ emit:send });
   const skillReceipts = createSkillReceiptTracker((id,name) => telemetry.appliedSkill(id,name));
-  const measuredStream = params => { if(!runCurrent())return Promise.reject(Object.assign(Error('Private session changed.'),{name:'AbortError'})); if(!params.signal?.aborted)skillReceipts.observe(params.systemInstruction); return telemetry.measureStream(streamFlowChat,{...params,onAdmissionWaiting:waiting=>send('chat:activity',{message:waiting?'Waiting for available AI capacity':null,admissionWait:true})}); };
+  const measuredStream = params => { if(!runCurrent())return Promise.reject(Object.assign(Error('Private session changed.'),{name:'AbortError'})); if(!params.signal?.aborted)skillReceipts.observe(params.systemInstruction); return telemetry.measureStream(host?.stream||streamFlowChat,{...params,onAdmissionWaiting:waiting=>send('chat:activity',{message:waiting?'Waiting for available AI capacity':null,admissionWait:true})}); };
   if (!hasGatewayAuth()) return send('chat:error', SIGN_IN_REQUIRED_MSG);
   if(!runCurrent()){eventBatcher?.close();return {aborted:true,sources:[]};}
 
@@ -1371,7 +1382,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     }
     const plan=prepareVisualRegeneration(visualRepair);
     if(!plan){send('chat:chunk',UNRECOVERED);send('chat:done',UNRECOVERED);eventBatcher?.close();return;}
-    const controller=new AbortController();
+    const controller=host?.controller||new AbortController();
     const runKey=requestId||`repair-${require('crypto').randomUUID()}`;
     activeRuns.set(runKey,{controller,conversationId:conversationId||null,owner,generation,source:'repair',startedAt:Date.now(),potentialWrite:false});
     try{
@@ -1404,7 +1415,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       return;
     }
   }
-  const controller = voice?.controller || quick?.controller || new AbortController();
+  const controller = host?.controller || voice?.controller || quick?.controller || new AbortController();
   const runEntry = !quick ? { controller, conversationId: typeof conversationId === 'string' && conversationId ? conversationId : null, owner, generation, source: voice ? 'voice' : 'chat', startedAt: Date.now(), potentialWrite: false } : null;
   if (runEntry) activeRuns.set(runKey, runEntry);
 
@@ -1763,13 +1774,13 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
               }catch{/* Old/unavailable gateway remains safely single-worker. */}
               if(!current())return {aborted:true,sources:[]};
             }
-            const result=await files.generateArtifact({artifactConcurrency,resumeOnly:artifactResumeOnly===true,resumeScope:initialScope,currentScope:resumeScope,checkpointStore,lookupRequestStatus:async({requestId,signal:lookupSignal})=>{if(!initialScope||resumeScope()!==initialScope)return null;const bounded=AbortSignal.any([signal,AbortSignal.timeout(3000),...(lookupSignal?[lookupSignal]:[])]);const status=await fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId,signal:bounded});return resumeScope()===initialScope&&!bounded.aborted?status:null;},format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
+            const result=await files.generateArtifact({artifactConcurrency,resumeOnly:artifactResumeOnly===true,resumeScope:initialScope,currentScope:resumeScope,checkpointStore,lookupRequestStatus:async({requestId,signal:lookupSignal})=>{if(host||!initialScope||resumeScope()!==initialScope)return null;const bounded=AbortSignal.any([signal,AbortSignal.timeout(3000),...(lookupSignal?[lookupSignal]:[])]);const status=await fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId,signal:bounded});return resumeScope()===initialScope&&!bounded.aborted?status:null;},format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext)),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
             if(usage)flowEngine.recordUsage(usage,usageOwner);
             cards.push(result.card);
-            if(result.longDocument?.targetMet===false){const [min,max]=result.longDocument.targetPages;pageTargetNotes.push('The complete PDF is '+result.longDocument.actualPages+' pages (requested '+min+(max===min?'':'–'+max)+'). No filler was added and no content was removed to force pagination.');}
+            if(result.longDocument?.targetMet===false){const [min,max]=result.longDocument.targetPages;pageTargetNotes.push('The complete PDF is '+result.longDocument.actualPages+' pages (requested '+min+(max===min?'':'â€“'+max)+'). No filler was added and no content was removed to force pagination.');}
           }
           bundle.remember(cards.at(-1));
         }
@@ -1809,8 +1820,11 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       allowPublicNews: !images.length,
       newsResearch: async (plan,opts) => (await telemetry.trackTool('Search current news', () => collectNewsEvidence(plan,{...opts,withStatus:true}), opts.signal)).results,
       onGrounding: () => telemetry.observedTool('Google Search'),
-      generateStream: ({ model: selectedModel, systemInstruction: system, signal, tools }) =>
-        streamFlowChatChunks({
+      generateStream: ({ model: selectedModel, systemInstruction: system, signal, tools }) => {
+        // The actual selected transport route determines eligibility, not a
+        // prompt keyword or provider declaration. No files or tools may enter.
+        if(host&&!format&&!documentAttachments&&!images.length&&!continuation&&!useToolChat&&!directNews&&!directDate&&!(Array.isArray(tools)&&tools.length))host.enableRecovery();
+        return streamFlowChatChunks({
           gatewayUrl: auth.gatewayUrl,
           accessToken: auth.accessToken,
           onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
@@ -1821,8 +1835,8 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           images,
           tools: Array.isArray(tools) && tools.some((t) => t && t.googleSearch) ? ['google_search'] : [],
           signal,
-        }, measuredStream),
-      callTool: (name, args, { signal }) => telemetry.trackTool(name === 'get_stock_quote' ? 'Stock quote' : 'Web search', async () => {
+        }, measuredStream);},
+      callTool: (name, args, { signal }) => {host?.invalidateRecovery();return telemetry.trackTool(name === 'get_stock_quote' ? 'Stock quote' : 'Web search', async () => {
         if (name === 'web_search') {
           const {results,status,provider} = await searchPublicWeb(String(args.query || ''), { signal, region: args.region, timeFilter: args.timeFilter, limit: args.limit, exactDate:args.exactDate, withStatus:true });
           reportActivity(results.length ? `Web search found ${results.length} results` : searchStatusMessage(status));
@@ -1836,7 +1850,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
           return { quote, sources: [{ title: `${quote.name} quote`, url: quote.url }] };
         }
         throw new Error(`Unknown tool: ${name}`);
-      }, signal),
+      }, signal);},
       onActivity: reportActivity,
       sendText: (text) => {
         if (!modelStarted) {
@@ -1901,7 +1915,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       } else send('chat:done', null);
     } else {
       const unsafeReplay=potentialWrite||continuationLedger.blocked;
-      if(!quick && runCurrent()&&!controller.signal.aborted){
+      if(!quick && !host && runCurrent()&&!controller.signal.aborted){
         await resolveChatOutcome(e,{signal:controller.signal,lookup:(id,signal)=>fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId:id,signal})});
         if(e&&typeof e==='object'&&!unsafeReplay&&!documentAttachments&&!images.length&&!controller.signal.aborted) e.textResumeAllowed=true;
       }
@@ -2238,6 +2252,12 @@ app.whenReady().then(() => {
   };
   ipcMain.handle('history:chat-list',(e,options,revision)=>historyCall(e,revision,lease=>historyStore.list(lease,options)));
   ipcMain.handle('history:chat-page',(e,id,options,revision)=>historyCall(e,revision,lease=>historyStore.page(lease,id,options)));
+  ipcMain.handle('history:chat-recover',async(e,request,revision)=>{
+    if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(revision)||hasActiveRun({generation:sessionGuard.current()})||!request||typeof request!=='object')return {ok:false};
+    const lease=engineOwnerSession.capture();
+    const result=await protectedHostWorkflow.resume({lease,chatId:request.chatId,runId:request.runId,userMessageId:request.userMessageId,assistantMessageId:request.assistantMessageId,signal:lease.signal});
+    return engineOwnerSession.isCurrent(lease)&&result.state==='completed'?{ok:true}:{ok:false};
+  });
   ipcMain.handle('history:chat-commit',(e,op,revision)=>historyCall(e,revision,lease=>{
     // Renderer can request a new user input or metadata/delete, but cannot
     // author terminal model output, run progress, voice proof or artifact receipts.
@@ -2537,7 +2557,7 @@ app.whenReady().then(() => {
   })();
 });
 
-// ── Toast Overlay (non-focusable, click-through) ──────────────────────────────
+// â”€â”€ Toast Overlay (non-focusable, click-through) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 function ensureToastWindow() {
   if (toastWin && !toastWin.isDestroyed()) return toastWin;
@@ -2633,7 +2653,7 @@ function showToast(message, autoHideMs = 2500) {
   } else sendMsg();
 }
 
-// ── Trigger-Based Typing Mode (Alt+T toggles) ────────────────────────────────
+// â”€â”€ Trigger-Based Typing Mode (Alt+T toggles) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 function stopTypingMode() {
   if (typingProc) {
@@ -2720,7 +2740,7 @@ async function toggleTypingMode() {
   });
 }
 
-// ── Quick MCQ Solver (Alt+M) ──────────────────────────────────────────────────
+// â”€â”€ Quick MCQ Solver (Alt+M) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 let mcqInFlight = false;
 
@@ -2748,7 +2768,7 @@ async function solveMcqFromScreen() {
       return;
     }
 
-    showToast('Solving MCQs…', 0);
+    showToast('Solving MCQsâ€¦', 0);
 
     const mcqPrompt =
       'Read the multiple choice question(s) visible in the screenshot and return ONLY the correct answer(s), with zero explanation or preamble.\n' +
@@ -2784,7 +2804,7 @@ async function solveMcqFromScreen() {
   }
 }
 
-// ── Quick Coding Solver (Alt+C) ───────────────────────────────────────────────
+// â”€â”€ Quick Coding Solver (Alt+C) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 let codingInFlight = false;
 
@@ -2813,12 +2833,12 @@ async function solveCodingFromScreen() {
       return;
     }
 
-    showToast('Solving code…', 0);
+    showToast('Solving codeâ€¦', 0);
 
     const codingPrompt =
       'Analyze the coding problem visible in the screenshot.\n' +
-      'IMPORTANT — PARTIAL / TRUNCATED QUESTION HANDLING: If only half or part of the problem is visible (e.g., scrolled mid-way, cut-off text, or only the function signature / starter code / sample test cases are shown), smartly infer and predict the complete problem requirements from all visible clues (problem title, partial description, function/class signature, parameter names/types, constraints, and sample inputs/outputs) before solving.\n' +
-      'OUTPUT RULES — follow strictly:\n' +
+      'IMPORTANT â€” PARTIAL / TRUNCATED QUESTION HANDLING: If only half or part of the problem is visible (e.g., scrolled mid-way, cut-off text, or only the function signature / starter code / sample test cases are shown), smartly infer and predict the complete problem requirements from all visible clues (problem title, partial description, function/class signature, parameter names/types, constraints, and sample inputs/outputs) before solving.\n' +
+      'OUTPUT RULES â€” follow strictly:\n' +
       '1. Output ONLY the complete, working, executable code.\n' +
       '2. Match the programming language and exact starter function/class signature visible on screen.\n' +
       '3. ZERO comments anywhere in the code (no //, /* */, #, --, <!-- -->).\n' +

@@ -1,0 +1,188 @@
+'use strict';
+// Host-only bridge between protected conversation input, the durable run journal,
+// and the existing specialized runtime. It never treats renderer history as authority.
+const {createHash}=require('node:crypto');
+const {createWorkflowCoordinator}=require('./workflow-run');
+const {createScopedContext,CONTEXT_DATA_POLICY}=require('./flow-scoped-context');
+const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const unavailable=()=>Object.assign(Error('Protected request could not be verified. No new request was started.'),{code:'WORKFLOW_UNVERIFIED'});
+const isTerminal=channel=>channel==='chat:done'||channel==='chat:error';
+const inputDigest=row=>digest({text:row.text,attachmentCount:row.attachmentCount??0,attachments:row.attachments??[],visualRepair:row.visualRepair===true});
+const UNKNOWN={message:'The request outcome or saved result could not be verified. No new work was started automatically.',retrySafe:false};
+function recoverableFrames(record,status){
+ const frames=record?.frames,proof=status?.output_proof;
+ if(!Array.isArray(frames)||!proof)return null;
+ if(frames.length===proof.event_count)return frames;
+ const last=frames.at(-1);
+ if(frames.length===proof.event_count+1&&last?.event==='completed'&&last.eventId===frames.length&&last.requestId===status.request_id&&digest(last.outputProof)===digest(proof))return frames.slice(0,-1);
+ return null;
+}
+const abortError=()=>Object.assign(Error('Protected request scope changed.'),{name:'AbortError'});
+function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifact,runRuntime,stream,lookupStatus,recoverText}){
+ async function run({lease,chatId,runId,userMessageId,assistantMessageId,request,prompt,signal,emit,pureModel=false,voice,abort}){
+  session.requireCurrent(lease);
+  if(!uuid.test(chatId)||!uuid.test(runId)||!uuid.test(assistantMessageId)||userMessageId===assistantMessageId)throw unavailable();
+  const input=()=>historyStore.input(lease,chatId,userMessageId,runId,assistantMessageId);
+  const row=input();
+  if(!row||row.text!==prompt||row.run?.state!=='running')throw unavailable();
+  const requestHash=inputDigest(row);
+  const vault=privateWorkflows.bind(lease),store=privateWorkflows.workflowStore;
+  // Cut off every late callback, including delete/owner/revision changes.
+  const inputCurrent=()=>{try{const r=input();return session.isCurrent(lease)&&!historyStore.isTombstoned(lease,runId,chatId)&&r?.text===row.text&&r.run?.state==='running';}catch{return false;}};
+  const alive=()=>inputCurrent()&&!signal?.aborted;
+  const scopeGuard=()=>alive()&&historyStore.validate({ownerLease:lease,refs:recent})===true;
+  const selectedRows=historyStore.select({ownerLease:lease,conversationId:chatId,limit:21});
+  const position=selectedRows.findIndex(r=>r.messageId===userMessageId);if(position<0)throw unavailable();
+  const recent=selectedRows.slice(0,position);
+  const scoped=createScopedContext({session,adapters:{conversation_message:{
+   select:opts=>historyStore.select(opts).filter(r=>r.messageId!==userMessageId),
+   validate:({ownerLease,refs,signal})=>historyStore.validate({ownerLease,refs:refs.map(r=>({...r,ownerAccountId:ownerLease.accountId})),signal}),
+   isCurrent:({ownerLease,refs})=>historyStore.isCurrent({ownerLease,refs:refs.map(r=>({...r,ownerAccountId:ownerLease.accountId}))}),
+  }}});
+  const selection=recent.length?await scoped.selectContext({ownerLease:lease,conversationId:chatId,runId,query:row.text,purpose:'conversation',signal}):{state:'empty'};
+  if(!scopeGuard())throw abortError();
+  const contextRef=selection.state==='ready'?selection.contextRef:undefined;
+  const contextInput={ownerLease:lease,runId,contextRef,signal};
+  let current=scopeGuard;
+  let terminal=null, fileIds=[],sources,quote,artifactRecovery;
+  let chunks='',attemptRecord=null,routeProof=false,streamCount=0;
+  const kind=pureModel&&!contextRef&&!recent.length?'model':'host_workflow';
+  const outputKey=runId+'-terminal';
+  function terminalPayload(){
+   if(!terminal)return null;
+   const text=terminal.channel==='chat:done'?(typeof terminal.value==='string'?terminal.value:''):(typeof terminal.value==='string'?terminal.value:terminal.value?.message||UNKNOWN.message);
+   return {version:1,runId,userMessageId,assistantMessageId,installationId:lease.installationId,terminalState:terminal.channel==='chat:done'?(terminal.value===null?'stopped':'completed'):'unknown',text,fileIds,...(sources&&{sources}),...(quote&&{quote}),...(artifactRecovery&&{artifactRecovery})};
+  }
+  const readOutput=()=>vault.get('workflow-output',outputKey);
+  const receiptFor=value=>({kind:kind==='model'?'model':'verification',id:runId,digest:digest(value),bytes:Buffer.byteLength(JSON.stringify(value))});
+  async function executeStep(_step,ctx){
+   const recordKey=runId+'-'+ctx.attemptId;
+   const streamAdapter=async params=>{
+    if(!ctx.isCurrent()||!current())throw abortError();
+    streamCount++;
+    if(attemptRecord&&streamCount>1&&attemptRecord.exclusive){attemptRecord.exclusive=false;vault.put('workflow-output',recordKey,attemptRecord);}
+    // Only a host-classified simple, first-turn, tool-free request uses bound
+    // recovery. The specialized pipelines retain their scoped tool controls.
+    const authorizedFetch=(url,init)=>{if(!ctx.isCurrent()||!current())throw abortError();return (params.fetchImpl||globalThis.fetch)(url,init);};
+    if(!(kind==='model'||routeProof)||params.toolProfile||params.tools?.length||params.files?.length||params.images?.length||params.responseFormat||attemptRecord)return stream({...params,idempotencyKey:params.idempotencyKey||require('node:crypto').randomUUID(),noAmbiguousRetry:true,fetchImpl:authorizedFetch});
+    attemptRecord={version:1,runId,attemptId:ctx.attemptId,installationId:lease.installationId,exclusive:streamCount===1,frames:[]};
+    const save=()=>{if(!current()||!ctx.isCurrent())throw abortError();vault.put('workflow-output',recordKey,attemptRecord);return true;};
+    try{return await stream({...params,fetchImpl:authorizedFetch,idempotencyKey:ctx.idempotencyKey,recovery:{
+     version:1,isCurrent:()=>ctx.isCurrent()&&current(),
+     onPrepared:async metadata=>{attemptRecord={...attemptRecord,...metadata};if(!save())return false;return ctx.recordAttemptMetadata({payloadDigest:metadata.payloadDigest});},
+     onFrame:async frame=>{if(attemptRecord.requestId&&attemptRecord.requestId!==frame.requestId)return false;attemptRecord.requestId=frame.requestId;attemptRecord.frames.push(frame);if(!save())return false;return ctx.recordAttemptMetadata({payloadDigest:attemptRecord.payloadDigest,requestId:frame.requestId});},
+    }});}catch(error){
+     if(!current()||!ctx.isCurrent()||!attemptRecord.payloadDigest||!attemptRecord.requestId)throw error;
+     const status=await lookupStatus({signal:ctx.signal,idempotencyKey:ctx.idempotencyKey,payloadDigest:attemptRecord.payloadDigest,requestId:attemptRecord.requestId,isCurrent:()=>ctx.isCurrent()&&current()});
+     const verified=readOutputFrames();
+     const recovered=recoverText({requestId:attemptRecord.requestId,status,frames:recoverableFrames(verified,status)});
+     if(!recovered||!ctx.isCurrent()||!current())throw error;
+     return recovered;
+    }
+    function readOutputFrames(){const saved=vault.get('workflow-output',recordKey);if(digest(saved)!==digest(attemptRecord))throw unavailable();return saved;}
+   };
+   const run=async (contextData,transportSignal,canDispatch)=>{
+    current=()=>scopeGuard()&&ctx.isCurrent()&&canDispatch();
+    const history=recent.map(r=>({role:r.role,text:r.text}));
+    if(contextData)history.push({role:'user',text:CONTEXT_DATA_POLICY+'\n'+contextData});
+    const observe=(channel,value)=>{
+     if(!current()||terminal)return;
+     if(isTerminal(channel)){terminal={channel,value};return;}
+     if(channel==='chat:chunk')chunks=(chunks+String(value)).slice(0,60000);
+     if(channel==='chat:file'){if(!value?.id)throw unavailable();if(!fileIds.includes(value.id))fileIds.push(value.id);return;}
+     if(channel==='chat:sources'){sources=value;return;}
+     if(channel==='chat:quote'){quote=value;return;}
+     if(channel==='chat:artifact-recovery'){artifactRecovery=value;return;}
+     emit(channel,value);
+    };
+    await runRuntime({...request,prompt:row.text,history}, {signal:transportSignal,abort,voice,guard:()=>current(),emit:observe,stream:streamAdapter,enableRecovery:()=>{routeProof=true;},invalidateRecovery:()=>{if(attemptRecord?.exclusive){attemptRecord.exclusive=false;vault.put('workflow-output',recordKey,attemptRecord);}}});
+    if(!current())throw abortError();
+   };
+   if(contextRef){
+    const selected=await scoped.runWithContext({...contextInput,signal:ctx.signal},run);
+    if(selected.state!=='completed')return {status:'unknown'};
+   }else await run(null,ctx.signal,()=>true);
+   if(!current())return {status:'unknown'};
+   const value=terminalPayload();if(!value||value.terminalState!=='completed'||Buffer.byteLength(JSON.stringify(value))>60*1024)return {status:'unknown'};
+   if(kind==='model'&&!attemptRecord)return {status:'unknown'};
+   if(attemptRecord?.exclusive&&streamCount===1){
+    const status=await lookupStatus({idempotencyKey:ctx.idempotencyKey,payloadDigest:attemptRecord.payloadDigest,requestId:attemptRecord.requestId,signal:ctx.signal,isCurrent:()=>current()});
+    const saved=vault.get('workflow-output',recordKey);
+    const recovered=recoverText({requestId:attemptRecord.requestId,status,frames:recoverableFrames(saved,status)});
+    if(!recovered||recovered.text!==value.text)return {status:'unknown'};
+   }
+   for(const id of value.fileIds){if(!await verifyArtifact(lease,id)||!current())return {status:'unknown'};}
+   vault.put('workflow-output',outputKey,value);
+   return {status:'validated',receipt:receiptFor(value)};
+  }
+  const coordinator=createWorkflowCoordinator({store,session,executeStep,isTombstoned:()=>!inputCurrent(),authorizeStep:()=>current(),
+   validateReceipt:async(_step,receipt)=>{const value=readOutput();if(!value||value.installationId!==lease.installationId||value.runId!==runId||value.userMessageId!==userMessageId||value.assistantMessageId!==assistantMessageId||digest(value)!==receipt.digest||receipt.id!==runId)return false;for(const id of value.fileIds){if(!await verifyArtifact(lease,id)||!current())return false;}return current();},
+   // Prior compound requests are never re-executed. Explicit future pure
+   // recovery can verify persisted frames without a provider generation.
+   reconcileAttempt:()=>({status:'unknown'}),
+  });
+  try{
+   await coordinator.create({lease,runId,chatId,userMessageId,assistantMessageId,requestDigest:requestHash,contextRef,steps:[{id:'host-request',kind,capability:kind,dependsOn:[],inputDigest:requestHash}]});
+   const state=await coordinator.start({lease,runId,requestDigest:requestHash,signal});
+   if(!inputCurrent())return;
+   let result=state.state==='completed'?readOutput():null;
+   const cards=[];if(result){for(const id of result.fileIds){const card=await verifyArtifact(lease,id);if(!card){result=null;break;}cards.push(card);}}
+   if(result&&(!scopeGuard()||contextRef&&!scoped.isCurrent(contextInput)))result=null;
+   if(!inputCurrent())return;
+   if(!result){
+    const stopped=state.state==='cancelled';
+    result={terminalState:stopped?'stopped':'unknown',text:stopped?'':UNKNOWN.message,fileIds:[]};
+   }
+   historyStore.projectTerminal(lease,{chatId,runId,userMessageId,assistantMessageId,seq:state.seq,...result});
+   if(!session.isCurrent(lease)||historyStore.isTombstoned(lease,runId,chatId))return;
+   if(result.terminalState==='completed'){
+    for(const card of cards)emit('chat:file',card);
+    if(result.sources)emit('chat:sources',result.sources);if(result.quote)emit('chat:quote',result.quote);if(result.artifactRecovery)emit('chat:artifact-recovery',result.artifactRecovery);
+    emit('chat:done',result.text);
+   }else if(result.terminalState==='stopped')emit('chat:done',null);else emit('chat:error',UNKNOWN);
+  }finally{scoped.clear();}
+ }
+ async function resume({lease,chatId,runId,userMessageId,assistantMessageId,signal}){
+  session.requireCurrent(lease);
+  const current=()=>{try{return !signal?.aborted&&session.isCurrent(lease)&&!historyStore.isTombstoned(lease,runId,chatId)&&historyStore.input(lease,chatId,userMessageId,runId,assistantMessageId)?.run?.state==='running';}catch{return false;}};
+  if(!current())return {state:'unavailable'};
+  const row=historyStore.input(lease,chatId,userMessageId,runId,assistantMessageId),store=privateWorkflows.workflowStore,vault=privateWorkflows.bind(lease);
+  const saved=store.load(lease,runId)?.value;
+  if(!saved||saved.chatId!==chatId||saved.userMessageId!==userMessageId||saved.assistantMessageId!==assistantMessageId||saved.owner?.installationId!==lease.installationId||saved.owner?.accountId!==lease.accountId||saved.owner?.issuer!==lease.issuer||saved.requestDigest!==inputDigest(row))return {state:'unavailable'};
+  const key=runId+'-terminal',read=()=>vault.get('workflow-output',key);
+  async function verify(_step,r){
+   if(!current())return false;const value=read();
+   if(!value||value.runId!==runId||value.userMessageId!==userMessageId||value.assistantMessageId!==assistantMessageId||value.installationId!==lease.installationId||value.terminalState!=='completed'||r.id!==runId||r.digest!==digest(value))return false;
+   for(const id of value.fileIds)if(!await verifyArtifact(lease,id)||!current())return false;
+   return current();
+  }
+  const coordinator=createWorkflowCoordinator({store,session,isTombstoned:()=>!current(),
+   authorizeStep:(_step,ctx)=>ctx.phase!=='dispatch'&&current(),
+   executeStep:()=>{throw unavailable();},validateReceipt:verify,
+   reconcileAttempt:async(step,attempt)=>{
+    // A restart never grants authority to a stale context or a compound
+    // workflow. Only complete local pure-text frames + a bound receipt.
+    if(saved.contextRef||!attempt?.id||!attempt.payloadDigest||!attempt.requestId||!current())return {status:'unknown'};
+    const local=vault.get('workflow-output',runId+'-'+attempt.id);
+    if(!local||local.version!==1||local.runId!==runId||local.attemptId!==attempt.id||local.installationId!==lease.installationId||local.idempotencyKey!==attempt.key||local.payloadDigest!==attempt.payloadDigest||local.requestId!==attempt.requestId||local.exclusive!==true)return {status:'unknown'};
+    try{
+     const status=await lookupStatus({signal,idempotencyKey:attempt.key,payloadDigest:attempt.payloadDigest,requestId:attempt.requestId,isCurrent:current});
+     const recovered=recoverText({requestId:attempt.requestId,status,frames:recoverableFrames(local,status)});
+     if(!current()||!recovered||Buffer.byteLength(recovered.text)>56*1024)return {status:'unknown'};
+     const value={version:1,runId,userMessageId,assistantMessageId,installationId:lease.installationId,terminalState:'completed',text:recovered.text,fileIds:[]};
+     vault.put('workflow-output',key,value);
+     return {status:'verified_receipt',receipt:{kind:step.kind==='model'?'model':'verification',id:runId,digest:digest(value),bytes:Buffer.byteLength(JSON.stringify(value))}};
+    }catch{return {status:'unknown'};}
+   }});
+  try{
+   const outcome=await coordinator.resume({lease,runId,requestDigest:saved.requestDigest,signal});
+   if(outcome.state!=='completed'||!current())return {state:'unavailable'};
+   const value=read();if(!value||!current())return {state:'unavailable'};
+   historyStore.projectTerminal(lease,{chatId,runId,userMessageId,assistantMessageId,seq:outcome.seq,...value});
+   return session.isCurrent(lease)&&!historyStore.isTombstoned(lease,runId,chatId)?{state:'completed'}:{state:'unavailable'};
+  }catch{return {state:'unavailable'};}
+ }
+ run.resume=resume;return Object.freeze(run);
+}
+module.exports={createHostWorkflow};

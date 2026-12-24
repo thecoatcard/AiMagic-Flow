@@ -376,7 +376,7 @@ function createLiveVoice({
       }
       say({type:'workflow-event',chatId:run.chatId,id,channel,value});
     };
-    void Promise.resolve().then(()=>active()?runWorkflow({prompt:text,history:prior,requestId:id,chatId:run.chatId,conversationId:run.conversationId,controller,signal:controller.signal,active,emit,setSpeechAllowed:value=>{if(active())speechOrdinary=value===true;}}):null)
+    void Promise.resolve().then(()=>active()?runWorkflow({prompt:text,history:prior,requestId:id,chatId:run.chatId,conversationId:run.conversationId,finalizedEventId:entry.id,controller,signal:controller.signal,active,emit,setSpeechAllowed:value=>{if(active())speechOrdinary=value===true;}}):null)
       .catch(()=>emit('chat:error',{message:'Voice request failed. Check any earlier app action before retrying.',retrySafe:false}))
       .finally(()=>{
         if(!active())return;

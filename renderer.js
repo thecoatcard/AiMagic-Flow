@@ -914,7 +914,7 @@ async function chatSend(visualRepair=null) {
   const current=conversations.find(c=>c.id===activeConversationId);
   if(current&&!historyScope(current))activeConversationId=null;
   const runId=newHistoryId(),assistantMessageId=newHistoryId();
-  const entry={id:newHistoryId(),role:'user',text:displayText,...(visualRepair?{visualRepair:true}:{}),...(attachments?{attachmentCount:Math.min(attachments.length,4),...(attachmentMeta.length?{attachments:attachmentMeta}:{})}:{}),
+  const entry={id:newHistoryId(),role:'user',text:rawPrompt||CHAT_DEFAULT_PROMPT,...(visualRepair?{visualRepair:true}:{}),...(attachments?{attachmentCount:Math.min(attachments.length,4),...(attachmentMeta.length?{attachments:attachmentMeta}:{})}:{}),
     run:{id:runId,assistantMessageId,state:'running',seq:1,startedAt:new Date().toISOString(),reportedActions:0}};
   const userBubble = chatAppendBubble('user', displayText);
   appendRunMetadata(userBubble,entry,false);
@@ -1544,6 +1544,20 @@ function appendRunMetadata(bubble,message,reopened=true) {
   const state=message.run.state==='running'?'interrupted':message.run.state;
   label.textContent=state==='interrupted'?'Previous run interrupted; outcome unconfirmed. Check before retrying.':state==='stopped'?'Run stopped.':state==='failed'?'Run failed. Check the response before retrying.':'Run outcome unconfirmed. Check before retrying.';
   bubble.append(label);
+  if(message.run.state==='running'&&message.run.assistantMessageId){
+    const button=document.createElement('button');button.type='button';button.className='flow-artifact-retry';button.textContent='Recover confirmed response';
+    const owner=historyOwner,id=activeConversationId,revision=acctSession?.privateStorageRevision;
+    button.onclick=async()=>{
+      if(owner!==historyOwner||id!==activeConversationId||acctSession?.privateStorageRevision!==revision||chatStreaming||liveVoiceState!=='idle')return;
+      button.disabled=true;label.textContent='Checking saved response and verified receipt. No new generation will start.';
+      try{const result=await window.api.historyRecover(revision,{chatId:id,runId:message.run.id,userMessageId:message.id,assistantMessageId:message.run.assistantMessageId});
+        if(owner!==historyOwner||id!==activeConversationId||acctSession?.privateStorageRevision!==revision)return;
+        if(result?.ok){await openConversation(id);return;}
+        label.textContent='Confirmed result unavailable. Nothing was regenerated. Check the destination before requesting a new action.';
+      }catch{if(owner===historyOwner&&id===activeConversationId)label.textContent='Saved response unavailable. Nothing was regenerated.';}
+      finally{button.disabled=false;}
+    };bubble.append(button);
+  }
   if(state==='interrupted'&&typeof message.run.partialPreview==='string'&&message.run.partialPreview){
     const d=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');
     summary.textContent='Partial reply before interruption';pre.textContent=message.run.partialPreview.slice(0,12000);d.append(summary,pre);bubble.append(d);

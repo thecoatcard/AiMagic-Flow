@@ -1,0 +1,103 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {randomUUID,createHash}=require('node:crypto');
+const {createOwnerSession}=require('../flow-owner-session');
+const {createHistoryStore}=require('../flow-history-store');
+const {createPrivateWorkflowScope}=require('../flow-private-workflows');
+const {createHostWorkflow}=require('../flow-host-workflow');
+const {createArtifactWave}=require('../artifact-worker-wave');
+const {streamFlowChat,fetchFlowRecoveryStatus,recoverFlowText}=require('../gateway-client');
+const crypto={isEncryptionAvailable:()=>true,encryptString:t=>Buffer.from(t,'utf8'),decryptString:b=>b.toString('utf8')};
+const delay=()=>{let resolve;return {promise:new Promise(r=>resolve=r),resolve};};
+function fixture(t,{prompt='Explain Java streams',prior=[]}={}){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'host-run-fixture-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ let accountId='account-A';
+ const session=createOwnerSession({identity:()=>({issuer:'https://fixture.example',accountId,installationId:'device-'+accountId})});
+ const lease=session.sync(),historyStore=createHistoryStore({root:path.join(root,'history'),session,crypto});
+ const privateWorkflows=createPrivateWorkflowScope({root:path.join(root,'workflow'),session,crypto});
+ const chatId=randomUUID(),runId=randomUUID(),userMessageId=randomUUID(),assistantMessageId=randomUUID();
+ historyStore.commit(lease,{chatId,opId:randomUUID(),expectedRevision:0,metadata:{title:'Fixture',createdAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'},messages:[...prior,{id:userMessageId,role:'user',text:prompt,run:{id:runId,assistantMessageId,state:'running',seq:1}}]});
+ const events=[],controller=new AbortController(),args={lease,chatId,runId,userMessageId,assistantMessageId,prompt,request:{prompt,history:[{role:'model',text:'FORGED RENDERER CONTEXT'}]},signal:controller.signal,emit:(c,v)=>{if(c==='chat:done'||c==='chat:error'){const projected=historyStore.input(lease,chatId,userMessageId,runId,assistantMessageId);assert.notEqual(projected?.run.state,'running');assert.notEqual(privateWorkflows.workflowStore.load(lease,runId)?.value.state,'running');}events.push([c,v]);}};
+ const make=(runRuntime,extra={})=>createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifact:async()=>null,runRuntime,stream:async()=>{throw Error('No network fixture expected');},lookupStatus:async()=>null,recoverText:recoverFlowText,...extra});
+ return {session,historyStore,privateWorkflows,lease,args,events,controller,make,switch:next=>{accountId=next;return session.sync();}};
+}
+test('actual host projection requires exact encrypted input and durable terminal before renderer done; renderer history ignored',async t=>{
+ const f=fixture(t);
+ let dispatched=0;const run=f.make(async(req,host)=>{dispatched++;assert.equal(req.prompt,f.args.prompt);assert.deepEqual(req.history,[]);host.emit('chat:chunk','answer');host.emit('chat:done','answer');});
+ await assert.rejects(run({...f.args,prompt:'forged'}));assert.equal(dispatched,0);
+ await run(f.args);assert.equal(dispatched,1);assert.deepEqual(f.events,[['chat:chunk','answer'],['chat:done','answer']]);
+ const saved=f.privateWorkflows.workflowStore.load(f.lease,f.args.runId).value;
+ assert.equal(saved.state,'completed');assert.equal(saved.steps['host-request'].receipt.kind,'verification');
+ assert.equal(f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).text,'answer');
+ await assert.rejects(run(f.args));assert.equal(dispatched,1);
+});
+test('actual host scope selects current verified history, ignores renderer context and late stale account cannot publish',async t=>{
+ const f=fixture(t,{prior:[{id:randomUUID(),role:'user',text:'Java streams useful detail'},{id:randomUUID(),role:'model',text:'Java streams specific example'}]});
+ const entered=delay(),release=delay();
+ const run=f.make(async(req,host)=>{assert.ok(req.history.some(r=>r.text.includes('specific example')));assert.ok(!JSON.stringify(req.history).includes('FORGED'));entered.resolve();await release.promise;assert.equal(host.guard(),false);host.emit('chat:done','stale');});
+ const task=run(f.args);await entered.promise;f.switch('account-B');release.resolve();await assert.rejects(task);assert.equal(f.events.length,0);
+});
+test('actual host refuses deleted conversation after async runtime and suppresses late outputs',async t=>{
+ const f=fixture(t),entered=delay(),release=delay();
+ const run=f.make(async(_req,host)=>{entered.resolve();await release.promise;assert.equal(host.guard(),false);host.emit('chat:done','late');});
+ const task=run(f.args);await entered.promise;
+ f.historyStore.commit(f.lease,{chatId:f.args.chatId,opId:randomUUID(),expectedRevision:1,delete:true});
+ release.resolve();await assert.rejects(task);assert.deepEqual(f.events,[]);assert.equal(f.historyStore.read(f.lease,f.args.chatId),null);
+});
+test('actual host verifies file receipts before any file card or terminal, refuses nonexistent artifact',async t=>{
+ const f=fixture(t);const artifactId=randomUUID();
+ await f.make(async(_req,host)=>{host.emit('chat:file',{id:artifactId});host.emit('chat:done','Published!');})(f.args);
+ assert.equal(f.events.some(([c])=>c==='chat:file'),false);
+ assert.equal(f.events.at(-1)[0],'chat:error');
+ assert.equal(f.historyStore.input(f.lease,f.args.chatId,f.args.userMessageId,f.args.runId,f.args.assistantMessageId).run.state,'unknown');
+});
+test('actual host selected pure no-tools stream uses durable gateway proof and never retries a missing frame',async t=>{
+ for(const gap of [false,true]){
+  const f=fixture(t);
+  const requestId=randomUUID(),txt='Verified text',endpoint='https://fixture.invalid',calls=[];
+  const frame=(id,kind,obj)=>'id: '+id+'\nevent: '+kind+'\ndata: '+JSON.stringify({event_id:id,request_id:requestId,...obj})+'\n\n';
+  const proof={version:1,kind:'text',digest:createHash('sha256').update(JSON.stringify([requestId,2,txt])+'\n').digest('hex'),event_count:2,byte_count:Buffer.byteLength(txt)};
+  const status={version:1,request_id:requestId,state:'SUCCEEDED',operation:'flow_chat',output_proof:proof,usage:null};
+  const fetchImpl=async(_url,opts)=>{calls.push(opts.method);if(opts.method==='GET')return calls.length===1?Response.json({code:'RECOVERY_UNAVAILABLE'},{status:404}):Response.json(status);return new Response(frame(1,'started',{model_used:'text_fast'})+(gap?'':frame(2,'delta',{text:txt}))+frame(3,'completed',{state:'SUCCEEDED',output_proof:proof}),{headers:{'content-type':'text/event-stream','x-flow-recovery':'1','x-request-id':requestId}});};
+  const run=f.make(async(req,host)=>{host.enableRecovery();const result=await host.stream({gatewayUrl:endpoint,accessToken:'synthetic',text:req.prompt,signal:host.signal,tools:[],fetchImpl});host.emit('chat:done',result.text);},{stream:streamFlowChat,lookupStatus:params=>fetchFlowRecoveryStatus({...params,gatewayUrl:endpoint,accessToken:'synthetic',fetchImpl})});
+  await run(f.args);assert.equal(calls.filter(x=>x==='POST').length,1);assert.equal(f.events.at(-1)[0],gap?'chat:error':'chat:done');
+  if(!gap)assert.equal(f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).text,txt);
+ }
+});
+test('real artifact worker wave executes independent synthesis in overlap inside protected host and publishes only after all verified',async t=>{
+ const f=fixture(t),barrier=delay();let running=0,max=0,queued=0,save=0;
+ const run=f.make(async(_req,host)=>{
+  const queue=[{name:'outline-1'},{name:'outline-2'}];
+  const wave=createArtifactWave({queue,limit:2,persist:async()=>{save++;return true;},scopeCurrent:host.guard,signal:host.signal,
+   execute:async part=>{queued++;running++;max=Math.max(max,running);if(queued===2)barrier.resolve();await barrier.promise;running--;return {card:{name:part.name}};},
+   describeError:()=>null,unknownPause:()=>({reason:'unknown'}),checkPause:async()=> 'safe',storageError:()=>Error('storage'),cancelError:()=>Error('cancel'),recoveryError:()=>Error('recovery')});
+  const first=await wave.get(queue[0]);wave.consume(queue.shift());const second=await wave.get(queue[0]);wave.consume(queue.shift());
+  host.emit('chat:done',first.card.name+' '+second.card.name);
+ });
+ await run(f.args);assert.equal(max,2);assert.ok(save>=3);assert.deepEqual(f.events.at(-1),['chat:done','outline-1 outline-2']);
+});
+test('same original durable run resumes after lost terminal projection, no new runtime or ID, exact account even after new epoch',async t=>{
+ const f=fixture(t);let invokes=0,fail=true;
+ const proxy={...f.historyStore,projectTerminal:(lease,value)=>{if(fail)throw Error('simulated process failure before projection');return f.historyStore.projectTerminal(lease,value);}};
+ const run=f.make(async(_req,host)=>{invokes++;host.emit('chat:done','Recovered already saved output');},{historyStore:proxy});
+ await assert.rejects(run(f.args));assert.equal(invokes,1);
+ assert.equal(f.historyStore.input(f.lease,f.args.chatId,f.args.userMessageId,f.args.runId,f.args.assistantMessageId).run.state,'running');
+ const b=f.switch('account-B');assert.equal((await run.resume({...f.args,lease:b})).state,'unavailable');
+ const a=f.switch('account-A');fail=false;
+ assert.equal((await run.resume({...f.args,lease:a,assistantMessageId:randomUUID()})).state,'unavailable');
+ const result=await run.resume({...f.args,lease:a});assert.equal(result.state,'completed');assert.equal(invokes,1);
+ const rows=f.historyStore.read(a,f.args.chatId).messages;assert.equal(rows.length,2);assert.equal(rows[0].run.id,f.args.runId);assert.equal(rows[1].id,f.args.assistantMessageId);assert.equal(rows[1].text,'Recovered already saved output');
+});
+test('read-only resume restores exact missing UI output from complete local bound frames, never POSTs again',async t=>{
+ const f=fixture(t);const requestId=randomUUID(),text='Completed on server',endpoint='https://fixture.invalid',calls=[];
+ const sse=(id,kind,data)=>'id: '+id+'\nevent: '+kind+'\ndata: '+JSON.stringify({event_id:id,request_id:requestId,...data})+'\n\n';
+ const proof={version:1,kind:'text',digest:createHash('sha256').update(JSON.stringify([requestId,2,text])+'\n').digest('hex'),event_count:2,byte_count:Buffer.byteLength(text)};
+ const status={version:1,request_id:requestId,state:'SUCCEEDED',operation:'flow_chat',output_proof:proof,usage:null};
+ let terminalFail=true;
+ const proxy={...f.historyStore,projectTerminal:(lease,value)=>{if(terminalFail)throw Error('simulated crash');return f.historyStore.projectTerminal(lease,value);}};
+ const fetchImpl=async(_url,opts)=>{calls.push(opts.method);if(opts.method==='GET')return calls.length===1?Response.json({code:'RECOVERY_UNAVAILABLE'},{status:404}):Response.json(status);return new Response(sse(1,'started',{model_used:'text_fast'})+sse(2,'delta',{text})+sse(3,'completed',{state:'SUCCEEDED',output_proof:proof}),{headers:{'content-type':'text/event-stream','x-flow-recovery':'1','x-request-id':requestId}});};
+ const run=f.make(async(req,host)=>{host.enableRecovery();await host.stream({gatewayUrl:endpoint,accessToken:'synthetic',text:req.prompt,signal:host.signal,tools:[],fetchImpl});/* Actual result not emitted before process failure. */},{historyStore:proxy,stream:streamFlowChat,lookupStatus:params=>fetchFlowRecoveryStatus({...params,gatewayUrl:endpoint,accessToken:'synthetic',fetchImpl})});
+ await assert.rejects(run(f.args));assert.equal(f.privateWorkflows.workflowStore.load(f.lease,f.args.runId).value.state,'unknown');
+ terminalFail=false;assert.equal((await run.resume(f.args)).state,'completed');assert.equal(calls.filter(c=>c==='POST').length,1);
+ assert.equal(f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).id,f.args.assistantMessageId);assert.equal(f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).text,text);
+});
