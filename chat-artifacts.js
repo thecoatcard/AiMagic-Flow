@@ -1234,7 +1234,7 @@ async function generateLongArtifact(options,spec){
     let result;
     const partStart=Date.now();orchCalls++;
     try{result=await stage(label,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],
-      store:capture,forcedTheme:theme,splitEarly:format==='pdf'&&completed===0&&canSplit(),validatePlan:plan=>{validateLongPart(plan,part,perMin,perMax);if(format==='pdf'&&queue.length===1&&requiresEndingCode(prompt)&&!endsWithCode(plan))bad('endingCode');}}));
+      store:capture,forcedTheme:theme,splitEarly:completed===0&&canSplit(),validatePlan:plan=>{validateLongPart(plan,part,perMin,perMax);if(format==='pdf'&&queue.length===1&&requiresEndingCode(prompt)&&!endsWithCode(plan))bad('endingCode');}}));
       taskDurationsMs.push(Math.max(0,Date.now()-partStart));}
     catch(error){
       taskDurationsMs.push(Math.max(0,Date.now()-partStart));
@@ -1243,7 +1243,7 @@ async function generateLongArtifact(options,spec){
       // A failure before any validated group previously left no useful
       // checkpoint. Automatically split exactly once, with an honest
       // recovery stage. Never split auth/quota, unknown delivery or stale scope.
-      if(format==='pdf'&&safe&&completed===0&&canSplit()&&(!options.currentScope||options.currentScope()===options.resumeScope)){
+      if(safe&&completed===0&&canSplit()&&(!options.currentScope||options.currentScope()===options.resumeScope)){
         usageKnown=false;
         splitNext();
         await stage('Recover first document part in two smaller groups',async()=>{});

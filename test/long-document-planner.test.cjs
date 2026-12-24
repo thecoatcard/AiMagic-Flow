@@ -365,3 +365,45 @@ test('repeated legacy headings preserve plural tables and diagrams in PDF and DO
    assert.equal(bytes.subarray(0,format==='pdf'?5:2).toString(),format==='pdf'?'%PDF-':'PK');
  }
 });
+test('long DOCX recovers from truncated first part via bounded split without wasting a retry',async()=>{
+  a.clearLongCheckpoints();
+  const scope='docx-split-fixture',store=a.makeStore({owner:()=>scope});
+  const docxPrompt=softwareGuidePrompt.replace('PDF','Word document');
+  const calls=[],stages=[];
+  let saves=0;
+  const result=await a.generateArtifact({
+    format:'docx',
+    prompt:docxPrompt,
+    resumeScope:scope,
+    currentScope:()=>scope,
+    stream:async args=>{
+      const task=JSON.parse(args.text.split('\n')[0]);
+      calls.push(task);
+      if(task.currentPart===1&&task.assignedTopics.length===4)return {truncated:true,text:'partial docx output'};
+      const sections=task.assignedTopics.map(topic=>({
+        heading:topic,
+        paragraphs:[Array.from({length:Math.ceil(task.approximateWordTarget/task.assignedTopics.length/17)},(_,i)=>topic+' case '+i+' evaluates the software behavior through a specific input, expected result, and observed result.').join(' ')],
+        bullets:['Review the expected and actual outcomes.'],
+      }));
+      return {text:JSON.stringify({filename:'Guide.docx',title:'Software Testing Study Guide',sections})};
+    },
+    store:{create:async(raw,ext,opts)=>{saves++;return store.create(raw,ext,opts);}},
+    runStage:async(label,fn)=>{stages.push(label);return fn();},
+  });
+  assert.equal(saves,1);
+  assert.equal(result.orchestratorMetrics.splits,1);
+  assert.equal(calls.filter(t=>t.currentPart===1&&t.assignedTopics.length===4).length,1,'truncated attempt 0 should splitEarly without retry');
+  assert.equal(stages.filter(s=>s==='Recover first document part in two smaller groups').length,1);
+  assert.deepEqual(calls.map(t=>t.assignedTopics),[guideTopics.slice(0,4),guideTopics.slice(0,2),guideTopics.slice(2,4),guideTopics.slice(4)]);
+  assert.equal((await store.read(result.card.id)).bytes.subarray(0,2).toString(),'PK');
+  for(const kind of ['auth','stale']){
+    let guardCalls=0,active='A';
+    await assert.rejects(a.generateArtifact({
+      format:'docx',prompt:docxPrompt,resumeScope:'A',currentScope:()=>active,
+      stream:async()=>{guardCalls++;if(kind==='stale'){active='B';return{truncated:true,text:'partial'};}throw Object.assign(Error('auth'),{status:401});},
+      store:{create:async()=>{throw Error('should not save');}},
+    }));
+    assert.equal(guardCalls,1,kind);
+  }
+  a.clearLongCheckpoints();
+});
