@@ -38,6 +38,7 @@ function planPublicSearch(prompt,history=[],{force=false}={}){
   if(!force&&!explicit&&!fresh&&!priorPublic)return null;
   let query=stripFiller(prompt);
   if(!query)return null;
+  if(standalonePublicDate(prompt))query=query.replace(/^and\s+(?:verify|find)\s+(?:the\s+)?/i,'').replace(/[.!?]\s+(?:give|cite|include|provide|show)\b.*$/i,'');
   if(priorPublic){
     // Only the nearest original user request can supply a follow-up subject.
     // Never use assistant text, tool output, connected content or older history.
@@ -83,7 +84,7 @@ function exactDateExcerpt(text,query=''){
  const before=snippet.slice(start,match.index),after=snippet.slice(match.index+match[0].length,end);
  const near=before.split(/[.!?]\s+/).pop().match(/\b\d+\.\d+(?:\.\d+)?(?:[a-z]+\d+)?\b/gi)?.at(-1);
  if(version&&near&&near!==version&&near!==version+'.0')continue;
- const label=before.match(/\b(release date|released|launch date|launched|publication date|published|announced|announcement date|available)\s*(?:on|since|was|is)?\s*[:–-]?\s*$/i)?.[1] || after.match(/^\s*[-–,:]?\s*(?:was the )?(release date|launch date|publication date)\b/i)?.[1];
+ const label=before.match(/\b(release date|released|launch date|launched|publication date|published|announced|announcement date|available)\s*(?:on|since|was|is)?\s*[:–-]?\s*(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?$/i)?.[1] || after.match(/^\s*[-–,:]?\s*(?:was the )?(release date|launch date|publication date)\b/i)?.[1];
  if(label&&(!release||/^release/i.test(label)))return {date:match[0],excerpt,kind:'event context'};
  mention??={date:match[0],excerpt,kind:'date mentioned'};
  }
@@ -144,4 +145,9 @@ async function researchPublicSearch(plan,{search,signal,maxQueries=2,onActivity=
 }
 const SEARCH_STATUS_MESSAGES=Object.freeze({ok:'Article-specific search excerpts retrieved',no_results:'Web search returned no results',insufficient:'Search results lacked relevant usable evidence',unavailable:'Web search is unavailable',cancelled:'Web search stopped'});
 function searchStatusMessage(status){return SEARCH_STATUS_MESSAGES[status]||'Web search status unavailable';}
-module.exports={publicQueryAllowed,planPublicSearch,rankPublicEvidence,researchPublicSearch,searchStatusMessage,exactDateExcerpt};
+function standalonePublicDate(prompt){
+ if(!publicQueryAllowed(prompt)||!DATE_QUESTION.test(prompt)||!/\b(?:release[ds]?|launch(?:ed)?|publication|published)\b/i.test(prompt))return false;
+ // Mixed and private requests stay with the scoped coordinator.
+ return !/\b(?:my|our|internal|private|connected|gmail|mailbox|email|inbox|drive|calendar|notion|slack|github|sheets?|docs?|jira|outlook|files?|attachment|clipboard|screen|draft|share|reply|send|open|click|save|write|add|schedule|create|compare|then)\b/i.test(prompt);
+}
+module.exports={standalonePublicDate,publicQueryAllowed,planPublicSearch,rankPublicEvidence,researchPublicSearch,searchStatusMessage,exactDateExcerpt};

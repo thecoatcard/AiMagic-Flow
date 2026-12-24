@@ -113,6 +113,46 @@ function interruptedVisual(text){
  return null;
 }
 const SOURCE_LIMIT=24*1024,REQUEST_LIMIT=2048,OUTPUT_LIMIT=48*1024;
+const STRICT_SVG_TAGS=new Set(['svg','g','rect','circle','ellipse','line','polyline','polygon','path','text','tspan','title','desc','defs','linearGradient','radialGradient','stop','pattern','marker']);
+function normalizeSvgPrefix(source){
+ let candidate=String(source||'').trim().replace(/^<\?xml\s+version=(?:"1\.0"|'1\.0')(?:\s+encoding=(?:"UTF-8"|'UTF-8'))?(?:\s+standalone=(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\?>\s*/i,'');
+ const root=/^(?:\s*<!--(?:(?!--)[\s\S])*-->)*\s*<svg(?=[\s>])/i.exec(candidate);
+ if(root&&!/^<svg[^>]*\bxmlns\s*=/i.test(candidate.slice(root[0].lastIndexOf('<svg'))))candidate=candidate.slice(0,root[0].length)+' xmlns="http://www.w3.org/2000/svg"'+candidate.slice(root[0].length);
+ return candidate;
+}
+function validateStrictStaticSvg(source){
+ if(typeof source!=='string'||!source.trim()||Buffer.byteLength(source)>65536)return false;
+ const candidate=normalizeSvgPrefix(source);
+ const stripped=candidate.replace(/<!--(?:(?!--)[\s\S])*-->/g,'');
+ if(/<\s*[!?]/.test(stripped))return false;
+ if(!validateSvg(candidate))return false;
+ // Match renderStaticVector's strict inline allowlist: reject <style>, <filter>,
+ // <use>, class, style, active content, and external references.
+ const rootMatch=/<svg\b([^>]*)>/i.exec(stripped);
+ if(!rootMatch)return false;
+ const vbMatch=/\bviewBox\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(rootMatch[1]);
+ if(!vbMatch)return false;
+ const vbNums=(vbMatch[1]||vbMatch[2]).trim().split(/[ ,\t\r\n]+/).map(Number);
+ if(vbNums.length!==4||!vbNums.every(Number.isFinite)||vbNums[2]<1||vbNums[3]<1||vbNums[2]>4096||vbNums[3]>4096)return false;
+ for(const tagMatch of stripped.matchAll(/<\/?([A-Za-z_][\w:.-]*)(\s[^<>]*?)?\/?>/g)){
+  const tagName=tagMatch[1];
+  if(!STRICT_SVG_TAGS.has(tagName))return false;
+  if(tagMatch[0].startsWith('</'))continue;
+  const attrs=tagMatch[2]||'';
+  for(const attrMatch of attrs.matchAll(/\s+([A-Za-z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)){
+   const attrName=attrMatch[1],attrLower=attrName.toLowerCase(),attrValue=attrMatch[2]??attrMatch[3]??'';
+   if(tagName==='svg'&&attrLower==='xmlns'&&attrValue==='http://www.w3.org/2000/svg')continue;
+   if((tagName==='text'||tagName==='tspan')&&attrName==='xml:space'&&(attrValue==='preserve'||attrValue==='default'))continue;
+   if(attrName.includes(':')||attrLower==='class'||attrLower==='style'||attrLower.startsWith('on')||attrLower==='href'||attrLower==='src')return false;
+   if(/url\s*\(/i.test(attrValue)){
+    for(const u of attrValue.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)){
+     if(!/^#[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(u[2].trim()))return false;
+    }
+   }
+  }
+ }
+ return true;
+}
 const UNRECOVERED='The visual could not be safely rebuilt from the available content. No replacement visual was generated.';
 function dataIdentity(value){
  if(!value||typeof value!=='object'||!Array.isArray(value.series)||!value.series.length)return null;
@@ -139,7 +179,7 @@ function validateRegeneratedVisual(value,plan){
   if(kind!=='chart')return null;
   try{if(dataIdentity(JSON.parse(match[2]))!==plan.identity)return null;}catch{return null;}
  }else if(kind==='chart')return null; // Do not turn a schematic into invented quantitative data.
- if(kind==='flow-svg'&&!(validateSvg(match[2])||renderDiagramSpec(match[2])))return null; // Renderer still applies the stricter static-vector grammar.
+ if(kind==='flow-svg'&&!(validateStrictStaticSvg(match[2])||renderDiagramSpec(match[2])))return null;
  return '```'+kind+'\n'+match[2]+'\n```';
 }
 async function runVisualRegeneration({plan,stream,auth,signal}){
@@ -157,15 +197,7 @@ function visualNeedsRepair(source){
  if(typeof source!=='string'||!source.trim()||Buffer.byteLength(source)>SOURCE_LIMIT)return false;
  const s=source.trim();
  if(s.startsWith('{'))return !renderDiagramSpec(s);
- // Match the local normalizer where namespace/declaration omissions are
- // unambiguous, without treating arbitrary unsupported XML as safe output.
- let candidate=s.replace(/^<\?xml\s+version=(?:"1\.0"|'1\.0')(?:\s+encoding=(?:"UTF-8"|'UTF-8'))?(?:\s+standalone=(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\?>\s*/i,'');
- const root=/^(?:\s*<!--(?:(?!--)[\s\S])*-->)*\s*<svg(?=[\s>])/i.exec(candidate);
- if(root&&!/^<svg[^>]*\bxmlns\s*=/i.test(candidate.slice(root[0].lastIndexOf('<svg'))))candidate=candidate.slice(0,root[0].length)+' xmlns="http://www.w3.org/2000/svg"'+candidate.slice(root[0].length);
- if(!validateSvg(candidate))return true;
- const markup=candidate.replace(/<!--(?:(?!--)[\s\S])*-->/g,'');
- // Known unsupported visual constructs, not local paint/style normalization.
- return /<\/?(?:style|foreignObject|image|use|a|clipPath|mask|filter|script|animate(?:Transform|Motion)?|set|symbol)(?=[\s/>])/i.test(markup);
+ return !validateStrictStaticSvg(s);
 }
 function completedVisualRepairPlan(answer,request){
  if(typeof answer!=='string'||!answer.trim()||Buffer.byteLength(answer)>256*1024||typeof request!=='string'||wantsSvgSource(request)||wantsMermaidSource(request))return null;
@@ -208,4 +240,4 @@ async function repairCompletedVisual({answer,request,stream,auth,signal,scopeCur
   return {text:answer.slice(0,repair.start)+replacement+(suffix?'\n'+suffix:''),recovered:true,usage:result.usage||null,reason:repair.reason};
  }catch{return {text:answer,recovered:false};}
 }
-module.exports={interruptedVisual,explicitFlowchartLabels,explicitFlowchartAnswer,prepareVisualRegeneration,validateRegeneratedVisual,runVisualRegeneration,completedVisualRepairPlan,repairCompletedVisual,UNRECOVERED,SOURCE_LIMIT,REQUEST_LIMIT};
+module.exports={interruptedVisual,explicitFlowchartLabels,explicitFlowchartAnswer,prepareVisualRegeneration,validateRegeneratedVisual,validateStrictStaticSvg,runVisualRegeneration,completedVisualRepairPlan,repairCompletedVisual,UNRECOVERED,SOURCE_LIMIT,REQUEST_LIMIT};

@@ -59,6 +59,8 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   // alone is a stable question and should not run a latest-headlines search.
   if (!FRESH.test(text) && !/\b(?:news|headlines|current affairs|top stories|daily briefing|stories)\b/i.test(text)) return null;
   const techScope=IT_NEWS_CONTEXT.test(text)||/\bIT\s+(?:today(?:['’]s)?|latest|recent|daily)\s+news\b/.test(text)||/\b(?:information technology|technology|tech industry|tech sector)\b/i.test(text);
+  const bareAmbiguousIt=techScope&&/\bIT\b/.test(text)&&!/\b(?:information technology|technology|tech|software|hardware|cloud|cybersecurity|semiconductor|AI|artificial intelligence|IT\s+(?:industry|sector|companies|jobs|developments|services))\b/i.test(text);
+  const assumption=bareAmbiguousIt?'Interpreted "IT" as Information Technology (not the film or novel "It"). Specify "film" or "information technology" to change scope.':undefined;
   const national=/\b(?:national politics|policy|policies|current affairs|political|government)\b/i.test(text);
   // Preserve named subjects instead of forcing every country query into
   // generic politics/policy buckets. Exclude only the words used to request
@@ -86,7 +88,7 @@ function planNewsSearch(prompt, history=[], {now=Date.now()}={}) {
   ]:[{ name: national?'Politics and current affairs':'Top stories', query:explicitTopic?clean((country===DEFAULT_COUNTRY?'':queryScope+' ')+topicQuery+' news',160):queryScope+' top news', terms:null, topicTerms }];
   const day=calendarDay(now,country.zone);
   return { topic:clean(text,180), region:country.name, zone:country.zone, hl:country.hl, gl:country.gl, ceid:country.ceid,
-    day, dateLabel:dateLabel(now,country.zone), exactToday, range, recentDays, now,worldScope, topics:topics.slice(0,MAX_SEARCHES) };
+    day, dateLabel:dateLabel(now,country.zone), exactToday, range, recentDays, now,worldScope, ...(assumption&&{ambiguousTerm:'IT',assumption}), topics:topics.slice(0,MAX_SEARCHES) };
 }
 
 function xmlText(value) {
@@ -351,6 +353,7 @@ function renderNewsDigest(plan,stories,{voice=false}={}){
     return lines.join(' ');
   }
   const lines=['## '+scope+headline,'Dated, article-specific headlines grouped by topic. Full article bodies were not fetched.'];
+  if(plan.assumption)lines.push('*Note: '+plan.assumption+'*');
   for(const topic of plan.topics){
     const rows=stories.filter(s=>s.topic===topic.name);if(!rows.length)continue;
     lines.push('### '+topic.name);
@@ -367,6 +370,6 @@ async function runPublicNewsRequest({plan,signal,onActivity=()=>{},sendText=()=>
   if(signal?.aborted)return {text:'',usage:null,sources:[],aborted:true,searchProvider:null};
   const text=renderNewsDigest(plan,stories,{voice});
   onActivity('Writing the response');sendText(text);
-  return {text,usage:null,sources:stories.map(x=>({title:x.title,url:x.url})),aborted:false,searchProvider:stories.length?'Public news search':null};
+  return {text,usage:null,sources:stories.map(x=>({title:x.title,url:x.url,...(x.source==='Google News RSS'&&{redirectUrl:true,sourceLabel:'Google News RSS redirect',publisher:x.publisher})})),aborted:false,searchProvider:stories.length?'Public news search':null};
 }
 module.exports={NEWS_INTENT,IT_NEWS_CONTEXT,worldStoryMatches,planNewsSearch,publicUrl,isArticleUrl,parseNewsFeed,filterSearchArticles,filterBingNews,diversify,collectNewsEvidence,renderNewsDigest,runPublicNewsRequest,boundedResponseText};

@@ -322,15 +322,15 @@
     }
     $('tasks-preview').hidden=false;syncControls();$('tasks-preview-title').tabIndex=-1;$('tasks-preview-title').focus({preventScroll:true});$('tasks-preview').scrollIntoView({block:'nearest'});
   }
-  async function preview() {
-    const instruction=input.value.trim(); if(!instruction||state.busy.has('preview')||state.busy.has('create'))return;
+  async function preview(onSettled) {
+    const instruction=input.value.trim(); if(!instruction||state.busy.has('preview')||state.busy.has('create')){onSettled?.(false);return;}
     closePreview();const seq=++state.previewSeq,e=state.epoch;state.busy.add('preview');syncControls();message('Preparing schedule preview…');
     const r=await call('preview',{instruction,timezone:zone});
-    if(!active(e)||seq!==state.previewSeq||instruction!==input.value.trim())return;
+    if(!active(e)||seq!==state.previewSeq||instruction!==input.value.trim()){onSettled?.(false);return;}
     state.busy.delete('preview');syncControls();
-    if(!r?.ok||!r.preview){message(errorText(r,'Could not preview this schedule. Specify the time, frequency and permitted check.'),true);return;}
-    if(!validPreview(r.preview,instruction)) {message('The schedule or its access scope could not be verified. Nothing was created. Update Flow or revise the instruction.',true);return;}
-    message();showPreview(r.preview,instruction);
+    if(!r?.ok||!r.preview){message(errorText(r,'Could not preview this schedule. Specify the time, frequency and permitted check.'),true);onSettled?.(false);return;}
+    if(!validPreview(r.preview,instruction)) {message('The schedule or its access scope could not be verified. Nothing was created. Update Flow or revise the instruction.',true);onSettled?.(false);return;}
+    message();showPreview(r.preview,instruction);onSettled?.(true);
   }
   async function confirmCreate() {
     const preview=state.preview;
@@ -371,10 +371,17 @@
   window.api?.onSessionChanged?.(session=>reset(session));
   window.api?.getSessionStatus?.().then(session=>{if(state.epoch===startEpoch)reset(session);}).catch(()=>{if(state.epoch===startEpoch)reset(null);});
   bridge()?.onUpdated?.(()=>{void loadList({quiet:true});if(visible()&&state.selected&&!state.busy.has('history'))void openHistory(state.selected,{scroll:false});});
-  window.FlowTasks=Object.freeze({openDraft(instruction=''){
-    if(!state.authenticated||typeof bridge()?.preview!=='function'||state.busy.has('create')){window.navigateFlowPage?.('tasks',true);message('Scheduled tasks are not available right now. Your chat draft was kept.',true);return false;}
-    window.navigateFlowPage?.('tasks',true);
-    if(instruction.length>500){message('Scheduled task instructions must be 500 characters or fewer. Your original chat draft was kept.',true);return false;}
-    input.value=instruction;input.dispatchEvent(new Event('input'));input.focus();if(input.value.trim())void preview();return true;
+  window.FlowTasks=Object.freeze({openDraft(instruction='', options={}){
+    const source=options?.source==='voice-task-preview'?'voice-task-preview':undefined;
+    const onPreviewSettled=typeof options?.onPreviewSettled==='function'?options.onPreviewSettled:undefined;
+    if(source)document.dispatchEvent(new CustomEvent('flow-voice-task-preview-opening',{detail:{source}}));
+    try{
+      if(!state.authenticated||typeof bridge()?.preview!=='function'||state.busy.has('create')){window.navigateFlowPage?.('tasks',true);message('Scheduled tasks are not available right now. Your chat draft was kept.',true);onPreviewSettled?.(false);return false;}
+      window.navigateFlowPage?.('tasks',true);
+      if(instruction.length>500){message('Scheduled task instructions must be 500 characters or fewer. Your original chat draft was kept.',true);onPreviewSettled?.(false);return false;}
+      input.value=instruction;input.dispatchEvent(new Event('input'));input.focus();if(input.value.trim())void preview(onPreviewSettled);else onPreviewSettled?.(false);return true;
+    }finally{
+      if(source)document.dispatchEvent(new CustomEvent('flow-voice-task-preview-opened'));
+    }
   }});
 })();
