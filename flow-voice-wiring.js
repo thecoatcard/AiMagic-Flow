@@ -75,7 +75,7 @@ function createLiveVoiceService({
       if(persistHistoryEvent&&['transcript-committed','document-ready'].includes(event?.type)){
         const scope=service.snapshot();
         if(!historyLease||!isOwnerCurrent(historyLease)||scope.chatId!==event.chatId)return;
-        try{const receipt=persistHistoryEvent(historyLease,scope,event);send('voice:event',{...event,history:receipt});}
+        try{const receipt=persistHistoryEvent(historyLease,scope,event);if(receipt&&event.type==='transcript-committed')nativeActivity.observe(historyLease,scope,event);send('voice:event',{...event,history:receipt});}
         catch{send('voice:event',{...event,historyUnavailable:true});}
       }else if(event?.type==='tool-turn-complete'){try{const receipt=nativeActivity.observe(historyLease,service.snapshot(),event);send('voice:event',receipt?{...event,history:receipt}:event);}catch{send('voice:event',{...event,historyUnavailable:true});}}else{if(event?.type==='state'&&event.state==='idle')nativeActivity.reset();send('voice:event',event);}
     },

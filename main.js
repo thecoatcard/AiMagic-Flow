@@ -1330,7 +1330,7 @@ liveVoiceService = createLiveVoiceService({
   getEngine: () => flowEngine,
   isOwnerRevisionCurrent:revision=>engineOwnerSession.matchesRevision(revision),
   captureOwner:()=>engineOwnerSession.capture(),isOwnerCurrent:lease=>engineOwnerSession.isCurrent(lease),
-  persistHistoryEvent:(lease,scope,event)=>{if(event.type==='tool-turn-complete')return historyStore.projectVoiceActivity(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,turnId:event.turnId,activity:event.activity});const fileIds=event.type==='document-ready'&&event.card?.id?[event.card.id]:[];for(const id of fileIds)if(!artifactStoreFor(lease).card(id))throw Error('Unavailable artifact receipt.');return historyStore.appendVoice(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,eventId:event.id,role:event.type==='document-ready'?'output':event.role,text:event.text,turnId:event.turnId,fileIds});},
+  persistHistoryEvent:(lease,scope,event)=>{if(event.type==='tool-turn-complete')return historyStore.projectVoiceActivity(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,turnId:event.turnId,eventId:event.eventId,activity:event.activity});const fileIds=event.type==='document-ready'&&event.card?.id?[event.card.id]:[];for(const id of fileIds)if(!artifactStoreFor(lease).card(id))throw Error('Unavailable artifact receipt.');return historyStore.appendVoice(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,eventId:event.id,role:event.type==='document-ready'?'output':event.role,text:event.text,turnId:event.turnId,fileIds});},
   beforeAudioStart: () => readAloud.stop(),
   gates: flowGates,
   approvals: flowApprovals,
