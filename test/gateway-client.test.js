@@ -805,7 +805,12 @@ test('formatGatewayError names the real cause instead of one generic outage mess
 
 test('every AI path in main.js is gated on a signed-in session', () => {
   assert.match(extractFunction('requireSignedInGatewayAuth'), /SIGN_IN_REQUIRED_MSG/);
-  const chat = extractFunction('startChat');
+  const wrapper=extractFunction('startChat');
+  assert.match(wrapper,/engineOwnerSession\.capture\(\)/);
+  assert.match(wrapper,/historyStore\.input\(/);
+  assert.match(wrapper,/!bindingDigest/);
+  assert.match(wrapper,/await protectedHostWorkflow\(/);
+  const chat = extractFunction('startChatRuntime');
   assert.match(chat, /if \(!hasGatewayAuth\(\)\) return send\('chat:error', SIGN_IN_REQUIRED_MSG\)/);
   assert.match(chat, /requireSignedInGatewayAuth\(\)/);
   for (const name of ['solveMcqFromScreen', 'solveCodingFromScreen']) {

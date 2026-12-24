@@ -47,7 +47,7 @@ test('main chat visual policy survives actual gateway payload; source-only and t
   const p=body.input.systemInstruction;assert.match(p,/actively consider a compact visual/i);assert.match(p,/skip decoration, trivial questions/i);assert.match(p,/raw svg fenced block is source code/i);assert.match(p,/no CSS, styles, IDs/i);assert.match(p,/no raster\/photorealism claim/i);assert.match(p,/no extra tool call/i);assert.match(p,/primary \/ primary-border/i);assert.match(p,/storage \/ storage-border/i);assert.match(p,/ink for text on tinted regions/i);assert.match(p,/generous spacing/i);assert.match(p,/Connected-app actions are not exposed/);
  }
  const main=require('node:fs').readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8');
- assert.match(main,/notes:quick\|\|notes\.some\([\s\S]*?READ-ONLY EXPORT:[\s\S]*?\?notes:\[CHAT_VISUAL_NOTE, wantsSvgSource\(prompt\)/);
+ assert.match(main,/notes:quick\|\|notes\.some\([\s\S]*?READ-ONLY EXPORT:[\s\S]*?\?notes:\[\.\.\.\(host\?\.contextPolicy\?\[host\.contextPolicy\]:\[\]\), CHAT_VISUAL_NOTE, wantsSvgSource\(prompt\)/);
 });
 
 test('actual gateway payload for an SVG population graph preserves SVG routing and provenance rules',async()=>{

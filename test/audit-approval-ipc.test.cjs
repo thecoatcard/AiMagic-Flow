@@ -12,8 +12,9 @@ function control(id='review',step=2){return{id,kind:'control',operation:'desktop
 function handlers({state={taskId:'task-1',step:2,state:'awaiting_approval'},items=[],signedIn=true,signingOut=false,voiceActive=false}={}){
  const map={},calls=[];const runs=new Map([['run-1',{controller:{abort:()=>calls.push(['abort','run-1'])},conversationId:'c1',owner:'a',generation:1,source:voiceActive?'voice':'chat',startedAt:1,potentialWrite:false}]]);
  const engineOwnerSession=createOwnerSession({identity:()=>signedIn?{issuer:'https://fixture.example',accountId:'fixture-owner',installationId:'fixture-install'}:null});
- engineOwnerSession.sync();
- const env={engineOwnerSession,ipcMain:{on:(k,fn)=>map[k]=fn,handle:(k,fn)=>map[k]=fn},fromMainWindow:e=>e?.sender==='main'&&e?.frame==='top',hasGatewayAuth:()=>signedIn,signingOut,liveVoiceService:{active:()=>voiceActive},controlController:{getState:()=>state},flowApprovals:{listPending:()=>items},startChat:req=>calls.push(['start',req]),files:{clearLongCheckpoints:()=>calls.push(['clear'])},activeRuns:runs,activeRunList:()=>[...runs.entries()].map(([requestId,r])=>({requestId,conversationId:r.conversationId,source:r.source,potentialWrite:r.potentialWrite,startedAt:r.startedAt})),abortRun:id=>{const e=runs.get(id);if(!e)return false;runs.delete(id);e.controller.abort();return true;},toolContinuations:new Map()};
+ const lease=engineOwnerSession.sync();let used=false;
+ const preparedChat={consume:(current,id)=>{if(current!==lease||id!=='fixture-prepared'||used)throw Error('Invalid prepared request.');used=true;return {request:{prompt:'ok'},bindingDigest:'fixture-digest'};}};
+ const env={engineOwnerSession,ipcMain:{on:(k,fn)=>map[k]=fn,handle:(k,fn)=>map[k]=fn},fromMainWindow:e=>e?.sender==='main'&&e?.frame==='top',hasGatewayAuth:()=>signedIn,signingOut,liveVoiceService:{active:()=>voiceActive},controlController:{getState:()=>state},flowApprovals:{listPending:()=>items},preparedChat,startChat:(req,quick,voice,binding)=>calls.push(['start',JSON.parse(JSON.stringify(req)),binding]),sendWindowMessage:(channel,payload)=>calls.push([channel,payload.requestId]),files:{clearLongCheckpoints:()=>calls.push(['clear'])},activeRuns:runs,activeRunList:()=>[...runs.entries()].map(([requestId,r])=>({requestId,conversationId:r.conversationId,source:r.source,potentialWrite:r.potentialWrite,startedAt:r.startedAt})),abortRun:id=>{const e=runs.get(id);if(!e)return false;runs.delete(id);e.controller.abort();return true;},toolContinuations:new Map()};
  vm.runInNewContext(pending+chat,env);return{map,calls,runs,ownerRevision:engineOwnerSession.revision()};
 }
 const top={sender:'main',frame:'top'};
@@ -21,7 +22,10 @@ test('only main top frame can start or cancel a chat; malformed payload does not
  const{map,calls,ownerRevision}=handlers();for(const e of [{sender:'other',frame:'top'},{sender:'main',frame:'subframe'}]){map['chat:start'](e,{prompt:'x',ownerRevision});map['chat:stop'](e);}
  for(const req of [null,[],42,'bad'])map['chat:start'](top,req);assert.deepEqual(calls,[]);
  for(const revision of [undefined,null,ownerRevision+1])map['chat:start'](top,{prompt:'private stale',ownerRevision:revision});assert.deepEqual(calls,[]);
- map['chat:start'](top,{prompt:'ok',ownerRevision});map['chat:stop'](top);assert.deepEqual(calls,[['start',{prompt:'ok',ownerRevision}],['abort','run-1']]);
+ map['chat:start'](top,{requestId:'raw',prompt:'ignored',ownerRevision,preparedId:'fixture-prepared'});
+ assert.deepEqual(calls,[['chat:error','raw']]);calls.length=0;
+ map['chat:start'](top,{requestId:'valid',preparedId:'fixture-prepared',ownerRevision});map['chat:stop'](top);assert.deepEqual(calls,[['start',{prompt:'ok',requestId:'valid'},'fixture-digest'],['abort','run-1']]);
+ map['chat:start'](top,{requestId:'replay',preparedId:'fixture-prepared',ownerRevision});assert.deepEqual(calls.at(-1),['chat:error','replay']);
  assert.equal(map['chat:active-runs']({sender:'main',frame:'subframe'}).ok,false);
 });
 test('chat:stop can stop a stuck shared voice workflow and never wipes global checkpoints',()=>{
