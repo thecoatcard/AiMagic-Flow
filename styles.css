@@ -1097,6 +1097,10 @@ nav .sidebar-chat-delete {
 }
 
 .aiMagic-code-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-2);
@@ -1110,9 +1114,20 @@ nav .sidebar-chat-delete {
   font-family: var(--font-mono);
   font-size: 12.5px;
   margin: 0;
+  /* Keep long source inside its own viewport, without affecting short code. */
+  box-sizing: border-box;
+  max-width: 100%;
+  max-height: min(400px, 55vh);
   white-space: pre;
-  overflow-x: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink-2) transparent;
   line-height: 1.58;
+}
+.aiMagic-code-container pre:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
 }
 
 .aiMagic-copy-btn {
@@ -1614,7 +1629,7 @@ nav .sidebar-chat-delete {
 .flow-live-attachment-panel small{flex-basis:100%;color:var(--ink-2);font-size:12px;}
 
 /* Completed code blocks: preserve Copy and add a compact native Save As action. */
-.aiMagic-code-actions { display:flex; align-items:center; gap:6px; }
+.aiMagic-code-actions { display:flex; align-items:center; gap:6px; flex-shrink:0; }
 .aiMagic-download-btn { background:var(--panel); color:var(--ink-2); border:1px solid var(--line); border-radius:var(--radius-sm); width:28px; height:28px; padding:0; display:inline-grid; place-items:center; cursor:pointer; }
 .aiMagic-download-btn:not(:disabled):hover { background:var(--panel-hover); border-color:var(--line-strong); color:var(--ink); }
 .aiMagic-download-btn:focus-visible { outline:2px solid var(--brand); outline-offset:2px; }

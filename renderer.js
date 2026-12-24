@@ -1720,9 +1720,29 @@ function paintChatMarkdown(host, text, streaming = false) {
     const { view } = state;
     if (state.paintedText === state.text && state.paintedStreaming === state.streaming && state.paintedEngine === engine) return;
     if (engine) {
+      // A streaming paint replaces the DOM. Keep deliberately scrolled code
+      // viewports (and keyboard focus) when the corresponding source grows.
+      const codeViewports = Array.from(view.querySelectorAll('.aiMagic-code-container > pre'));
+      const retained = [];
+      codeViewports.forEach((pre, index) => {
+        const focused = document.activeElement === pre;
+        if (pre.scrollTop || pre.scrollLeft || focused) {
+          retained.push({ index, text: pre.textContent, top: pre.scrollTop, left: pre.scrollLeft, focused });
+        }
+      });
       view.classList.remove('is-plain');
       view.innerHTML = engine.render(state.text, { streaming: state.streaming, svgSource: chatSvgSourceByHost.get(host) === true, mermaidSource: chatMermaidSourceByHost.get(host) === true });
       enhanceRenderedContent(view, engine, state.streaming);
+      if (retained.length) {
+        const updated = view.querySelectorAll('.aiMagic-code-container > pre');
+        for (const previous of retained) {
+          const pre = updated[previous.index];
+          if (!pre || !pre.textContent.startsWith(previous.text)) continue;
+          if (previous.focused) pre.focus({ preventScroll: true });
+          pre.scrollTop = previous.top;
+          pre.scrollLeft = previous.left;
+        }
+      }
     } else {
       view.classList.add('is-plain');
       view.textContent = window.FlowSvgSourceIntent?.mayContainVector(state.text) ? 'Rendering visual…' : state.text;
