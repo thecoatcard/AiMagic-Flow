@@ -69,17 +69,47 @@ function resolveColor(value,doc,cache) {
   if(!Object.hasOwn(THEME,key))fail();
   return themeColor(key,doc,cache);
 }
-function attribute(name,value,tag,doc,cache,defs,inDefinitions){
+function transformScale(s){
+  let x=1,y=1;
+  for(const m of s.matchAll(/scale\(\s*([^)]+)\s*\)/g)){
+    const args=values(m[1].trim(),1,2);
+    x*=args[0];
+    y*=args.length===2?args[1]:args[0];
+    if(!Number.isFinite(x)||!Number.isFinite(y)||Math.abs(x)>10||Math.abs(y)>10)fail();
+  }
+  return {x,y};
+}
+function markerMidVertexCount(node){
+  const tag=node.localName;
+  if(tag==='path'){
+    const d=node.getAttribute('d')||'';
+    return (d.match(/[MmLlHhVvCcSsQqTtAaZz]/g)||[]).length;
+  }
+  if(tag==='polyline'||tag==='polygon'){
+    const pts=node.getAttribute('points')||'';
+    const nums=pts.match(NUM_IN)||[];
+    return Math.floor(nums.length/2);
+  }
+  return 0;
+}
+function attribute(name,value,tag,doc,cache,defs,inDefinitions,state){
   if(value.length>4096||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value))fail();
   if(!GEOMETRY[tag].has(name)&&(!COMMON.has(name)||PAINTS.has(tag)||tag==='defs'||tag==='stop'))fail();
   const s=value.trim();
   if(name==='role'){if(tag!=='svg'||s!=='img')fail();return 'img';}
   if(name==='aria-label'){if(tag!=='svg'||!s||s.length>180)fail();return s;}
   if(name==='preserveAspectRatio'){if((tag!=='svg'&&tag!=='marker')||!(/^(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max)(?: (?:meet|slice))?)$/.test(s)))fail();return s;}
-  if(name==='id'){if(!PAINTS.has(tag)||!defs.has(s))fail();return defs.get(s);}
+  if(name==='id'){if(!PAINTS.has(tag)||!defs.has(s))fail();return defs.get(s).id;}
   if(['fill','stroke','color','marker-start','marker-mid','marker-end'].includes(name)){
     const local=/^url\(#([A-Za-z][A-Za-z0-9_-]{0,39})\)$/.exec(s);
-    if(local){if(inDefinitions||tag==='svg'||name==='color'||!defs.has(local[1]))fail();return 'url(#'+defs.get(local[1])+')';}
+    if(local){
+      if(inDefinitions||tag==='svg'||name==='color'||!defs.has(local[1]))fail();
+      const def=defs.get(local[1]);
+      if(name.startsWith('marker-')){
+        if(def.kind!=='marker'||++state.markerUses>64)fail();
+      }else if(def.kind!=='paint')fail();
+      return 'url(#'+def.id+')';
+    }
     if(name.startsWith('marker-')){if(s==='none')return s;fail();}
     return resolveColor(s,doc,cache);
   }
@@ -140,6 +170,7 @@ function attribute(name,value,tag,doc,cache,defs,inDefinitions){
   if(!finite(s))fail();
   const n=Number(s);
   if(['width','height','r','rx','ry','stroke-width','font-size','markerWidth','markerHeight'].includes(name)&&n<0)fail();
+  if(['markerWidth','markerHeight'].includes(name)&&n>64)fail();
   if(name.endsWith('opacity')&&(n<0||n>1))fail();
   if(name==='font-size'&&(n<4||n>100))fail();
   return s;
@@ -166,12 +197,12 @@ export function renderStaticVector(code,doc=document){
     for(const paint of def.children){
       const id=paint.getAttribute('id')||'';
       if(!PAINTS.has(paint.localName)||!/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(id)||defs.has(id))fail();
-      defs.set(id,prefix+defs.size);
+      defs.set(id,{id:prefix+defs.size,kind:paint.localName==='marker'?'marker':'paint'});
     }
   }
   const safe=doc.implementation.createDocument(NS,'svg',null);
-  let count=0;const cache=new Map();
-  const visit=(node,parent,depth,inDefinitions=false)=>{
+  let count=0;const cache=new Map();const state={markerUses:0};
+  const visit=(node,parent,depth,inDefinitions=false,scale={x:1,y:1},inheritedMarkerMid=false)=>{
     const tag=node.localName;
     if(++count>300||depth>12||node.namespaceURI!==NS||node.prefix||!TAGS.has(tag)||(depth===0?tag!=='svg':tag==='svg'))fail();
     const parentTag=node.parentElement?.localName;
@@ -185,11 +216,20 @@ export function renderStaticVector(code,doc=document){
       if(node.getAttribute('patternUnits')!=='userSpaceOnUse'||!finite(w)||!finite(h)||Number(w)<8||Number(h)<8||Number(w)>4096||Number(h)>4096||!node.children.length||node.children.length>8||Math.ceil(viewBox[2]/Number(w))*Math.ceil(viewBox[3]/Number(h))>4096)fail();
     }
     const out=depth===0?safe.documentElement:safe.createElementNS(NS,tag);
+    let nextScale=scale,localMarkerMid=inheritedMarkerMid;
     for(const a of node.attributes){
       if(a.namespaceURI===XMLNS&&depth===0&&a.name==='xmlns'&&a.value===NS)continue;
       if(a.namespaceURI||a.prefix)fail();
-      out.setAttribute(a.name,attribute(a.name,a.value,tag,doc,cache,defs,isDefinition));
+      const val=attribute(a.name,a.value,tag,doc,cache,defs,isDefinition,state);
+      if(a.name==='transform'){
+        const local=transformScale(val);
+        nextScale={x:nextScale.x*local.x,y:nextScale.y*local.y};
+        if(!Number.isFinite(nextScale.x)||!Number.isFinite(nextScale.y)||Math.abs(nextScale.x)>10||Math.abs(nextScale.y)>10)fail();
+      }
+      if(a.name==='marker-mid')localMarkerMid=val!=='none';
+      out.setAttribute(a.name,val);
     }
+    if(localMarkerMid&&markerMidVertexCount(node)>32)fail();
     if(depth===0&&!out.hasAttribute('viewBox'))fail();
     if(depth!==0)parent.appendChild(out);
     for(const child of node.childNodes){
@@ -200,7 +240,7 @@ export function renderStaticVector(code,doc=document){
         // Discard comments entirely; no source markup survives.
       }else if(child.nodeType===1){
         if((TEXT.has(tag)&&!(tag==='text'&&child.localName==='tspan'))||(!['svg','g','text','defs','linearGradient','radialGradient','pattern','marker'].includes(tag)))fail();
-        visit(child,out,depth+1,isDefinition);
+        visit(child,out,depth+1,isDefinition,nextScale,localMarkerMid);
       }else fail();
     }
     return out;

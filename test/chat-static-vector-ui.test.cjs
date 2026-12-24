@@ -244,11 +244,21 @@ if(!process.versions.electron){
   await run("window.savedVectors=[];document.querySelector('#out .flow-diagram-download').click()");await wait("savedVectors.length===1");
   assert.ok(parseAsset(await run('savedVectors[0]')));
   // Unsafe marker/transform variants must remain rejected.
+  const hugeMidPts=Array.from({length:40},(_,i)=>`${i*10} ${i%2?20:40}`).join(' ');
   const badAuthored=[
     authoredFlow.replace('marker-end="url(#arrow)"','marker-end="url(https://example.invalid/m)"'),
     authoredFlow.replace('transform="translate(28, 56)"','transform="scale(99)"'),
     authoredFlow.replace('transform="translate(28, 56)"','transform="url(https://example.invalid)"'),
     authoredFlow.replace('</marker>','<script>window.__pwned=1</script></marker>'),
+    // Def-kind separation: marker-end -> linearGradient, fill -> marker.
+    authoredFlow.replace('</defs>','<linearGradient id="grad"><stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient></defs>').replace('marker-end="url(#arrow)"','marker-end="url(#grad)"'),
+    authoredFlow.replace('fill="#6b2737"','fill="url(#arrow)"'),
+    // Oversized markerWidth.
+    authoredFlow.replace('markerWidth="6"','markerWidth="500"'),
+    // Nested cumulative scale > 10 (4 * 4 = 16).
+    authoredFlow.replace('<g transform="translate(28, 56)">','<g transform="scale(4)"><g transform="scale(4)">').replace('</g>','</g></g>'),
+    // Excessive marker-mid amplification on a huge polyline (40 vertices > 32).
+    authoredFlow.replace('</svg>',`<polyline points="${hugeMidPts}" fill="none" stroke="#000" marker-mid="url(#arrow)"/></svg>`),
   ];
   await render(badAuthored.map(c=>fence('flow-svg',c)).join('\n\n'));
   assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card').length"),0,'unsafe marker/transform rejected');
