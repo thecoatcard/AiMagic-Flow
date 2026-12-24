@@ -243,7 +243,7 @@ function appendUniqueBySig(target, items) {
   }
 }
 
-function mergeSectionOutputs(parts) {
+function mergeSectionOutputs(parts, { mergeRepeatedHeadings = true } = {}) {
   const sections = [];
   const byHeading = new Map();
 
@@ -259,6 +259,10 @@ function mergeSectionOutputs(parts) {
 
     for (const sec of list) {
       if (!isPlainObject(sec)) continue;
+      if (!mergeRepeatedHeadings) {
+        sections.push(cloneValue(sec));
+        continue;
+      }
       const key = normHeading(sec.heading || '');
       const existing = key ? byHeading.get(key) : null;
       if (!existing) {

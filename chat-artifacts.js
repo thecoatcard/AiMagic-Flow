@@ -6,6 +6,7 @@ const path=require('node:path');
 const crypto=require('node:crypto');
 const {planResearchArtifact,planExplicitSourceLinks}=require('./chat-research-artifact');
 const {THEMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme,explicitPptxPalette,validateCustomPalette}=require('./chat-artifact-palettes');
+const {mergeSectionOutputs,createScopedCheckpointStore}=require('./artifact-orchestrator');
 const FORMATS=Object.freeze({pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',csv:'text/csv',txt:'text/plain',json:'application/json'});
 const MAX_ASSEMBLED_PPTX_BYTES=1024*1024,MAX_ASSEMBLED_SLIDES=150;
 const MAX_PLAN_BYTES=256*1024,MAX_FILE_BYTES=12*1024*1024,MAX_ARTIFACTS=20,TTL_MS=24*60*60_000;
@@ -1179,10 +1180,14 @@ async function generateLongArtifact(options,spec){
   const {CHAT_LIMITS}=require('./gateway-client');
   const stage=(label,fn)=>runStage?runStage(label,fn,signal):fn();
   if(signal?.aborted)return null;
+  const orchStart=Date.now(),taskDurationsMs=[];
+  let orchCalls=0,orchSplits=0;
   let outline,usage=null,usageKnown=true;
   const addUsage=value=>{if(!value)usageKnown=false;else usage=usage?combinedArtifactUsage(usage,value):value;};
   const key=options.currentScope?.()===options.resumeScope?checkpointKey(options):null;
-  const saved=takeLongCheckpoint(key);
+  const durableCheckpoint=(options.checkpointStore&&key)?createScopedCheckpointStore(options.checkpointStore,{accountKey:String(options.resumeScope||''),promptHash:key,runId:key,version:1,ttlMs:LONG_CHECKPOINT_TTL}):null;
+  let saved=takeLongCheckpoint(key);
+  if(!saved&&durableCheckpoint){try{const rec=await durableCheckpoint.read();if(rec?.completed?.state)saved=rec.completed.state;}catch{}}
   const expires=saved?.expires||null;
   const resumes=saved?saved.resumes+1:0;
   const sections=saved?.sections||[],titles=saved?.titles||[];
@@ -1194,7 +1199,9 @@ async function generateLongArtifact(options,spec){
       return {heading:'Part '+(i+1),topics};
     })};
   }else{
+    const t0=Date.now();orchCalls++;
     const result=await stage('Plan long document outline',()=>outlineLongDocument({prompt,spec,signal,stream,auth}));
+    taskDurationsMs.push(Math.max(0,Date.now()-t0));
     if(!result||signal?.aborted)return null;
     outline=result.outline;addUsage(result.usage);
   }
@@ -1208,7 +1215,7 @@ async function generateLongArtifact(options,spec){
     const part=queue.shift(),mid=Math.ceil(part.topics.length/2);
     const groups=[part.topics.slice(0,mid),part.topics.slice(mid)];
     queue.unshift(...groups.map((topics,i)=>({...part,heading:part.heading+' '+(i+1)+'/2',topics,portion:part.portion*topics.length/part.topics.length})));
-    splitUsed=true;
+    splitUsed=true;orchSplits++;
   };
   if(saved&&canSplit())splitNext();
   const resumed=completed;
@@ -1225,9 +1232,12 @@ async function generateLongArtifact(options,spec){
     if(Buffer.byteLength(artifactInstruction(format,guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)
       throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Long document guidance exceeds gateway limits.');
     let result;
+    const partStart=Date.now();orchCalls++;
     try{result=await stage(label,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],
-      store:capture,forcedTheme:theme,splitEarly:format==='pdf'&&completed===0&&canSplit(),validatePlan:plan=>{validateLongPart(plan,part,perMin,perMax);if(format==='pdf'&&queue.length===1&&requiresEndingCode(prompt)&&!endsWithCode(plan))bad('endingCode');}}));}
+      store:capture,forcedTheme:theme,splitEarly:format==='pdf'&&completed===0&&canSplit(),validatePlan:plan=>{validateLongPart(plan,part,perMin,perMax);if(format==='pdf'&&queue.length===1&&requiresEndingCode(prompt)&&!endsWithCode(plan))bad('endingCode');}}));
+      taskDurationsMs.push(Math.max(0,Date.now()-partStart));}
     catch(error){
+      taskDurationsMs.push(Math.max(0,Date.now()-partStart));
       if(signal?.aborted)return null;
       const safe=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED'].includes(error?.code);
       // A failure before any validated group previously left no useful
@@ -1241,19 +1251,23 @@ async function generateLongArtifact(options,spec){
       }
       // currentScope checks the main-process identity/generation once more,
       // including any change while the provider request was in flight.
-      if(safe&&completed>0&&resumes<MAX_LONG_RESUMES&&options.currentScope?.()===options.resumeScope&&
-          saveLongCheckpoint(key,{outline,queue,sections,titles,theme,completed,resumes,splitUsed,expires:expires||Date.now()+LONG_CHECKPOINT_TTL},expires||Date.now()+LONG_CHECKPOINT_TTL)){
-        error.resumeParts=completed;
+      if(safe&&completed>0&&resumes<MAX_LONG_RESUMES&&options.currentScope?.()===options.resumeScope){
+        const cpExp=expires||Date.now()+LONG_CHECKPOINT_TTL;
+        const cpPayload={outline,queue,sections,titles,theme,completed,resumes,splitUsed,expires:cpExp};
+        const localSaved=saveLongCheckpoint(key,cpPayload,cpExp);
+        let durableSaved=false;
+        if(durableCheckpoint){try{await durableCheckpoint.saveTask('state',cpPayload);durableSaved=true;}catch{}}
+        if(localSaved||durableSaved)error.resumeParts=completed;
       }
       throw error;
     }
     if(!result||signal?.aborted)return null;
     if(!theme&&themedFormat(format))theme=result.card.theme;
     titles.push(result.card.title);
-    // Keep repeated headings rather than silently discarding validated
-    // ordered blocks, tables or diagrams, or moving later content ahead of
-    // intervening sections. The complete plan is validated again below.
-    sections.push(...result.card.sections);
+    // Preserve repeated headings as separate ordered sections so per-section
+    // PDF block/diagram/table caps and final-code ordering remain intact.
+    const merged=mergeSectionOutputs([{sections},{sections:result.card.sections}],{mergeRepeatedHeadings:false}).sections;
+    sections.splice(0,sections.length,...merged);
     addUsage(result.usage);
     completed++;queue.shift();
   }
@@ -1272,7 +1286,11 @@ async function generateLongArtifact(options,spec){
   if(signal?.aborted)return null;
   const card=await stage('Render complete long document',()=>store.create(raw,format,{signal,...(format==='pdf'&&{targetPages:[spec.min,spec.max]})}));
   if(signal?.aborted)return null;
-  return {card,usage:usageKnown?usage:null,longDocument:{parts:outline.parts.length,words,targetPages:[spec.min,spec.max],...(resumed&&{resumedParts:resumed})}};
+  if(durableCheckpoint){try{await durableCheckpoint.commitComplete();}catch{}}
+  const sortedDurations=[...taskDurationsMs].sort((a,b)=>a-b);
+  const p95TaskMs=sortedDurations.length?sortedDurations[Math.min(sortedDurations.length-1,Math.max(0,Math.ceil(sortedDurations.length*0.95)-1))]:0;
+  const orchestratorMetrics={calls:orchCalls,retries:0,splits:orchSplits,repairs:0,resumedTasks:resumed,totalMs:Math.max(0,Date.now()-orchStart),p95TaskMs,taskDurationsMs};
+  return {card,usage:usageKnown?usage:null,longDocument:{parts:outline.parts.length,words,targetPages:[spec.min,spec.max],...(resumed&&{resumedParts:resumed})},orchestratorMetrics};
 }
 // Large deck requests have an explicit bound and independent small plans.
 // A complete assembled deck uses a separate, internal validation limit. No
@@ -1468,13 +1486,20 @@ async function generateLongPptx(options,spec){
   }
   let title=saved?.title||largeDeckTitle(prompt),theme=saved?.theme||explicitArtifactTheme(prompt),slides=saved?.slides||[],queue=saved?.queue;
   const customPalette=explicitPptxPalette(prompt);
+  const orchStart=Date.now(),taskDurationsMs=[];
+  let orchCalls=0,orchSplits=0;
   let usage=null,usageKnown=!saved;
   const addUsage=u=>{if(!u)usageKnown=false;else usage=usage?combinedArtifactUsage(usage,u):u;};
   if(saved)await stage('Resume '+saved.completed+' validated slide group(s)',async()=>{});
   if(!queue){
     let groups;
     if(spec.modules.length){groups=spec.modules;}
-    else{const outline=await stage('Plan large presentation outline',()=>planLongPptxOutline({prompt,spec,signal,stream,auth}));if(!outline||signal?.aborted||!scopeCurrent())return cancel();groups=outline.parts;title=outline.title;addUsage(outline.usage);}
+    else{
+      const t0=Date.now();orchCalls++;
+      const outline=await stage('Plan large presentation outline',()=>planLongPptxOutline({prompt,spec,signal,stream,auth}));
+      taskDurationsMs.push(Math.max(0,Date.now()-t0));
+      if(!outline||signal?.aborted||!scopeCurrent())return cancel();groups=outline.parts;title=outline.title;addUsage(outline.usage);
+    }
     // Allocate exactly the requested target, then divide any oversized module
     // into subgroups of at most ten slides. Each module stays together.
     queue=[];
@@ -1513,8 +1538,11 @@ async function generateLongPptx(options,spec){
       await preserve(snapshot(unknownDeckPause(null)));
       if(signal?.aborted||!scopeCurrent())return cancel();
     }
-    try{result=await stage('Write slide group '+(completed+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedSlideCount:part.count,manualRecovery:true,splitEarly:canSplit,validatePlan:plan=>validateDeckPart(plan,part,seen)}));}
+    const partStart=Date.now();orchCalls++;
+    try{result=await stage('Write slide group '+(completed+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedSlideCount:part.count,manualRecovery:true,splitEarly:canSplit,validatePlan:plan=>validateDeckPart(plan,part,seen)}));
+      taskDurationsMs.push(Math.max(0,Date.now()-partStart));}
     catch(error){
+      taskDurationsMs.push(Math.max(0,Date.now()-partStart));
       if(signal?.aborted||!scopeCurrent())return cancel();
       // Split once, only after a completed provider result failed local
       // plan validation. Quota/auth/interruption/unknown never take this path.
@@ -1538,7 +1566,7 @@ async function generateLongPptx(options,spec){
           {...part,count:firstCount,topics:firstTopics,segment:baseSeg,segments:newSegments},
           {...part,count:part.count-firstCount,topics:secondTopics,segment:baseSeg+1,segments:newSegments}
         );
-        splitUsed=true;totalParts++;usageKnown=false;
+        splitUsed=true;totalParts++;orchSplits++;usageKnown=false;
         if(adapter&&key&&expiry()){
           expires=expires||Date.now()+LONG_DECK_TTL;
           await preserve(snapshot());
@@ -1595,7 +1623,10 @@ async function generateLongPptx(options,spec){
     throw error;
   }
   if(signal?.aborted||!scopeCurrent())return cancel();
-  return {card,usage:usageKnown?usage:null,longPptx:{slideCount:spec.target,parts:totalParts,requestedRange:[spec.min,spec.max],...(saved&&{resumedParts:saved.completed})}};
+  const sortedDurations=[...taskDurationsMs].sort((a,b)=>a-b);
+  const p95TaskMs=sortedDurations.length?sortedDurations[Math.min(sortedDurations.length-1,Math.max(0,Math.ceil(sortedDurations.length*0.95)-1))]:0;
+  const orchestratorMetrics={calls:orchCalls,retries:0,splits:orchSplits,repairs:0,resumedTasks:saved?.completed||0,totalMs:Math.max(0,Date.now()-orchStart),p95TaskMs,taskDurationsMs};
+  return {card,usage:usageKnown?usage:null,longPptx:{slideCount:spec.target,parts:totalParts,requestedRange:[spec.min,spec.max],...(saved&&{resumedParts:saved.completed})},orchestratorMetrics};
   }catch(error){if(!allowRecovery)await forget();throw error;}
 }
 async function generateArtifact(options){
