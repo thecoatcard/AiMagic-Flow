@@ -10,6 +10,7 @@
 
 const { lateNote } = require('./flow-voice-delegate');
 const { progressPhrase } = require('./flow-progress-policy');
+const { clipUtf8 } = require('./gateway-client');
 
 const STATES = Object.freeze(['idle', 'connecting', 'listening', 'speaking', 'waiting_approval', 'reconnecting']);
 const TERMINAL_CODES = new Set(['FORBIDDEN','SESSION_REVOKED','SESSION_LIMIT','TOKEN_EXPIRED','RATE_LIMITED','QUOTA_EXCEEDED','IDLE_TIMEOUT','INVALID_FRAME','FRAME_TOO_LARGE','SLOW_CONSUMER']);
@@ -33,7 +34,11 @@ function friendlyError(err) {
   const code = String(err?.code || '');
   if (status === 401 || code === 'UNAUTHORIZED') return 'Session expired. Sign in to AiMagic again.';
   if (status === 403 || code === 'FORBIDDEN' || code === 'CAPABILITY_DENIED') return MSG.denied;
-  if (status === 429 || code === 'QUOTA_EXCEEDED' || code === 'RATE_LIMITED') return MSG.quota;
+  if (code === 'SESSION_LIMIT') return MSG.limit;
+  if (code === 'RATE_LIMITED') return 'Live Voice requests are arriving too quickly. Wait before starting again.';
+  if (status === 429 && err?.liveLimitReason === 'concurrent') return 'Another session is using the available Live Voice capacity. Wait for it to finish before starting again.';
+  if (err?.liveLimitReason === 'quota' || (!status && code === 'QUOTA_EXCEEDED')) return MSG.quota;
+  if (status === 429 || code === 'QUOTA_EXCEEDED') return 'Live Voice reached a usage limit. The service did not specify which limit. Try again later.';
   if (status === 503 && code === 'SERVICE_STARTING') return 'AiMagic is still starting. Try Live Voice again shortly.';
   if (status === 503) return 'Live Voice is temporarily unavailable. Try again shortly.';
   if (code === 'TIMEOUT' || err instanceof TypeError) return 'Live Voice connection could not be confirmed. Wait a moment before trying again.';
@@ -289,7 +294,18 @@ function createLiveVoice({
       publish(run);
     }
   }
-  const safeHistory = history=>Array.isArray(history)?history.filter(x=>x&&['user','model'].includes(x.role)&&typeof x.text==='string'&&x.text.trim()).slice(-20).map(x=>({role:x.role,text:x.text.slice(0,12000)})):[];
+  const HISTORY_MAX_TURNS = 40;
+  const HISTORY_MAX_BYTES = 256 * 1024;
+  const HISTORY_TURN_BYTES = 48 * 1024;
+  const safeHistory = history => {
+    if (!Array.isArray(history)) return [];
+    const items = history
+      .filter(x => x && ['user','model'].includes(x.role) && typeof x.text === 'string' && x.text.trim())
+      .slice(-HISTORY_MAX_TURNS)
+      .map(x => ({ role: x.role, text: clipUtf8(x.text, HISTORY_TURN_BYTES) }));
+    while (items.length && Buffer.byteLength(JSON.stringify(items), 'utf8') > HISTORY_MAX_BYTES) items.shift();
+    return items;
+  };
   function appendSharedHistory(run,role,text){
     if(!sharedMode||run.fileDiscussion||!ownerCurrent()||typeof text!=='string'||!text.trim())return;
     run.sharedHistory=safeHistory([...run.sharedHistory,{role,text}]);
@@ -375,7 +391,13 @@ function createLiveVoice({
       });
   }
   function spokenDocument(run,text,entry){
-    if(sharedMode){if(!run.fileDiscussion)beginSharedWorkflow(run,text,entry);return;}
+    if(sharedMode){
+      if(run.fileDiscussion){
+        say({type:'notice',chatId:run.chatId,message:'Exit file discussion first to generate files or use connected apps. Private file discussion disables tools and persistence.'});
+        return;
+      }
+      beginSharedWorkflow(run,text,entry);return;
+    }
     if(!generateDocument||run.muted||!ownerCurrent()||!run.session||run.oldTurnBoundaryPending)return;
     if(/^(?:please )?(?:stop|cancel)(?: (?:the )?(?:file|document|presentation|pdf|generation))?[.!]?$/i.test(text)){
       cancelDocument(run);return;
@@ -392,7 +414,7 @@ function createLiveVoice({
     if(run.fileDiscussion){
       // A private file segment deliberately disables tools and persistence.
       // Offer a safe next step without echoing the file or private speech.
-      notify('To export a file from an attachment, use typed chat and attach that file there. Private Live Voice files are not transferred.');
+      notify('Exit file discussion first to generate files or use connected apps. Private Live Voice files are not transferred; use typed chat to export from an attachment.');
       return;
     }
     if(run.document){notify('A document is already being generated. Wait for it to finish or say cancel.');return;}
@@ -743,8 +765,9 @@ function createLiveVoice({
     if (run.received.has(key) || run.cancelled.has(key)) return;
     run.received.add(key);
     if(sharedMode){
-      const reply=status=>{if(live(run,seq)&&run.session&&!run.sent.has(key)){run.sent.add(key);safe(()=>run.session.sendToolResult(frame.call_id,frame.name,{status}));}};
-      if(run.fileDiscussion||frame.name!=='flow_workflow'||!frame.args||typeof frame.args!=='object'||Array.isArray(frame.args)||Object.keys(frame.args).length)return reply('not_run');
+      const reply=(status,message)=>{if(live(run,seq)&&run.session&&!run.sent.has(key)){run.sent.add(key);safe(()=>run.session.sendToolResult(frame.call_id,frame.name,{status,...(message&&{message})}));}};
+      if(run.fileDiscussion)return reply('not_run','Tools and file generation are disabled during private file discussion. Exit file discussion first to generate files or use connected apps.');
+      if(frame.name!=='flow_workflow'||!frame.args||typeof frame.args!=='object'||Array.isArray(frame.args)||Object.keys(frame.args).length)return reply('not_run');
       // A provider invocation observes the host decision. It never authorizes a second action.
       const respond=()=>{if(run.cancelled.has(key))return;if(run.workflow&&run.workflow.epoch===run.userRequestEpoch)return reply('started');
         if(run.nativeDecision==='shared')return reply('busy');return reply('not_run');};
@@ -852,8 +875,15 @@ function createLiveVoice({
     delegate.cancelReviews();
     delegate.cancelActive?.();
     if (TERMINAL_CODES.has(code)) {
-      const message=code==='SESSION_LIMIT'?MSG.limit:['RATE_LIMITED','QUOTA_EXCEEDED'].includes(code)?MSG.quota:code==='IDLE_TIMEOUT'?'Live Voice timed out after inactivity. Start it again.':code==='TOKEN_EXPIRED'?friendlyError({code:'UNAUTHORIZED'}):MSG.lost;
-      return void end(code.toLowerCase(),message);
+      const limitErr = code === 'QUOTA_EXCEEDED'
+        ? { code, status: 429, ...(TERMINAL_CODES.has(code) && ['concurrent','quota'].includes(info?.closing?.limit_reason) ? { liveLimitReason: info.closing.limit_reason } : {}) }
+        : { code };
+      const message = code === 'SESSION_LIMIT' ? MSG.limit
+        : ['RATE_LIMITED','QUOTA_EXCEEDED'].includes(code) ? friendlyError(limitErr)
+        : code === 'IDLE_TIMEOUT' ? 'Live Voice timed out after inactivity. Start it again.'
+        : code === 'TOKEN_EXPIRED' ? friendlyError({ code: 'UNAUTHORIZED' })
+        : MSG.lost;
+      return void end(code.toLowerCase(), message);
     }
     run.nativeDecision='await';run.pendingNativeAudio=[];run.lastSharedFinal=null;
     run.reconnecting = true;

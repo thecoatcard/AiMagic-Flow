@@ -161,9 +161,9 @@ test('main and preload route only the trusted scoped review, with an independent
   const main=fs.readFileSync(require.resolve('../main'),'utf8');
   assert.match(main,/runQuickAsk: \(question, context\) => quickAsk\.run\(question, context\)/);
   assert.match(main,/runChat: \(request, context\) => startChat\(request, context\)/);
-  assert.match(main,/if \(!quick && chatAbort\)/);
+  assert.match(main,/if \(runEntry\) activeRuns\.set\(runKey, runEntry\)/);
   assert.match(main,/quick\?\.controller \|\| new AbortController\(\)/);
-  assert.match(main,/if \(!quick\) chatAbort = controller/);
+  assert.match(main,/const runEntry = !quick \?/);
   assert.match(main,/if \(quickAsk\?\.owns\(pending\?\.chatId\)\) return \{ ok: false \}/);
   assert.match(main,/createQuickAskWindow\(/);
 });

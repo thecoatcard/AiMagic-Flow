@@ -2,9 +2,16 @@
 const {clipUtf8}=require('./gateway-client');
 // A request-local ledger. Only the trusted tool handler may classify an app
 // proposal as a verified read. No provenance or approval is carried forward.
-function createContinuationLedger({maxBytes=24000}={}){
- let blocked=false,hasRead=false;
+function createContinuationLedger({maxBytes=24000,now=Date.now}={}){
+ let blocked=false,hasRead=false,blockedMeta=null;
  const evidence=[];
+ function sanitizeBlockedMeta(call,result){
+  const rawTool=typeof call?.args?.tool==='string'&&/^[A-Z][A-Z0-9_]{1,119}$/.test(call.args.tool)?call.args.tool:
+   typeof call?.name==='string'&&/^[a-z0-9_]{1,64}$/i.test(call.name)?call.name:'connected_action';
+  const rawReason=typeof result?.reason==='string'&&/^[a-z0-9_]{1,48}$/i.test(result.reason)?result.reason:
+   typeof result?.status==='string'&&/^[a-z0-9_]{1,48}$/i.test(result.status)?result.status:'unconfirmed';
+  return {tool:rawTool,reason:rawReason,at:now()};
+ }
  function record(call,result,verifiedRead=false){
   if(call?.name==='composio_search'||call?.name==='web_search'){
    hasRead=true;
@@ -13,7 +20,9 @@ function createContinuationLedger({maxBytes=24000}={}){
   }
   if(call?.name!=='composio_propose_action'||!verifiedRead){
    // Even a declined proposal cannot be repeated by a vague continuation.
-   blocked=true;return;
+   blocked=true;
+   blockedMeta=sanitizeBlockedMeta(call,result);
+   return;
   }
   hasRead=true;
   if(result?.status==='done')add(String(call.args?.tool||'connected read').slice(0,120),'done',result.result);
@@ -31,8 +40,8 @@ function createContinuationLedger({maxBytes=24000}={}){
   const candidate=[...evidence,item];
   if(Buffer.byteLength(JSON.stringify(candidate),'utf8')<=maxBytes&&candidate.length<=16)evidence.push(item);
  }
- return {record,get blocked(){return blocked;},get hasRead(){return hasRead;},
-  checkpoint(originalPrompt){return blocked?{blocked:true}:hasRead?{mode:'text_only',originalPrompt,evidence:evidence.slice()}:null;}};
+ return {record,get blocked(){return blocked;},get blockedMeta(){return blockedMeta;},get hasRead(){return hasRead;},
+  checkpoint(originalPrompt){return blocked?{blocked:true,...(blockedMeta&&{blockedMeta})}:hasRead?{mode:'text_only',originalPrompt,evidence:evidence.slice()}:null;}};
 }
 function selectContinuation({saved,previousUser,explicit,continuationPrompt}){
  if(!explicit)return null;

@@ -64,14 +64,27 @@ function createChatPerformance({emit = () => {}, now = () => performance.now(), 
     return result;
   }
 
-  async function trackTool(label, task, signal) {
+  function sanitizeMeta(meta) {
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+    const out = {};
+    if (typeof meta.taskId === 'string' && meta.taskId.trim()) out.taskId = meta.taskId.trim().slice(0, 80);
+    if (Number.isInteger(meta.workerSlot) && meta.workerSlot >= 0 && meta.workerSlot < 64) out.workerSlot = meta.workerSlot;
+    if (Array.isArray(meta.dependsOn)) {
+      const deps = meta.dependsOn.filter(d => typeof d === 'string' && d.trim()).map(d => d.trim().slice(0, 80)).slice(0, 16);
+      if (deps.length) out.dependsOn = deps;
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  async function trackTool(label, task, signal, meta) {
     if(!enabled) return task();
     if(signal?.aborted) return task();
     const id = 'tool-' + (++sequence), start = now();
-    send('chat:tool-activity',{ id, label, phase:'start' });
+    const extra = sanitizeMeta(meta);
+    send('chat:tool-activity',{ id, label, phase:'start', ...(extra || {}) });
     const finish = (status,result) => {
       const searchLabel=(label==='Web search'||label==='Search current news'||label==='Search public sources'||label==='Research current news')&&['no_results','insufficient','unavailable'].includes(result?.status)?label+({no_results:' — no results',insufficient:' — insufficient evidence',unavailable:' — unavailable'}[result.status]):label;
-      send('chat:tool-activity',{ id,label:searchLabel,phase:'finish',status,durationMs:Math.max(0,now()-start) });
+      send('chat:tool-activity',{ id,label:searchLabel,phase:'finish',status,durationMs:Math.max(0,now()-start), ...(extra || {}) });
     };
     try {
       const result = await task();

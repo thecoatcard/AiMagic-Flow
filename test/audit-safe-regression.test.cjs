@@ -38,7 +38,7 @@ function fixture() {
     liveVoiceService: { end: mark('voice.end') }, generatedFiles: { clear: mark('files.clear') },
     artifactOpener: { clear: mark('opener.clear') }, chatTitleGenerator: { cancel: mark('titles.cancel') },
     quickAsk: { cancelAll: mark('quick.cancel') }, quickAskPanel: { reset: mark('quick.reset') },
-    refreshInFlight: null, chatAbort: { abort: mark('chat.abort') },
+    refreshInFlight: null, abortAllRuns: mark('chat.abort'),
     readAloud: { stop: mark('speech.stop') }, flowEngine: { resetSession: mark('engine.reset') },
     flowApps: { clear: mark('apps.clear') }, controlController: { endSession: mark('control.end') },
     selectedWindowId: 'old-window',

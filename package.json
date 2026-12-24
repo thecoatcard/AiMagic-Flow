@@ -5,8 +5,10 @@
   "main": "main.js",
   "scripts": {
     "start": "npm run build:renderer && electron .",
+    "pretest": "npm run build:mermaid",
     "test": "node --test --test-concurrency=1 --test-timeout=120000 \"test/*.test.*\"",
-    "build:renderer": "esbuild ./chat-markdown-renderer.mjs --bundle --minify --format=iife --platform=browser --global-name=ChatMarkdownRendererBundle --outfile=flow-dist/chat-markdown-renderer.js && esbuild ./chat-mermaid.mjs --bundle --minify --format=iife --platform=browser --outfile=flow-dist/chat-mermaid.js",
+    "build:renderer": "esbuild ./chat-markdown-renderer.mjs --bundle --minify --format=iife --platform=browser --global-name=ChatMarkdownRendererBundle --outfile=flow-dist/chat-markdown-renderer.js && npm run build:mermaid",
+    "build:mermaid": "esbuild ./chat-mermaid.mjs --bundle --minify --format=iife --platform=browser --outfile=flow-dist/chat-mermaid.js",
     "build:win": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --win nsis"
   },
   "dependencies": {
