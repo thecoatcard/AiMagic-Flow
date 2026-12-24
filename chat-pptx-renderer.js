@@ -266,7 +266,7 @@ async function renderPresentation(plan){
   for(const e of scene.items){
    if(e.kind==='rect'||e.kind==='ellipse')slide.addShape(e.kind==='ellipse'?deck.ShapeType.ellipse:e.r?deck.ShapeType.roundRect:deck.ShapeType.rect,
     {x:inch(e.x),y:inch(e.y),w:inch(e.w),h:inch(e.h),radius:inch(e.r||0),rectRadius:inch(e.r||0),fill:{color:e.fill},line:e.stroke?{color:e.stroke,width:.8}:{color:e.fill,transparency:100}});
-   else if(e.kind==='line')slide.addShape(deck.ShapeType.line,{x:inch(Math.min(e.x1,e.x2)),y:inch(Math.min(e.y1,e.y2)),w:inch(Math.abs(e.x2-e.x1)),h:inch(Math.abs(e.y2-e.y1)),line:{color:e.color,width:e.width*.75}});
+   else if(e.kind==='line')slide.addShape(deck.ShapeType.line,{x:inch(Math.min(e.x1,e.x2)),y:inch(Math.min(e.y1,e.y2)),w:inch(Math.abs(e.x2-e.x1)),h:inch(Math.abs(e.y2-e.y1)),flipV:(e.x2-e.x1)*(e.y2-e.y1)<0,line:{color:e.color,width:e.width*.75}});
    else if(e.kind==='text')slide.addText(e.runs?e.runs.map(run=>({text:run.text,options:{color:run.color}})):e.text,{x:inch(e.x),y:inch(e.y),w:inch(e.w),h:inch(e.h),fontFace:e.font==='mono'?'Consolas':'Arial',fontSize:e.size*.75,bold:e.bold,color:e.color,align:e.align,margin:0,valign:'mid',fit:'shrink',breakLine:false});
   }
   if(scene.notes)slide.addNotes(scene.notes);

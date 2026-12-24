@@ -128,3 +128,42 @@ test('presentation validator rejects an active action tag or unknown internal re
   assert.throws(()=>validateArtifactBytes(bytes,'pptx',plan),{code:'FLOW_ARTIFACT_NATIVE_INVALID'});
  }
 });
+test('native workbook readback verifies exact cell values, formula result, CF criteria and chart source/cache',async()=>{
+ const {validateArtifactBytes}=require('../artifact-native-validation');
+ const plan=a.parsePlan(JSON.stringify({filename:'fixture.xlsx',title:'Fixture',sheets:[
+  {name:'Tasks',headers:['Task','Status'],rows:[['A','Ready'],['B','Ready'],['C','Pending']],
+   conditionalFormats:[{range:'B2:B4',operator:'equal',value:'Ready',color:'success'}]},
+  {name:'Dashboard',headers:['Status','Count'],rows:[['Ready',null],['Pending',null]],
+   formulas:[{cell:'B2',operation:'countif',source:{sheet:'Tasks',range:'B2:B4'},criterion:'Ready'},{cell:'B3',operation:'countif',source:{sheet:'Tasks',range:'B2:B4'},criterion:'Pending'}],
+   charts:[{kind:'column',title:'Status of tasks',categories:{sheet:'Dashboard',range:'A2:A3'},series:[{name:'Tasks',source:{sheet:'Dashboard',range:'B2:B3'}}]}]}
+ ]}),'xlsx');
+ const good=await a.renderBuffer(plan,'xlsx');
+ assert.equal(validateArtifactBytes(good,'xlsx',plan).chartCount,1);
+ const cases=[
+  ['xl/sharedStrings.xml',s=>s.replace('Ready','Wrong')],
+  ['xl/worksheets/sheet1.xml',s=>s.replace('sqref="B2:B4"','sqref="B2:B3"')],
+  ['xl/worksheets/sheet2.xml',s=>s.replace('<v>2</v>','<v>9</v>')],
+  ['xl/charts/chart1.xml',s=>s.replace('$A$2:$A$3','$B$2:$B$3')],
+  ['xl/charts/chart1.xml',s=>s.replace('<c:v>2</c:v>','<c:v>9</c:v>')],
+  ['xl/charts/chart1.xml',s=>s.replace('barDir val="col"','barDir val="bar"')],
+ ];
+ for(const [path,mutate] of cases){
+  const z=await JSZip.loadAsync(good),xml=await z.file(path).async('string'),changed=mutate(xml);
+  assert.notEqual(changed,xml,path);z.file(path,changed);
+  const bytes=await z.generateAsync({type:'nodebuffer'});
+  assert.throws(()=>validateArtifactBytes(bytes,'xlsx',plan),{code:'FLOW_ARTIFACT_NATIVE_INVALID'},path);
+ }
+});
+test('native editable document and deck reject substituted text or layout even at correct count',async()=>{
+ const {validateArtifactBytes}=require('../artifact-native-validation');
+ for(const [format,path,mutate] of [
+  ['docx','word/document.xml',s=>s.replace('Café','Wrong')],
+  ['pptx','ppt/slides/slide1.xml',s=>s.replace('Native editable example','Wrong')],
+  ['pptx','ppt/slides/slide1.xml',s=>s.replace(/<a:off x="\d+"/,'<a:off x="123456789"')]
+ ]){
+  const plan=a.parsePlan(raw(format),format),z=await JSZip.loadAsync(await a.renderBuffer(plan,format)),xml=await z.file(path).async('string'),changed=mutate(xml);
+  assert.notEqual(changed,xml,path);z.file(path,changed);
+  const bytes=await z.generateAsync({type:'nodebuffer'});
+  assert.throws(()=>validateArtifactBytes(bytes,format,plan),{code:'FLOW_ARTIFACT_NATIVE_INVALID'});
+ }
+});

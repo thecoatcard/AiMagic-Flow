@@ -57,10 +57,10 @@ const relationshipKinds=new Set(['officeDocument','styles','numbering','footnote
 const key=(uri,local)=>uri+'|'+local;
 const selected=new Set([
  ...['Default','Override'].map(n=>key(CT,n)),key(REL,'Relationship'),
- ...['sldId','sp'].map(n=>key(P,n)),key(A,'t'),
+ ...['sldId','sp','cxnSp'].map(n=>key(P,n)),...['t','xfrm','off','ext','chOff','chExt'].map(n=>key(A,n)),
  ...['p','pStyle','tbl','tr','tc','t','instrText','fldSimple'].map(n=>key(W,n)),
- ...['sheet','c','f','v','conditionalFormatting','cfRule','formula','drawing','externalReference','definedName'].map(n=>key(X,n)),
- ...['chart','f','ptCount','pt','v'].map(n=>key(C,n))
+ ...['sheet','c','f','v','si','t','conditionalFormatting','cfRule','formula','drawing','dxf','fgColor','bgColor','externalReference','definedName'].map(n=>key(X,n)),
+ ...['chart','f','ptCount','pt','v','ser','cat','val','strRef','numRef','strCache','numCache','barChart','lineChart','barDir','tx'].map(n=>key(C,n))
 ]);
 function parseXml(bytes,budget){
  let source;try{source=utf8.decode(bytes);}catch{fail();}
@@ -79,7 +79,7 @@ function parseXml(bytes,budget){
   if(selected.has(id)){
    const attributes=Object.create(null);
    for(const a of attrs)attributes[key(a.uri,a.local)]=a.value;
-   item={attrs:attributes,text:'',parent:stack.at(-1)?.item||null};
+   item={attrs:attributes,text:'',ordinal:budget.nodes,parent:stack.findLast(s=>s.item)?.item||null};
    if(!groups.has(id))groups.set(id,[]);groups.get(id).push(item);
   }
   stack.push({id,item});
@@ -149,6 +149,74 @@ function linked(pkg,origin,id,kind,root){
  requireThat(rel?.type===R+'/'+kind&&pkg.docs.get(rel.target)?.root===root);
  return rel.target;
 }
+const textValue=v=>String(v).replace(/\r\n?/g,'\n');
+function cellAddress(column,row){
+ let col='';for(let n=column;n>0;n=Math.floor((n-1)/26))col=String.fromCharCode(65+(n-1)%26)+col;
+ return col+row;
+}
+function plannedCells(sheet,formulas){
+ const expected=new Map();
+ const put=(r,c,v)=>expected.set(cellAddress(c,r),v);
+ [sheet.headers,...sheet.rows].forEach((row,r)=>row.forEach((v,c)=>put(r+1,c+1,v)));
+ let row=1;const first=sheet.headers.length+2;
+ for(const t of sheet.supplements||[]){
+  put(row++,first,t.title);
+  [t.headers,...t.rows].forEach((line,r)=>line.forEach((v,c)=>put(row+r,first+c,v)));
+  row+=t.rows.length+3;
+ }
+ for(const f of formulas)expected.set(f.cell,f.result);
+ return expected;
+}
+function verifyCells(doc,expected,shared){
+ const cells=new Map(),cellValues=new Map(tags(doc,X,'v').map(v=>[v.parent,v]));
+ for(const c of tags(doc,X,'c')){
+  const id=attr(c,'r'),type=attr(c,'t'),v=cellValues.get(c);
+  requireThat(typeof id==='string'&&/^[A-Z]{1,3}[1-9]\d{0,5}$/.test(id)&&!cells.has(id));
+  let value=null;
+  if(v){
+   if(type==='s'){const index=Number(v.text);requireThat(/^\d+$/.test(v.text)&&Number.isSafeInteger(index)&&index<shared.length);value=shared[index];}
+   else if(type==='b'){requireThat(v.text==='0'||v.text==='1');value=v.text==='1';}
+   else {requireThat((type===undefined||type==='n')&&v.text.trim()!==''&&Number.isFinite(Number(v.text)));value=Number(v.text);}
+  }
+  cells.set(id,value);
+ }
+ for(const [id,value] of expected){
+  const actual=cells.get(id)??null;
+  requireThat(typeof value==='string'?typeof actual==='string'&&textValue(actual)===textValue(value):actual===value);
+ }
+ for(const [id,value] of cells)if(value!==null)requireThat(expected.has(id));
+}
+const chartRef=part=>"'"+part.sheet.replaceAll("'","''")+"'!"+part.range.replace(/([A-Z]+)(\d+)/g,'$$$1$$$2');
+function verifyChart(doc,chart){
+ const line=chart.kind==='line';
+ requireThat(tags(doc,C,'lineChart').length===(line?1:0)&&tags(doc,C,'barChart').length===(line?0:1));
+ if(!line)requireThat(attr(tags(doc,C,'barDir')[0],'val')===(chart.kind==='bar'?'bar':'col'));
+ const names=tags(doc,C,'tx').map(t=>tags(doc,C,'v').find(v=>v.parent===t)?.text).filter(v=>v!==undefined);
+ requireThat(JSON.stringify(names)===JSON.stringify(chart.series.map(s=>s.name))&&tags(doc,A,'t').some(t=>textValue(t.text)===textValue(chart.title)));
+ const references=tags(doc,C,'f').map(f=>f.text);
+ const expected=chart.series.flatMap(s=>[chartRef(chart.categories),chartRef(s)]);
+ requireThat(JSON.stringify(references)===JSON.stringify(expected));
+ const caches=[...tags(doc,C,'strCache'),...tags(doc,C,'numCache')];
+ requireThat(caches.length===chart.series.length*2);
+ const check=(cache,values,numeric)=>{
+  const points=tags(doc,C,'pt').filter(p=>p.parent===cache),count=tags(doc,C,'ptCount').find(p=>p.parent===cache);
+  requireThat(Number(attr(count,'val'))===values.length&&points.length===values.length);
+  points.forEach((p,i)=>{const v=tags(doc,C,'v').find(v=>v.parent===p);requireThat(Number(attr(p,'idx'))===i&&v&&(numeric?Number(v.text)===values[i]:textValue(v.text)===textValue(values[i])));});
+ };
+ tags(doc,C,'strCache').forEach(c=>check(c,chart.categories.values,false));
+ tags(doc,C,'numCache').forEach((c,i)=>check(c,chart.series[i].values,true));
+}
+function verifyRules(doc,expected,styles){
+ const rules=tags(doc,X,'cfRule'),used=new Set(),dxfs=tags(styles,X,'dxf');
+ requireThat(rules.length===expected.length);
+ for(const r of rules){
+  const ref=attr(r.parent,'sqref'),op=attr(r,'operator'),formula=tags(doc,X,'formula').find(f=>f.parent===r)?.text;
+  const match=expected.findIndex((e,i)=>!used.has(i)&&ref===e.range&&op===e.operator&&formula===(typeof e.value==='number'?String(e.value):'"'+e.value.replaceAll('"','""')+'"'));
+  requireThat(match>=0&&attr(r,'type')==='cellIs');used.add(match);
+  const idx=Number(attr(r,'dxfId')),dxf=dxfs[idx],rgb='FF'+expected[match].color;
+  requireThat(Number.isInteger(idx)&&dxf&&tags(styles,X,'fgColor').some(c=>c.parent===dxf&&attr(c,'rgb')===rgb)&&tags(styles,X,'bgColor').some(c=>c.parent===dxf&&attr(c,'rgb')===rgb));
+ }
+}
 function verifyOffice(bytes,format,plan){
  const pkg=officePackage(bytes,format),main=pkg.docs.get(pkg.main);
  if(format==='pptx'){
@@ -163,7 +231,31 @@ function verifyOffice(bytes,format,plan){
    // Titles may wrap across multiple native text runs; compare normalized
    // alphanumeric content against the exact validated title.
    const norm=s=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu,'');
-   if(plan)requireThat(norm(text).includes(norm(plan.slides[i].title)));
+   if(plan){
+    requireThat(norm(text).includes(norm(plan.slides[i].title)));
+    const scene=require('./chat-pptx-renderer').sceneFor(plan,i);
+    const compact=s=>s.normalize('NFC').replace(/\s+/gu,'');
+    requireThat(compact(text)===compact(scene.items.filter(t=>t.kind==='text').map(t=>t.text).join(' ')));
+    const rootTransforms=tags(slide,A,'xfrm').filter(t=>!t.parent);
+    requireThat(rootTransforms.length===1);
+    for(const tag of ['off','ext','chOff','chExt']){
+     const coordinate=tags(slide,A,tag).find(t=>t.parent===rootTransforms[0]);
+     const values=tag.toLowerCase().endsWith('off')?['x','y']:['cx','cy'];
+     requireThat(coordinate&&values.every(n=>attr(coordinate,n)==='0'));
+    }
+    const nativeShapes=[...tags(slide,P,'sp'),...tags(slide,P,'cxnSp')].sort((a,b)=>a.ordinal-b.ordinal);
+    requireThat(nativeShapes.length===scene.items.length);
+    nativeShapes.forEach((shape,k)=>{
+     const transform=tags(slide,A,'xfrm').find(t=>t.parent===shape);
+     const off=tags(slide,A,'off').find(t=>t.parent===transform),ext=tags(slide,A,'ext').find(t=>t.parent===transform),item=scene.items[k];
+     const expected=item.kind==='line'?[Math.min(item.x1,item.x2),Math.min(item.y1,item.y2),Math.abs(item.x2-item.x1),Math.abs(item.y2-item.y1)]:[item.x,item.y,item.w,item.h];
+     const actual=[attr(off,'x'),attr(off,'y'),attr(ext,'cx'),attr(ext,'cy')].map(Number);
+     requireThat(transform&&off&&ext&&actual.every((v,j)=>Number.isSafeInteger(v)&&v>=0&&Math.abs(v-expected[j]*9525)<=1));
+     requireThat(actual[0]+actual[2]<=12192001&&actual[1]+actual[3]<=6858001);
+     const descending=item.kind==='line'&&(item.x2-item.x1)*(item.y2-item.y1)<0;
+     requireThat((attr(transform,'flipV')==='1')===descending&&attr(transform,'flipH')!=='1'&&(!attr(transform,'rot')||attr(transform,'rot')==='0'));
+    });
+   }
   }
   requireThat([...pkg.docs.keys()].filter(n=>/^ppt\/slides\/[^/]+\.xml$/.test(n)).length===ids.length);
   return {slideCount:ids.length,editable:true};
@@ -171,33 +263,46 @@ function verifyOffice(bytes,format,plan){
  if(format==='docx'){
   const paragraphs=tags(main,W,'p').length,tables=tags(main,W,'tbl').length,headings=tags(main,W,'pStyle').filter(p=>/^Heading\d+$/.test(attr(p,'val',W)||'')).length;
   requireThat(paragraphs>0&&tags(main,W,'t').some(t=>t.text.trim()));
-  if(plan)requireThat(headings===plan.sections.length&&tables===plan.sections.reduce((n,s)=>n+s.tables.length,0));
+  if(plan){
+   requireThat(headings===plan.sections.length&&tables===plan.sections.reduce((n,s)=>n+s.tables.length,0));
+   const expected=[plan.title,...plan.sections.flatMap(s=>[s.heading,...s.paragraphs,...s.bullets,...s.tables.flatMap(t=>[...t.headers,...t.rows.flat()])])].map(v=>v==null?'':String(v)).join(' ');
+   const compact=s=>s.normalize('NFC').replace(/\s+/gu,'');
+   requireThat(compact(tags(main,W,'t').map(t=>t.text).join(' '))===compact(expected));
+  }
   return {paragraphCount:paragraphs,headingCount:headings,tableCount:tables,editable:true};
  }
  const sheets=tags(main,X,'sheet'),targets=new Set(),seen=new Set();
  requireThat(sheets.length>=1&&sheets.length<=12&&(!plan||sheets.length===plan.sheets.length));
  let formulaCount=0,conditionalFormatCount=0,chartCount=0;
  const compiled=plan?require('./chat-xlsx-features').compileWorkbookFeatures(plan.sheets):null;
+ const sharedPart=pkg.docs.get('xl/sharedStrings.xml'),stringValues=new Map();
+ for(const t of tags(sharedPart,X,'t'))stringValues.set(t.parent,(stringValues.get(t.parent)||'')+t.text);
+ const strings=tags(sharedPart,X,'si').map(si=>stringValues.get(si)||'');
+ const styles=pkg.docs.get('xl/styles.xml');
  for(const [i,entry] of sheets.entries()){
   const name=attr(entry,'name');requireThat(typeof name==='string'&&!seen.has(name.toLowerCase())&&(!plan||name===plan.sheets[i].name));seen.add(name.toLowerCase());
   const target=linked(pkg,pkg.main,attr(entry,'id',R),'worksheet',key(X,'worksheet'));
   requireThat(!targets.has(target));targets.add(target);const doc=pkg.docs.get(target);
   const formulas=tags(doc,X,'f');formulaCount+=formulas.length;
   const expected=compiled?.formulas.filter(f=>f.sheet===name)||[];
-  if(compiled)requireThat(expected.length===formulas.length);
+  if(compiled){requireThat(expected.length===formulas.length);verifyCells(doc,plannedCells(plan.sheets[i],expected),strings);}
   for(const f of formulas){
    requireThat(f.parent&&typeof f.text==='string'&&f.text.length>0&&f.text.length<=1500&&!/\b(?:WEBSERVICE|HYPERLINK|RTD|DDE|CALL|EXEC|INDIRECT|OFFSET|IMPORTXML)\s*\(|[\[\]{}|]/i.test(f.text));
    if(compiled){const cell=attr(f.parent,'r'),e=expected.find(v=>v.cell===cell),cached=tags(doc,X,'v').find(v=>v.parent===f.parent);requireThat(e&&f.text===e.formula&&cached&&cached.text!==''&&Number(cached.text)===e.result);}
   }
   conditionalFormatCount+=tags(doc,X,'cfRule').length;
-  if(compiled)requireThat(tags(doc,X,'cfRule').length===compiled.rules.filter(r=>r.sheet===name).length);
+  if(compiled)verifyRules(doc,compiled.rules.filter(r=>r.sheet===name),styles);
+  const expectedCharts=compiled?.charts.filter(c=>c.sheetIndex===i+1)||[];let sheetCharts=0;
   for(const drawing of tags(doc,X,'drawing')){
    const drawingId=attr(drawing,'id',R),rel=pkg.relationships.get(target)?.get(drawingId);
    requireThat(rel?.type===R+'/drawing'&&pkg.contentType(rel.target)===typeFor.drawing);
    const chartRels=[...(pkg.relationships.get(rel.target)?.values()||[])].filter(r=>r.type===R+'/chart');
    requireThat(chartRels.length>0);
-   for(const chart of chartRels){const chartDoc=pkg.docs.get(chart.target);requireThat(chartDoc?.root===key(C,'chartSpace')&&pkg.contentType(chart.target)===typeFor.chart&&tags(chartDoc,C,'chart').length===1&&tags(chartDoc,C,'f').length>0);chartCount++;}
+   const chartIds=tags(pkg.docs.get(rel.target),C,'chart').map(c=>attr(c,'id',R));
+   requireThat(chartIds.length===chartRels.length&&new Set(chartIds).size===chartIds.length);
+   for(const id of chartIds){const chartPath=linked(pkg,rel.target,id,'chart',key(C,'chartSpace')),chartDoc=pkg.docs.get(chartPath);requireThat(pkg.contentType(chartPath)===typeFor.chart&&tags(chartDoc,C,'chart').length===1&&tags(chartDoc,C,'f').length>0);if(compiled){requireThat(expectedCharts[sheetCharts]);verifyChart(chartDoc,expectedCharts[sheetCharts]);}sheetCharts++;chartCount++;}
   }
+  if(compiled)requireThat(sheetCharts===expectedCharts.length);
  }
  requireThat([...pkg.docs.keys()].filter(n=>/^xl\/worksheets\/[^/]+\.xml$/.test(n)).length===sheets.length);
  if(compiled)requireThat(formulaCount===compiled.formulas.length&&conditionalFormatCount===compiled.rules.length&&chartCount===compiled.charts.length);
