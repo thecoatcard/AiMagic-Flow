@@ -13,6 +13,7 @@ const {attachNativeCharts}=require('./chat-xlsx-native-charts');
 const {requestedWorkbookSheetCount}=require('./chat-xlsx-sheet-count');
 const {ARTIFACT_QUALITY_GUIDANCE}=require('./flow-artifact-quality');
 const {validateArtifactBytes,VERSION:NATIVE_VALIDATION_VERSION}=require('./artifact-native-validation');
+const {artifactRequirements,quantity}=require('./artifact-requirements');
 const FORMATS=Object.freeze({pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',csv:'text/csv',txt:'text/plain',json:'application/json'});
 const MAX_ASSEMBLED_PPTX_BYTES=1024*1024,MAX_ASSEMBLED_SLIDES=150;
 const MAX_PLAN_BYTES=256*1024,MAX_FILE_BYTES=12*1024*1024,MAX_ARTIFACTS=20,TTL_MS=24*60*60_000;
@@ -1136,7 +1137,7 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     if(!record || owner()!==record.account || now()-record.createdAt>=TTL_MS)return null;
     return record;
   }
-  async function create(raw,format,{signal,targetPages,assembledDeck=false,publication,style,paper}={}){
+  async function create(raw,format,{signal,targetPages,assembledDeck=false,publication,style,paper,requirements}={}){
     const account=owner();
     if(!account||signal?.aborted)throw Error('Sign in to create a document.');
     if(publication&&(!deckRequestId(publication.id)||!Number.isSafeInteger(publication.createdAt)||publication.createdAt>now()||now()-publication.createdAt>=TTL_MS))
@@ -1166,15 +1167,19 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
       ...(format==='pdf'&&isPaper(plan.paper)&&plan.paper!=='white'&&{paper:plan.paper}),
       ...(format==='pptx'&&plan.customPalette&&{customPalette:plan.customPalette}),
     };
+    const length=requirements?.format===format?requirements.length:null;
+    if(length&&format==='pptx'&&(validation.slideCount<length.min||validation.slideCount>length.max))bad('deckCount');
+    if(length&&format==='xlsx'&&(validation.sheetCount<length.min||validation.sheetCount>length.max))bad('xlsxCount');
     const rawMeta={
+      ...(length&&format==='docx'&&{requestedPages:[length.min,length.max],pageTargetStatus:'unverified'}),
       ...(actualPages?{pageCount:actualPages}:{}),
       ...(format==='xlsx'?{xlsxFeatures:{formulaCount:validation.formulaCount,conditionalFormatCount:validation.conditionalFormatCount,chartCount:validation.chartCount},sheetCount:validation.sheetCount}:{}),
       ...styleMeta,
     };
     const metadata=Object.keys(rawMeta).length?rawMeta:undefined;
-    return persist(account,plan.filename,format,bytes,previewPlan,undefined,metadata,publication,validation);
+    return persist(account,plan.filename,format,bytes,previewPlan,undefined,metadata,publication,validation,requirements?.digest);
   }
-  function persist(account,name,format,bytes,previewPlan,derivedFrom,metadata,publication,validation){
+  function persist(account,name,format,bytes,previewPlan,derivedFrom,metadata,publication,validation,requirementsDigest){
     let total=bytes.length;
     for(const [id,record] of records){
       if(!find(id))records.delete(id);
@@ -1191,13 +1196,13 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     if(!validation||validation.bytes!==bytes.length)throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document verification receipt missing.');
     const card=Object.freeze({id,name,format,bytes:bytes.length,expiresAt:createdAt+TTL_MS,...(previewPlan&&{slideCount:validation.slideCount}),...(derivedFrom&&{derivedFrom}),...(metadata||{})});
     const previewDigest=previewPlan?crypto.createHash('sha256').update(JSON.stringify(previewPlan)).digest('hex'):null;
-    try{vault?.put('file',id,{card,createdAt,bytes:bytes.toString('base64'),validation,...(previewPlan&&{previewPlan,previewDigest})});}catch{throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','Secure document storage failed.');}
-    records.set(id,{account,card,bytes:Buffer.from(bytes),createdAt,validation,...(previewPlan&&{previewPlan,previewDigest})});
+    try{vault?.put('file',id,{card,createdAt,bytes:bytes.toString('base64'),validation,...(requirementsDigest&&{requirementsDigest}),...(previewPlan&&{previewPlan,previewDigest})});}catch{throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','Secure document storage failed.');}
+    records.set(id,{account,card,bytes:Buffer.from(bytes),createdAt,validation,...(requirementsDigest&&{requirementsDigest}),...(previewPlan&&{previewPlan,previewDigest})});
     return card;
   }
   async function read(id){
     const record=find(id);
-    return record ? {card:record.card,bytes:Buffer.from(record.bytes),validation:record.validation} : null;
+    return record ? {card:record.card,bytes:Buffer.from(record.bytes),validation:record.validation,...(record.requirementsDigest&&{requirementsDigest:record.requirementsDigest})} : null;
   }
   function preview(id,index){
     if(typeof id!=='string'||!Number.isInteger(index)||index<0||index>=MAX_ASSEMBLED_SLIDES)return null;
@@ -1346,14 +1351,16 @@ function isolatedSlideFailure(raw,count,prompt){
   const found=isolatedSlideFailures(raw,count,prompt);
   return found&&found.indices.length===1?{deck:found.deck,index:found.indices[0],text:found.text}:null;
 }
-async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null,forcedSlideCount=null,forcedPalette=undefined,manualRecovery=false,onAttempt}){
-  const requestedCount=format==='pptx'?(forcedSlideCount??exactPptxSlideCount(prompt)):null;
-  const sheetCount=format==='xlsx'?requestedWorkbookSheetCount(prompt):null;
+async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null,forcedSlideCount=null,forcedPalette=undefined,manualRecovery=false,onAttempt,requirements}){
+  const req=!validatePlan?(requirements||artifactRequirements({format,prompt,exactSlides:exactPptxSlideCount(prompt)})):null;
+  const slideRange=format==='pptx'&&!forcedSlideCount?req?.length:null;
+  const requestedCount=format==='pptx'?(forcedSlideCount??(slideRange?.kind==='exact'?slideRange.min:null)):null;
+  const sheetCount=format==='xlsx'?(req?.length?.min??requestedWorkbookSheetCount(prompt)):null;
   if(sheetCount!==null&&(sheetCount<1||sheetCount>12))throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a workbook with 1 to 12 worksheets.');
   if(requestedCount!==null&&(requestedCount<1||requestedCount>40))throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a presentation with 1 to 40 slides.');
-  const chosen=themedFormat(format)?(isTheme(forcedTheme)?forcedTheme:explicitArtifactTheme(prompt)):null;
+  const chosen=themedFormat(format)?(isTheme(forcedTheme)?forcedTheme:req?.style?.theme||explicitArtifactTheme(prompt)):null;
   const customPalette=format==='pptx'?(forcedPalette===undefined?explicitPptxPalette(prompt):forcedPalette):null;
-  const instruction=artifactInstruction(format,guidance)+(chosen?'\n\nREQUIRED THEME: '+chosen+'. Apply this one theme to the entire artifact.':'')+(requestedCount!==null?'\n\nMANDATORY DECK LENGTH: Exactly '+requestedCount+' slides total, including title or closing slides if used. Preserve the requested topics by concise layouts and notes; never pad with empty, repeated or invented slides.':'')+workbookCountInstruction(sheetCount);
+  const instruction=artifactInstruction(format,guidance)+(slideRange&&slideRange.kind!=='exact'?'\n\nMANDATORY DECK LENGTH: Use '+slideRange.min+' to '+slideRange.max+' slides, target '+slideRange.target+'.':'')+(req?.length?.unit==='page'?'\n\nDOCUMENT LENGTH: Target '+req.length.min+' to '+req.length.max+' pages, with substantive content and no filler.':'')+(chosen?'\n\nREQUIRED THEME: '+chosen+'. Apply this one theme to the entire artifact.':'')+(requestedCount!==null?'\n\nMANDATORY DECK LENGTH: Exactly '+requestedCount+' slides total, including title or closing slides if used. Preserve the requested topics by concise layouts and notes; never pad with empty, repeated or invented slides.':'')+workbookCountInstruction(sheetCount);
   const extra='\n\nFORMAT CHECK: '+(format==='pdf'?'Use ordered blocks; code samples must use kind:code, language and text. Put the final content block exactly where requested. ':format==='docx'?'Code samples belong inside paragraphs as JSON strings with escaped newlines and quotes. ':'')+'Table rows must match header width. Do not include extra fields. Close every array and object.';
   let replacement=null,previousUsage=null,planReason='',docReason='',lastReasonCode='';
   for(let attempt=0;attempt<2;attempt++){
@@ -1400,6 +1407,7 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
         }
         raw=JSON.stringify(parsed);layoutRepaired=true;
       }
+      if(slideRange&&(parsed.slides.length<slideRange.min||parsed.slides.length>slideRange.max))bad('deckCount');
       if(requestedCount!==null&&parsed.slides.length!==requestedCount)throw Object.assign(artifactError('FLOW_ARTIFACT_PLAN_INVALID','The presentation did not match the requested exact slide count.'),{planReason:'exact slide count ('+requestedCount+' required)',documentReason:'deckCount'});
       if(themedFormat(format)){const styled=applyArtifactTheme(parsed,format,prompt,chosen,customPalette);if(styled.theme!==parsed.theme||styled.customPalette){raw=JSON.stringify(styled);parsed=parsePlan(raw,format,{trustedPalette:true});}}
       if(format==='xlsx')validateWorkbookModelPlan(parsed,sheetCount);
@@ -1417,8 +1425,8 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
       lastReasonCode=e.documentReason;docReason=documentReason(e);planReason=e.planReason||(e.documentReason==='truncated'?'truncated output':docReason)||planReason;previousUsage=out.usage;continue;
     }
     if(signal?.aborted)return null;
-    const pages=format==='pdf'&&!validatePlan?documentPageTarget(prompt):null;
-    const card=await store.create(raw,format,{signal,...(format==='pdf'&&{style:pdfStyle(prompt),...(pages&&{targetPages:pages})}),...(format==='pptx'&&customPalette&&{trustedPalette:true})});
+    const pages=format==='pdf'&&req?.length?[req.length.min,req.length.max]:null;
+    const card=await store.create(raw,format,{signal,...(req&&{requirements:req}),...(format==='pdf'&&{style:pdfStyle(prompt),...(pages&&{targetPages:pages})}),...(format==='pptx'&&customPalette&&{trustedPalette:true})});
     return {card,usage:attempt?combinedArtifactUsage(previousUsage,out.usage):out.usage,...(layoutRepaired&&{layoutRepaired:true})};
   }
   bad();
@@ -1526,28 +1534,17 @@ function readerSectionHeadings(sections){
     return unscaffolded&&unscaffolded!==h?{...section,heading:unscaffolded}:section;
   });
 }
-function documentPageTarget(prompt){
-  const match=String(prompt||'').match(/\b(\d{1,3})(?:\s*(?:-|\u2013|\u2014|to)\s*(\d{1,3}))?\s*(?:-\s*)?pages?\b/i);
-  if(!match)return null;
-  const min=Number(match[1]),max=Number(match[2]||match[1]);
-  return min>=1&&max>=min&&max<=40?[min,max]:null;
-}
 function longDocumentSpec(format,prompt){
   if(!['pdf','docx'].includes(format))return null;
-  const text=String(prompt||'');
-  // Recognize explicit page targets, including an en dash, "to", and hyphen.
-  // "Page 15" and quoted unrelated numbers do not activate this route.
-  const match=text.match(/\b(\d{1,3})(?:\s*(?:-|\u2013|\u2014|to)\s*(\d{1,3}))?\s*(?:-\s*)?pages?\b/i);
-  if(!match)return null;
-  const min=Number(match[1]),max=Number(match[2]||match[1]);
-  if(min<1||max<min||max<MIN_LONG_PAGES)return null;
-  if(max>MAX_LONG_PAGES)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a document of at most 40 target pages per export.');
-  const parts=Math.min(MAX_LONG_PARTS,Math.max(2,Math.ceil(max/5)));
+  const text=String(prompt||''),length=quantity(text,'page',MAX_LONG_PAGES);
+  if(!length||length.target<MIN_LONG_PAGES&&length.kind!=='range'||length.kind==='range'&&length.max<MIN_LONG_PAGES)return null;
+  const {min,max}=length,planningPages=length.kind==='range'?max:length.target;
+  const parts=Math.min(MAX_LONG_PARTS,Math.max(2,Math.ceil(planningPages/5)));
   const topics=explicitDocumentTopics(text);
   // Avoid an extra outline model call only if every independent part can be
   // assigned an actual explicit topic. Larger lists must remain bounded.
   if(topics.length>36)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose at most 36 explicit topics per export.');
-  return {min,max,parts,topics,targetWords:Math.ceil((min+max)/2*(format==='pdf'?430:330)),minWords:Math.max(700,Math.floor(min*(format==='pdf'?240:260)))};
+  return {min,max,parts,topics,targetWords:Math.ceil((['range','approx'].includes(length.kind)?(min+max)/2:length.target)*(format==='pdf'?430:330)),minWords:Math.max(700,Math.floor(min*(format==='pdf'?240:260)))};
 }
 function parseLongOutline(raw,spec){
   const {CHAT_LIMITS}=require('./gateway-client');
@@ -1762,7 +1759,7 @@ function validateDocumentCheckpoint(value,spec,format){
   }catch{return false;}
 }
 async function generateLongArtifact(options,spec){
-  const {format,prompt,signal,stream,store,auth,guidance,runStage}=options;
+  const {format,prompt,signal,stream,store,auth,guidance,runStage,requirements}=options;
   const {CHAT_LIMITS}=require('./gateway-client');
   const stage=(label,fn)=>runStage?runStage(label,fn,signal):fn();
   if(signal?.aborted)return null;
@@ -2056,7 +2053,7 @@ async function generateLongArtifact(options,spec){
   }
   if(signal?.aborted||!scopeCurrent())return null;
   let card;
-  try{card=await stage('Render complete long document',()=>store.create(raw,format,{signal,...(publication&&{publication}),...(format==='pdf'&&{...(enforcePageTarget&&{targetPages:[spec.min,spec.max]}),style:requestedStyle,...(paper&&{paper})})}));}
+  try{card=await stage('Render complete long document',()=>store.create(raw,format,{signal,requirements,...(publication&&{publication}),...(format==='pdf'&&{...(enforcePageTarget&&{targetPages:[spec.min,spec.max]}),style:requestedStyle,...(paper&&{paper})})}));}
   catch(error){
     if(['FLOW_ARTIFACT_RENDER_FAILED','FLOW_ARTIFACT_PAGE_TARGET'].includes(error?.code)&&scopeCurrent()&&!signal?.aborted){
       if(key){
@@ -2529,7 +2526,7 @@ async function generateLongPptx(options,spec){
   if(signal?.aborted||!scopeCurrent())return null;
   let card;
   try{
-    card=await stage('Render complete '+spec.target+'-slide presentation',()=>store.create(raw,'pptx',{signal,assembledDeck:true,...(publication&&{publication}),...(customPalette&&{trustedPalette:true})}));
+    card=await stage('Render complete '+spec.target+'-slide presentation',()=>store.create(raw,'pptx',{signal,assembledDeck:true,requirements:options.requirements,...(publication&&{publication}),...(customPalette&&{trustedPalette:true})}));
   }catch(error){
     // makeStore reports renderer errors before any persistence call. Regain
     // the validated plan only on this known pre-commit failure, never on an
@@ -2556,8 +2553,10 @@ async function generateLongPptx(options,spec){
 async function generateArtifact(options){
   if(options.signal?.aborted)return null;
   const deck=longPptxSpec(options.format,options.prompt);
+  const spec=deck?null:longDocumentSpec(options.format,options.prompt);
+  const requirements=artifactRequirements({format:options.format,prompt:options.prompt,topics:spec?.topics||[],exactSlides:exactPptxSlideCount(options.prompt)});
+  options={...options,requirements};
   if(deck)return generateLongPptx(options,deck);
-  const spec=longDocumentSpec(options.format,options.prompt);
   if(options.resumeOnly&&!spec)throw artifactError('FLOW_ARTIFACT_RESUME_UNAVAILABLE','No resumable document format');
   return spec?generateLongArtifact(options,spec):generateSingleArtifact(options);
 }
@@ -2575,7 +2574,7 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
   // this JSON packet and silently discard source records. Reject it whole.
   if(Buffer.byteLength(text,'utf8')>CHAT_LIMITS.text)throw limitError();
   const requestedCount=format==='pptx'?exactPptxSlideCount(prompt):null;
-  const sheetCount=format==='xlsx'?requestedWorkbookSheetCount(prompt):null;
+  const sheetCount=format==='xlsx'?(req?.length?.min??requestedWorkbookSheetCount(prompt)):null;
   if(sheetCount!==null&&(sheetCount<1||sheetCount>12))throw limitError();
   if(requestedCount!==null&&(requestedCount<1||requestedCount>40))throw limitError();
   let trustedAppendix=null;
@@ -2635,7 +2634,7 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
           if(!used.some(item=>item.text.split('\n',1)[0].toLowerCase()===region.toLowerCase()))throw artifactError('FLOW_ARTIFACT_EVIDENCE_INVALID','News draft recategorized retrieved evidence.');}
       }
       parsed.slides.push(...trustedAppendix);
-      if(requestedCount!==null&&parsed.slides.length!==requestedCount)throw limitError();
+      if(slideRange&&(parsed.slides.length<slideRange.min||parsed.slides.length>slideRange.max))bad('deckCount');throw limitError();
     }else if(requestedCount!==null){
       // Keep the exact deck length; attach actual identities to each slide
       // that cites them. Fail validation rather than drop provenance.
