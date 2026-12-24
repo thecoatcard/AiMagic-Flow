@@ -319,7 +319,7 @@ var Dictation = class {
       if (this.stt !== stt) return;
       timing.replayed = Boolean(stt.replayed);
       timing.finalizeMs = r2.finalizeMs;
-      try { this.d.recordUsage?.({ audioSeconds: r2.audioSeconds, dictations: 1 }); } catch { this.d.log("usage-write-error", {}); }
+      try { this.d.recordUsage?.({ audioSeconds: r2.audioSeconds, dictations: 1 },stt.ownerLease); } catch { this.d.log("usage-write-error", {}); }
       this.d.log("stt", { ms: this.d.now() - t0, finalizeMs: r2.finalizeMs, audioSeconds: r2.audioSeconds, timedOut: r2.timedOut, ...r2.cleanedMs !== void 0 && { cleanedMs: r2.cleanedMs } });
       if (this.meter.rejects(r2.text)) {
         this.d.log("gate", { peak: Math.round(this.meter.peak * 1e3), voiced: this.meter.voiced, chunks: this.meter.chunks, muted });
@@ -392,7 +392,7 @@ var Dictation = class {
         if (this.stt !== stt) return;
         this.lastInserted = true;
         this.canCopy = false;
-        try { this.d.recordHistory?.({ text: result.text, app: appId }); } catch { this.d.log("history-write-error", {}); }
+        try { this.d.recordHistory?.({ text: result.text, app: appId },stt.ownerLease); } catch { this.d.log("history-write-error", {}); }
       }
       if (result.pressEnter && this.isSameWindow()) await this.d.inserter.press("enter", this.windowId);
       if (this.stt !== stt) return;

@@ -11,10 +11,11 @@ if(!process.versions.electron){
 }else{
   const {app,BrowserWindow,ipcMain,session}=require('electron');app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();app.commandLine.appendSwitch('disable-background-networking');
   app.whenReady().then(async()=>{
+  ipcMain.handle('owner:revision',()=>1);
     const root=path.resolve(__dirname,'..'),baseline=process.env.AIMAGIC_HIG_BASELINE==='1',snapshotDir=process.env.AIMAGIC_HIG_SNAPSHOT_DIR;
     session.defaultSession.setPermissionRequestHandler((_w,_p,r)=>r(false));session.defaultSession.setPermissionCheckHandler(()=>false);
     let network=0;session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,r)=>{network++;r({cancel:true});});
-    const auth={authenticated:true,phase:'authenticated',email:'preview@example.invalid',installationId:'fixture',baseUrl:'https://fixture.invalid'};
+    const auth={authenticated:true,phase:'authenticated',email:'preview@example.invalid',user:{accountId:'fixture-preview'},privateStorageRevision:1,baseUrl:'https://fixture.invalid',installationId:'fixture',baseUrl:'https://fixture.invalid'};
     const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
     const tasks=[{id:'fixture-task',title:'Job application email check',instruction:'Check job application emails every day at 8 PM',timezone:'Asia/Kolkata',schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'search'},status:'active',nextRunAt:'2026-12-24T14:30:00Z',unreadCount:1}];
     const handlers={'auth:session-status':()=>auth,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:[]}),

@@ -31,6 +31,7 @@ if (!process.versions.electron) {
   app.setPath('userData', process.argv[2]);
   app.disableHardwareAcceleration();
   app.whenReady().then(async () => {
+  ipcMain.handle('owner:revision',()=>1);
     let external = 0;
     session.defaultSession.setPermissionRequestHandler((_w, _p, reply) => reply(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
@@ -40,7 +41,7 @@ if (!process.versions.electron) {
       webPreferences: { preload: path.join(root, 'preload.js'), sandbox: true, contextIsolation: true, offscreen: true, backgroundThrottling: false } });
     const settings = { app: { mode: 'hold', hotkey: 'F23', guideDismissed: true, keepHistory: false }, hotkeys: [{ id: 'F23', label: 'Copilot' }], signedIn: true, packaged: true };
     for (const [channel, fn] of Object.entries({
-      'auth:session-status': () => ({ authenticated: true, phase: 'authenticated', email: 'preview@example.invalid' }),
+      'auth:session-status': () => ({ authenticated: true, phase: 'authenticated', email:'preview@example.invalid',user:{accountId:'fixture-preview'},privateStorageRevision:1,baseUrl:'https://fixture.invalid' }),
       'settings:get': () => settings, 'personal:get': () => ({ recentApps: [], dictionary: [], snippets: [], appTones: [] }),
       'shortcuts:get': () => ({ shortcuts: { screenshotSolve: 'Ctrl+Alt+Z' } }),
       'window:is-maximized': () => false, 'update:get': () => ({ state: 'idle' }),

@@ -10,12 +10,13 @@ if(!process.versions.electron){
 }else{
  const {app,BrowserWindow,ipcMain,session}=require('electron');app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
  app.whenReady().then(async()=>{
+  ipcMain.handle('owner:revision',()=>1);
   session.defaultSession.setPermissionRequestHandler((_w,_p,reply)=>reply(false));session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>reply({cancel:true}));
   const root=path.resolve(__dirname,'..'),win=new BrowserWindow({show:false,width:850,height:700,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
   const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
   const version='1.0.30',sha='123456abcdef'+'0'.repeat(28),build={schema:1,version,label:'Test6',commit:sha,builtAt:'2026-12-23T12:34:56.789Z',dirty:false};
   let update={state:'uptodate',version,latest:version,build};
-  for(const [ch,fn] of Object.entries({'auth:session-status':()=>({authenticated:true,phase:'authenticated',email:'fixture@example.invalid'}),'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:[]}),'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>update,'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false}),'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]})}))ipcMain.handle(ch,(_e,...args)=>fn(...args));
+  for(const [ch,fn] of Object.entries({'auth:session-status':()=>({authenticated:true,phase:'authenticated',email:'fixture@example.invalid',user:{accountId:'fixture-fixture'},privateStorageRevision:1,baseUrl:'https://fixture.invalid'}),'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:[]}),'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>update,'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false}),'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]})}))ipcMain.handle(ch,(_e,...args)=>fn(...args));
   const run=fn=>win.webContents.executeJavaScript('('+fn.toString()+')()');const wait=async fn=>{const end=Date.now()+10000;while(!await run(fn)){assert.ok(Date.now()<end,fn.toString());await delay(40);}};
   await win.loadFile(path.join(root,'index.html'));await wait(()=>!document.getElementById('auth-gate').checkVisibility());
   await run(()=>document.querySelector('[data-settings-page="updates"]').click());await wait(()=>document.getElementById('upd-build').textContent.includes('Test6'));

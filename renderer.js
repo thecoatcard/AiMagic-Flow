@@ -566,7 +566,7 @@ async function acctLoadUsage() {
 
 function acctApplySession(session) {
   const nextOwner=voiceHistoryOwner(session);
-  if (acctSession?.authenticated && (!session?.authenticated || nextOwner !== voiceHistoryOwner(acctSession))) {
+  if (acctSession?.authenticated && (!session?.authenticated || nextOwner !== voiceHistoryOwner(acctSession) || session?.privateStorageRevision!==acctSession.privateStorageRevision)) {
     accountOwnerRevision++;
     invalidateVoiceBinding();
     usageRequest++;
@@ -841,7 +841,7 @@ function abortPendingChat(state, targetId = undefined) {
 async function chatSend(visualRepair=null) {
   if(chatStreaming && !(supportsConcurrentRuns() && pendingChats.size < MAX_CONCURRENT_CHATS && !pendingChats.has(activeConversationId))){updatePendingComposer();return;}
   if (fileComposer.preparing || liveVoiceState!=='idle') return;
-  if(!historyOwner||historyOwner!==voiceHistoryOwner(acctSession))return;
+  if(!historyOwner||historyOwner!==voiceHistoryOwner(acctSession))return showComposerError('Account identity is not verified. Sign in again to use private chat.');
   const inputEl = $('aiMagic-chat-input');
   const rawPrompt = visualRepair?'Regenerate this visual':inputEl.value.trim();
   const resumeOnly=!visualRepair&&artifactRecoveryDraft?.owner===historyOwner&&
@@ -1149,10 +1149,13 @@ function reportHistoryError(message) {
 }
 
 function voiceHistoryOwner(session) {
-  const email=typeof session?.email==='string'?session.email.trim().toLowerCase():'';
-  if(!session?.authenticated||!email)return '';
-  const server=typeof session.baseUrl==='string'?session.baseUrl.trim().replace(/\/+$/,'').toLowerCase():'';
-  return 'voice:'+server+'|'+email;
+  const id=session?.user?.accountId,revision=session?.privateStorageRevision;
+  if(!session?.authenticated||typeof id!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||!Number.isSafeInteger(revision)||revision<1)return '';
+  try{
+    const server=new URL(session.baseUrl);
+    if(server.protocol!=='https:'||server.username||server.password||server.search||server.hash)return '';
+    return 'voice-v2:'+JSON.stringify([server.href.replace(/\/+$/,''),id]);
+  }catch{return '';}
 }
 function historyScope(c){return c?.chatOwner||c?.voiceOwner||'';}
 function ownerHistoryKey(owner){return CONVERSATIONS_KEY+':'+encodeURIComponent(owner);}
@@ -1180,12 +1183,8 @@ function normalizeSavedConversations(items) {
   })):[];
 }
 function partitionHistory(all,owner) {
-  // Old device history has no provable account owner. Keep it in the legacy
-  // store, never display it in another account without explicit recovery.
-  try{
-    const raw=localStorage.getItem(CONVERSATIONS_KEY);
-    unassignedConversations=raw?normalizeSavedConversations(JSON.parse(raw)).filter(c=>!historyScope(c)):all.filter(c=>!historyScope(c));
-  }catch{unassignedConversations=all.filter(c=>!historyScope(c));}
+  // Unknown older records stay outside normal account history until granular reviewed recovery.
+  unassignedConversations=[];
 
   let scoped=[];privateHistoryReadable=true;
   if(owner)try{
@@ -1221,65 +1220,19 @@ function writePrivateVoiceHistory(visible=conversations){
   if(!historyOwner||!privateHistoryReadable)throw new Error('Private voice history is unavailable');
   localStorage.setItem(ownerHistoryKey(historyOwner),JSON.stringify(visible.filter(c=>historyScope(c)===historyOwner)));
 }
-function writeLegacyConversations(visible=conversations){
-  // This compatibility branch never stores newly authenticated requests.
-  // Preserve quarantined records rather than clearing them with an account.
-  const records=new Map(unassignedConversations.map(c=>[c.id,c]));
-  for(const c of visible.filter(c=>!historyScope(c)))records.set(c.id,c);
-  const next=[...records.values()];
-  localStorage.setItem(CONVERSATIONS_KEY,JSON.stringify(next));
-  unassignedConversations=next;
-}
+function writeLegacyConversations(){throw new Error('Older device history is quarantined.');}
 function writeVisibleHistory(visible=conversations) {
   if(historyOwner)writePrivateVoiceHistory(visible);
 }
 async function recoverUnassignedHistory(){
-  const owner=historyOwner;
-  if(!owner||owner!==voiceHistoryOwner(acctSession)||!unassignedConversations.length||!privateHistoryReadable)return;
-  const claimed=localStorage.getItem(LEGACY_RECOVERY_KEY);
-  if(claimed&&claimed!==owner)return;
-  if(chatStreaming){$('chat-history-status').textContent='Finish or stop your running reply before recovering old chats.';return;}
-  const approved=await window.confirmFlowAction('Recover older device chats?', 'These conversations were not assigned to an account. Recover them only if they are yours. They will be moved locally into the signed-in account.', 'Recover');
-  if(!approved||owner!==historyOwner||owner!==voiceHistoryOwner(acctSession)||chatStreaming)return;
-  // Claim only after explicit local ownership confirmation. If the two
-  // storage writes are interrupted, the same owner can resume idempotently
-  // and another owner cannot recover the same records.
-  try{
-    const claim=localStorage.getItem(LEGACY_RECOVERY_KEY);
-    if(claim&&claim!==owner)return;
-    localStorage.setItem(LEGACY_RECOVERY_KEY,owner);
-  }catch{$('chat-history-status').textContent='Could not start recovery. Old device chats are unchanged.';return;}
-  const existing=new Set(conversations.map(c=>c.id));
-  const next=conversations.slice();
-  for(const record of unassignedConversations){
-    if(next.some(c=>c.legacyRecoveryId===record.id))continue;
-    const id=existing.has(record.id)?globalThis.crypto.randomUUID():record.id;existing.add(id);
-    next.push({...record,id,chatOwner:owner,legacyRecoveryId:record.id});
-  }
-  try {writePrivateVoiceHistory(next);}
-  catch {$('chat-history-status').textContent='Could not recover old chats. Their original data has been preserved.';return;}
-  conversations=next;
-  try{
-    localStorage.setItem(CONVERSATIONS_KEY,'[]');
-    unassignedConversations=[];
-    localStorage.removeItem(HISTORY_KEY);
-    localStorage.removeItem(LEGACY_RECOVERY_KEY);
-    $('chat-history-status').textContent='Older device chats recovered into this account.';
-  }catch{
-    $('chat-history-status').textContent='Recovered copies into this account. Some old device data could not be removed.';
-  }
-  conversations.sort((a,b)=>Date.parse(b.updatedAt||b.createdAt)-Date.parse(a.updatedAt||a.createdAt));
-  renderChatHistory();
+  $('chat-history-status').textContent='Older device chats are quarantined. Ownership-specific recovery is not available in this version.';
 }
 function writeHistoryFor(conversation,visible=conversations){
   if(historyScope(conversation)===historyOwner&&historyScope(conversation))writePrivateVoiceHistory(visible);
   else if(!historyScope(conversation))writeLegacyConversations(visible);
   else throw new Error('Conversation owner changed');
 }
-function writeLegacyHistory(conversation) {
-  if(historyScope(conversation))localStorage.removeItem(HISTORY_KEY);
-  else localStorage.setItem(HISTORY_KEY,JSON.stringify(chatHistory.slice(-20)));
-}
+function writeLegacyHistory(){/* Preserve unknown device history unchanged. */}
 function saveChatHistory({scopeNew=false}={}) {
   if (!chatHistory.length) {
     if (!activeConversationId) return;
@@ -1289,7 +1242,6 @@ function saveChatHistory({scopeNew=false}={}) {
       writeHistoryFor(removed,remaining);
       conversations = remaining;
       activeConversationId = null;
-      localStorage.removeItem(HISTORY_KEY);
     } catch {
       reportHistoryError('Could not update saved conversations.');
     }
@@ -1373,7 +1325,7 @@ function renderChatHistory({ sidebar = true } = {}) {
   if (sidebar) renderSidebarHistory();
   $('chat-history-clear').disabled = !conversations.length;
   const recovery=$('chat-history-recover');
-  if(recovery){const claim=localStorage.getItem(LEGACY_RECOVERY_KEY);recovery.hidden=!historyOwner||!unassignedConversations.length||!!(claim&&claim!==historyOwner);recovery.disabled=chatStreaming;recovery.textContent='Recover older device chats';}
+  if(recovery){recovery.hidden=true;recovery.disabled=true;}
   // Most saves happen while chatting; defer the full history list until the user opens it.
   if (!pageIsActive('chat-history')) return;
   const query = $('chat-history-search').value.trim().toLocaleLowerCase();
@@ -1439,7 +1391,6 @@ async function deleteConversation(id) {
   if (activeConversationId === id) startNewChat(false);
   if (!conversations.length) {
     try {
-      localStorage.removeItem(HISTORY_KEY);
     } catch {
       reportHistoryError('Older chat data could not be removed from device storage.');
     }
@@ -2319,7 +2270,6 @@ $('chat-history-clear').addEventListener('click', async () => {
   invalidateVoiceBinding();
   startNewChat(false);
   try {
-    if(!unassignedConversations.length)localStorage.removeItem(HISTORY_KEY);
     $('chat-history-status').textContent = 'Chat history cleared.';
   } catch {
     $('chat-history-status').textContent = 'Chat history cleared. Older chat data could not be removed from device storage.';
@@ -2725,7 +2675,6 @@ function commitVoiceHistory(e) {
   conversations.sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
   try{
     writePrivateVoiceHistory();
-    if(activeConversationId===conversation.id)localStorage.removeItem(HISTORY_KEY);
     $('chat-history-status').textContent='';
   }catch{reportHistoryError('Could not save Live Voice conversation. Device storage may be full.');}
   renderChatHistory();
@@ -3016,7 +2965,7 @@ if (window.voiceApi) {
     if (liveVoiceState !== 'idle') return void window.voiceApi.end();
     if (chatStreaming || chatVoiceState !== 'idle') return showComposerError('Finish the current chat or dictation first, then start Live Voice.');
     voiceStartOwner=voiceHistoryOwner(acctSession);
-    if(!voiceStartOwner||voiceStartOwner!==historyOwner)return showComposerError('Sign in before starting Live Voice.');
+    if(!voiceStartOwner||voiceStartOwner!==historyOwner)return showComposerError('Account identity is not verified. Sign in again to use private Live Voice history.');
     $('aiMagic-chat-mic-status').textContent = '';
     drawLiveVoice({ state: 'connecting', muted: false });
     const activeConv=conversations.find(c=>c.id===activeConversationId);
@@ -3080,22 +3029,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 try {
-  const savedConversations = JSON.parse(localStorage.getItem(CONVERSATIONS_KEY) || 'null');
-  if (Array.isArray(savedConversations)) {
-    conversations = normalizeSavedConversations(savedConversations).filter(c=>!historyScope(c));
-  } else {
-    const legacy = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-    if (Array.isArray(legacy) && legacy.length) {
-      const first = legacy.find((item) => item?.role === 'user' && item.text);
-      const now = new Date().toISOString();
-      conversations = [{ id: `legacy-${Date.now()}`, title: String(first?.text || 'Previous conversation').slice(0, 90), createdAt: now, updatedAt: now, messages: legacy }];
-      try {
-        localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(conversations));
-      } catch {
-        reportHistoryError('Previous conversations could not be migrated. Device storage may be full.');
-      }
-    }
-  }
+  conversations=[];
   historyReady=true;
   partitionHistory(conversations,historyOwner);
   renderChatHistory();

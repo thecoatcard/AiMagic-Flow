@@ -31,6 +31,7 @@ if (!process.versions.electron) {
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch('disable-background-networking');
   app.whenReady().then(async () => {
+  ipcMain.handle('owner:revision',()=>1);
     session.defaultSession.setPermissionRequestHandler((_win, _permission, reply) => reply(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
@@ -40,7 +41,7 @@ if (!process.versions.electron) {
       show: false, width: 720, height: 500,
       webPreferences: { preload: path.join(root, 'preload.js'), sandbox: true, contextIsolation: true },
     });
-    const sessionState = { authenticated: true, phase: 'authenticated', email: 'ui@example.invalid' };
+    const sessionState = { authenticated: true, phase: 'authenticated', email:'ui@example.invalid',user:{accountId:'fixture-ui'},privateStorageRevision:1,baseUrl:'https://fixture.invalid' };
     const settings = {
       app: { mode: 'hold', hotkey: 'F23', micDeviceId: '', guideDismissed: true, keepHistory: false },
       hotkeys: [{ id: 'F23', label: 'Copilot' }], signedIn: true, packaged: true,

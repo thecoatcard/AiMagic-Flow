@@ -73,3 +73,5 @@ test('sign-out and engine stop release a running call', () => {
   assert.deepEqual(r.third, { ok: true });
   assert.equal(r.stopAfterEngineStop, true);
 });
+
+test('actual engine sensitive IPC fences account, frame and stale A-B-A lease',()=>assert.equal(r.ownerIsolation,true));

@@ -1,6 +1,23 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const electron_1 = require("electron");
+let privateRevision=null,privateRevisionKnown=false,privateRevisionSequence=0;
+electron_1.ipcRenderer.on('auth:session-changed',(_e,status)=>{const next=status?.privateStorageRevision??null;if(!privateRevisionKnown||next!==privateRevision)privateRevisionSequence++;privateRevisionKnown=true;privateRevision=next;});
+const initialPrivateRevision=()=>{
+  if(privateRevisionKnown)return Promise.resolve(privateRevision);
+  const sequence=privateRevisionSequence;
+  return Promise.resolve(electron_1.ipcRenderer.invoke('owner:revision')).then(value=>{
+    if(sequence!==privateRevisionSequence)throw Error('Private storage session changed.');
+    privateRevisionKnown=true;privateRevision=value??null;return privateRevision;
+  });
+};
+const invokeOwned=async(channel,...args)=>{
+  const sequence=privateRevisionSequence,revision=await initialPrivateRevision();
+  if(sequence!==privateRevisionSequence)throw Error('Private storage session changed.');
+  const result=await electron_1.ipcRenderer.invoke(channel,revision,...args);
+  if(sequence!==privateRevisionSequence)throw Error('Private storage session changed.');
+  return result;
+};
 electron_1.contextBridge.exposeInMainWorld('flowApi', {
     audio: {
         onStart: (cb) => electron_1.ipcRenderer.on('audio:start', (_e, deviceId) => cb(deviceId)),
@@ -54,34 +71,35 @@ electron_1.contextBridge.exposeInMainWorld('flowApi', {
             electron_1.ipcRenderer.on('dictation:status', listener);
             return () => electron_1.ipcRenderer.removeListener('dictation:status', listener);
         },
-        copyLast: () => electron_1.ipcRenderer.invoke('dictation:copy-last'),
-        retryLast: () => electron_1.ipcRenderer.invoke('dictation:retry-last'),
-        discardRetry: () => electron_1.ipcRenderer.invoke('dictation:discard-retry'),
+        copyLast: () => invokeOwned('dictation:copy-last'),
+        retryLast: () => invokeOwned('dictation:retry-last'),
+        discardRetry: () => invokeOwned('dictation:discard-retry'),
         stopKeyTest: () => electron_1.ipcRenderer.invoke('keytest:stop'),
-        recordDebug: (seconds) => electron_1.ipcRenderer.invoke('debug:record', seconds),
+        recordDebug: (seconds) => invokeOwned('debug:record', seconds),
         permissions: () => electron_1.ipcRenderer.invoke('permissions:check'),
-        get: () => electron_1.ipcRenderer.invoke('settings:get'),
-        set: (patch) => electron_1.ipcRenderer.invoke('settings:set', patch),
+        get: () => invokeOwned('settings:get'),
+        set: (patch) => invokeOwned('settings:set', patch),
         listMics: () => electron_1.ipcRenderer.invoke('mics:list'),
-        learnStyle: (samples) => electron_1.ipcRenderer.invoke('style:learn', samples),
-        exportPersonal: () => electron_1.ipcRenderer.invoke('personal:export'),
-        importPersonal: () => electron_1.ipcRenderer.invoke('personal:import'),
+        learnStyle: (samples) => invokeOwned('style:learn', samples),
+        exportPersonal: () => invokeOwned('personal:export'),
+        importPersonal: () => invokeOwned('personal:import'),
         onLevel: (cb) => electron_1.ipcRenderer.on('mic:level', (_e, v) => cb(v)),
-        usage: () => electron_1.ipcRenderer.invoke('usage:get'),
-        getPersonal: () => electron_1.ipcRenderer.invoke('personal:get'),
-        setPersonal: (patch) => electron_1.ipcRenderer.invoke('personal:set', patch),
+        usage: () => invokeOwned('usage:get'),
+        getPersonal: () => invokeOwned('personal:get'),
+        setPersonal: (patch) => invokeOwned('personal:set', patch),
         openPermission: (name) => electron_1.ipcRenderer.invoke('permissions:open', name),
         testCue: () => electron_1.ipcRenderer.invoke('cue:test'),
         startKeyTest: () => electron_1.ipcRenderer.invoke('keytest:start'),
         onKeyTest: (cb) => electron_1.ipcRenderer.on('keytest:event', (_e, p) => cb(p)),
-        getMemory: () => electron_1.ipcRenderer.invoke('memory:get'),
-        removeNote: (id) => electron_1.ipcRenderer.invoke('memory:remove-note', id),
-        removeReminder: (id) => electron_1.ipcRenderer.invoke('memory:remove-reminder', id),
-        listHistory: (query) => electron_1.ipcRenderer.invoke('history:list', query),
-        copyHistory: (id) => electron_1.ipcRenderer.invoke('history:copy', id),
-        removeHistory: (id) => electron_1.ipcRenderer.invoke('history:remove', id),
-        clearHistory: () => electron_1.ipcRenderer.invoke('history:clear'),
-        correctHistory: (id, text) => electron_1.ipcRenderer.invoke('history:correct', id, text),
+        getPrivateStorageStatus:()=>electron_1.ipcRenderer.invoke('owner:status'),
+    getMemory: () => invokeOwned('memory:get'),
+        removeNote: (id) => invokeOwned('memory:remove-note', id),
+        removeReminder: (id) => invokeOwned('memory:remove-reminder', id),
+        listHistory: (query) => invokeOwned('history:list', query),
+        copyHistory: (id) => invokeOwned('history:copy', id),
+        removeHistory: (id) => invokeOwned('history:remove', id),
+        clearHistory: () => invokeOwned('history:clear'),
+        correctHistory: (id, text) => invokeOwned('history:correct', id, text),
         getUpdate: () => electron_1.ipcRenderer.invoke('update:get'),
         checkUpdate: () => electron_1.ipcRenderer.invoke('update:check'),
         installUpdate: () => electron_1.ipcRenderer.invoke('update:install'),

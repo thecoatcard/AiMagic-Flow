@@ -90,7 +90,18 @@ const names = () => commands.map((c) => c[0]);
 (async () => {
   const mod = require(enginePath);
   const events = { failures: [], idle: 0 };
+  const {createOwnerSession}=require('../../flow-owner-session');
+  let identity={issuer:'https://fixture.example',accountId:'fixture-account',installationId:'fixture-install'};
+  const ownerSession=createOwnerSession({identity:()=>identity});
+  const lease=ownerSession.sync(),trustedEvent={sender:{},senderFrame:{}};
+  const {createOwnerStore}=require('../../flow-owner-store');
+  const protectedStore=createOwnerStore({root:path.join(userData,'private-fixture'),session:ownerSession,crypto:{
+    isEncryptionAvailable:()=>true,
+    encryptString:value=>Buffer.from(value).map(byte=>byte^165),
+    decryptString:buffer=>Buffer.from(buffer).map(byte=>byte^165).toString(),
+  }});
   const engine = mod.startFlowEngine({
+    owner:{session:ownerSession,storage:protectedStore,isTrustedFrame:e=>e===trustedEvent},
     gateway: { isSignedIn: () => true, config: () => ({ baseUrl: 'http://127.0.0.1:9', getAccessToken: () => 'token', installationId: 'inst' }) },
     onLiveVoiceFailure: (m) => events.failures.push(m),
     onLiveVoicePlaybackIdle: () => { events.idle++; },
@@ -127,7 +138,7 @@ const names = () => commands.map((c) => c[0]);
   out.chatVoiceWhileLive = await engine.startChatVoice();
   out.secondCall = await engine.startLiveVoice(() => {});
   const record = ipcMain.handlers.get('debug:record');
-  out.debugWhileLive = await record({}, 1);
+  out.debugWhileLive=await record(trustedEvent,lease.epoch,1);
 
   // 3. End, then dictation right away: no wait, the mic command order stays start, stop, start.
   const before = commands.length;
@@ -168,7 +179,39 @@ const names = () => commands.map((c) => c[0]);
   out.activeAfterReset = engine.isLiveVoiceActive();
   out.stopAfterReset = names().slice(mark2).includes('audio:stop');
 
-  // 7. Engine stop releases a running call.
+  // 7. Actual engine IPC isolation using synthetic account state and realistic
+  // current frame and epoch. The model/audio are still synthetic.
+  const assert=require('node:assert/strict');
+  const invoke=(name,scope,...args)=>ipcMain.handlers.get(name)(trustedEvent,scope.epoch,...args);
+  const now=new Date().toISOString();
+  protectedStore.bind(lease,'memory',()=>true).put({notes:[{id:'note-A',text:'A note fixture',at:now}],reminders:[]});
+  protectedStore.bind(lease,'history',()=>true).put([{id:'dict-A',text:'A transcription fixture',at:now,app:'fixture'}]);
+  await invoke('personal:set',lease,{dictionary:[{term:'A term fixture'}]});
+  engine.recordUsage({dictations:3},lease);
+  assert.equal((await invoke('memory:get',lease)).notes[0].text,'A note fixture');
+  assert.equal((await invoke('history:list',lease,''))[0].text,'A transcription fixture');
+  assert.equal((await invoke('personal:get',lease)).dictionary[0].term,'A term fixture');
+  assert.equal((await invoke('usage:get',lease)).totals.dictations,3);
+  await assert.rejects(ipcMain.handlers.get('memory:get')({sender:{}},lease.epoch),/Not allowed/);
+  identity={...identity,accountId:'fixture-account-B'};const b=ownerSession.sync();engine.resetSession();engine.refreshOwner();
+  await assert.rejects(invoke('memory:get',lease),/session changed/i);
+  assert.deepEqual((await invoke('memory:get',b)).notes,[]);
+  assert.deepEqual(await invoke('history:list',b,''),[]);
+  assert.deepEqual((await invoke('personal:get',b)).dictionary,[]);
+  assert.equal((await invoke('usage:get',b)).totals.dictations,0);
+  assert.equal(engine.recordUsage({dictations:10},lease),false);
+  identity={...identity,accountId:'fixture-account'};const a2=ownerSession.sync();engine.resetSession();engine.refreshOwner();
+  assert.equal((await invoke('memory:get',a2)).notes[0].text,'A note fixture');
+  assert.equal((await invoke('usage:get',a2)).totals.dictations,3);
+  await assert.rejects(invoke('history:remove',lease,'dict-A'),/session changed/i);
+  assert.equal((await invoke('history:list',a2,''))[0].id,'dict-A');
+  identity=null;ownerSession.revoke();engine.resetSession();engine.refreshOwner();
+  await assert.rejects(invoke('memory:get',a2),/locked/i);
+  const device=await ipcMain.handlers.get('settings:get')(trustedEvent,null);
+  assert.equal(device.privateStorage.available,false);
+  assert.equal(device.app.keepHistory,false);
+  out.ownerIsolation=true;
+  // 8. Engine stop releases a running call.
   out.third = await engine.startLiveVoice(() => {});
   const mark3 = commands.length;
   engine.stop();

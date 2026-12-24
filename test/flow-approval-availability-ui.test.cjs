@@ -11,6 +11,7 @@ if(!process.versions.electron){
  const {app,BrowserWindow,ipcMain,session,safeStorage}=require('electron');app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
  const {flowConsentKey,flowConsentUnavailableReason}=require('../flow-approval-identity');const {createAutoApprovalPolicy}=require('../flow-auto-approval');const {showAutoConsentDialog}=require('../flow-consent-dialog');const {vault}=require('../flow-vault');
  app.whenReady().then(async()=>{
+  ipcMain.handle('owner:revision',()=>1);
   session.defaultSession.setPermissionRequestHandler((_w,_p,reply)=>reply(false));session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>reply({cancel:true}));
   const root=path.resolve(__dirname,'..'),win=new BrowserWindow({show:false,width:850,height:700,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
   const email='fixture@example.invalid',baseUrl='https://gateway.invalid',installationId='flow-fixture-installation',accountId='a'.repeat(24);let signedIn=true,appsEnabled=false,storage=true;

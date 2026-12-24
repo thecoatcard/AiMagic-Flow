@@ -14,10 +14,11 @@ if(!process.versions.electron){
  const {app,BrowserWindow,ipcMain,session}=require('electron');
  app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
  app.whenReady().then(async()=>{
+  ipcMain.handle('owner:revision',()=>1);
   session.defaultSession.setPermissionRequestHandler((_w,_p,reply)=>reply(false));session.defaultSession.setPermissionCheckHandler(()=>false);
   let external=0;session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>{external++;reply({cancel:true});});
   const root=path.resolve(__dirname,'..'),w=new BrowserWindow({show:false,width:1440,height:900,useContentSize:true,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
-  const account={authenticated:true,phase:'authenticated',email:'preview@example.invalid',baseUrl:'https://gateway.example.invalid'};
+  const account={authenticated:true,phase:'authenticated',email:'preview@example.invalid',user:{accountId:'fixture-preview'},privateStorageRevision:1,baseUrl:'https://fixture.invalid',baseUrl:'https://gateway.example.invalid'};
   let callId='',serial=0;
   const send=e=>w.webContents.send('voice:event',e);
   const state=(s)=>send({type:'state',state:s,chatId:callId,muted:false,busy:false});

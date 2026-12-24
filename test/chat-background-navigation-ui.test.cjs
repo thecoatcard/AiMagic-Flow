@@ -11,11 +11,11 @@ if(!process.versions.electron){
  const {app,BrowserWindow,ipcMain,session}=require('electron');app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
  app.whenReady().then(async()=>{
   const root=path.resolve(__dirname,'..'),win=new BrowserWindow({show:false,width:1000,height:760,useContentSize:true,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
-  let external=0,stops=0,account={authenticated:true,phase:'authenticated',email:'first@example.invalid',baseUrl:'https://fixture.invalid'};
+  let external=0,stops=0,account={authenticated:true,phase:'authenticated',email:'first@example.invalid',user:{accountId:'fixture-first'},privateStorageRevision:1,baseUrl:'https://fixture.invalid',baseUrl:'https://fixture.invalid'};
   session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,cb)=>{external++;cb({cancel:true});});
   const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true},requests=[],approvals=[],stopTargets=[];
   for(const[ch,fn] of Object.entries({
-   'auth:session-status':()=>account,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),'shortcuts:get':()=>({shortcuts:{}}),
+   'auth:session-status':()=>account,'owner:revision':()=>null,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),'shortcuts:get':()=>({shortcuts:{}}),
    'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false}),
    'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]}), 'chat:generate-title':()=>({title:'Fixture'}),
    'approval:resolve':p=>{approvals.push(p);return{ok:true}},
@@ -97,35 +97,43 @@ if(!process.versions.electron){
   assert.ok(stops>=1);assert.equal(requests.length,3);
   await run("startNewChat()");await say('Third private fixture');const third=await request(4);assert.notEqual(third.requestId,first.requestId);assert.notEqual(third.requestId,second.requestId);
   send(second.requestId,'chat:chunk','STALE SECOND');send(third.requestId,'chat:chunk','THIRD PARTIAL');await wait("chatStreamEl?.textContent.includes('THIRD PARTIAL')");assert.equal(await run("chatStreamEl.textContent.includes('STALE SECOND')"),false);
-  account={...account,email:'second@example.invalid'};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='second@example.invalid'&&!chatStreaming");
+  account={...account,email:'second@example.invalid',user:{accountId:'fixture-second'},privateStorageRevision:(account.privateStorageRevision??0)+1};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='second@example.invalid'&&!chatStreaming");
   send(third.requestId,'chat:done','LEAK PRIVATE');await delay(50);
   assert.equal(await run("conversations.some(c=>c.id==="+JSON.stringify(origin)+")"),false);assert.equal(await run("document.getElementById('aiMagic-chat-messages').textContent.includes('LEAK PRIVATE')"),false);
-  // Seed old, unowned device history; neither account sees its content until
-  // the signed-in owner explicitly confirms recovery.
+  // Unowned legacy device history may mix accounts. Never assign it,
+  // even after a generic confirmation or interrupted old recovery claim.
   const legacy={id:'legacy-fixture',title:'Old local conversation',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),messages:[{role:'user',text:'Legacy unassigned contents'}]};
-  await run("localStorage.setItem(CONVERSATIONS_KEY,"+JSON.stringify(JSON.stringify([legacy]))+")");
+  await run("localStorage.setItem(CONVERSATIONS_KEY,"+JSON.stringify(JSON.stringify([legacy]))+");localStorage.setItem(HISTORY_KEY,'legacy-unowned-fixture')");
   win.reload();await wait(ready);
   assert.equal(await run("conversations.some(c=>c.id==='legacy-fixture')"),false);
   assert.equal(await run("localStorage.getItem(CONVERSATIONS_KEY)"),JSON.stringify([legacy]));
-  await run("navigateToPage('chat-history')");
-  await wait("document.getElementById('chat-history-recover').checkVisibility()");
-  assert.equal(await run("document.getElementById('chat-history-recover').textContent"),'Recover older device chats');
-  await run("window.confirmFlowAction=async()=>false;document.getElementById('chat-history-recover').click()");
-  await delay(30);assert.equal(await run("conversations.some(c=>c.id==='legacy-fixture')"),false);
-  account={...account,email:'first@example.invalid'};win.webContents.send('auth:session-changed',account);
-  await wait("acctSession?.email==='first@example.invalid'&&conversations.some(c=>c.id==="+JSON.stringify(origin)+")");
-  assert.equal(await run("localStorage.getItem(CONVERSATIONS_KEY)"),JSON.stringify([legacy]));
-  // A partially completed local recovery claim is only visible to its confirmed owner.
-  await run("localStorage.setItem(LEGACY_RECOVERY_KEY,historyOwner)");
-  account={...account,email:'second@example.invalid'};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='second@example.invalid'");
-  await run("navigateToPage('chat-history')");assert.equal(await run("document.getElementById('chat-history-recover').hidden"),true);
-  account={...account,email:'first@example.invalid'};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='first@example.invalid'");
-  await run("navigateToPage('chat-history');window.confirmFlowAction=async()=>true;document.getElementById('chat-history-recover').click()");
-  await wait("conversations.some(c=>c.id==='legacy-fixture'&&c.chatOwner===historyOwner)");
-  assert.equal(await run("localStorage.getItem(CONVERSATIONS_KEY)"),'[]');assert.equal(await run("localStorage.getItem(LEGACY_RECOVERY_KEY)"),null);
-  win.reload();await wait(ready);await wait("conversations.some(c=>c.id==='legacy-fixture'&&c.chatOwner===historyOwner)");
-  account={...account,email:'second@example.invalid'};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='second@example.invalid'");
+  await run("navigateToPage('chat-history');window.confirmFlowAction=async()=>true;recoverUnassignedHistory()");
+  assert.equal(await run("document.getElementById('chat-history-recover').hidden"),true);
   assert.equal(await run("conversations.some(c=>c.id==='legacy-fixture')"),false);
+  account={...account,email:'first@example.invalid',user:{accountId:'fixture-first'},privateStorageRevision:(account.privateStorageRevision??0)+1};win.webContents.send('auth:session-changed',account);
+  await wait("acctSession?.email==='first@example.invalid'&&conversations.some(c=>c.id==="+JSON.stringify(origin)+")");
+  await run("localStorage.setItem(LEGACY_RECOVERY_KEY,historyOwner);recoverUnassignedHistory()");
+  assert.equal(await run("conversations.some(c=>c.id==='legacy-fixture')"),false);
+  assert.equal(await run("localStorage.getItem(CONVERSATIONS_KEY)"),JSON.stringify([legacy]));
+  assert.equal(await run("localStorage.getItem(HISTORY_KEY)"),'legacy-unowned-fixture');
+  account={...account,email:'second@example.invalid',user:{accountId:'fixture-second'},privateStorageRevision:(account.privateStorageRevision??0)+1};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='second@example.invalid'");
+  assert.equal(await run("conversations.some(c=>c.id==='legacy-fixture')"),false);
+  // An unrelated new account with the same email may NOT open the old
+  // email-derived owner partition or the previous stable account partition.
+  const prior={...account},oldEmailKey=await run("CONVERSATIONS_KEY+':'+encodeURIComponent('voice:'+acctSession.baseUrl+'|'+acctSession.email)");
+  await run("localStorage.setItem("+JSON.stringify(oldEmailKey)+","+JSON.stringify(JSON.stringify([{...legacy,chatOwner:'voice:'+account.baseUrl+'|'+account.email}]))+")");
+  const priorKey=await run('ownerHistoryKey(historyOwner)');
+  account={...prior,user:{accountId:'fixture-reissued-same-email'},privateStorageRevision:prior.privateStorageRevision+1};
+  win.webContents.send('auth:session-changed',account);await wait("acctSession.user.accountId==='fixture-reissued-same-email'");
+  assert.notEqual(await run('ownerHistoryKey(historyOwner)'),priorKey);
+  assert.equal(await run("conversations.some(c=>c.id==='legacy-fixture')"),false);
+  assert.ok(await run("localStorage.getItem("+JSON.stringify(oldEmailKey)+").includes('Legacy unassigned contents')"));
+  // A legacy backend reply with no authoritative id leaves private Chat locked.
+  account={...account,user:{email:account.email},privateStorageRevision:null};
+  win.webContents.send('auth:session-changed',account);await wait("!historyOwner&&acctSession.authenticated");
+  const beforeLocked=requests.length;await say('Private request must not start without proof');await delay(50);assert.equal(requests.length,beforeLocked);
+  account={...prior,privateStorageRevision:prior.privateStorageRevision+3};
+  win.webContents.send('auth:session-changed',account);await wait("!!historyOwner&&acctSession.user.accountId==="+JSON.stringify(prior.user.accountId));
   // A manual visual repair appends its own turn. The earlier failed card
   // must leave transient Regenerating state on completed, failed or stopped.
   for(const terminal of ['completed','failed','stopped']){
@@ -180,7 +188,7 @@ if(!process.versions.electron){
   // Repeat the sequence across a real account change before the old terminal.
   await run("startNewChat()");const oldAccIdx=requests.length+1;await say('Old account running');old=await request(oldAccIdx);
   send(old.requestId,'chat:chunk','OLD ACCOUNT PARTIAL');await wait("chatStreamEl?.textContent.includes('OLD ACCOUNT PARTIAL')");
-  account={...account,email:'first@example.invalid'};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='first@example.invalid'&&!chatStreaming");
+  account={...account,email:'first@example.invalid',user:{accountId:'fixture-first'},privateStorageRevision:(account.privateStorageRevision??0)+1};win.webContents.send('auth:session-changed',account);await wait("acctSession?.email==='first@example.invalid'&&!chatStreaming");
   await delay(25);assert.equal(stopTargets.at(-1).requestId,old.requestId);
   const newAccIdx=requests.length+1;await say('Current account run');const nextAcc=await request(newAccIdx);
   send(old.requestId,'chat:chunk','STALE ACCOUNT PRIVATE');send(old.requestId,'chat:file',{id:'other-owner',name:'STALE OWNER FILE',format:'pdf'});send(old.requestId,'chat:done','STALE OWNER DONE');

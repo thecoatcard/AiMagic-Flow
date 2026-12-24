@@ -11,6 +11,7 @@ if(!process.versions.electron){
 }else{
  const {app,BrowserWindow,ipcMain,session}=require('electron');app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
  app.whenReady().then(async()=>{
+  ipcMain.handle('owner:revision',()=>1);
   session.defaultSession.setPermissionRequestHandler((_w,_p,reply)=>reply(false));session.defaultSession.setPermissionCheckHandler(()=>false);
   let external=0;session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>{external++;reply({cancel:true});});
   const root=path.resolve(__dirname,'..');
@@ -23,7 +24,7 @@ if(!process.versions.electron){
     preload=path.join(process.argv[2],'mock-skills-preload.js');fs.writeFileSync(preload,source);
   }
   const w=new BrowserWindow({show:false,width:1440,height:900,useContentSize:true,webPreferences:{preload,sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
-  const user=email=>({authenticated:true,phase:'authenticated',email,baseUrl:'https://fixture.invalid',installationId:'test-device'});
+  const user=email=>({authenticated:true,phase:'authenticated',email,user:{accountId:'fixture-'+email.split('@')[0]},privateStorageRevision:1,baseUrl:'https://fixture.invalid',installationId:'test-device'});
   let auth=user('first@example.invalid'),changed=[],fail=false,defer=null;
   const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
   const seed=[

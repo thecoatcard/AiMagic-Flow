@@ -11,12 +11,13 @@ if(!process.versions.electron){
 }else{
  const {app,BrowserWindow,ipcMain,session}=require('electron');app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
  app.whenReady().then(async()=>{
+  ipcMain.handle('owner:revision',()=>1);
   let external=0;session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,cb)=>{external++;cb({cancel:true});});
   const root=path.resolve(__dirname,'..'),win=new BrowserWindow({show:false,width:1100,height:800,useContentSize:true,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
   let appsEnabled=true,voiceEnds=0,voiceStarts=0,autoStatusCalls=0,gateDelay=0;
   const requests=[];
   const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
-  const auth={authenticated:true,phase:'authenticated',email:'wave2@example.invalid',baseUrl:'https://fixture.invalid'};
+  const auth={authenticated:true,phase:'authenticated',email:'wave2@example.invalid',user:{accountId:'fixture-wave2'},privateStorageRevision:1,baseUrl:'https://fixture.invalid',baseUrl:'https://fixture.invalid'};
   for(const [ch,fn] of Object.entries({
    'auth:session-status':()=>auth,'settings:get':()=>settings,
    'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),'shortcuts:get':()=>({shortcuts:{}}),

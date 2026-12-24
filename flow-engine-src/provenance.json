@@ -1,8 +1,8 @@
 {
   "shippedBundle": {
     "path": "flow-dist/flow-engine.js",
-    "bytes": 1179921,
-    "sha256": "afe994f72b2fb6267a07ca5ab10d0af31513e0bc4f8c8828f9cd0d1a40081af7"
+    "bytes": 1187156,
+    "sha256": "72fd88f2310d674207a9ee3cf26d08cf5a7292273951328cd6a69e0d2a75b175"
   },
   "sdk": "@google/genai 1.52.0",
   "flowDictationRevision": "178520f (desktop 0.0.26). The shipped bundle was built from a different revision.",
@@ -140,7 +140,7 @@
     },
     {
       "file": "src/desktop/answer-window.js",
-      "sha256": "f57ef786429a619166058475b3dfc2b31e77ecf368092538a7f82bfdf20c177c",
+      "sha256": "e2325d4733576196cc297c5e02dabe83306aadaee5e1b25aea9daa0d52c711d7",
       "origin": "recovered",
       "bundleLines": "42576-42578, 42672-42955"
     },
@@ -165,7 +165,7 @@
     },
     {
       "file": "src/desktop/dictation.js",
-      "sha256": "8de8015d4c2709f88b816f18729225a616f7427ab510920fd7d91cd608f37058",
+      "sha256": "072cf6bb4e8706bb1f85a349790a79264c6e9aac97229015610a89e3cbefdf50",
       "origin": "rewritten"
     },
     {
@@ -182,7 +182,7 @@
     },
     {
       "file": "src/desktop/inserter.js",
-      "sha256": "a5ec726f46f67676d867b764044a70b5baf52b660c9daa7ebf8357fe282a6b04",
+      "sha256": "1becde625f8a278527c7665baf04a9b9b1a0c7976376f95a8b8818ecf0ded8f4",
       "origin": "rewritten"
     },
     {
@@ -211,6 +211,11 @@
       "origin": "rewritten"
     },
     {
+      "file": "src/desktop/owner-state.ts",
+      "sha256": "4f19a5958b42949454a7f2632ae7e93dd62fc0928f37eafd4456658dedc42879",
+      "origin": "rewritten"
+    },
+    {
       "file": "src/desktop/permissions.js",
       "sha256": "aeb5d3efe871bb3307eaac4c5da3cea58d95f97438ad2f935b6ddcdd7057eec4",
       "origin": "recovered",
@@ -225,10 +230,8 @@
     },
     {
       "file": "src/desktop/reminder-watcher.ts",
-      "sha256": "664c531b417aa2d0f5c4402c66b911ca83add1cd2069518ea68ec934b995934c",
-      "origin": "flow-dictation",
-      "source": "apps/desktop/src/reminder-watcher.ts",
-      "revision": "178520f61323bb785f54918d0403be58a55c0f55"
+      "sha256": "a6e4b3a2b8ffa445f000a1e656de472b2ed7693d0c9c355ae7dc633b44064fc4",
+      "origin": "rewritten"
     },
     {
       "file": "src/desktop/secret.ts",
@@ -276,7 +279,7 @@
     },
     {
       "file": "src/flow-entry.ts",
-      "sha256": "773b2f3343a47fdb08b8475af9867d5dd3e867f543c43a9808a809491f4ec350",
+      "sha256": "2786a78c06b5904adef7dd4174dfc13f936452109a2d427916aa9c847169b124",
       "origin": "rewritten"
     }
   ]

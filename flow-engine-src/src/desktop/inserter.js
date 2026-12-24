@@ -110,6 +110,18 @@ async function captureSnapshot() {
 }
 
 var Inserter = class {
+  constructor(captureGuard=()=>()=>true){this.captureGuard=captureGuard;}
+  resetOwner(){
+    this.prepared=null;this.lastInsertAt=0;this.lastWindowId=undefined;
+    const pending=this.pending;
+    if(pending){clearTimeout(pending.timer);void this.exclusive(async()=>{
+      if(this.pending!==pending)return;this.pending=null;
+      // Restore the original OS clipboard only while it is still ours; never
+      // overwrite a newer copy from the next account.
+      if(await ownsClipboard(pending.version,pending.text))await restore(pending.saved);
+    }).catch(()=>{});}
+  }
+  checkGuard(current){if(!current())throw Error("Session changed");}
   lastInsertAt = 0;
   lastWindowId = undefined;
   operations = Promise.resolve();
@@ -139,18 +151,18 @@ var Inserter = class {
     return fresh.saved;
   }
   insert(text, html, windowId) {
-    return this.exclusive(() => this.paste(text, html, windowId));
+    const current=this.captureGuard();return this.exclusive(()=>this.paste(text,html,windowId,current));
   }
-  async paste(text, html, windowId) {
-    checkTarget(windowId);
+  async paste(text, html, windowId,current=()=>true) {
+    this.checkGuard(current);checkTarget(windowId);
     const saved = await this.takeSnapshot();
-    checkTarget(windowId);
+    this.checkGuard(current);checkTarget(windowId);
     await writePayload(text, html);
     if (this.pending) clearTimeout(this.pending.timer);
     this.pending = null;
     const version = clipboardVersion();
     try {
-      checkTarget(windowId);
+      this.checkGuard(current);checkTarget(windowId);
     } catch (error) {
       if (await ownsClipboard(version, text)) await restore(saved);
       throw error;
@@ -177,10 +189,10 @@ var Inserter = class {
    * focused app receives Ctrl+C.
    */
   copySelection(maxWaitMs = 480, windowId) {
-    return this.exclusive(() => this.copy(maxWaitMs, windowId));
+    const current=this.captureGuard();return this.exclusive(()=>this.copy(maxWaitMs,windowId,current));
   }
-  async copy(maxWaitMs, windowId) {
-    checkTarget(windowId);
+  async copy(maxWaitMs,windowId,current=()=>true) {
+    this.checkGuard(current);checkTarget(windowId);
     for (const key of [
       import_uiohook_napi.UiohookKey.Ctrl,
       import_uiohook_napi.UiohookKey.CtrlRight,
@@ -192,8 +204,8 @@ var Inserter = class {
       import_uiohook_napi.UiohookKey.MetaRight
     ])
       import_uiohook_napi.uIOhook.keyToggle(key, "up");
-    const saved = await this.takeSnapshot();
-    checkTarget(windowId);
+    const saved=await this.takeSnapshot();
+    this.checkGuard(current);checkTarget(windowId);
     const marker = `flow-copy-${Date.now()}`;
     await import_electron3.clipboard.writeText(marker);
     if (this.pending) clearTimeout(this.pending.timer);
@@ -201,22 +213,22 @@ var Inserter = class {
     let version = clipboardVersion();
     let copied = marker;
     try {
-      checkTarget(windowId);
+      this.checkGuard(current);checkTarget(windowId);
       import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.C, [MOD]);
       const started = Date.now();
       const deadline = started + maxWaitMs;
       while (Date.now() < deadline) {
         // Probe early for ordinary editors, back off for slow applications.
         await sleep2(Math.min(Date.now() - started < 40 ? 8 : 32, deadline - Date.now()));
-        checkTarget(windowId);
-        const current = clipboardVersion();
-        if (current !== undefined && current === version) continue;
-        const value = await import_electron3.clipboard.readText();
-        checkTarget(windowId);
-        if (current !== clipboardVersion()) throw new Error("Clipboard changed during copy");
+        this.checkGuard(current);checkTarget(windowId);
+        const clipboardState=clipboardVersion();
+        if (clipboardState!==undefined&&clipboardState===version)continue;
+        const value=await import_electron3.clipboard.readText();
+        this.checkGuard(current);checkTarget(windowId);
+        if (clipboardState !== clipboardVersion()) throw new Error("Clipboard changed during copy");
         if (value !== marker) {
-          version = current;
-          copied = value;
+          version=clipboardState;
+          copied=value;
           return value || "";
         }
       }
@@ -227,7 +239,7 @@ var Inserter = class {
   }
   /** Presses a key or shortcut in the focused app, for spoken commands like "press enter". */
   async press(key, windowId) {
-    checkTarget(windowId);
+    this.checkGuard(this.captureGuard());checkTarget(windowId);
     switch (key) {
       case "enter":
         import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.Enter);
@@ -250,6 +262,7 @@ var Inserter = class {
     }
   }
   async undoLast(windowId) {
+    this.checkGuard(this.captureGuard());
     if (!this.lastInsertAt || Date.now() - this.lastInsertAt > UNDO_WINDOW_MS) return false;
     checkTarget(windowId);
     checkTarget(this.lastWindowId);

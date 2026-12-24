@@ -1,3 +1,4 @@
+// Rewritten for AiMagic Flow: account changes stop and clear the reminder watcher.
 import { dueReminders, type MemoryData, type Reminder } from '@flow/core';
 
 /** How often the clock is checked. Reminders are to the minute, so a few seconds of slack is fine. */
@@ -39,6 +40,8 @@ export class ReminderWatcher {
     this.timer.unref?.();
     this.check();
   }
+
+  reset():void { this.stop();this.announced.clear(); }
 
   stop(): void {
     if (this.timer) clearInterval(this.timer);

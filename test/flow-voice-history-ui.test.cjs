@@ -18,7 +18,7 @@ if(!process.versions.electron){
   session.defaultSession.setPermissionCheckHandler(()=>false);
   session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>reply({cancel:true}));
   const root=path.resolve(__dirname,'..'),w=new BrowserWindow({show:false,width:900,height:700,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,backgroundThrottling:false}});
-  const user=(email)=>({authenticated:true,phase:'authenticated',email,baseUrl:'https://gateway.example.invalid'});
+  const user=(email)=>({authenticated:true,phase:'authenticated',email,user:{accountId:'fixture-'+email.split('@')[0]},privateStorageRevision:1,baseUrl:'https://gateway.example.invalid'});
   let account=user('first@example.invalid'),callId='',conversationId='',serial=0;
   const requestedIds=[],requestedHistory=[];
   const card={id:'a1b2c3d4-e5f6-47ab-88ab-0123456789ab',name:'voice-fixture.pdf',format:'pdf',bytes:1024,expiresAt:Date.now()+60000};
@@ -26,7 +26,7 @@ if(!process.versions.electron){
   const state=(s)=>send({type:'state',state:s,chatId:callId,conversationId,muted:false,busy:false});
   const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
   const handlers={
-   'auth:session-status':()=>account,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
+   'auth:session-status':()=>account,'owner:revision':()=>null,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
    'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
    'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,enabled:false,available:true}),
    'dictation:status':()=>({state:'hidden'}),'voice:start':(requested,history)=>{requestedIds.push(requested??null);requestedHistory.push(history??null);callId='voice-test-'+(++serial);conversationId=requested||require('node:crypto').randomUUID();state('listening');return{ok:true,chatId:callId,conversationId}},
@@ -43,7 +43,7 @@ if(!process.versions.electron){
   const start=async()=>{const next='voice-test-'+(serial+1);await run("document.getElementById('aiMagic-live-voice-btn').click()");await wait("voiceBinding?.chatId==="+JSON.stringify(next));};
   await w.loadFile(path.join(root,'index.html'));
   await wait("acctSession?.authenticated===true&&historyReady&&document.getElementById('aiMagic-live-voice-btn').checkVisibility()");
-  await run("chatHistory=[{role:'user',text:'Legacy typed history'}];saveChatHistory();");
+  await run("localStorage.setItem(CONVERSATIONS_KEY,JSON.stringify([{id:'legacy-unowned',title:'Legacy typed history',messages:[{role:'user',text:'Legacy typed history'}]}]));chatHistory=[{role:'user',text:'Legacy typed history'}];");
   const oldId=await run('activeConversationId');
   await start();
   assert.notEqual(await run('activeConversationId'),oldId);assert.equal(requestedIds[0],null);assert.equal(await run('activeConversationId'),conversationId);
@@ -82,7 +82,7 @@ if(!process.versions.electron){
   assert.equal(await run('conversations.some(c=>!!c.voiceOwner)'),false);
   assert.equal(await run("conversations.some(c=>c.title==='Legacy typed history')"),false);
   assert.ok(await run("localStorage.getItem(CONVERSATIONS_KEY).includes('Legacy typed history')"));
-  assert.equal(await run("document.getElementById('chat-history-recover').hidden"),false);
+  assert.equal(await run("document.getElementById('chat-history-recover').hidden"),true);
   send({type:'state',state:'listening',chatId:'late-old-start',muted:false,busy:false});
   send({type:'transcript-committed',chatId:'late-old-start',role:'input',id:'1',text:'stale old account'});
   await delay(60);assert.equal(await run('liveVoiceState'), 'idle');assert.deepEqual(await getScoped(),[]);

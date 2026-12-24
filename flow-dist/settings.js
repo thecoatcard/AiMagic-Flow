@@ -290,8 +290,23 @@
         } catch { toast('Could not copy. Try again.', 'err'); }
         finally { busy(btn, false); }
     });
+    let privateUiEpoch=0,privateSessionKey=null;
     function syncSession(session) {
-        signedIn = !!session?.authenticated;
+        signedIn=!!session?.authenticated;
+        const nextPrivateKey=signedIn?JSON.stringify([session?.baseUrl??'',session?.user?.accountId??session?.email??'',session?.privateStorageRevision??null]):null;
+        if(nextPrivateKey!==privateSessionKey){
+            privateSessionKey=nextPrivateKey;privateUiEpoch++;
+            personal=undefined;personalWrites=Promise.resolve();fresh='';historyRequest++;
+            for(const id of ['dict','snips','apptones','recent','remlist','notelist','histlist','histlearn','u-chart'])$(id)?.replaceChildren();
+            for(const id of ['term','hint','trigger','expansion','appname','style','samples','histq','outputLanguage'])if($(id))$(id).value='';
+            for(const id of ['u-dict','u-min','u-cost','u-stt','u-cleanup','u-detail','usagesub','stylemsg','memory-status','history-status','usage-status'])if($(id))$(id).textContent='';
+            if($('usage-summary'))$('usage-summary').hidden=true;
+            $('toasts')?.replaceChildren();
+            latest=undefined;
+            const epoch=privateUiEpoch;
+            void api.get().then(s=>{if(epoch===privateUiEpoch)apply(s);}).catch(()=>{});
+        }
+
         if (!signedIn || (sessionEmail && sessionEmail !== session.email)) {
             receiveStatus(null);
             if (keyTestActive) endKeyTest();
@@ -320,6 +335,7 @@
         $('keephistory').setAttribute('aria-checked', String(s.app.keepHistory));
         $('askusesnotes').setAttribute('aria-checked', String(s.app.askUsesNotes));
         latest = s;
+        if(s.privateStorage?.available===false){for(const id of ['memory-status','history-status','usage-status'])say($(id),s.privateStorage.reason,true);}
         $('aimagic-key-banner').hidden = s.signedIn;
         renderGuide();
         $('editselection').setAttribute('aria-checked', String(s.app.editSelection !== false));
@@ -723,16 +739,21 @@
         if (li.inert || li.dataset.confirming === 'true')
             return;
         li.dataset.confirming = 'true';
+        const epoch=privateUiEpoch;
         const accepted = await confirmDialog(`Delete ${label}?`, 'This cannot be undone.', 'Delete');
         delete li.dataset.confirming;
-        if (accepted)
+        if (accepted&&epoch===privateUiEpoch&&li.isConnected)
             await removeRow(li, remove);
     }
     let personalWrites = Promise.resolve();
     function storePersonal(patch, key = '', message = '') {
+        const epoch=privateUiEpoch;
         const write = personalWrites.then(async () => {
-            const state = personal ?? await api.getPersonal();
-            const p = await api.setPersonal(typeof patch === 'function' ? patch(state) : patch);
+            if(epoch!==privateUiEpoch)throw Error('Account changed.');
+            const state=personal??await api.getPersonal();
+            if(epoch!==privateUiEpoch)throw Error('Account changed.');
+            const p=await api.setPersonal(typeof patch==='function'?patch(state):patch);
+            if(epoch!==privateUiEpoch)throw Error('Account changed.');
             fresh = key;
             showPersonal(p);
             fresh = '';
@@ -741,7 +762,7 @@
         });
         // Recover the queue after a failure, while the caller handles the rejected write.
         personalWrites = write.catch(() => {
-            if (personal)
+            if (epoch===privateUiEpoch&&personal)
                 showPersonal(personal);
         });
         return write;
@@ -896,7 +917,7 @@
             $('u-chart').replaceChildren(...bars);
             summary.hidden = false;
             summary.classList.add('usage-ready');
-            say(status, total > 0 ? '' : 'No estimated costs this month.');
+            say(status,total>0?'Local device activity (estimate). Not authoritative billing.':'No local estimated costs this month.');
             $('u-detail').textContent =
                 `${u.totals.inputTokens} tokens in and ${u.totals.outputTokens} out. ` +
                     'Cleanup uses Google’s list price of $0.30 / $2.50 per million tokens.';
@@ -1418,8 +1439,8 @@
     pageHooks['history'] = renderHistory;
     histq.addEventListener('input', renderHistory);
     on('keephistory', 'click', () => save({ keepHistory: $('keephistory').getAttribute('aria-checked') !== 'true' }));
-    on('histclear', 'click', () => void confirmDialog('Clear all history?', 'This deletes every saved dictation from this PC. It cannot be undone.', 'Delete all').then((yes) => {
-        if (!yes)
+    on('histclear','click',()=>{const epoch=privateUiEpoch;void confirmDialog('Clear your dictation history?', 'This deletes saved dictation history for your signed-in account on this PC. It cannot be undone.', 'Delete all').then((yes)=>{
+        if (!yes||epoch!==privateUiEpoch)
             return;
         void api
             .clearHistory()
@@ -1428,7 +1449,7 @@
             toast('History cleared');
         })
             .catch(failure('Could not clear history.'));
-    }));
+    });});
     // ---------- updates ----------
     const fmtBytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
     const fmtWhen = (ms) => {
@@ -1524,8 +1545,10 @@
     });
     function loadPersonalPage() {
         if (personal) return;
-        const read = personalWrites.then(async () => {
-            if (!personal) showPersonal(await api.getPersonal());
+        const epoch=privateUiEpoch;
+        const read=personalWrites.then(async()=>{
+            if(epoch!==privateUiEpoch)return;
+            if(!personal){const p=await api.getPersonal();if(epoch===privateUiEpoch)showPersonal(p);}
         });
         personalWrites = read.catch(failure('Could not load words and style.'));
     }

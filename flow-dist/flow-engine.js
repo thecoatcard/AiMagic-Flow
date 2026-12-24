@@ -6842,22 +6842,22 @@ var init_from = __esm({
     init_file();
     init_fetch_blob();
     ({ stat } = import_node_fs.promises);
-    blobFromSync = (path12, type) => fromBlob((0, import_node_fs.statSync)(path12), path12, type);
-    blobFrom = (path12, type) => stat(path12).then((stat3) => fromBlob(stat3, path12, type));
-    fileFrom = (path12, type) => stat(path12).then((stat3) => fromFile(stat3, path12, type));
-    fileFromSync = (path12, type) => fromFile((0, import_node_fs.statSync)(path12), path12, type);
-    fromBlob = (stat3, path12, type = "") => new fetch_blob_default([new BlobDataItem({
-      path: path12,
+    blobFromSync = (path9, type) => fromBlob((0, import_node_fs.statSync)(path9), path9, type);
+    blobFrom = (path9, type) => stat(path9).then((stat3) => fromBlob(stat3, path9, type));
+    fileFrom = (path9, type) => stat(path9).then((stat3) => fromFile(stat3, path9, type));
+    fileFromSync = (path9, type) => fromFile((0, import_node_fs.statSync)(path9), path9, type);
+    fromBlob = (stat3, path9, type = "") => new fetch_blob_default([new BlobDataItem({
+      path: path9,
       size: stat3.size,
       lastModified: stat3.mtimeMs,
       start: 0
     })], { type });
-    fromFile = (stat3, path12, type = "") => new file_default([new BlobDataItem({
-      path: path12,
+    fromFile = (stat3, path9, type = "") => new file_default([new BlobDataItem({
+      path: path9,
       size: stat3.size,
       lastModified: stat3.mtimeMs,
       start: 0
-    })], (0, import_node_path.basename)(path12), { type, lastModified: stat3.mtimeMs });
+    })], (0, import_node_path.basename)(path9), { type, lastModified: stat3.mtimeMs });
     BlobDataItem = class _BlobDataItem {
       #path;
       #start;
@@ -12038,7 +12038,7 @@ var require_util2 = __commonJS({
     exports2.getWellKnownCertificateConfigFileLocation = getWellKnownCertificateConfigFileLocation;
     var fs2 = require("fs");
     var os = require("os");
-    var path12 = require("path");
+    var path9 = require("path");
     var WELL_KNOWN_CERTIFICATE_CONFIG_FILE = "certificate_config.json";
     var CLOUDSDK_CONFIG_DIRECTORY = "gcloud";
     function snakeToCamel(str2) {
@@ -12131,8 +12131,8 @@ var require_util2 = __commonJS({
       }
     }
     function getWellKnownCertificateConfigFileLocation() {
-      const configDir = process.env.CLOUDSDK_CONFIG || (_isWindows() ? path12.join(process.env.APPDATA || "", CLOUDSDK_CONFIG_DIRECTORY) : path12.join(process.env.HOME || "", ".config", CLOUDSDK_CONFIG_DIRECTORY));
-      return path12.join(configDir, WELL_KNOWN_CERTIFICATE_CONFIG_FILE);
+      const configDir = process.env.CLOUDSDK_CONFIG || (_isWindows() ? path9.join(process.env.APPDATA || "", CLOUDSDK_CONFIG_DIRECTORY) : path9.join(process.env.HOME || "", ".config", CLOUDSDK_CONFIG_DIRECTORY));
+      return path9.join(configDir, WELL_KNOWN_CERTIFICATE_CONFIG_FILE);
     }
     function _isWindows() {
       return os.platform().startsWith("win");
@@ -14078,7 +14078,7 @@ var require_getCredentials = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.getCredentials = getCredentials;
-    var path12 = require("path");
+    var path9 = require("path");
     var fs2 = require("fs");
     var util_1 = require("util");
     var errorWithCode_1 = require_errorWithCode();
@@ -14150,7 +14150,7 @@ var require_getCredentials = __commonJS({
        * @returns An instance of a class that implements ICredentialsProvider.
        */
       static create(keyFilePath) {
-        const keyFileExtension = path12.extname(keyFilePath);
+        const keyFileExtension = path9.extname(keyFilePath);
         switch (keyFileExtension) {
           case ExtensionFiles.JSON:
             return new JsonCredentialsProvider(keyFilePath);
@@ -17519,7 +17519,7 @@ var require_googleauth = __commonJS({
     var gaxios_1 = require_src2();
     var gcpMetadata = require_src4();
     var os = require("os");
-    var path12 = require("path");
+    var path9 = require("path");
     var crypto_1 = require_crypto3();
     var computeclient_1 = require_computeclient();
     var idtokenclient_1 = require_idtokenclient();
@@ -17804,19 +17804,19 @@ var require_googleauth = __commonJS({
         if (!configDir) {
           if (this._isWindows()) {
             if (process.env["APPDATA"]) {
-              configDir = path12.join(process.env["APPDATA"], "gcloud");
+              configDir = path9.join(process.env["APPDATA"], "gcloud");
             }
           } else {
             const home = process.env["HOME"];
             if (home) {
-              configDir = path12.join(home, ".config", "gcloud");
+              configDir = path9.join(home, ".config", "gcloud");
             }
           }
         }
         if (!configDir) {
           return null;
         }
-        const location = path12.join(configDir, "application_default_credentials.json");
+        const location = path9.join(configDir, "application_default_credentials.json");
         if (!fs2.existsSync(location)) {
           return null;
         }
@@ -18171,7 +18171,7 @@ var require_googleauth = __commonJS({
         if (this.jsonContent) {
           return this._cacheClientFromJSON(this.jsonContent, this.clientOptions);
         } else if (this.keyFilename) {
-          const filePath = path12.resolve(this.keyFilename);
+          const filePath = path9.resolve(this.keyFilename);
           const stream = fs2.createReadStream(filePath);
           return await this.fromStreamAsync(stream, this.clientOptions);
         } else if (this.apiKey) {
@@ -22471,7 +22471,7 @@ __export(flow_entry_exports, {
 module.exports = __toCommonJS(flow_entry_exports);
 var import_node_crypto3 = require("node:crypto");
 var import_promises4 = require("node:fs/promises");
-var path11 = __toESM(require("node:path"));
+var path8 = __toESM(require("node:path"));
 var import_electron6 = require("electron");
 var import_uiohook_napi2 = require("uiohook-napi");
 
@@ -22502,33 +22502,7 @@ var MAX_REMINDERS = 100;
 var MAX_NOTE_CHARS = 500;
 var NOTES_IN_ASK = 60;
 var emptyMemory = () => ({ notes: [], reminders: [] });
-var isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-var validDate = (v) => typeof v === "string" && !Number.isNaN(Date.parse(v));
 var clean = (text) => text.replace(/\s+/g, " ").trim().slice(0, MAX_NOTE_CHARS);
-function migrateMemory(raw) {
-  const out = emptyMemory();
-  if (!isObj(raw)) return out;
-  if (Array.isArray(raw.notes)) {
-    for (const n of raw.notes)
-      if (isObj(n) && typeof n.id === "string" && n.id && typeof n.text === "string" && clean(n.text))
-        out.notes.push({ id: n.id, text: clean(n.text), at: validDate(n.at) ? n.at : (/* @__PURE__ */ new Date(0)).toISOString() });
-  }
-  if (Array.isArray(raw.reminders)) {
-    for (const r2 of raw.reminders)
-      if (isObj(r2) && typeof r2.id === "string" && r2.id && typeof r2.text === "string" && clean(r2.text) && validDate(r2.due))
-        out.reminders.push({
-          id: r2.id,
-          text: clean(r2.text),
-          due: r2.due,
-          repeat: r2.repeat === "daily" || r2.repeat === "weekly" ? r2.repeat : "none",
-          createdAt: validDate(r2.createdAt) ? r2.createdAt : r2.due,
-          ...validDate(r2.snoozedUntil) ? { snoozedUntil: r2.snoozedUntil } : {}
-        });
-  }
-  out.notes = out.notes.slice(0, MAX_NOTES);
-  out.reminders = out.reminders.slice(0, MAX_REMINDERS);
-  return out;
-}
 function addNote(m2, text, now, id) {
   const t2 = clean(text);
   if (!t2) return m2;
@@ -23931,12 +23905,12 @@ function encodeURIPath(str2) {
   return str2.replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@]+/g, encodeURIComponent);
 }
 var EMPTY = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.create(null));
-var createPathTagFunction = (pathEncoder = encodeURIPath) => (function path12(statics, ...params) {
+var createPathTagFunction = (pathEncoder = encodeURIPath) => (function path9(statics, ...params) {
   if (statics.length === 1)
     return statics[0];
   let postPath = false;
   const invalidSegments = [];
-  const path13 = statics.reduce((previousValue, currentValue, index) => {
+  const path10 = statics.reduce((previousValue, currentValue, index) => {
     var _a2, _b, _c;
     if (/[?#]/.test(currentValue)) {
       postPath = true;
@@ -23954,7 +23928,7 @@ var createPathTagFunction = (pathEncoder = encodeURIPath) => (function path12(st
     }
     return previousValue + currentValue + (index === params.length ? "" : encoded);
   }, "");
-  const pathOnly = path13.split(/[?#]/, 1)[0];
+  const pathOnly = path10.split(/[?#]/, 1)[0];
   const invalidSegmentPattern = /(^|\/)(?:\.|%2e){1,2}(?=\/|$)/gi;
   let match;
   while ((match = invalidSegmentPattern.exec(pathOnly)) !== null) {
@@ -23978,10 +23952,10 @@ var createPathTagFunction = (pathEncoder = encodeURIPath) => (function path12(st
     }, "");
     throw new GeminiNextGenAPIClientError(`Path parameters result in path with invalid segments:
 ${invalidSegments.map((e2) => e2.error).join("\n")}
-${path13}
+${path10}
 ${underline}`);
   }
-  return path13;
+  return path10;
 });
 var path = /* @__PURE__ */ createPathTagFunction(encodeURIPath);
 var BaseInteractions = class extends APIResource {
@@ -24813,9 +24787,9 @@ var BaseGeminiNextGenAPIClient = class _BaseGeminiNextGenAPIClient {
   makeStatusError(status, error, message, headers) {
     return APIError.generate(status, error, message, headers);
   }
-  buildURL(path12, query, defaultBaseURL) {
+  buildURL(path9, query, defaultBaseURL) {
     const baseURL = !this.baseURLOverridden() && defaultBaseURL || this.baseURL;
-    const url = isAbsoluteURL(path12) ? new URL(path12) : new URL(baseURL + (baseURL.endsWith("/") && path12.startsWith("/") ? path12.slice(1) : path12));
+    const url = isAbsoluteURL(path9) ? new URL(path9) : new URL(baseURL + (baseURL.endsWith("/") && path9.startsWith("/") ? path9.slice(1) : path9));
     const defaultQuery = this.defaultQuery();
     const pathQuery = Object.fromEntries(url.searchParams);
     if (!isEmptyObj(defaultQuery) || !isEmptyObj(pathQuery)) {
@@ -24844,24 +24818,24 @@ var BaseGeminiNextGenAPIClient = class _BaseGeminiNextGenAPIClient {
    */
   async prepareRequest(request, { url, options }) {
   }
-  get(path12, opts) {
-    return this.methodRequest("get", path12, opts);
+  get(path9, opts) {
+    return this.methodRequest("get", path9, opts);
   }
-  post(path12, opts) {
-    return this.methodRequest("post", path12, opts);
+  post(path9, opts) {
+    return this.methodRequest("post", path9, opts);
   }
-  patch(path12, opts) {
-    return this.methodRequest("patch", path12, opts);
+  patch(path9, opts) {
+    return this.methodRequest("patch", path9, opts);
   }
-  put(path12, opts) {
-    return this.methodRequest("put", path12, opts);
+  put(path9, opts) {
+    return this.methodRequest("put", path9, opts);
   }
-  delete(path12, opts) {
-    return this.methodRequest("delete", path12, opts);
+  delete(path9, opts) {
+    return this.methodRequest("delete", path9, opts);
   }
-  methodRequest(method, path12, opts) {
+  methodRequest(method, path9, opts) {
     return this.request(Promise.resolve(opts).then((opts2) => {
-      return Object.assign({ method, path: path12 }, opts2);
+      return Object.assign({ method, path: path9 }, opts2);
     }));
   }
   request(options, remainingRetries = null) {
@@ -25035,8 +25009,8 @@ var BaseGeminiNextGenAPIClient = class _BaseGeminiNextGenAPIClient {
   async buildRequest(inputOptions, { retryCount = 0 } = {}) {
     var _b, _c, _d;
     const options = Object.assign({}, inputOptions);
-    const { method, path: path12, query, defaultBaseURL } = options;
-    const url = this.buildURL(path12, query, defaultBaseURL);
+    const { method, path: path9, query, defaultBaseURL } = options;
+    const url = this.buildURL(path9, query, defaultBaseURL);
     if ("timeout" in options)
       validatePositiveInteger("timeout", options.timeout);
     options.timeout = (_b = options.timeout) !== null && _b !== void 0 ? _b : this.timeout;
@@ -25290,11 +25264,11 @@ function defaultConfig() {
   };
 }
 var isTone = (v) => TONES.includes(v);
-var isObj2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 function migrateConfig(raw) {
   const out = defaultConfig();
-  if (!isObj2(raw)) return out;
-  if (isObj2(raw.app)) {
+  if (!isObj(raw)) return out;
+  if (isObj(raw.app)) {
     const a = raw.app;
     if (typeof a.hotkey === "string") out.app.hotkey = a.hotkey;
     if (a.mode === "hold" || a.mode === "toggle") out.app.mode = a.mode;
@@ -25313,7 +25287,7 @@ function migrateConfig(raw) {
     if (typeof a.muteWhileDictating === "boolean")
       out.app.muteWhileDictating = a.muteWhileDictating;
     if (a.overlay === "always" || a.overlay === "active") out.app.overlay = a.overlay;
-    if (isObj2(a.overlayPos)) {
+    if (isObj(a.overlayPos)) {
       const { x: x2, y } = a.overlayPos;
       if (typeof x2 === "number" && typeof y === "number" && Number.isFinite(x2 + y))
         out.app.overlayPos = { x: Math.round(x2), y: Math.round(y) };
@@ -25321,14 +25295,14 @@ function migrateConfig(raw) {
     if (Array.isArray(a.recentApps))
       out.app.recentApps = a.recentApps.filter((x2) => typeof x2 === "string" && !!x2).slice(0, MAX_RECENT_APPS);
   }
-  if (isObj2(raw.models)) {
+  if (isObj(raw.models)) {
     if (typeof raw.models.stt === "string" && raw.models.stt) out.models.stt = raw.models.stt;
     if (typeof raw.models.cleanup === "string" && raw.models.cleanup)
       out.models.cleanup = raw.models.cleanup;
   }
   if (Array.isArray(raw.dictionary)) {
     for (const e2 of raw.dictionary) {
-      if (isObj2(e2) && typeof e2.term === "string" && e2.term.trim()) {
+      if (isObj(e2) && typeof e2.term === "string" && e2.term.trim()) {
         out.dictionary.push({
           term: e2.term.trim(),
           ...typeof e2.hint === "string" && e2.hint ? { hint: e2.hint } : {}
@@ -25336,7 +25310,7 @@ function migrateConfig(raw) {
       }
     }
   }
-  if (isObj2(raw.appTones)) {
+  if (isObj(raw.appTones)) {
     for (const [app3, tone] of Object.entries(raw.appTones)) {
       if (isTone(tone) && normalizeAppId(app3)) out.appTones[normalizeAppId(app3)] = tone;
     }
@@ -25350,7 +25324,7 @@ function migrateConfig(raw) {
   if (typeof raw.smartFormatting === "boolean") out.smartFormatting = raw.smartFormatting;
   if (Array.isArray(raw.snippets)) {
     for (const s2 of raw.snippets) {
-      if (isObj2(s2) && typeof s2.trigger === "string" && s2.trigger.trim() && typeof s2.expansion === "string") {
+      if (isObj(s2) && typeof s2.trigger === "string" && s2.trigger.trim() && typeof s2.expansion === "string") {
         out.snippets.push({ trigger: s2.trigger.trim(), expansion: s2.expansion });
       }
     }
@@ -27086,7 +27060,7 @@ var AnswerWindow = class {
   constructor(anchor, reminders, canSpeak = () => true) {
     this.anchor = anchor;
     this.reminders = reminders;
-    const mine = (e2) => e2.sender === this.win?.webContents;
+    const mine = (e2) => !!this.win && e2.sender === this.win.webContents && e2.senderFrame === this.win.webContents.mainFrame;
     const isBox = (b) => typeof b === "object" && b !== null && ["left", "top", "width", "height"].every((k) => Number.isFinite(b[k]));
     import_electron5.ipcMain.on("answer:rect", (e2, b) => {
       if (!mine(e2) || !isBox(b)) return;
@@ -27185,8 +27159,9 @@ var AnswerWindow = class {
     if (this.reminders.queue().length) this.showQueue();
     else if (this.answer) this.show("", this.answer);
     else return false;
-    await this.ready;
     const win = this.win;
+    await this.ready;
+    if (win !== this.win) return false;
     if (!win || win.isDestroyed() || this.mode === "none") return false;
     this.cancelHide();
     win.setFocusable(true);
@@ -27194,6 +27169,20 @@ var AnswerWindow = class {
     win.webContents.focus();
     win.webContents.send("answer:review");
     return true;
+  }
+  resetOwner() {
+    this.close();
+    this.answer = "";
+    this.current = "";
+    this.dragFrom = null;
+    this.iconHover = false;
+    this.cardHover = false;
+    const win = this.win;
+    this.gate?.stop();
+    this.gate = null;
+    this.win = null;
+    this.ready = null;
+    if (win && !win.isDestroyed()) win.destroy();
   }
   close() {
     stopSpeaking("answer-window");
@@ -27280,7 +27269,7 @@ var AnswerWindow = class {
     const win = this.win && !this.win.isDestroyed() ? this.win : this.create();
     if (!this.moved) this.placeCard();
     void this.ready?.then(() => {
-      if (win.isDestroyed()) return;
+      if (win !== this.win || win.isDestroyed()) return;
       win.webContents.send("answer:show", { ...payload, ...this.lastPlaced });
       win.showInactive();
     });
@@ -27357,8 +27346,10 @@ var AnswerWindow = class {
     });
     this.gate.start();
     win.once("closed", () => {
-      this.gate?.stop();
-      this.gate = null;
+      if (this.win === win) {
+        this.gate?.stop();
+        this.gate = null;
+      }
     });
     return win;
   }
@@ -27587,6 +27578,9 @@ var MicCapture = class {
   }
 };
 
+// src/desktop/owner-state.ts
+var import_node_crypto2 = require("node:crypto");
+
 // src/desktop/config-store.js
 var import_node_fs2 = __toESM(require("node:fs"));
 var path4 = __toESM(require("node:path"));
@@ -27617,6 +27611,146 @@ var ConfigStore = class {
     return this.cfg;
   }
 };
+
+// src/desktop/owner-state.ts
+var isObj2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+var isDate = (v) => typeof v === "string" && Number.isFinite(Date.parse(v));
+var bounded = (v, max = 1e5) => typeof v === "string" && v.length <= max;
+var identified = (v) => isObj2(v) && bounded(v.id, 128) && !!v.id && bounded(v.text);
+var memoryValid = (v) => isObj2(v) && Array.isArray(v.notes) && v.notes.length <= 200 && v.notes.every((n) => identified(n) && isDate(n.at)) && Array.isArray(v.reminders) && v.reminders.length <= 100 && v.reminders.every((r2) => identified(r2) && isDate(r2.due) && isDate(r2.createdAt) && ["none", "daily", "weekly"].includes(r2.repeat) && (!r2.snoozedUntil || isDate(r2.snoozedUntil)));
+var historyValid = (v) => Array.isArray(v) && v.length <= 300 && v.every((e2) => identified(e2) && isDate(e2.at) && bounded(e2.app, 2048));
+var usageValid = (v) => isObj2(v) && Object.entries(v).every(([key, value]) => /^\d{4}-\d{2}$/.test(key) && isObj2(value) && Object.values(value).every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0));
+var deviceFields = ["hotkey", "mode", "micDeviceId", "autostart", "sttUsdPerHour", "guideDismissed", "keyTested", "micChecked", "tipsSeen", "askHotkey", "editSelection", "soundCues", "muteWhileDictating", "overlay", "overlayPos"];
+var personalFields = ["dictionary", "appTones", "defaultTone", "cleanupLevel", "hindiOutput", "outputLanguage", "smartFormatting", "snippets", "style"];
+var privateAppFields = ["recentApps", "keepHistory", "askUsesNotes", "useWindowContext"];
+function devicePart(c) {
+  const out = defaultConfig();
+  for (const key of deviceFields) out.app[key] = c.app[key];
+  out.models = c.models;
+  return out;
+}
+function personalPart(c) {
+  const out = { app: {} };
+  for (const key of personalFields) out[key] = c[key];
+  for (const key of privateAppFields) out.app[key] = c.app[key];
+  return out;
+}
+function personalValid(v) {
+  if (!isObj2(v) || !isObj2(v.app)) return false;
+  const valid = personalPart(migrateConfig(v));
+  return JSON.stringify(valid) === JSON.stringify(v);
+}
+function createEngineOwnerState(host, devicePath) {
+  const capture = () => host?.session.capture() ?? null;
+  const requireLease = (lease = capture()) => {
+    if (!host || !lease || !host.session.isCurrent(lease))
+      throw Object.assign(Error("Private storage is locked until your account identity is verified."), { code: "FLOW_OWNER_CHANGED" });
+    return lease;
+  };
+  const bind = (kind, validate, lease) => host.storage.bind(requireLease(lease), kind, validate);
+  const storageStatus = () => {
+    const lease = capture();
+    if (!lease) return { available: false, reason: "Verified account identity required." };
+    try {
+      for (const [kind, validator] of [["memory", memoryValid], ["history", historyValid], ["usage", usageValid], ["personal", personalValid]]) bind(kind, validator, lease).get();
+      return { available: true };
+    } catch {
+      return { available: false, reason: "Secure local storage is unavailable or damaged. Existing data was preserved." };
+    }
+  };
+  const memoryListeners = [];
+  const memory = {
+    get(lease = capture()) {
+      return lease ? bind("memory", memoryValid, lease).get() ?? emptyMemory() : emptyMemory();
+    },
+    set(value, lease = capture()) {
+      bind("memory", memoryValid, lease).put(value);
+      for (const cb of memoryListeners) cb();
+    },
+    onChange(cb) {
+      memoryListeners.push(cb);
+    }
+  };
+  const list = (query = "", lease = capture()) => {
+    if (!lease) return [];
+    const data = bind("history", historyValid, lease).get() ?? [], q = query.trim().toLowerCase();
+    return q ? data.filter((e2) => e2.text.toLowerCase().includes(q) || e2.app.toLowerCase().includes(q)) : data;
+  };
+  const history = {
+    list,
+    get: (id, lease = capture()) => list("", lease).find((e2) => e2.id === id),
+    add(text, app3 = "", lease = capture()) {
+      if (!lease || !text.trim()) return false;
+      const data = list("", lease);
+      bind("history", historyValid, lease).put([{ id: (0, import_node_crypto2.randomUUID)(), at: (/* @__PURE__ */ new Date()).toISOString(), text, app: app3 }, ...data].slice(0, 300));
+      return true;
+    },
+    update(id, text, lease = capture()) {
+      const data = list("", lease);
+      if (!data.some((e2) => e2.id === id) || !text.trim()) return false;
+      bind("history", historyValid, lease).put(data.map((e2) => e2.id === id ? { ...e2, text } : e2));
+      return true;
+    },
+    remove(id, lease = capture()) {
+      bind("history", historyValid, lease).put(list("", lease).filter((e2) => e2.id !== id));
+    },
+    clear(lease = capture()) {
+      bind("history", historyValid, lease).put([]);
+    }
+  };
+  const usage = {
+    current(lease = capture()) {
+      const month = monthKey(/* @__PURE__ */ new Date());
+      return { month, totals: lease ? bind("usage", usageValid, lease).get()?.[month] ?? emptyUsage() : emptyUsage() };
+    },
+    add(delta, lease) {
+      if (!lease || !host?.session.isCurrent(lease)) return false;
+      const record = bind("usage", usageValid, lease), months = record.get() ?? {}, month = monthKey(/* @__PURE__ */ new Date());
+      months[month] = addUsage(months[month] ?? emptyUsage(), delta);
+      record.put(months);
+      return true;
+    }
+  };
+  const device = new ConfigStore(devicePath);
+  let cachedLease = null, cachedPersonal = null, cachedError = null;
+  const clearCache = () => {
+    cachedLease = null;
+    cachedPersonal = null;
+    cachedError = null;
+  };
+  const store = {
+    get(lease = capture(), strict = false) {
+      const base = devicePart(device.get());
+      if (!lease || !host?.session.isCurrent(lease)) clearCache();
+      else if (strict || cachedLease !== lease) {
+        clearCache();
+        cachedLease = lease;
+        try {
+          cachedPersonal = bind("personal", personalValid, lease).get();
+        } catch (error) {
+          cachedError = error;
+        }
+      }
+      if (strict && cachedError) throw cachedError;
+      const personal = cachedPersonal;
+      if (!personal) return { ...base, app: { ...base.app, ...!lease || cachedError ? { keepHistory: false, askUsesNotes: false, useWindowContext: false } : {} } };
+      return migrateConfig({ ...base, ...personal, app: { ...base.app, ...personal.app } });
+    },
+    update(change, lease = capture()) {
+      const before = store.get(lease, true), next = structuredClone(before);
+      change(next);
+      const validated = migrateConfig(next), prior = personalPart(before), after = personalPart(validated);
+      if (JSON.stringify(prior) !== JSON.stringify(after)) {
+        bind("personal", personalValid, requireLease(lease)).put(after);
+        clearCache();
+      }
+      const oldDevice = devicePart(before), newDevice = devicePart(validated);
+      if (JSON.stringify(oldDevice) !== JSON.stringify(newDevice)) device.update((cfg) => Object.assign(cfg, newDevice));
+      return store.get(lease);
+    }
+  };
+  return { capture, requireLease, memory, history, usage, store, storageStatus, clearCache };
+}
 
 // src/desktop/debug-log.ts
 var import_electron3 = require("electron");
@@ -27976,7 +28110,7 @@ var Dictation = class {
       timing.replayed = Boolean(stt.replayed);
       timing.finalizeMs = r2.finalizeMs;
       try {
-        this.d.recordUsage?.({ audioSeconds: r2.audioSeconds, dictations: 1 });
+        this.d.recordUsage?.({ audioSeconds: r2.audioSeconds, dictations: 1 }, stt.ownerLease);
       } catch {
         this.d.log("usage-write-error", {});
       }
@@ -28058,7 +28192,7 @@ var Dictation = class {
         this.lastInserted = true;
         this.canCopy = false;
         try {
-          this.d.recordHistory?.({ text: result.text, app: appId });
+          this.d.recordHistory?.({ text: result.text, app: appId }, stt.ownerLease);
         } catch {
           this.d.log("history-write-error", {});
         }
@@ -28324,70 +28458,6 @@ function createChatAwareHotkeyTarget(dictation, getChatVoice, stopChatVoice, onS
   };
 }
 
-// src/desktop/history-store.js
-var import_node_crypto2 = __toESM(require("node:crypto"));
-var import_node_fs4 = __toESM(require("node:fs"));
-var path8 = __toESM(require("node:path"));
-var MAX_HISTORY = 300;
-var HistoryStore = class {
-  constructor(file, now = () => /* @__PURE__ */ new Date(), makeId = import_node_crypto2.randomUUID) {
-    this.file = file;
-    this.now = now;
-    this.makeId = makeId;
-    try {
-      const raw = JSON.parse((0, import_node_fs4.readFileSync)(file, "utf8"));
-      if (Array.isArray(raw)) {
-        for (const e2 of raw) {
-          if (typeof e2 === "object" && e2 !== null && typeof e2.id === "string" && typeof e2.at === "string" && typeof e2.text === "string") {
-            const { id, at, text, app: app3 } = e2;
-            this.items.push({ id, at, text, app: typeof app3 === "string" ? app3 : "" });
-          }
-        }
-        this.items = this.items.slice(0, MAX_HISTORY);
-      }
-    } catch {
-    }
-  }
-  file;
-  now;
-  makeId;
-  items = [];
-  add(text, app3 = "") {
-    if (!text.trim()) return;
-    const entry = { id: this.makeId(), at: this.now().toISOString(), app: app3, text };
-    this.save([entry, ...this.items].slice(0, MAX_HISTORY));
-  }
-  /** Newest first. The query matches the text or the app, ignoring case. */
-  list(query = "") {
-    const q = query.trim().toLowerCase();
-    if (!q) return [...this.items];
-    return this.items.filter((e2) => e2.text.toLowerCase().includes(q) || e2.app.includes(q));
-  }
-  get(id) {
-    return this.items.find((e2) => e2.id === id);
-  }
-  /** Replaces an entry's text (a correction). Returns false when the entry no longer exists. */
-  update(id, text) {
-    const entry = this.items.find((e2) => e2.id === id);
-    if (!entry || !text.trim()) return false;
-    this.save(this.items.map((item) => item === entry ? { ...item, text } : item));
-    return true;
-  }
-  remove(id) {
-    this.save(this.items.filter((e2) => e2.id !== id));
-  }
-  clear() {
-    this.save([]);
-  }
-  save(next) {
-    (0, import_node_fs4.mkdirSync)(path8.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    (0, import_node_fs4.writeFileSync)(tmp, JSON.stringify(next));
-    (0, import_node_fs4.renameSync)(tmp, this.file);
-    this.items = next;
-  }
-};
-
 // src/desktop/inserter.js
 var import_electron32 = __toESM(require("electron"));
 var import_uiohook_napi = __toESM(require("uiohook-napi"));
@@ -28490,6 +28560,27 @@ async function captureSnapshot() {
   return version === clipboardVersion() ? { saved, version, at: Date.now() } : null;
 }
 var Inserter = class {
+  constructor(captureGuard = () => () => true) {
+    this.captureGuard = captureGuard;
+  }
+  resetOwner() {
+    this.prepared = null;
+    this.lastInsertAt = 0;
+    this.lastWindowId = void 0;
+    const pending2 = this.pending;
+    if (pending2) {
+      clearTimeout(pending2.timer);
+      void this.exclusive(async () => {
+        if (this.pending !== pending2) return;
+        this.pending = null;
+        if (await ownsClipboard(pending2.version, pending2.text)) await restore(pending2.saved);
+      }).catch(() => {
+      });
+    }
+  }
+  checkGuard(current3) {
+    if (!current3()) throw Error("Session changed");
+  }
   lastInsertAt = 0;
   lastWindowId = void 0;
   operations = Promise.resolve();
@@ -28520,17 +28611,21 @@ var Inserter = class {
     return fresh.saved;
   }
   insert(text, html, windowId) {
-    return this.exclusive(() => this.paste(text, html, windowId));
+    const current3 = this.captureGuard();
+    return this.exclusive(() => this.paste(text, html, windowId, current3));
   }
-  async paste(text, html, windowId) {
+  async paste(text, html, windowId, current3 = () => true) {
+    this.checkGuard(current3);
     checkTarget(windowId);
     const saved = await this.takeSnapshot();
+    this.checkGuard(current3);
     checkTarget(windowId);
     await writePayload(text, html);
     if (this.pending) clearTimeout(this.pending.timer);
     this.pending = null;
     const version = clipboardVersion();
     try {
+      this.checkGuard(current3);
       checkTarget(windowId);
     } catch (error) {
       if (await ownsClipboard(version, text)) await restore(saved);
@@ -28559,9 +28654,11 @@ var Inserter = class {
    * focused app receives Ctrl+C.
    */
   copySelection(maxWaitMs = 480, windowId) {
-    return this.exclusive(() => this.copy(maxWaitMs, windowId));
+    const current3 = this.captureGuard();
+    return this.exclusive(() => this.copy(maxWaitMs, windowId, current3));
   }
-  async copy(maxWaitMs, windowId) {
+  async copy(maxWaitMs, windowId, current3 = () => true) {
+    this.checkGuard(current3);
     checkTarget(windowId);
     for (const key of [
       import_uiohook_napi.UiohookKey.Ctrl,
@@ -28575,6 +28672,7 @@ var Inserter = class {
     ])
       import_uiohook_napi.uIOhook.keyToggle(key, "up");
     const saved = await this.takeSnapshot();
+    this.checkGuard(current3);
     checkTarget(windowId);
     const marker = `flow-copy-${Date.now()}`;
     await import_electron32.clipboard.writeText(marker);
@@ -28583,20 +28681,23 @@ var Inserter = class {
     let version = clipboardVersion();
     let copied = marker;
     try {
+      this.checkGuard(current3);
       checkTarget(windowId);
       import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.C, [MOD]);
       const started = Date.now();
       const deadline = started + maxWaitMs;
       while (Date.now() < deadline) {
         await sleep2(Math.min(Date.now() - started < 40 ? 8 : 32, deadline - Date.now()));
+        this.checkGuard(current3);
         checkTarget(windowId);
-        const current3 = clipboardVersion();
-        if (current3 !== void 0 && current3 === version) continue;
+        const clipboardState = clipboardVersion();
+        if (clipboardState !== void 0 && clipboardState === version) continue;
         const value = await import_electron32.clipboard.readText();
+        this.checkGuard(current3);
         checkTarget(windowId);
-        if (current3 !== clipboardVersion()) throw new Error("Clipboard changed during copy");
+        if (clipboardState !== clipboardVersion()) throw new Error("Clipboard changed during copy");
         if (value !== marker) {
-          version = current3;
+          version = clipboardState;
           copied = value;
           return value || "";
         }
@@ -28608,6 +28709,7 @@ var Inserter = class {
   }
   /** Presses a key or shortcut in the focused app, for spoken commands like "press enter". */
   async press(key, windowId) {
+    this.checkGuard(this.captureGuard());
     checkTarget(windowId);
     switch (key) {
       case "enter":
@@ -28631,44 +28733,13 @@ var Inserter = class {
     }
   }
   async undoLast(windowId) {
+    this.checkGuard(this.captureGuard());
     if (!this.lastInsertAt || Date.now() - this.lastInsertAt > UNDO_WINDOW_MS) return false;
     checkTarget(windowId);
     checkTarget(this.lastWindowId);
     import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.Z, [MOD]);
     this.lastInsertAt = 0;
     return true;
-  }
-};
-
-// src/desktop/memory-store.js
-var import_node_fs5 = __toESM(require("node:fs"));
-var path9 = __toESM(require("node:path"));
-var MemoryStore = class {
-  constructor(file) {
-    this.file = file;
-    try {
-      this.data = migrateMemory(JSON.parse((0, import_node_fs5.readFileSync)(file, "utf8")));
-    } catch {
-    }
-  }
-  file;
-  data = emptyMemory();
-  listeners = [];
-  get() {
-    return this.data;
-  }
-  /** Replaces the memory (after an add, clear, snooze or delete), saves it, and tells the listeners. */
-  set(next) {
-    if (next === this.data) return;
-    (0, import_node_fs5.mkdirSync)(path9.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    (0, import_node_fs5.writeFileSync)(tmp, JSON.stringify(next));
-    (0, import_node_fs5.renameSync)(tmp, this.file);
-    this.data = next;
-    for (const l of this.listeners) l();
-  }
-  onChange(listener) {
-    this.listeners.push(listener);
   }
 };
 
@@ -28947,43 +29018,13 @@ var ReminderWatcher = class {
     this.timer.unref?.();
     this.check();
   }
+  reset() {
+    this.stop();
+    this.announced.clear();
+  }
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-  }
-};
-
-// src/desktop/usage-store.ts
-var import_node_fs3 = require("node:fs");
-var path10 = __toESM(require("node:path"));
-var UsageStore = class {
-  constructor(file, now = () => /* @__PURE__ */ new Date()) {
-    this.file = file;
-    this.now = now;
-    try {
-      const raw = JSON.parse((0, import_node_fs3.readFileSync)(file, "utf8"));
-      if (typeof raw === "object" && raw !== null) {
-        for (const [k, v] of Object.entries(raw)) {
-          if (typeof v === "object" && v !== null) this.months[k] = addUsage(emptyUsage(), v);
-        }
-      }
-    } catch {
-    }
-  }
-  file;
-  now;
-  months = {};
-  current() {
-    const month = monthKey(this.now());
-    return { month, totals: this.months[month] ?? emptyUsage() };
-  }
-  add(delta) {
-    const { month, totals } = this.current();
-    this.months[month] = addUsage(totals, delta);
-    (0, import_node_fs3.mkdirSync)(path10.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    (0, import_node_fs3.writeFileSync)(tmp, JSON.stringify(this.months));
-    (0, import_node_fs3.renameSync)(tmp, this.file);
   }
 };
 
@@ -29116,7 +29157,7 @@ var DEFAULT_HOTKEY = process.platform === "darwin" ? "AltRight" : "CtrlRight";
 var KEY_CODES = import_uiohook_napi2.UiohookKey;
 var isPreset = (id) => HOTKEYS.some((h2) => h2.id === id);
 var chordFor = (id) => isPreset(id) ? { key: KEY_CODES[id], ...id === "F23" ? { tapOnly: true } : {} } : parseCombo(id, KEY_CODES)?.chord ?? { key: KEY_CODES[DEFAULT_HOTKEY] };
-var asset = (file) => path11.join(__dirname, "..", "assets", file);
+var asset = (file) => path8.join(__dirname, "..", "assets", file);
 var errText = (e2) => e2 instanceof Error ? e2.message : "Something went wrong.";
 var SIGN_IN_MSG = "Sign in to AiMagic first.";
 var LIVE_VOICE_BUSY_MSG = "Live Voice is on. End it to dictate.";
@@ -29147,13 +29188,37 @@ function startFlowEngine(opts = {}) {
   let keyTestUntil = 0;
   let endMedia = null;
   const dir = import_electron6.app.getPath("userData");
-  const store = new ConfigStore(path11.join(dir, "flow-config.json"));
+  const { store, memory, history, usage, capture: ownerAt, requireLease, storageStatus, clearCache } = createEngineOwnerState(opts.owner, path8.join(dir, "flow-device-config-v2.json"));
+  const recordUsageFor = (u, lease) => {
+    try {
+      return usage.add(u, lease);
+    } catch {
+      debugLog("private-usage-unavailable", {});
+      return false;
+    }
+  };
+  const trustedFrame = (e2) => !!(opts.owner?.isTrustedFrame(e2) || settings && !settings.isDestroyed() && e2.sender === settings.webContents && e2.senderFrame === settings.webContents.mainFrame);
+  const privateLease = (e2, revision) => {
+    if (!trustedFrame(e2)) throw Error("Not allowed.");
+    const lease = requireLease();
+    if (revision !== lease.epoch) throw Error("Private storage session changed.");
+    return lease;
+  };
+  const handlePrivate = (channel, fn) => import_electron6.ipcMain.handle(channel, async (e2, revision, ...args) => {
+    const lease = privateLease(e2, revision);
+    const result = await fn(lease, ...args);
+    requireLease(lease);
+    return result;
+  });
+  const handleTrusted = (channel, fn) => import_electron6.ipcMain.handle(channel, (e2, ...args) => {
+    if (!trustedFrame(e2)) throw Error("Not allowed.");
+    return fn(...args);
+  });
+  handleTrusted("owner:revision", () => opts.owner?.session.revision() ?? null);
+  handleTrusted("owner:status", storageStatus);
   const mic = new MicCapture();
   const micWarm = setTimeout(() => mic.warm(), 350);
   micWarm.unref?.();
-  const usage = new UsageStore(path11.join(dir, "usage.json"));
-  const history = new HistoryStore(path11.join(dir, "history.json"));
-  const memory = new MemoryStore(path11.join(dir, "memory.json"));
   const signedIn = () => !!opts.gateway?.isSignedIn();
   const gatewayConfig = () => {
     if (!opts.gateway || !opts.gateway.isSignedIn()) {
@@ -29184,7 +29249,8 @@ function startFlowEngine(opts = {}) {
   let previousRelease;
   const newStt = () => {
     const owner = account;
-    return new SttSession(
+    const lease = ownerAt();
+    const stt = new SttSession(
       async (handlers, signal) => {
         await previousRelease;
         if (owner !== account) throw Object.assign(new Error(SIGN_IN_MSG), { status: 401 });
@@ -29201,11 +29267,14 @@ function startFlowEngine(opts = {}) {
         previousRelease = release;
       } }
     );
+    stt.ownerLease = lease;
+    return stt;
   };
   let chatVoice = null;
   let debugStt = null;
   let liveVoice = null;
   const processVoice = async (transcript, event, appId, title, serverCleaned, signal) => {
+    const lease = ownerAt();
     let fallback = false;
     const result = await processTranscript(transcript, {
       signal,
@@ -29213,8 +29282,8 @@ function startFlowEngine(opts = {}) {
       appId,
       context: { app: appId, title },
       serverCleaned,
-      onGatewayUsage: (u) => usage.add(u),
-      client: cleanupClient("flow_cleanup", (u) => usage.add(u)),
+      onGatewayUsage: (u) => recordUsageFor(u, lease),
+      client: cleanupClient("flow_cleanup", (u) => recordUsageFor(u, lease)),
       onError: (error) => {
         fallback = true;
         debugLog(event, {
@@ -29272,7 +29341,7 @@ function startFlowEngine(opts = {}) {
       icon: asset("icon.png"),
       backgroundColor: import_electron6.nativeTheme.shouldUseDarkColors ? "#121417" : "#eceff2",
       webPreferences: {
-        preload: path11.join(__dirname, "preload.js"),
+        preload: path8.join(__dirname, "preload.js"),
         contextIsolation: true,
         sandbox: true
       }
@@ -29280,10 +29349,16 @@ function startFlowEngine(opts = {}) {
     settings = win;
     win.setMenuBarVisibility(false);
     win.once("ready-to-show", () => win.show());
-    void win.loadFile(path11.join(__dirname, "settings.html"));
+    void win.loadFile(path8.join(__dirname, "settings.html"));
   }
   const watcher = new ReminderWatcher(
-    () => memory.get(),
+    () => {
+      try {
+        return memory.get();
+      } catch {
+        return { notes: [], reminders: [] };
+      }
+    },
     () => /* @__PURE__ */ new Date(),
     (fresh) => {
       debugLog("reminder-due", { count: fresh.length });
@@ -29306,21 +29381,27 @@ function startFlowEngine(opts = {}) {
     opts.onSettingsEvent?.("mic:level", v);
     if (settings && !settings.isDestroyed()) settings.webContents.send("mic:level", v);
   };
-  if (!store.get().app.guideDismissed && (history.list().length > 0 || usage.current().totals.dictations > 0)) {
-    store.update((c) => c.app.guideDismissed = true);
-  }
   const answers = new AnswerWindow(() => overlay.anchor(), {
     queue: () => watcher.due().map((r2) => ({
       id: r2.id,
       text: r2.text,
       when: formatWhen(new Date(r2.snoozedUntil ?? r2.due), /* @__PURE__ */ new Date())
     })),
-    done: (id) => memory.set(clearReminder(memory.get(), id, /* @__PURE__ */ new Date())),
-    snooze: (id) => memory.set(snoozeReminder(memory.get(), id, /* @__PURE__ */ new Date(), 10))
+    done: (id) => {
+      const lease = requireLease();
+      memory.set(clearReminder(memory.get(lease), id, /* @__PURE__ */ new Date()), lease);
+    },
+    snooze: (id) => {
+      const lease = requireLease();
+      memory.set(snoozeReminder(memory.get(lease), id, /* @__PURE__ */ new Date(), 10), lease);
+    }
   }, () => !liveVoice && !chatVoice && !debugStt && dictation.state === "idle");
   setTimeout(() => answers.warm(), 2e3).unref?.();
   const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
-  const inserter = new Inserter();
+  const inserter = new Inserter(() => {
+    const generation = account;
+    return () => generation === account && signedIn();
+  });
   let status = { state: "hidden", canCopy: false, canRetry: false };
   const showStatus = (s2) => {
     status = { ...s2, canCopy: Boolean(dictation.canCopy), canRetry: Boolean(dictation.recovery) };
@@ -29342,22 +29423,29 @@ function startFlowEngine(opts = {}) {
     newStt,
     foregroundWindowId,
     activeApp: async () => {
+      const lease = ownerAt(), generation = account;
       const id = await activeAppId();
-      if (id && store.get().app.recentApps[0] !== id)
-        store.update((c) => c.app.recentApps = rememberApp(c.app.recentApps, id));
+      if (generation !== account) return "";
+      if (lease && opts.owner?.session.isCurrent(lease) && id && store.get(lease).app.recentApps[0] !== id) try {
+        store.update((c) => c.app.recentApps = rememberApp(c.app.recentApps, id), lease);
+      } catch {
+      }
       return id;
     },
-    command: (selection, instruction, _app, rejected) => editSelection(selection, instruction, {
-      config: store.get(),
-      client: cleanupClient("flow_command", (u) => usage.add(u)),
-      onError: (e2) => debugLog("command-error", { kind: classifyError(e2) }),
-      onReject: (reason) => {
-        rejected(reason);
-        debugLog("command-reject", { reason });
-      }
-    }),
+    command: (selection, instruction, _app, rejected) => {
+      const lease = ownerAt();
+      return editSelection(selection, instruction, {
+        config: store.get(),
+        client: cleanupClient("flow_command", (u) => recordUsageFor(u, lease)),
+        onError: (e2) => debugLog("command-error", { kind: classifyError(e2) }),
+        onReject: (reason) => {
+          rejected(reason);
+          debugLog("command-reject", { reason });
+        }
+      });
+    },
     ask: async (question) => {
-      const owner = account;
+      const owner = account, lease = ownerAt();
       const askController = new AbortController();
       askAbort = askController;
       const ownerSignal = AbortSignal.any([requests.signal, askController.signal]);
@@ -29371,22 +29459,32 @@ function startFlowEngine(opts = {}) {
         };
         if (opts.runQuickAsk && asksForConnectedTool(question)) return delegate();
         const now = /* @__PURE__ */ new Date();
-        const m2 = memory.get();
+        let m2;
+        try {
+          m2 = memory.get(lease);
+        } catch {
+          return "Private notes are locked because secure storage could not be read.";
+        }
         const result = await askFlow(
           question,
-          { now, notes: m2.notes, reminders: m2.reminders, useNotes: store.get().app.askUsesNotes },
+          { now, notes: m2.notes, reminders: m2.reminders, useNotes: !!lease && store.get(lease).app.askUsesNotes },
           {
             config: store.get(),
             allowToolRoute: Boolean(opts.runQuickAsk && opts.quickAskToolsAvailable?.()),
             signal: ownerSignal,
-            client: cleanupClient("flow_ask", (u) => usage.add(u)),
+            client: cleanupClient("flow_ask", (u) => recordUsageFor(u, lease)),
             onError: (e2) => debugLog("ask-error", { kind: classifyError(e2) })
           }
         );
         if (!result || account !== owner || ownerSignal.aborted) return null;
         if (result.kind === "use_tools") return delegate();
-        const done = applyAskResult(memory.get(), result, now, import_node_crypto3.randomUUID);
-        memory.set(done.memory);
+        if (lease && !opts.owner?.session.isCurrent(lease)) return null;
+        const currentMemory = memory.get(lease);
+        const done = applyAskResult(currentMemory, result, now, import_node_crypto3.randomUUID);
+        if (done.memory !== currentMemory) {
+          if (!lease) return "Private notes are locked until your account identity is verified.";
+          memory.set(done.memory, lease);
+        }
         debugLog("ask-action", { action: result.kind });
         return done.message;
       } finally {
@@ -29399,7 +29497,13 @@ function startFlowEngine(opts = {}) {
       else answers.show(question, answer);
     },
     speak: (text) => speak(text),
-    lastSaved: () => history.list()[0]?.text,
+    lastSaved: () => {
+      try {
+        return history.list()[0]?.text;
+      } catch {
+        return void 0;
+      }
+    },
     activeTitle: async () => store.get().app.useWindowContext ? activeWindowTitle() : void 0,
     process: (transcript, appId, title, serverCleaned, signal) => processVoice(transcript, "cleanup-error", appId, title, serverCleaned, signal),
     cleanupSystem: (appId, title, availableFinal) => cleanupSystemFor(store.get(), appId, { app: appId, title }, availableFinal),
@@ -29410,13 +29514,13 @@ function startFlowEngine(opts = {}) {
     },
     log: debugLog,
     now: Date.now,
-    recordUsage: (u) => usage.add(u),
+    recordUsage: (u, lease) => recordUsageFor(u, lease),
     cue: (kind) => {
       if (store.get().app.soundCues) mic.cue(kind);
     },
     media: restoreOnQuit(ducking(() => store.get().app.muteWhileDictating)),
-    recordHistory: (e2) => {
-      if (store.get().app.keepHistory) history.add(e2.text, e2.app);
+    recordHistory: (e2, lease) => {
+      if (lease && opts.owner?.session.isCurrent(lease) && store.get(lease).app.keepHistory) history.add(e2.text, e2.app, lease);
     },
     describeError
   });
@@ -29429,10 +29533,10 @@ function startFlowEngine(opts = {}) {
       return false;
     }
   };
-  import_electron6.ipcMain.handle("dictation:status", () => status);
-  import_electron6.ipcMain.handle("dictation:copy-last", copyLast);
-  import_electron6.ipcMain.handle("dictation:retry-last", () => signedIn() ? dictation.retryLast() : { ok: false, error: SIGN_IN_MSG });
-  import_electron6.ipcMain.handle("dictation:discard-retry", () => {
+  handleTrusted("dictation:status", () => signedIn() ? status : { state: "hidden", canCopy: false, canRetry: false });
+  handlePrivate("dictation:copy-last", (_lease) => copyLast());
+  handlePrivate("dictation:retry-last", () => signedIn() ? dictation.retryLast() : { ok: false, error: SIGN_IN_MSG });
+  handlePrivate("dictation:discard-retry", () => {
     if (dictation.recovery) {
       dictation.discardRetry();
       showStatus({ state: "hidden" });
@@ -29444,11 +29548,17 @@ function startFlowEngine(opts = {}) {
   mic.onError = (error) => {
     if (liveVoice && !liveVoice.stopped) {
       const message = describeError(error, "mic");
-      void stopLiveVoice().then(() => opts.onLiveVoiceFailure?.(message));
+      const generation = account;
+      void stopLiveVoice().then(() => {
+        if (account === generation) opts.onLiveVoiceFailure?.(message);
+      });
     } else if (chatVoice && !chatVoice.stopping) {
       chatVoice.interrupted = true;
       opts.onChatVoiceStopping?.();
-      void stopChatVoice().then((result) => opts.onChatVoiceResult?.(result));
+      const generation = account;
+      void stopChatVoice().then((result) => {
+        if (account === generation) opts.onChatVoiceResult?.(result);
+      });
     } else if (debugStt) {
       debugStt.cancel();
     } else {
@@ -29472,8 +29582,8 @@ function startFlowEngine(opts = {}) {
   import_electron6.screen.on("display-added", reassert);
   import_electron6.screen.on("display-removed", reassert);
   import_electron6.screen.on("display-metrics-changed", reassert);
-  watcher.start();
-  import_electron6.ipcMain.handle("debug:record", async (_e, seconds) => {
+  if (ownerAt()) watcher.start();
+  handlePrivate("debug:record", async (_lease, seconds) => {
     if (dictation.state !== "idle" || chatVoice || debugStt || liveVoice) return { ok: false, error: "Busy" };
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
     if (isMicMuted()) return { ok: false, error: "Microphone is muted. Unmute it in Windows settings." };
@@ -29495,42 +29605,43 @@ function startFlowEngine(opts = {}) {
       if (debugStt === stt) debugStt = null;
     }
   });
-  import_electron6.ipcMain.handle("memory:get", () => memory.get());
-  import_electron6.ipcMain.handle("memory:remove-note", (_e, id) => {
-    if (typeof id === "string") memory.set(removeNote(memory.get(), id));
-    return memory.get();
+  handlePrivate("memory:get", (lease) => memory.get(lease));
+  handlePrivate("memory:remove-note", (lease, id) => {
+    if (typeof id === "string") memory.set(removeNote(memory.get(lease), id), lease);
+    return memory.get(lease);
   });
-  import_electron6.ipcMain.handle("memory:remove-reminder", (_e, id) => {
-    if (typeof id === "string") memory.set(removeReminder(memory.get(), id));
-    return memory.get();
+  handlePrivate("memory:remove-reminder", (lease, id) => {
+    if (typeof id === "string") memory.set(removeReminder(memory.get(lease), id), lease);
+    return memory.get(lease);
   });
-  import_electron6.ipcMain.handle(
+  handlePrivate(
     "history:list",
-    (_e, query) => history.list(typeof query === "string" ? query : "")
+    (lease, query) => history.list(typeof query === "string" ? query.slice(0, 1e3) : "", lease)
   );
-  import_electron6.ipcMain.handle("history:copy", async (_e, id) => {
-    const e2 = typeof id === "string" ? history.get(id) : void 0;
+  handlePrivate("history:copy", async (lease, id) => {
+    const e2 = typeof id === "string" ? history.get(id, lease) : void 0;
+    requireLease(lease);
     if (e2) await import_electron6.clipboard.writeText(e2.text);
     return !!e2;
   });
-  import_electron6.ipcMain.handle("history:remove", (_e, id) => {
-    if (typeof id === "string") history.remove(id);
+  handlePrivate("history:remove", (lease, id) => {
+    if (typeof id === "string") history.remove(id, lease);
   });
-  import_electron6.ipcMain.handle("history:clear", () => history.clear());
-  import_electron6.ipcMain.handle("history:correct", (_e, id, text) => {
-    const entry = typeof id === "string" ? history.get(id) : void 0;
+  handlePrivate("history:clear", (lease) => history.clear(lease));
+  handlePrivate("history:correct", (lease, id, text) => {
+    const entry = typeof id === "string" ? history.get(id, lease) : void 0;
     if (!entry || typeof text !== "string" || !text.trim()) return [];
     const before = entry.text;
-    history.update(entry.id, text);
-    return learnTerms(before, text, store.get().dictionary.map((d) => d.term));
+    history.update(entry.id, text, lease);
+    return learnTerms(before, text, store.get(lease, true).dictionary.map((d) => d.term));
   });
   import_electron6.ipcMain.handle("cue:test", () => {
     mic.cue("start");
     setTimeout(() => mic.cue("stop"), 700);
   });
-  import_electron6.ipcMain.handle("usage:get", () => {
-    const { month, totals } = usage.current();
-    return { month, totals, cost: estimateCost(totals, store.get().app.sttUsdPerHour) };
+  handlePrivate("usage:get", (lease) => {
+    const { month, totals } = usage.current(lease);
+    return { month, totals, cost: estimateCost(totals, store.get(lease).app.sttUsdPerHour), source: "local-device-estimate" };
   });
   const view = () => ({
     app: {
@@ -29540,16 +29651,28 @@ function startFlowEngine(opts = {}) {
     },
     hotkeys: HOTKEYS,
     signedIn: signedIn(),
+    privateStorage: storageStatus(),
     packaged: import_electron6.app.isPackaged
   });
-  import_electron6.ipcMain.handle("settings:get", view);
-  import_electron6.ipcMain.handle("settings:set", (_e, patch) => {
+  const checkDeviceRevision = (revision) => {
+    const lease = ownerAt();
+    if (revision !== (lease?.epoch ?? null)) throw Error("Settings session changed.");
+    return lease;
+  };
+  handleTrusted("settings:get", (revision) => {
+    checkDeviceRevision(revision);
+    clearCache();
+    return view();
+  });
+  handleTrusted("settings:set", (revision, patch) => {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw Error("Invalid settings.");
+    const lease = checkDeviceRevision(revision);
     store.update((c) => {
-      Object.assign(c.app, patch);
+      for (const key of Object.keys(patch)) if (Object.hasOwn(c.app, key)) c.app[key] = patch[key];
       if (!isPreset(c.app.hotkey)) c.app.hotkey = parseCombo(c.app.hotkey, KEY_CODES)?.label ?? "";
       const ask = parseCombo(c.app.askHotkey, KEY_CODES);
       c.app.askHotkey = ask && ask.label !== c.app.hotkey ? ask.label : "";
-    });
+    }, lease);
     if (typeof patch.autostart === "boolean" && import_electron6.app.isPackaged) {
       import_electron6.app.setLoginItemSettings({ openAtLogin: store.get().app.autostart, path: process.execPath });
       opts.onStartupChanged?.();
@@ -29558,8 +29681,8 @@ function startFlowEngine(opts = {}) {
     return view();
   });
   import_electron6.ipcMain.handle("mics:list", () => mic.listDevices());
-  const personal = () => {
-    const c = store.get();
+  const personal = (lease) => {
+    const c = store.get(lease, true);
     return {
       dictionary: c.dictionary,
       appTones: c.appTones,
@@ -29573,8 +29696,8 @@ function startFlowEngine(opts = {}) {
       recentApps: c.app.recentApps
     };
   };
-  import_electron6.ipcMain.handle("personal:get", personal);
-  import_electron6.ipcMain.handle("personal:set", (_e, patch) => {
+  handlePrivate("personal:get", (lease) => personal(lease));
+  handlePrivate("personal:set", (lease, patch) => {
     store.update((c) => {
       if (patch.dictionary) c.dictionary = patch.dictionary;
       if (patch.appTones) c.appTones = patch.appTones;
@@ -29585,30 +29708,33 @@ function startFlowEngine(opts = {}) {
       if (typeof patch.smartFormatting === "boolean") c.smartFormatting = patch.smartFormatting;
       if (patch.snippets) c.snippets = patch.snippets;
       if (typeof patch.style === "string") c.style = patch.style;
-    });
-    return personal();
+    }, lease);
+    return personal(lease);
   });
-  import_electron6.ipcMain.handle("style:learn", async (_e, samples) => {
+  handlePrivate("style:learn", async (lease, samples) => {
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
     if (!Array.isArray(samples) || samples.some((s2) => typeof s2 !== "string"))
       return { ok: false, error: "Add at least one writing sample." };
     try {
       const client = cleanupClient("flow_cleanup");
-      return { ok: true, style: await summarizeStyle(samples, client) };
+      const style = await summarizeStyle(samples, client);
+      requireLease(lease);
+      return { ok: true, style };
     } catch (e2) {
       return { ok: false, error: classifyError(e2) === "other" ? errText(e2) : describeError(e2) };
     }
   });
-  import_electron6.ipcMain.handle("personal:export", async () => {
+  handlePrivate("personal:export", async (lease) => {
     const r2 = await import_electron6.dialog.showSaveDialog({
       defaultPath: "flow-personalization.json",
       filters: [{ name: "JSON", extensions: ["json"] }]
     });
     if (r2.canceled || !r2.filePath) return { ok: false };
-    await (0, import_promises4.writeFile)(r2.filePath, JSON.stringify(exportPersonalization(store.get()), null, 2));
+    requireLease(lease);
+    await (0, import_promises4.writeFile)(r2.filePath, JSON.stringify(exportPersonalization(store.get(lease, true)), null, 2));
     return { ok: true };
   });
-  import_electron6.ipcMain.handle("personal:import", async () => {
+  handlePrivate("personal:import", async (lease) => {
     const r2 = await import_electron6.dialog.showOpenDialog({
       properties: ["openFile"],
       filters: [{ name: "JSON", extensions: ["json"] }]
@@ -29617,9 +29743,11 @@ function startFlowEngine(opts = {}) {
     if (r2.canceled || !file) return { ok: false };
     try {
       if ((await (0, import_promises4.stat)(file)).size > 1e6) throw new Error("File is too large.");
-      const next = importPersonalization(store.get(), JSON.parse(await (0, import_promises4.readFile)(file, "utf8")));
-      store.update((c) => Object.assign(c, { ...next, app: c.app, models: c.models }));
-      return { ok: true, personal: personal() };
+      const raw = JSON.parse(await (0, import_promises4.readFile)(file, "utf8"));
+      requireLease(lease);
+      const next = importPersonalization(store.get(lease, true), raw);
+      store.update((c) => Object.assign(c, { ...next, app: c.app, models: c.models }), lease);
+      return { ok: true, personal: personal(lease) };
     } catch (e2) {
       return { ok: false, error: errText(e2) };
     }
@@ -29733,11 +29861,14 @@ function startFlowEngine(opts = {}) {
       meter.push(chunk);
       stt.pushAudio(chunk);
     }, store.get().app.micDeviceId || void 0);
-    const active = chatVoice = { stt, meter, starting, owner: account };
+    const active = chatVoice = { stt, meter, starting, owner: account, lease: ownerAt() };
     active.timer = setTimeout(() => {
       if (chatVoice !== active || active.stopping) return;
       opts.onChatVoiceStopping?.();
-      void stopChatVoice().then((result) => opts.onChatVoiceResult?.(result));
+      const generation = account;
+      void stopChatVoice().then((result) => {
+        if (account === generation) opts.onChatVoiceResult?.(result);
+      });
     }, 29e4);
     active.timer.unref?.();
     try {
@@ -29780,7 +29911,7 @@ function startFlowEngine(opts = {}) {
         const r2 = await active.stt.finish(system ? { cleanup: { system } } : {});
         if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
         try {
-          usage.add({ audioSeconds: r2.audioSeconds, dictations: 1 });
+          recordUsageFor({ audioSeconds: r2.audioSeconds, dictations: 1 }, active.lease);
         } catch {
           debugLog("usage-write-error", {});
         }
@@ -29823,9 +29954,9 @@ function startFlowEngine(opts = {}) {
         debugLog("chat-voice-cleanup", { ms: Date.now() - cleanupAt, total: Date.now() - stoppedAt });
         const outText = processed.kind === "insert" ? processed.text : r2.text;
         if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
-        if (store.get().app.keepHistory && outText.trim()) {
+        if (active.lease && opts.owner?.session.isCurrent(active.lease) && store.get(active.lease).app.keepHistory && outText.trim()) {
           try {
-            history.add(outText, "aimagic-chat");
+            history.add(outText, "aimagic-chat", active.lease);
           } catch {
             debugLog("history-write-error", {});
           }
@@ -29891,6 +30022,15 @@ function startFlowEngine(opts = {}) {
   }
   const resetSession = () => {
     account++;
+    clearCache();
+    watcher.reset();
+    answers.resetOwner();
+    inserter.resetOwner?.();
+    overlay.refreshPending();
+    if (settings && !settings.isDestroyed()) {
+      settings.destroy();
+      settings = null;
+    }
     void stopLiveVoice();
     requests.abort();
     askAbort?.abort();
@@ -29920,13 +30060,20 @@ function startFlowEngine(opts = {}) {
   return {
     openSettings,
     resetSession,
+    refreshOwner: () => {
+      if (ownerAt()) watcher.start();
+      else watcher.reset();
+      overlay.refreshPending();
+    },
     isSignedIn: signedIn,
-    recordUsage: (u) => usage.add(u),
+    recordUsage: (u, lease) => recordUsageFor(u, lease),
     getUsageSummary: () => {
-      const { month, totals } = usage.current();
+      const lease = requireLease();
+      const { month, totals } = usage.current(lease);
       return {
         month,
         totals,
+        source: "local-device-estimate",
         cost: estimateCost(totals, store.get().app.sttUsdPerHour),
         model: store.get().models.cleanup,
         sttModel: store.get().models.stt,
@@ -29963,6 +30110,10 @@ function startFlowEngine(opts = {}) {
     getChatVoiceText: () => chatVoice && !chatVoice.stopping ? String(chatVoice.stt.text || "") : "",
     stop: () => {
       clearTimeout(micWarm);
+      clearCache();
+      watcher.reset();
+      answers.resetOwner();
+      inserter.resetOwner?.();
       account++;
       requests.abort();
       clearTimeout(chatVoice?.timer);

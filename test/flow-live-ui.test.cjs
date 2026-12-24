@@ -19,6 +19,7 @@ if(!process.versions.electron){
   const {app,BrowserWindow,ipcMain,session}=require('electron');
   app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
   app.whenReady().then(async()=>{
+  ipcMain.handle('owner:revision',()=>1);
     session.defaultSession.setPermissionRequestHandler((_w,_p,reply)=>reply(false));
     session.defaultSession.setPermissionCheckHandler(()=>false);
     session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>reply({cancel:true}));
@@ -29,7 +30,7 @@ if(!process.versions.electron){
     const state=(s,muted=false,busy=false)=>send({type:'state',state:s,chatId:callId,muted,busy});
     const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
     const handlers={
-      'auth:session-status':()=>({authenticated:true,phase:'authenticated',email:'test@example.invalid'}),
+      'auth:session-status':()=>({authenticated:true,phase:'authenticated',email:'test@example.invalid',user:{accountId:'fixture-test'},privateStorageRevision:1,baseUrl:'https://fixture.invalid'}),
       'settings:get':()=>settings,
       'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
       'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
@@ -117,7 +118,7 @@ if(!process.versions.electron){
     await until(()=>document.getElementById('voice-attach').checkVisibility());
     await run(()=>{const dt=new DataTransfer();dt.items.add(new File(['fixture'],'private-before-switch.txt',{type:'text/plain'}));const input=document.getElementById('voice-attachment-input');input.files=dt.files;input.dispatchEvent(new Event('change'));});
     await until(()=>document.getElementById('voice-attachment-name').textContent==='private-before-switch.txt');
-    w.webContents.send('auth:session-changed',{authenticated:true,phase:'authenticated',email:'second@example.invalid'});
+    w.webContents.send('auth:session-changed',{authenticated:true,phase:'authenticated',email:'second@example.invalid',user:{accountId:'fixture-second'},privateStorageRevision:1,baseUrl:'https://fixture.invalid'});
     await until(()=>acctSession?.email==='second@example.invalid');
     assert.equal(await run(()=>document.getElementById('voice-attachment-name').textContent),'','old account attachment filename retained');
     assert.equal(await run(()=>document.getElementById('voice-attachment-panel').hidden),true,'old account attachment panel retained');

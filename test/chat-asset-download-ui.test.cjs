@@ -19,12 +19,13 @@ if(!process.versions.electron){
   const {app,BrowserWindow,ipcMain,session}=require('electron');
   app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
   app.whenReady().then(async()=>{
+  ipcMain.handle('owner:revision',()=>1);
     session.defaultSession.setPermissionRequestHandler((_s,_p,reply)=>reply(false));
     session.defaultSession.setPermissionCheckHandler(()=>false);
     session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>reply({cancel:true}));
     const root=path.resolve(__dirname,'..'),profile=process.argv[2],writes=[],dialogs=[];
     const win=new BrowserWindow({show:false,width:760,height:540,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
-    const state={authenticated:true,phase:'authenticated',email:'fixture@example.invalid'};
+    const state={authenticated:true,phase:'authenticated',email:'fixture@example.invalid',user:{accountId:'fixture-fixture'},privateStorageRevision:1,baseUrl:'https://fixture.invalid'};
     const settings={app:{mode:'hold',hotkey:'F23',micDeviceId:'',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
     const handlers={
       'auth:session-status':()=>state,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),

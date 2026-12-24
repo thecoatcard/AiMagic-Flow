@@ -34,10 +34,10 @@ if (!process.versions.electron) {
     win.webContents.setFrameRate(60);
     win.webContents.on('paint', () => {});
     win.webContents.startPainting();
-    let account={authenticated:true,phase:'authenticated',email:'first@example.invalid'};
+    let account={authenticated:true,phase:'authenticated',email:'first@example.invalid',user:{accountId:'fixture-first'},privateStorageRevision:1,baseUrl:'https://fixture.invalid'};
     const settings={app:{mode:'hold',hotkey:'F23',micDeviceId:'',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
     for(const [channel, fn] of Object.entries({
-      'auth:session-status':()=>account,
+      'auth:session-status':()=>account,'owner:revision':()=>account.privateStorageRevision??null,
       'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
       'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
       'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false}),
@@ -48,7 +48,7 @@ if (!process.versions.electron) {
     ipcMain.handle('chat:generate-title',()=>({ok:true,title:'Scroll fixture'}));
     const pending={}, disconnects=[];
     const defer=ch=>new Promise(resolve=>(pending[ch]??=[]).push(resolve));
-    for (const ch of ['feedback:list','feedback:send','referrals:get','referrals:gift','announcements:list','apps:connect','apps:set-disabled','apps:list']) ipcMain.handle(ch,()=>defer(ch));
+    for (const ch of ['feedback:list','feedback:send','referrals:get','referrals:gift','announcements:list','apps:connect','apps:set-disabled','apps:list','memory:get']) ipcMain.handle(ch,()=>defer(ch));
     ipcMain.handle('apps:disconnect',(_e,...args)=>{disconnects.push(args);return {ok:true};});
     ipcMain.handle('apps:featured',()=>({ok:true,items:[]}));
     ipcMain.handle('usage:summary',()=>({ok:false}));
@@ -74,14 +74,16 @@ if (!process.versions.electron) {
       document.getElementById('fb-body').value='FIRST BODY';document.getElementById('ref-gift-email').value='first-gift@example.invalid';
       document.getElementById('fb-list').textContent='FIRST EXISTING TICKET';
       document.getElementById('ref-list').textContent='FIRST REFERRAL';document.getElementById('ref-code').textContent='FIRSTCODE';
+      document.getElementById('notelist').textContent='FIRST PRIVATE NOTE';
+      window.privateMemoryResult='pending';void window.flowApi.settings.getMemory().then(()=>window.privateMemoryResult='leaked',()=>window.privateMemoryResult='blocked');
       void loadFeedback();void loadReferrals();void loadAnnouncements();void sendFeedback();void giftReferral();
       void connectApp({slug:'github'});void toggleApp({slug:'github',disabled:false});
       watchConnection('gmail');
       window.confirmFlowAction=()=>new Promise(resolve=>window.confirmOld=resolve);
       void disconnectApp({slug:'github',name:'GitHub',disconnectMarker:'fixture-marker',connectionLabel:'1234'});
     })()`);
-    for (const ch of ['feedback:list','feedback:send','referrals:get','referrals:gift','announcements:list','apps:connect','apps:set-disabled','apps:list']) await waitPending(ch);
-    account={...account,email:'second@example.invalid'};
+    for (const ch of ['feedback:list','feedback:send','referrals:get','referrals:gift','announcements:list','apps:connect','apps:set-disabled','apps:list','memory:get']) await waitPending(ch);
+    account={...account,email:'second@example.invalid',user:{accountId:'fixture-second'},privateStorageRevision:(account.privateStorageRevision??0)+1};
     win.webContents.send('auth:session-changed',account);
     await wait("acctSession?.email==='second@example.invalid'&&appsState.pollTimer===0");
     const clean=await run(`(()=>{return {tickets:document.getElementById('fb-list').textContent,referrals:document.getElementById('ref-list').textContent,code:document.getElementById('ref-code').textContent,subject:document.getElementById('fb-subject').value,body:document.getElementById('fb-body').value,gift:document.getElementById('ref-gift-email').value,disabled:document.getElementById('fb-send').disabled||document.getElementById('ref-gift').disabled};})()`);
@@ -92,11 +94,13 @@ if (!process.versions.electron) {
       'feedback:list':{ok:true,tickets:[{subject:'FIRST PRIVATE TICKET'}]},
       'feedback:send':{ok:true},'referrals:get':{ok:true,me:{referral_code:'FIRST SECRET'},referrals:[{email_masked:'FIRST PRIVATE REFERRAL'}]},
       'referrals:gift':{ok:true,data:{message:'FIRST GIFT'}},'announcements:list':{ok:true,items:[{title:'FIRST OLD NEWS',created_at:'2025-01-01'}]},
-      'apps:connect':{ok:true},'apps:set-disabled':{ok:true},'apps:list':{ok:true,items:[{slug:'gmail',connected:true}]}
+      'apps:connect':{ok:true},'apps:set-disabled':{ok:true},'apps:list':{ok:true,items:[{slug:'gmail',connected:true}]},'memory:get':{notes:[{text:'FIRST PRIVATE NOTE'}],reminders:[]}
     };
     for(const [ch,value] of Object.entries(fixtureResults)) pending[ch].shift()(value);
     await delay(200);
     assert.equal(disconnects.length,0);
+    assert.equal(await run('window.privateMemoryResult'),'blocked');
+    assert.equal(await run("document.getElementById('notelist').textContent.includes('FIRST PRIVATE NOTE')"),false);
     assert.equal(await run("appsState.pollTimer"),0);
     assert.equal(await run("document.getElementById('fb-subject').value"),'SECOND DRAFT');
     assert.equal(await run("document.getElementById('ref-gift-email').value"),'second@example.invalid');

@@ -1509,6 +1509,7 @@ async function verifyFlowOtpAndLogin({
       email: user?.email || normalizedEmail,
       role: user?.role || null,
       plan: user?.plan || null,
+      ...(require('./flow-owner-session').normalizeAccountId(sessionPayload?.user?.accountId) && {accountId:sessionPayload.user.accountId}),
     },
     raw: sessionPayload,
   };
@@ -1565,7 +1566,7 @@ async function refreshFlowSession({
     accessExpiresIn: payload?.access_expires_in ?? null,
     refreshToken: nextRefreshToken,
     refreshExpiresAt: payload?.refresh_expires_at ?? null,
-    user: payload?.user || null,
+    user: payload?.user ? {email:payload.user.email,role:payload.user.role,plan:payload.user.plan,...(require('./flow-owner-session').normalizeAccountId(payload.user.accountId)&&{accountId:payload.user.accountId})} : null,
     raw: payload,
   };
 }
@@ -1734,6 +1735,17 @@ async function requestFlowApi({
   return (await readJsonSafe(response)) || {};
 }
 
+// Resolve immutable local-storage ownership only from an authenticated v2
+// response bound to the exact current Flow installation. No email/token
+// payload fallbacks. Missing identity leaves private stores locked.
+async function fetchFlowIdentity({gatewayUrl,accessToken,installationId,signal=AbortSignal.timeout(8000),fetchImpl=globalThis.fetch}){
+  const payload=await requestFlowApi({gatewayUrl,accessToken,path:'/auth/v2/identity',signal,fetchImpl});
+  const accountId=require('./flow-owner-session').normalizeAccountId(payload?.user?.accountId);
+  if(!accountId||payload?.product!==FLOW_PRODUCT||payload?.installation_id!==installationId)
+    throw new GatewayError('Verified local account identity is unavailable.',{code:'IDENTITY_UNVERIFIED'});
+  return {accountId,installationId};
+}
+
 // Flattens the /v1/ai/usage payload into the numbers the app shows. Counters are summed across observed and
 // estimated usage; events with no usage data are reported separately as `missingRequests`.
 function summarizeFlowUsage(payload) {
@@ -1786,6 +1798,7 @@ module.exports = {
   refreshFlowSession,
   logoutFlowSession,
   fetchFlowUsage,
+  fetchFlowIdentity,
   fetchFlowUsageEvents,
   requestFlowApi,
   summarizeFlowUsage,

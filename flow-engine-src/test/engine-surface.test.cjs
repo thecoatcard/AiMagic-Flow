@@ -28,7 +28,7 @@ test('rebuilt engine exposes the same exports, members and IPC channels as the s
   const got = JSON.parse(raw);
 
   const shippedMembers = [...entry.slice(entry.lastIndexOf('    openSettings,')).matchAll(/^ {4}(\w+)[,:]/gm)].map((m) => m[1]);
-  const shippedChannels = [...entry.matchAll(/ipcMain\.handle\(\s*"([^"]+)"/g)].map((m) => m[1]);
+  const shippedChannels = [...entry.matchAll(/(?:ipcMain\.handle|handlePrivate|handleTrusted)\(\s*"([^"]+)"/g)].map((m) => m[1]);
 
   assert.deepEqual(got.exports, ['startFlowEngine']);
   assert.deepEqual(got.members, shippedMembers);

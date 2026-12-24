@@ -12,6 +12,7 @@ if(!process.versions.electron){
  const {app,BrowserWindow,ipcMain,session}=require('electron');
  app.setPath('userData',process.argv[2]);app.disableHardwareAcceleration();
  app.whenReady().then(async()=>{
+  ipcMain.handle('owner:revision',()=>1);
   let external=0;
   session.defaultSession.setPermissionRequestHandler((_w,_p,reply)=>reply(false));
   session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>{external++;reply({cancel:true});});
@@ -20,7 +21,7 @@ if(!process.versions.electron){
   const state=s=>w.webContents.send('voice:event',{type:'state',state:s,chatId:callId,muted:false,busy:false});
   const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
   for(const [channel,fn] of Object.entries({
-   'auth:session-status':()=>({authenticated:true,phase:'authenticated',email:'fixture@example.invalid'}),
+   'auth:session-status':()=>({authenticated:true,phase:'authenticated',email:'fixture@example.invalid',user:{accountId:'fixture-fixture'},privateStorageRevision:1,baseUrl:'https://fixture.invalid'}),
    'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),'shortcuts:get':()=>({shortcuts:{}}),
    'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),
    'approval:auto-status':()=>({ok:true,enabled:false,available:true}),'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]}),

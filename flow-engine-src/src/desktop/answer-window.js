@@ -19,7 +19,7 @@ var AnswerWindow = class {
   constructor(anchor, reminders, canSpeak=()=>true) {
     this.anchor = anchor;
     this.reminders = reminders;
-    const mine = (e2) => e2.sender === this.win?.webContents;
+    const mine=(e2)=>!!this.win&&e2.sender===this.win.webContents&&e2.senderFrame===this.win.webContents.mainFrame;
     const isBox = (b) => typeof b === "object" && b !== null && ["left", "top", "width", "height"].every((k) => Number.isFinite(b[k]));
     import_electron5.ipcMain.on("answer:rect", (e2, b) => {
       if (!mine(e2) || !isBox(b)) return;
@@ -116,8 +116,9 @@ var AnswerWindow = class {
     if (this.reminders.queue().length) this.showQueue();
     else if (this.answer) this.show("", this.answer);
     else return false;
+    const win=this.win;
     await this.ready;
-    const win = this.win;
+    if(win!==this.win)return false;
     if (!win || win.isDestroyed() || this.mode === "none") return false;
     this.cancelHide();
     win.setFocusable(true);
@@ -125,6 +126,11 @@ var AnswerWindow = class {
     win.webContents.focus();
     win.webContents.send("answer:review");
     return true;
+  }
+  resetOwner(){
+    this.close();this.answer="";this.current="";this.dragFrom=null;this.iconHover=false;this.cardHover=false;
+    const win=this.win;this.gate?.stop();this.gate=null;this.win=null;this.ready=null;
+    if(win&&!win.isDestroyed())win.destroy();
   }
   close() {
     stopSpeaking('answer-window');
@@ -211,7 +217,7 @@ var AnswerWindow = class {
     const win = this.win && !this.win.isDestroyed() ? this.win : this.create();
     if (!this.moved) this.placeCard();
     void this.ready?.then(() => {
-      if (win.isDestroyed()) return;
+      if (win!==this.win||win.isDestroyed()) return;
       win.webContents.send("answer:show", { ...payload, ...this.lastPlaced });
       win.showInactive();
     });
@@ -288,8 +294,7 @@ var AnswerWindow = class {
     });
     this.gate.start();
     win.once("closed", () => {
-      this.gate?.stop();
-      this.gate = null;
+      if(this.win===win){this.gate?.stop();this.gate=null;}
     });
     return win;
   }

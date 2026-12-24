@@ -27,6 +27,7 @@ const {
   refreshFlowSession,
   logoutFlowSession,
   fetchFlowUsage,
+  fetchFlowIdentity,
   fetchFlowUsageEvents,
   requestFlowApi,
   summarizeFlowUsage,
@@ -184,6 +185,39 @@ let signingOut = false;
 let refreshTimer = null;
 // Changes on every sign-in and sign-out. A refresh that started before the change is dropped.
 const sessionGuard = createSessionGuard();
+const { createOwnerSession, normalizeAccountId } = require('./flow-owner-session');
+let verifiedEngineIdentity=null;
+function acceptEngineIdentity(session){
+  const accountId=normalizeAccountId(session?.user?.accountId);
+  verifiedEngineIdentity=accountId?{issuer:session.baseUrl,accountId,installationId:session.installationId}:null;
+}
+const engineOwnerSession = createOwnerSession({
+  identity:()=>hasGatewayAuth()&&verifiedEngineIdentity&&verifiedEngineIdentity.issuer===gatewayAuth.baseUrl&&verifiedEngineIdentity.accountId===gatewayAuth.user?.accountId&&verifiedEngineIdentity.installationId===gatewayAuth.installationId?verifiedEngineIdentity:null,
+});
+const engineOwnerStore = require('./flow-owner-store').createOwnerStore({
+  root:path.join(app.getPath('userData'),'private-engine-v1'),session:engineOwnerSession,crypto:safeStorage,
+});
+function resetEngineOwner(){
+  verifiedEngineIdentity=null;engineOwnerSession.revoke();
+  flowEngine?.resetSession();
+  clearPrivateToast();stopTypingMode();
+}
+async function verifyRestoredEngineIdentity(){
+  if(!hasGatewayAuth()||verifiedEngineIdentity)return;
+  const generation=sessionGuard.current(),{baseUrl,accessToken,installationId}=gatewayAuth;
+  try{
+    const identity=await fetchFlowIdentity({gatewayUrl:baseUrl,accessToken,installationId});
+    if(!hasGatewayAuth()||!sessionGuard.isCurrent(generation)||gatewayAuth.baseUrl!==baseUrl||gatewayAuth.accessToken!==accessToken||gatewayAuth.installationId!==installationId)return;
+    if(gatewayAuth.user?.accountId&&gatewayAuth.user.accountId!==identity.accountId){revokeLocalSession();return;}
+    const next={...gatewayAuth,user:{...gatewayAuth.user,accountId:identity.accountId}};
+    saveGatewaySession(next);gatewayAuth=next;acceptEngineIdentity(next);notifySessionChanged();
+  }catch{/* Private storage stays locked. Existing encrypted records are never assigned to an unverified session. */}
+}
+function syncEngineOwner(){
+  const previous=engineOwnerSession.capture(),next=engineOwnerSession.sync();
+  if(previous!==next)flowEngine?.resetSession();
+  flowEngine?.refreshOwner?.();
+}
 // A free Render host sleeps when idle. A cheap GET /health every 5 minutes keeps it awake while signed in.
 const WARMUP_INTERVAL_MS = 5 * 60_000;
 let warmupTimer = null;
@@ -217,10 +251,12 @@ function getPublicSessionStatus() {
     installationId: gatewayAuth.installationId || '',
     user: gatewayAuth.user || (gatewayAuth.email ? { email: gatewayAuth.email } : null),
     secureStorageAvailable: isSecureStorageAvailable(),
+    privateStorageRevision: engineOwnerSession.revision(),
   };
 }
 
 function notifySessionChanged() {
+  syncEngineOwner();
   scheduledTasks?.sync();
   sendWindowMessage('auth:session-changed', getPublicSessionStatus());
   sendWindowMessage('approval:auto-status', autoApproval.status());
@@ -578,7 +614,7 @@ function clearGatewayAuth({ keepBaseUrl = true } = {}) {
   refreshInFlight = null;
   abortAllRuns();
   readAloud.stop();
-  flowEngine?.resetSession();
+  resetEngineOwner();
   flowApps.clear();
   controlController.endSession('session_end');
   selectedWindowId = '';
@@ -640,16 +676,21 @@ async function refreshGatewayAccessToken() {
       });
       // The user signed out or signed in again while this call was running. Drop the result.
       if (!sessionGuard.isCurrent(generation)) return null;
+      const priorOwner=engineOwnerSession.capture();
+      const oldVerifiedId=verifiedEngineIdentity?.accountId||gatewayAuth.user?.accountId;
+      if(oldVerifiedId&&refreshed.user?.accountId&&oldVerifiedId!==refreshed.user.accountId){revokeLocalSession();return null;}
+      if(priorOwner&&(priorOwner.accountId!==refreshed.user?.accountId||priorOwner.issuer!==refreshed.gatewayUrl.replace(/\/+$/,'')||priorOwner.installationId!==refreshed.installationId))resetEngineOwner();
       gatewayAuth = {
         ...gatewayAuth,
         baseUrl: refreshed.gatewayUrl,
         installationId: refreshed.installationId,
         accessToken: refreshed.accessToken,
         refreshToken: refreshed.refreshToken,
-        user: refreshed.user || gatewayAuth.user,
+        user: refreshed.user || (gatewayAuth.user ? {email:gatewayAuth.user.email,role:gatewayAuth.user.role,plan:gatewayAuth.user.plan} : null),
         email: refreshed.user?.email || gatewayAuth.email,
       };
       saveGatewaySession(gatewayAuth);
+      if(!signingOut)acceptEngineIdentity(gatewayAuth);
       scheduleGatewayRefresh(refreshed.accessExpiresIn);
       notifySessionChanged();
       return gatewayAuth.accessToken;
@@ -1273,6 +1314,7 @@ const continuationIntent = text => /^(?:(?:yeah|yes|ok(?:ay)?|sure)[,\s]+)?(?:pl
 async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId, visualRepair, artifactResumeOnly }, quick = null, voice = null) {
   chatTitleGenerator.cancel();
   const generation = sessionGuard.current();
+  const usageOwner=engineOwnerSession.capture();
   const emit = (channel, value) => {
     if (sessionGuard.isCurrent(generation) && !signingOut) {
       if (voice) { if(voice.active())voice.emit(channel,value); }
@@ -1306,7 +1348,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     try{
       const result=await runVisualRegeneration({plan,stream:measuredStream,auth:requireSignedInGatewayAuth(),signal:controller.signal});
       if(controller.signal.aborted||result.aborted){send('chat:done',null);return;}
-      const usage=normalizeUsage(result.usage);if(usage)flowEngine.recordUsage(usage);
+      const usage=normalizeUsage(result.usage);if(usage)flowEngine.recordUsage(usage,usageOwner);
       telemetry.publishMetrics();send('chat:chunk',result.text);send('chat:done',result.text);
     }catch(error){if(controller.signal.aborted||error?.name==='AbortError')send('chat:done',null);else send('chat:error',{message:formatGatewayError(error),retrySafe:false});}
     finally{eventBatcher?.close();if(activeRuns.get(runKey)?.controller===controller)activeRuns.delete(runKey);}
@@ -1535,7 +1577,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       if(candidate){
         const result=await telemetry.trackTool('Identify artifact intent',()=>classifySemanticArtifact({prompt,candidate,stream:measuredStream,auth,signal:controller.signal}),controller.signal);
         if(result?.aborted||controller.signal.aborted){send('chat:done',null);return;}
-        const usage=normalizeUsage(result?.usage);if(usage)flowEngine.recordUsage(usage);
+        const usage=normalizeUsage(result?.usage);if(usage)flowEngine.recordUsage(usage,usageOwner);
         format=result?.route||null;
       }
     }
@@ -1654,7 +1696,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
-            if(usage)flowEngine.recordUsage(usage);
+            if(usage)flowEngine.recordUsage(usage,usageOwner);
             cards.push(result.card);
             if(result.localCopy)historyCopies.push(result.card.name);
             if(result.fallbackReason)historyFallbacks.push(result.card.name);
@@ -1672,7 +1714,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             }
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
-            if(usage)flowEngine.recordUsage(usage);
+            if(usage)flowEngine.recordUsage(usage,usageOwner);
             cards.push(result.card);
           }else if(evidence.length){
             const raw=JSON.stringify(files.evidencePlan(ext,evidence,{prompt}));
@@ -1692,7 +1734,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
-            if(usage)flowEngine.recordUsage(usage);
+            if(usage)flowEngine.recordUsage(usage,usageOwner);
             cards.push(result.card);
             if(result.longDocument?.targetMet===false){const [min,max]=result.longDocument.targetPages;pageTargetNotes.push('The complete PDF is '+result.longDocument.actualPages+' pages (requested '+min+(max===min?'':'–'+max)+'). No filler was added and no content was removed to force pagination.');}
           }
@@ -1786,14 +1828,14 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       },controller.signal);
       if(repaired?.recovered){
         response.text=repaired.text;
-        const repairUsage=normalizeUsage(repaired.usage);if(repairUsage)flowEngine.recordUsage(repairUsage);
+        const repairUsage=normalizeUsage(repaired.usage);if(repairUsage)flowEngine.recordUsage(repairUsage,usageOwner);
       }
     }
     if (response.usage) {
       flowEngine.recordUsage({
         inputTokens: response.usage.promptTokenCount ?? 0,
         outputTokens: (response.usage.candidatesTokenCount ?? 0) + (response.usage.thoughtsTokenCount ?? 0),
-      });
+      },usageOwner);
     }
     let marketQuote = response.quote || null;
     if (!marketQuote && !response.aborted && isStockPriceIntent(prompt) && (response.usedGoogleSearch || response.sources.length)) {
@@ -1887,6 +1929,10 @@ app.whenReady().then(() => {
     onUnavailable: () => showToast('Quick Ask window unavailable. Try again.'),
   });
   flowEngine = startFlowEngine({
+    owner: {
+      session:engineOwnerSession,storage:engineOwnerStore,
+      isTrustedFrame:e=>!!win&&!win.isDestroyed()&&e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame,
+    },
     onQuickAskStart: () => quickAskPanel?.begin(),
     onQuickAskStatus: status => quickAskPanel?.status(status),
     onQuickAskAnswer: (question, answer) => quickAskPanel?.answer(question, answer),
@@ -2006,7 +2052,7 @@ app.whenReady().then(() => {
       refreshInFlight = null;
       abortAllRuns();
       readAloud.stop();
-      flowEngine?.resetSession();
+      resetEngineOwner();
       flowApps.clear();
       controlController.endSession('session_end');
       selectedWindowId = '';
@@ -2016,6 +2062,7 @@ app.whenReady().then(() => {
       composioTools.clear(); toolContinuations.clear();
       controlTool.clear();
       gatewayAuth = next;
+      acceptEngineIdentity(next);
       authRestoring = false;
       scheduleGatewayRefresh(res.accessExpiresIn);
       startWarmupLoop();
@@ -2034,10 +2081,11 @@ app.whenReady().then(() => {
     scheduledTasks?.stop();
     controlController.endSession('session_end');
     readAloud.stop();
-    flowEngine?.resetSession();
+    resetEngineOwner();
     abortAllRuns();
     quickAsk?.cancelAll();
     quickAskPanel?.reset();
+    notifySessionChanged();
     // Let a refresh that is already running finish first, so the logout uses the newest refresh token.
     if (refreshInFlight) {
       await Promise.race([refreshInFlight.catch(() => null), new Promise((resolve) => setTimeout(resolve, 8000))]);
@@ -2439,6 +2487,7 @@ app.whenReady().then(() => {
       showWindow();
     }
     notifySessionChanged();
+    if(decision.screen==='app'&&!verifiedEngineIdentity)void verifyRestoredEngineIdentity();
   })();
 });
 
@@ -2482,11 +2531,17 @@ function ensureToastWindow() {
 
 async function fetchAccountStats() {
   if (!flowEngine) return { ok: false, error: 'Flow engine not initialized.' };
-  return {
-    ok: true,
-    signedIn: hasGatewayAuth(),
-    summary: flowEngine.getUsageSummary(),
-  };
+  try{return {ok:true,signedIn:hasGatewayAuth(),summary:flowEngine.getUsageSummary()};}
+  catch{return {ok:false,signedIn:hasGatewayAuth(),error:'Private local usage is locked or unavailable.'};}
+}
+
+function clearPrivateToast(){
+  clearTimeout(toastTimer);clearTimeout(toastHideTimer);toastTimer=toastHideTimer=null;
+  if(toastWin&&!toastWin.isDestroyed()){
+    if(pendingToast)toastWin.webContents.removeListener('did-finish-load',pendingToast);
+    toastWin.webContents.send('toast:clear');toastWin.hide();
+  }
+  pendingToast=null;
 }
 
 function showToast(message, autoHideMs = 2500) {
@@ -2632,8 +2687,11 @@ async function solveMcqFromScreen() {
   }
 
   mcqInFlight = true;
+  const usageOwner=engineOwnerSession.capture(),generation=sessionGuard.current();
+  const current=()=>hasGatewayAuth()&&sessionGuard.isCurrent(generation);
   try {
     const cap = await captureScreen();
+    if(!current())return;
     if (!cap || !cap.success || !cap.dataUrl) {
       showToast(cap?.error || 'Capture failed.', 3000);
       return;
@@ -2665,15 +2723,16 @@ async function solveMcqFromScreen() {
       tools: [],
     });
 
+    if(!current())return;
     const usage = normalizeUsage(res.usage);
     if (usage) {
-      flowEngine.recordUsage(usage);
+      flowEngine.recordUsage(usage,usageOwner);
     }
 
     const answer = (res.text || '').trim();
     showToast(answer || 'No answer returned.', 8000);
   } catch (err) {
-    showToast(await describeInferenceError(err), 4000);
+    if(current()){const message=await describeInferenceError(err);if(current())showToast(message,4000);}
   } finally {
     mcqInFlight = false;
   }
@@ -2692,8 +2751,11 @@ async function solveCodingFromScreen() {
   }
 
   codingInFlight = true;
+  const usageOwner=engineOwnerSession.capture(),generation=sessionGuard.current();
+  const current=()=>hasGatewayAuth()&&sessionGuard.isCurrent(generation);
   try {
     const cap = await captureScreen();
+    if(!current())return;
     if (!cap || !cap.success || !cap.dataUrl) {
       showToast(cap?.error || 'Capture failed.', 3000);
       return;
@@ -2729,9 +2791,10 @@ async function solveCodingFromScreen() {
       tools: [],
     });
 
+    if(!current())return;
     const usage = normalizeUsage(res.usage);
     if (usage) {
-      flowEngine.recordUsage(usage);
+      flowEngine.recordUsage(usage,usageOwner);
     }
 
     let code = (res.text || '').trim();
@@ -2747,10 +2810,10 @@ async function solveCodingFromScreen() {
       code = code.replace(/^```[\w+-]*\r?\n?/, '').replace(/```\s*$/, '').trim();
     }
 
-    await clipboard.writeText(code);
-    showToast(`Code copied (${appShortcuts.typingMode} to type)`, 3500);
+    if(!current())return;await clipboard.writeText(code);
+    if(!current())return;showToast(`Code copied (${appShortcuts.typingMode} to type)`, 3500);
   } catch (err) {
-    showToast(await describeInferenceError(err), 4000);
+    if(current()){const message=await describeInferenceError(err);if(current())showToast(message,4000);}
   } finally {
     codingInFlight = false;
   }

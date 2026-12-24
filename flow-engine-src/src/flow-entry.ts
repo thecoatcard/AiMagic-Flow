@@ -33,19 +33,16 @@ import { activeAppId, activeWindowTitle } from './desktop/active-window';
 import { foregroundWindowId } from './desktop/win-foreground';
 import { AnswerWindow } from './desktop/answer-window';
 import { MicCapture } from './desktop/capture';
-import { ConfigStore } from './desktop/config-store';
+import { createEngineOwnerState } from './desktop/owner-state';
 import { debugLog } from './desktop/debug-log';
 import { Dictation, processWithFallback } from './desktop/dictation';
 import { createChatAwareHotkeyTarget, createHotkeyHandler, matches, parseCombo, TAP_ONLY_RECOVERY_MS } from './desktop/hotkey';
-import { HistoryStore } from './desktop/history-store';
 import { Inserter } from './desktop/inserter';
-import { MemoryStore } from './desktop/memory-store';
 import { Overlay } from './desktop/overlay-window';
 import { checkPermissions, openPermissionSettings } from './desktop/permissions';
 import { ReminderWatcher } from './desktop/reminder-watcher';
 import { setSynthesizer, speak, stopSpeaking } from './desktop/speech';
 import { SpeechMeter } from './desktop/speech-gate';
-import { UsageStore } from './desktop/usage-store';
 import { isInputMuted, isOutputMuted, setOutputMuted } from './desktop/win-audio';
 
 const APP_NAME = 'AiMagic Flow';
@@ -97,6 +94,7 @@ function describeError(e: unknown, stage?: string): string {
 }
 
 export interface FlowEngineOptions {
+  owner?: Parameters<typeof createEngineOwnerState>[0];
   onOpenSettings?: () => void;
   onSettingsEvent?: (channel: string, payload: unknown) => void;
   onStartupChanged?: () => void;
@@ -126,14 +124,18 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   let keyTestUntil = 0;
   let endMedia: (() => void) | null = null;
   const dir = app.getPath('userData');
-  const store = new ConfigStore(path.join(dir, 'flow-config.json'));
+  const {store,memory,history,usage,capture:ownerAt,requireLease,storageStatus,clearCache}=createEngineOwnerState(opts.owner,path.join(dir,'flow-device-config-v2.json'));
+  const recordUsageFor=(u:any,lease:any)=>{try{return usage.add(u,lease);}catch{debugLog('private-usage-unavailable',{});return false;}};
+  const trustedFrame=(e:any)=>!!(opts.owner?.isTrustedFrame(e)||(settings&&!settings.isDestroyed()&&e.sender===settings.webContents&&e.senderFrame===settings.webContents.mainFrame));
+  const privateLease=(e:any,revision:unknown)=>{if(!trustedFrame(e))throw Error('Not allowed.');const lease=requireLease();if(revision!==lease.epoch)throw Error('Private storage session changed.');return lease;};
+  const handlePrivate=(channel:string,fn:(lease:any,...args:any[])=>any)=>ipcMain.handle(channel,async(e,revision,...args)=>{const lease=privateLease(e,revision);const result=await fn(lease,...args);requireLease(lease);return result;});
+  const handleTrusted=(channel:string,fn:(...args:any[])=>any)=>ipcMain.handle(channel,(e,...args)=>{if(!trustedFrame(e))throw Error('Not allowed.');return fn(...args);});
+  handleTrusted('owner:revision',()=>opts.owner?.session.revision()??null);
+  handleTrusted('owner:status',storageStatus);
   const mic = new MicCapture();
   // Preload the local audio page only. Permission and capture still require a user action.
   const micWarm = setTimeout(() => mic.warm(), 350);
   micWarm.unref?.();
-  const usage = new UsageStore(path.join(dir, 'usage.json'));
-  const history = new HistoryStore(path.join(dir, 'history.json'));
-  const memory = new MemoryStore(path.join(dir, 'memory.json'));
   const signedIn = () => !!opts.gateway?.isSignedIn();
   const gatewayConfig = (): GatewayClientConfig => {
     if (!opts.gateway || !opts.gateway.isSignedIn()) {
@@ -170,7 +172,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   let previousRelease: Promise<void> | undefined;
   const newStt = () => {
     const owner = account;
-    return new SttSession(
+    const lease=ownerAt();
+    const stt = new SttSession(
       async (handlers, signal) => {
         await previousRelease;
         if (owner !== account) throw Object.assign(new Error(SIGN_IN_MSG), { status: 401 });
@@ -185,12 +188,14 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       },
       { connectTimeoutMs: 12_000, onRelease: (release: Promise<void>) => { previousRelease = release; } },
     );
+    (stt as any).ownerLease=lease;return stt;
   };
   let chatVoice: any = null;
   let debugStt: any = null;
   // Live Voice owns the microphone and the speaker while a call is on. Dictation and chat dictation cannot start.
   let liveVoice: any = null;
   const processVoice = async (transcript: string, event: string, appId?: string, title?: string, serverCleaned?: any, signal?: AbortSignal) => {
+    const lease=ownerAt();
     let fallback = false;
     const result = await processTranscript(transcript, {
       signal,
@@ -198,8 +203,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       appId,
       context: { app: appId, title },
       serverCleaned,
-      onGatewayUsage: (u: { inputTokens: number; outputTokens: number }) => usage.add(u),
-      client: cleanupClient('flow_cleanup', (u) => usage.add(u)),
+      onGatewayUsage: (u: { inputTokens: number; outputTokens: number }) => recordUsageFor(u,lease),
+      client: cleanupClient('flow_cleanup', (u) => recordUsageFor(u,lease)),
       onError: (error: any) => {
         fallback = true;
         debugLog(event, {
@@ -271,7 +276,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   }
 
   const watcher = new ReminderWatcher(
-    () => memory.get(),
+    () => {try{return memory.get();}catch{return {notes:[],reminders:[]};}},
     () => new Date(),
     (fresh: any[]) => {
       debugLog('reminder-due', { count: fresh.length });
@@ -292,9 +297,6 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     opts.onSettingsEvent?.('mic:level', v);
     if (settings && !settings.isDestroyed()) settings.webContents.send('mic:level', v);
   };
-  if (!store.get().app.guideDismissed && (history.list().length > 0 || usage.current().totals.dictations > 0)) {
-    store.update((c: any) => (c.app.guideDismissed = true));
-  }
   const answers: any = new AnswerWindow(() => overlay.anchor(), {
     queue: () =>
       watcher.due().map((r: any) => ({
@@ -302,13 +304,13 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
         text: r.text,
         when: formatWhen(new Date(r.snoozedUntil ?? r.due), new Date()),
       })),
-    done: (id: string) => memory.set(clearReminder(memory.get(), id, new Date())),
-    snooze: (id: string) => memory.set(snoozeReminder(memory.get(), id, new Date(), 10)),
+    done: (id: string) => {const lease=requireLease();memory.set(clearReminder(memory.get(lease),id,new Date()),lease);},
+    snooze: (id: string) => {const lease=requireLease();memory.set(snoozeReminder(memory.get(lease),id,new Date(),10),lease);},
   }, () => !liveVoice && !chatVoice && !debugStt && dictation.state==='idle');
   // Load the answer card while the app is idle, so the first answer shows at once.
   setTimeout(() => answers.warm(), 2000).unref?.();
   const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
-  const inserter = new Inserter();
+  const inserter = new Inserter(()=>{const generation=account;return ()=>generation===account&&signedIn();});
   let status = { state: 'hidden', canCopy: false, canRetry: false };
   const showStatus = (s: any) => {
     status = { ...s, canCopy: Boolean(dictation.canCopy), canRetry: Boolean(dictation.recovery) };
@@ -327,20 +329,21 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     newStt,
     foregroundWindowId,
     activeApp: async () => {
+      const lease=ownerAt(),generation=account;
       const id = await activeAppId();
-      if (id && store.get().app.recentApps[0] !== id)
-        store.update((c: any) => (c.app.recentApps = rememberApp(c.app.recentApps, id)));
+      if(generation!==account)return '';
+      if (lease&&opts.owner?.session.isCurrent(lease)&&id&&store.get(lease).app.recentApps[0]!==id)try{store.update((c:any)=>(c.app.recentApps=rememberApp(c.app.recentApps,id)),lease);}catch{}
       return id;
     },
-    command: (selection: string, instruction: string, _app: string, rejected: (reason: string) => void) =>
-      editSelection(selection, instruction, {
+    command: (selection: string, instruction: string, _app: string, rejected: (reason: string) => void) => {
+      const lease=ownerAt();return editSelection(selection, instruction, {
         config: store.get(),
-        client: cleanupClient('flow_command', (u) => usage.add(u)),
+        client: cleanupClient('flow_command', (u) => recordUsageFor(u,lease)),
         onError: (e: unknown) => debugLog('command-error', { kind: classifyError(e) }),
         onReject: (reason: string) => { rejected(reason); debugLog('command-reject', { reason }); },
-      }),
+      });},
     ask: async (question: string) => {
-      const owner = account;
+      const owner = account,lease=ownerAt();
       const askController = new AbortController();
       askAbort = askController;
       const ownerSignal = AbortSignal.any([requests.signal, askController.signal]);
@@ -354,22 +357,24 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       };
       if (opts.runQuickAsk && asksForConnectedTool(question)) return delegate();
       const now = new Date();
-      const m = memory.get();
+      let m;try{m=memory.get(lease);}catch{return 'Private notes are locked because secure storage could not be read.';}
       const result = await askFlow(
         question,
-        { now, notes: m.notes, reminders: m.reminders, useNotes: store.get().app.askUsesNotes },
+        { now, notes: m.notes, reminders: m.reminders, useNotes: !!lease&&store.get(lease).app.askUsesNotes },
         {
           config: store.get(),
           allowToolRoute: Boolean(opts.runQuickAsk && opts.quickAskToolsAvailable?.()),
           signal: ownerSignal,
-          client: cleanupClient('flow_ask', (u) => usage.add(u)),
+          client: cleanupClient('flow_ask', (u) => recordUsageFor(u,lease)),
           onError: (e: unknown) => debugLog('ask-error', { kind: classifyError(e) }),
         },
       );
       if (!result || account !== owner || ownerSignal.aborted) return null;
       if (result.kind === 'use_tools') return delegate();
-      const done = applyAskResult(memory.get(), result, now, randomUUID);
-      memory.set(done.memory);
+      if(lease&&!opts.owner?.session.isCurrent(lease))return null;
+      const currentMemory=memory.get(lease);
+      const done=applyAskResult(currentMemory,result,now,randomUUID);
+      if(done.memory!==currentMemory){if(!lease)return 'Private notes are locked until your account identity is verified.';memory.set(done.memory,lease);}
       debugLog('ask-action', { action: result.kind });
       return done.message;
       } finally { if (askAbort === askController) askAbort = null; }
@@ -380,7 +385,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       else answers.show(question, answer);
     },
     speak: (text: string) => speak(text),
-    lastSaved: () => history.list()[0]?.text,
+    lastSaved: () => {try{return history.list()[0]?.text;}catch{return undefined;}},
     activeTitle: async () => (store.get().app.useWindowContext ? activeWindowTitle() : void 0),
     process: (transcript: string, appId?: string, title?: string, serverCleaned?: any, signal?: AbortSignal) =>
       processVoice(transcript, 'cleanup-error', appId, title, serverCleaned, signal),
@@ -393,13 +398,13 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     },
     log: debugLog,
     now: Date.now,
-    recordUsage: (u: any) => usage.add(u),
+    recordUsage: (u:any,lease:any)=>recordUsageFor(u,lease),
     cue: (kind: string) => {
       if (store.get().app.soundCues) mic.cue(kind);
     },
     media: restoreOnQuit(ducking(() => store.get().app.muteWhileDictating)),
-    recordHistory: (e: any) => {
-      if (store.get().app.keepHistory) history.add(e.text, e.app);
+    recordHistory: (e:any,lease:any) => {
+      if(lease&&opts.owner?.session.isCurrent(lease)&&store.get(lease).app.keepHistory)history.add(e.text,e.app,lease);
     },
     describeError: describeError,
   });
@@ -408,10 +413,10 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     try { await clipboard.writeText(dictation.lastText); return true; }
     catch { return false; }
   };
-  ipcMain.handle('dictation:status', () => status);
-  ipcMain.handle('dictation:copy-last', copyLast);
-  ipcMain.handle('dictation:retry-last', () => signedIn() ? dictation.retryLast() : { ok: false, error: SIGN_IN_MSG });
-  ipcMain.handle('dictation:discard-retry', () => {
+  handleTrusted('dictation:status',()=>signedIn()?status:{state:'hidden',canCopy:false,canRetry:false});
+  handlePrivate('dictation:copy-last', (_lease)=>copyLast());
+  handlePrivate('dictation:retry-last',()=>signedIn()?dictation.retryLast():{ok:false,error:SIGN_IN_MSG});
+  handlePrivate('dictation:discard-retry', () => {
     if (dictation.recovery) {
       dictation.discardRetry();
       showStatus({ state: 'hidden' });
@@ -424,11 +429,11 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     if (liveVoice && !liveVoice.stopped) {
       // The call cannot continue without its microphone. Release the speaker too, then tell the owner.
       const message = describeError(error, 'mic');
-      void stopLiveVoice().then(() => opts.onLiveVoiceFailure?.(message));
+      const generation=account;void stopLiveVoice().then(()=>{if(account===generation)opts.onLiveVoiceFailure?.(message);});
     } else if (chatVoice && !chatVoice.stopping) {
       chatVoice.interrupted = true;
       opts.onChatVoiceStopping?.();
-      void stopChatVoice().then(result => opts.onChatVoiceResult?.(result));
+      const generation=account;void stopChatVoice().then(result=>{if(account===generation)opts.onChatVoiceResult?.(result);});
     } else if (debugStt) {
       debugStt.cancel();
     } else {
@@ -452,9 +457,9 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   screen.on('display-added', reassert);
   screen.on('display-removed', reassert);
   screen.on('display-metrics-changed', reassert);
-  watcher.start();
+  if(ownerAt())watcher.start();
 
-  ipcMain.handle('debug:record', async (_e, seconds: number) => {
+  handlePrivate('debug:record', async (_lease,seconds:number) => {
     if (dictation.state !== 'idle' || chatVoice || debugStt || liveVoice) return { ok: false, error: 'Busy' };
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
     if (isMicMuted()) return { ok: false, error: 'Microphone is muted. Unmute it in Windows settings.' };
@@ -476,41 +481,41 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       if (debugStt === stt) debugStt = null;
     }
   });
-  ipcMain.handle('memory:get', () => memory.get());
-  ipcMain.handle('memory:remove-note', (_e, id: unknown) => {
-    if (typeof id === 'string') memory.set(removeNote(memory.get(), id));
-    return memory.get();
+  handlePrivate('memory:get',lease=>memory.get(lease));
+  handlePrivate('memory:remove-note',(lease,id:unknown)=>{
+    if(typeof id==='string')memory.set(removeNote(memory.get(lease),id),lease);
+    return memory.get(lease);
   });
-  ipcMain.handle('memory:remove-reminder', (_e, id: unknown) => {
-    if (typeof id === 'string') memory.set(removeReminder(memory.get(), id));
-    return memory.get();
+  handlePrivate('memory:remove-reminder',(lease,id:unknown)=>{
+    if(typeof id==='string')memory.set(removeReminder(memory.get(lease),id),lease);
+    return memory.get(lease);
   });
-  ipcMain.handle('history:list', (_e, query: unknown) =>
-    history.list(typeof query === 'string' ? query : ''),
+  handlePrivate('history:list',(lease,query:unknown)=>
+    history.list(typeof query==='string'?query.slice(0,1000):'',lease),
   );
-  ipcMain.handle('history:copy', async (_e, id: unknown) => {
-    const e = typeof id === 'string' ? history.get(id) : void 0;
-    if (e) await clipboard.writeText(e.text);
+  handlePrivate('history:copy',async(lease,id:unknown)=>{
+    const e=typeof id==='string'?history.get(id,lease):void 0;
+    requireLease(lease);if(e)await clipboard.writeText(e.text);
     return !!e;
   });
-  ipcMain.handle('history:remove', (_e, id: unknown) => {
-    if (typeof id === 'string') history.remove(id);
+  handlePrivate('history:remove',(lease,id:unknown)=>{
+    if(typeof id==='string')history.remove(id,lease);
   });
-  ipcMain.handle('history:clear', () => history.clear());
-  ipcMain.handle('history:correct', (_e, id: unknown, text: unknown) => {
-    const entry = typeof id === 'string' ? history.get(id) : void 0;
+  handlePrivate('history:clear',lease=>history.clear(lease));
+  handlePrivate('history:correct',(lease,id:unknown,text:unknown)=>{
+    const entry=typeof id==='string'?history.get(id,lease):void 0;
     if (!entry || typeof text !== 'string' || !text.trim()) return [];
     const before = entry.text;
-    history.update(entry.id, text);
-    return learnTerms(before, text, store.get().dictionary.map((d: any) => d.term));
+    history.update(entry.id,text,lease);
+    return learnTerms(before,text,store.get(lease,true).dictionary.map((d: any) => d.term));
   });
   ipcMain.handle('cue:test', () => {
     mic.cue('start');
     setTimeout(() => mic.cue('stop'), 700);
   });
-  ipcMain.handle('usage:get', () => {
-    const { month, totals } = usage.current();
-    return { month, totals, cost: estimateCost(totals, store.get().app.sttUsdPerHour) };
+  handlePrivate('usage:get',lease=>{
+    const {month,totals}=usage.current(lease);
+    return {month,totals,cost:estimateCost(totals,store.get(lease).app.sttUsdPerHour),source:'local-device-estimate'};
   });
   const view = () => ({
     app: {
@@ -520,16 +525,20 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     },
     hotkeys: HOTKEYS,
     signedIn: signedIn(),
+    privateStorage:storageStatus(),
     packaged: app.isPackaged,
   });
-  ipcMain.handle('settings:get', view);
-  ipcMain.handle('settings:set', (_e, patch: any) => {
-    store.update((c: any) => {
-      Object.assign(c.app, patch);
+  const checkDeviceRevision=(revision:unknown)=>{const lease=ownerAt();if(revision!==(lease?.epoch??null))throw Error('Settings session changed.');return lease;};
+  handleTrusted('settings:get',(revision:unknown)=>{checkDeviceRevision(revision);clearCache();return view();});
+  handleTrusted('settings:set',(revision:unknown,patch:any)=>{
+    if(!patch||typeof patch!=='object'||Array.isArray(patch))throw Error('Invalid settings.');
+    const lease=checkDeviceRevision(revision);
+    store.update((c:any)=>{
+      for(const key of Object.keys(patch))if(Object.hasOwn(c.app,key))c.app[key]=patch[key];
       if (!isPreset(c.app.hotkey)) c.app.hotkey = parseCombo(c.app.hotkey, KEY_CODES)?.label ?? '';
       const ask = parseCombo(c.app.askHotkey, KEY_CODES);
       c.app.askHotkey = ask && ask.label !== c.app.hotkey ? ask.label : '';
-    });
+    },lease);
     if (typeof patch.autostart === 'boolean' && app.isPackaged) {
       app.setLoginItemSettings({ openAtLogin: store.get().app.autostart, path: process.execPath });
       opts.onStartupChanged?.();
@@ -538,8 +547,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     return view();
   });
   ipcMain.handle('mics:list', () => mic.listDevices());
-  const personal = () => {
-    const c = store.get();
+  const personal = (lease:any) => {
+    const c = store.get(lease,true);
     return {
       dictionary: c.dictionary,
       appTones: c.appTones,
@@ -553,8 +562,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       recentApps: c.app.recentApps,
     };
   };
-  ipcMain.handle('personal:get', personal);
-  ipcMain.handle('personal:set', (_e, patch: any) => {
+  handlePrivate('personal:get',lease=>personal(lease));
+  handlePrivate('personal:set',(lease,patch:any)=>{
     store.update((c: any) => {
       if (patch.dictionary) c.dictionary = patch.dictionary;
       if (patch.appTones) c.appTones = patch.appTones;
@@ -565,30 +574,30 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       if (typeof patch.smartFormatting === 'boolean') c.smartFormatting = patch.smartFormatting;
       if (patch.snippets) c.snippets = patch.snippets;
       if (typeof patch.style === 'string') c.style = patch.style;
-    });
-    return personal();
+    },lease);
+    return personal(lease);
   });
-  ipcMain.handle('style:learn', async (_e, samples: unknown) => {
+  handlePrivate('style:learn',async(lease,samples:unknown)=>{
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
     if (!Array.isArray(samples) || samples.some((s) => typeof s !== 'string'))
       return { ok: false, error: 'Add at least one writing sample.' };
     try {
       const client = cleanupClient('flow_cleanup');
-      return { ok: true, style: await summarizeStyle(samples, client) };
+      const style=await summarizeStyle(samples,client);requireLease(lease);return {ok:true,style};
     } catch (e) {
       return { ok: false, error: classifyError(e) === 'other' ? errText(e) : describeError(e) };
     }
   });
-  ipcMain.handle('personal:export', async () => {
+  handlePrivate('personal:export',async(lease)=>{
     const r = await dialog.showSaveDialog({
       defaultPath: 'flow-personalization.json',
       filters: [{ name: 'JSON', extensions: ['json'] }],
     });
     if (r.canceled || !r.filePath) return { ok: false };
-    await writeFile(r.filePath, JSON.stringify(exportPersonalization(store.get()), null, 2));
+    requireLease(lease);await writeFile(r.filePath,JSON.stringify(exportPersonalization(store.get(lease,true)),null,2));
     return { ok: true };
   });
-  ipcMain.handle('personal:import', async () => {
+  handlePrivate('personal:import',async(lease)=>{
     const r = await dialog.showOpenDialog({
       properties: ['openFile'],
       filters: [{ name: 'JSON', extensions: ['json'] }],
@@ -597,9 +606,10 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     if (r.canceled || !file) return { ok: false };
     try {
       if ((await stat(file)).size > 1e6) throw new Error('File is too large.');
-      const next = importPersonalization(store.get(), JSON.parse(await readFile(file, 'utf8')));
-      store.update((c: any) => Object.assign(c, { ...next, app: c.app, models: c.models }));
-      return { ok: true, personal: personal() };
+      const raw=JSON.parse(await readFile(file,'utf8'));requireLease(lease);
+      const next=importPersonalization(store.get(lease,true),raw);
+      store.update((c:any)=>Object.assign(c,{...next,app:c.app,models:c.models}),lease);
+      return {ok:true,personal:personal(lease)};
     } catch (e) {
       return { ok: false, error: errText(e) };
     }
@@ -713,11 +723,11 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       meter.push(chunk);
       stt.pushAudio(chunk);
     }, store.get().app.micDeviceId || void 0);
-    const active: any = (chatVoice = { stt, meter, starting, owner: account });
+    const active: any = (chatVoice = { stt, meter, starting, owner: account, lease:ownerAt() });
     active.timer = setTimeout(() => {
       if (chatVoice !== active || active.stopping) return;
       opts.onChatVoiceStopping?.();
-      void stopChatVoice().then(result => opts.onChatVoiceResult?.(result));
+      const generation=account;void stopChatVoice().then(result=>{if(account===generation)opts.onChatVoiceResult?.(result);});
     }, 290000);
     active.timer.unref?.();
     try {
@@ -760,7 +770,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
         const system = cleanupSystemFor(store.get(), undefined, undefined, active.stt.interim ? '' : active.stt.finals.trim());
         const r = await active.stt.finish(system ? { cleanup: { system } } : {});
         if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
-        try { usage.add({ audioSeconds: r.audioSeconds, dictations: 1 }); } catch { debugLog('usage-write-error', {}); }
+        try { recordUsageFor({audioSeconds:r.audioSeconds,dictations:1},active.lease); } catch { debugLog('usage-write-error', {}); }
         debugLog('chat-voice-stt', {
           ms: Date.now() - stoppedAt,
           finalizeMs: r.finalizeMs,
@@ -794,8 +804,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
         debugLog('chat-voice-cleanup', { ms: Date.now() - cleanupAt, total: Date.now() - stoppedAt });
         const outText = processed.kind === 'insert' ? processed.text : r.text;
         if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
-        if (store.get().app.keepHistory && outText.trim()) {
-          try { history.add(outText, 'aimagic-chat'); } catch { debugLog('history-write-error', {}); }
+        if (active.lease&&opts.owner?.session.isCurrent(active.lease)&&store.get(active.lease).app.keepHistory&&outText.trim()) {
+          try { history.add(outText,'aimagic-chat',active.lease); } catch { debugLog('history-write-error', {}); }
         }
         return { ok: true, text: outText, ...(processed.fallback || fallback ? { warning: 'Check the draft. Cleanup was unavailable.' } : {}) };
       } catch (e) {
@@ -867,6 +877,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
 
   const resetSession = () => {
     account++;
+    clearCache();watcher.reset();answers.resetOwner();inserter.resetOwner?.();overlay.refreshPending();
+    if(settings&&!settings.isDestroyed()){settings.destroy();settings=null;}
     void stopLiveVoice();
     requests.abort();
     askAbort?.abort();
@@ -896,13 +908,15 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   return {
     openSettings,
     resetSession,
+    refreshOwner:()=>{if(ownerAt())watcher.start();else watcher.reset();overlay.refreshPending();},
     isSignedIn: signedIn,
-    recordUsage: (u: any) => usage.add(u),
+    recordUsage: (u:any,lease:any)=>recordUsageFor(u,lease),
     getUsageSummary: () => {
-      const { month, totals } = usage.current();
+      const lease=requireLease();const {month,totals}=usage.current(lease);
       return {
         month,
         totals,
+        source:'local-device-estimate',
         cost: estimateCost(totals, store.get().app.sttUsdPerHour),
         model: store.get().models.cleanup,
         sttModel: store.get().models.stt,
@@ -935,6 +949,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     getChatVoiceText: () => (chatVoice && !chatVoice.stopping ? String(chatVoice.stt.text || '') : ''),
     stop: () => {
       clearTimeout(micWarm);
+      clearCache();watcher.reset();answers.resetOwner();inserter.resetOwner?.();
       account++;
       requests.abort();
       clearTimeout(chatVoice?.timer);
