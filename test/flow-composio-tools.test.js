@@ -414,16 +414,17 @@ test('unknown action (metadata unavailable) needs approval and is never trusted'
   assert.equal(t.executes().every((e) => e.body.trustedVersion === undefined), true);
 });
 
-test('quota error: nothing changed, no unknown status', async () => {
+test('ambiguous provider quota after transmission preserves an uncertain fence', async () => {
   const t = setup({ executeError: err(429, 'COMPOSIO_LIMIT') });
   await search(t);
   const p = propose(t, 'c1', REPLY, { thread_id: 't', message_body: 'x' });
   await t.flush();
   t.click('approved');
   const res = await p;
-  assert.equal(res.status, 'error');
+  assert.equal(res.status, 'unknown');
   assert.equal(res.reason, 'quota');
-  assert.match(res.message, /Nothing was changed/);
+  assert.equal(res.verification.autoReplayAllowed,false);
+  assert.match(res.message, /non-delivery was not confirmed/);
   assert.equal(t.executes().length, 1);
 });
 

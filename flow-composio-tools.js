@@ -385,6 +385,35 @@ const sha256Text = (v) => createHash('sha256').update(String(v ?? ''), 'utf8').d
 const normEmailField = (v) => typeof v === 'string' ? v.trim().toLowerCase() : '';
 const draftIdValue = value => typeof value==='string'&&/^[A-Za-z0-9_-]{1,160}$/.test(value)?value:null;
 const cloneJson=value=>JSON.parse(JSON.stringify(value));
+// These fingerprints only deny duplicate transmissions. They never modify
+// the exact approved payload, grant access, or authorize a new send.
+function normalizedMailboxes(value){
+  const values=Array.isArray(value)?value.flatMap(normalizedMailboxes):typeof value==='string'?value.split(/[;,]/).map(piece=>{
+    const mailbox=piece.match(/<([^<>]+)>/)?.[1]??piece;
+    return mailbox.trim().toLowerCase();
+  }):[];
+  return [...new Set(values.filter(Boolean))].sort();
+}
+function normalizedMessageFingerprints(args){
+  const primary=normalizedMailboxes([args?.recipient_email,args?.to,args?.recipient,args?.recipients]);
+  const recipients=normalizedMailboxes([primary,args?.cc,args?.bcc,args?.extra_recipients,args?.extraRecipients]);
+  const subject=String(args?.subject??'').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
+  const body=args?.body??args?.message_body??args?.messageBody??args?.text??'';
+  const bodyHash=hashArgs(typeof body==='string'?body.normalize('NFC').replace(/\r\n?/g,'\n').replace(/[ \t]+$/gm,'').trim():body);
+  // The primary-recipient key conservatively catches additional/optional
+  // recipient changes; the all-recipient key catches moved alias roles.
+  return [hashArgs([primary.length?primary:recipients,subject,bodyHash]),hashArgs([recipients,subject,bodyHash])];
+}
+function brokerConfirmedNotDispatched(err){
+  // Exact broker preflight codes only. HTTP status alone is insufficient:
+  // COMPOSIO_LIMIT and COMPOSIO_ACTION_REJECTED can also wrap provider calls.
+  const status=Number(err?.status),code=String(err?.code||'');
+  return err?.preAdmissionConcurrent===true||err?.preAdmissionStarting===true||
+    status===409&&['COMPOSIO_REVIEW_REQUIRED','COMPOSIO_CONNECTION_REQUIRED'].includes(code)||
+    status===403&&['COMPOSIO_ACCOUNT_SCOPE_MISMATCH','COMPOSIO_ACCOUNT_MISMATCH'].includes(code)||
+    status===400&&code==='COMPOSIO_ACCOUNT_OVERRIDE_FORBIDDEN'||
+    status===503&&['COMPOSIO_UNAVAILABLE','COMPOSIO_SESSION_PENDING','COMPOSIO_SESSION_UNCONFIRMED'].includes(code);
+}
 const extractDraftFields = args => {
   const to=args?.recipient_email??args?.to??'';
   const cc=args?.cc??null,bcc=args?.bcc??null;
@@ -393,7 +422,7 @@ const extractDraftFields = args => {
   // Aliases must never disagree or silently introduce another recipient.
   const aliasConflict=Object.hasOwn(args||{},'recipient_email')&&Object.hasOwn(args||{},'to')&&hashArgs(args.recipient_email)!==hashArgs(args.to)||
     Object.hasOwn(args||{},'draft_id')&&Object.hasOwn(args||{},'draftId')&&args.draft_id!==args.draftId;
-  return {draftId:draftIdValue(args?.draft_id??args?.draftId),to,cc,bcc,subject,bodyHash:hashArgs(body),legacyBodyHash:typeof body==='string'?sha256Text(body):'',extras,aliasConflict};
+  return {draftId:draftIdValue(args?.draft_id??args?.draftId),to,cc,bcc,subject,bodyHash:hashArgs(body),legacyBodyHash:typeof body==='string'?sha256Text(body):'',normalizedFingerprints:normalizedMessageFingerprints(args),extras,aliasConflict};
 };
 const extractReturnedDraftId = data => {
   // Only a completed exact draft-create action can supply this identifier;
@@ -417,7 +446,7 @@ function createReviewedDraftStore({ store = null, ttlMs = DRAFT_TTL_MS, now = Da
     if(raw===null||!store&&raw===undefined)return null;
     if(!isPlainObject(raw)||raw.account!==String(account)||!Number.isFinite(raw.expiresAt))throw Error('Reviewed draft storage is invalid.');
     if(now()>raw.expiresAt){remove(key);return null;}
-    if(raw.bindingVersion!==2||typeof raw.schemaVersion!=='string'||!raw.schemaVersion||
+    if(raw.bindingVersion!==3||!Array.isArray(raw.normalizedFingerprints)||raw.normalizedFingerprints.length!==2||raw.normalizedFingerprints.some(v=>typeof v!=='string'||!/^[a-f0-9]{64}$/.test(v))||typeof raw.schemaVersion!=='string'||!raw.schemaVersion||
        !isPlainObject(raw.extras)||typeof raw.bodyHash!=='string'||!Object.hasOwn(raw,'to')||
        !Object.hasOwn(raw,'cc')||!Object.hasOwn(raw,'bcc')||!Object.hasOwn(raw,'subject')||
        !(raw.draftId===null||draftIdValue(raw.draftId)))throw Error('Reviewed draft binding is unavailable or invalid.');
@@ -427,8 +456,8 @@ function createReviewedDraftStore({ store = null, ttlMs = DRAFT_TTL_MS, now = Da
     if(!account||!conversationId||!isPlainObject(args)||!schemaVersion)throw Error('Invalid reviewed draft scope.');
     const fields=extractDraftFields(args);
     if(fields.aliasConflict)throw Error('Conflicting reviewed draft aliases.');
-    const record=cloneJson({bindingVersion:2,draftId:draftIdValue(draftId),to:fields.to,cc:fields.cc,bcc:fields.bcc,
-      subject:fields.subject,bodyHash:fields.bodyHash,legacyBodyHash:fields.legacyBodyHash,extras:fields.extras,account:String(account),schemaVersion:String(schemaVersion),expiresAt:now()+ttlMs});
+    const record=cloneJson({bindingVersion:3,draftId:draftIdValue(draftId),to:fields.to,cc:fields.cc,bcc:fields.bcc,
+      subject:fields.subject,bodyHash:fields.bodyHash,legacyBodyHash:fields.legacyBodyHash,normalizedFingerprints:fields.normalizedFingerprints,extras:fields.extras,account:String(account),schemaVersion:String(schemaVersion),expiresAt:now()+ttlMs});
     const key=keyOf(account,conversationId);
     if(store){store.put(key,record);const confirmed=read(account,conversationId);if(!confirmed||hashArgs(confirmed)!==hashArgs(record))throw Error('Reviewed draft was not durably saved.');}
     else{memory.set(key,record);while(memory.size>64)memory.delete(memory.keys().next().value);}
@@ -503,12 +532,17 @@ function createWriteAttemptFence({store=null,ttlMs=WRITE_FENCE_TTL_MS,now=Date.n
     const contentKey=hashArgs(['write-fence-v2',String(account||''),'mail-content',fields.to,fields.cc,fields.bcc,fields.subject,fields.bodyHash,fields.extras]);
     const keys=GMAIL_DRAFT_SEND.has(tool)?[contentKey]:[hashArgs(['write-fence-v2',String(account||''),tool,exactArgs])];
     if(boundDraft?.draftId)keys.push(hashArgs(['write-fence-v2',String(account||''),'draft-id',boundDraft.draftId]));
+    const normalized=fields.normalizedFingerprints||normalizedMessageFingerprints(exactArgs);
+    const family=tool.startsWith('GMAIL_REPLY')?'reply':tool.startsWith('GMAIL_FORWARD')?'forward':'mail';
+    const sourceId=family==='mail'?'':String(exactArgs?.thread_id??exactArgs?.threadId??exactArgs?.message_id??exactArgs?.messageId??'').trim();
+    const secondary=[...new Set(normalized.map(fingerprint=>hashArgs(['write-fence-v3',String(account||''),family,sourceId,fingerprint])))];
+    keys.push(...secondary);
     const legacy=[legacyKey(info)];
     if(boundDraft){
       legacy.push(hashArgs(['write-fence',String(account||''),'GMAIL_SEND_EMAIL',normEmailField(boundDraft.to),String(boundDraft.subject??'').trim().slice(0,160),boundDraft.legacyBodyHash||'']));
       if(boundDraft.draftId)legacy.push(hashArgs(['write-fence',String(account||''),'GMAIL_SEND_DRAFT',boundDraft.draftId,'','']));
     }
-    return {keys:[...new Set(keys)],legacy:[...new Set(legacy)]};
+    return {keys:[...new Set(keys)],legacy:[...new Set(legacy)],secondary};
   }
   function actionKeyFor(info){return keysFor(info).keys[0];}
   function remove(key){
@@ -531,11 +565,11 @@ function createWriteAttemptFence({store=null,ttlMs=WRITE_FENCE_TTL_MS,now=Date.n
   }
   function check(info){
     if(!info.account||!info.tool)throw Error('Missing write-fence scope.');
-    const {keys,legacy}=keysFor(info);
+    const {keys,legacy,secondary}=keysFor(info);
     for(const key of [...keys,...legacy]){
       const rec=load(key);
       if(rec&&rec.account!==String(info.account))throw Error('Write fence account mismatch.');
-      if(rec)return rec;
+      if(rec)return {...rec,nearDuplicate:secondary.includes(key)||legacy.includes(key)};
     }
     return null;
   }
@@ -938,7 +972,8 @@ function createComposioTools({
       if(transmission&&!isUserRequestCurrent())return finish(notRun('cancelled','The current email request changed. Nothing was sent.'),'cancelled',toolkit);
       const fenceInfo={account,chatId,tool,exactArgs,boundDraft};
       const fenced=entry=>finish(envelope({status:'not_run',reason:'write_fenced',verification:fence.verificationFor(entry),
-        message:entry.status==='done'?'A recent send with these details was confirmed. No duplicate was sent. Check Sent before requesting a distinct new action.':
+        message:entry.status==='done'?(entry.nearDuplicate?'A similar recent send was confirmed. Verify Sent before requesting a distinct newly reviewed action. No duplicate was sent.':'A recent send with these details was confirmed. No duplicate was sent. Check Sent before requesting a distinct new action.'):
+
           'A recent send attempt with these details has an unconfirmed outcome. Check Sent or Drafts before trying again; automatic replay is blocked.'}),'write_fenced',toolkit);
       if(transmission){
         let existing;try{existing=fence.check(fenceInfo);}catch{return storageBlocked();}
@@ -1098,6 +1133,7 @@ function createComposioTools({
           method: 'POST',
           body: { tool, arguments: exactArgs, ...((decision.automatic===true||comparisonRead)&&readConnectionMarker&&{readConnectionMarker}) },
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+          ...(transmission&&{noAuthRetry:true}),
         });
         if (!ownerStillValid()) {
           const entry = settleFence('unknown');
@@ -1161,12 +1197,18 @@ function createComposioTools({
       } catch (err) {
         const f = classifyFailure(err);
         if(!dispatchStarted)return storageBlocked();
-        if (f.kind === 'review_required' && attempt === 0) {
+        const definitelyNotDispatched=!sendClaim||brokerConfirmedNotDispatched(err);
+        if (f.kind === 'review_required' && attempt === 0 && definitelyNotDispatched) {
           if(sendClaim&&settleFence('release'))return storageBlocked();
           // A changed version or explicit server review requires a fresh
           // manual card. Never auto-approve the retry.
           try { meta = await readMeta(tool, signal); } catch { meta = { known: false, version: null, readOnly: false, verifiedRead: false, verifiedWrite: false }; }
           continue;
+        }
+        if(sendClaim&&!definitelyNotDispatched){
+          const entry=settleFence('unknown')||sendClaim;
+          return finish(envelope({status:'unknown',reason:f.kind,verification:fence.verificationFor(entry),
+            message:'Status unknown. The send request returned an error, but non-delivery was not confirmed. Check Sent or Drafts before requesting any new send. Automatic replay is blocked.'}),'status_unknown',toolkit);
         }
         if (f.ran === false) {
           settleFence('release');

@@ -468,7 +468,7 @@ const composioTools = createComposioTools({
   draftStore: reviewedDraftStore,
   writeFence: writeAttemptFence,
   record: (entry) => { composioStats.push({ ...entry, at: Date.now() }); if (composioStats.length > 100) composioStats.shift(); },
-  request: async (apiPath, { method, body, signal } = {}) => {
+  request: async (apiPath, { method, body, signal, noAuthRetry=false } = {}) => {
     const auth = requireSignedInGatewayAuth();
     return requestFlowApi({
       gatewayUrl: auth.gatewayUrl,
@@ -477,7 +477,7 @@ const composioTools = createComposioTools({
       method,
       body,
       signal,
-      onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
+      onUnauthorizedRefresh: noAuthRetry?undefined:auth.onUnauthorizedRefresh,
     });
   },
 });

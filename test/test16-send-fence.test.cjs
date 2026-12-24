@@ -10,7 +10,7 @@ const inputSchema={type:'object',properties:{recipient_email:str,subject:str,bod
 const draftSchema={type:'object',properties:{draft_id:str,user_id:str},required:['draft_id']};
 const adapter=()=>{const map=new Map();return {map,get:key=>map.get(key)??null,put:(key,val)=>map.set(key,JSON.parse(JSON.stringify(val))),remove:key=>map.delete(key)};};
 function fixture({draftStore,writeFence,approval,execute,version='v1'}={}){
- const calls=[],cards=[];
+ const calls=[],cards=[],executionOptions=[];
  const tools=createComposioTools({apps:{isDisabled:()=>false},getAccount:()=> 'owner-a',draftStore,writeFence,
   requestApproval:async proof=>{cards.push(proof);return approval?approval(proof):{decision:'approved'};},
   request:async (url,opts)=>{
@@ -19,13 +19,13 @@ function fixture({draftStore,writeFence,approval,execute,version='v1'}={}){
     const tool=new URL('http://local'+url).searchParams.get('tool');
     return {tool,readOnly:false,version:typeof version==='function'?version(tool):version,schemaStatus:'available',inputSchema:tool===SEND_DRAFT?draftSchema:inputSchema};
    }
-   if(url==='/v1/composio/execute'){calls.push(opts.body);return execute?execute(opts.body):{successful:true,resultType:'completed',data:{id:'draft-fixture-id'}};}
+   if(url==='/v1/composio/execute'){calls.push(opts.body);executionOptions.push(opts);return execute?execute(opts.body):{successful:true,resultType:'completed',data:{id:'draft-fixture-id'}};}
    throw Error('Unexpected fixture route');
   }});
  const ctx=(chatId,userRequest='Send an email to recipient@example.test with subject Synthetic and body Fixture.',conversationId=chatId)=>({chatId,userRequest,conversationId,signal:new AbortController().signal});
  const search=()=>tools.handle({id:'search',name:'composio_search',args:{query:'Gmail send email'}},ctx('search'));
  const run=(tool,fields,context)=>tools.handle({id:crypto.randomUUID(),name:'composio_propose_action',args:{tool,arguments:fields}},context);
- return {calls,cards,ctx,search,run};
+ return {calls,cards,ctx,search,run,executionOptions};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
@@ -77,8 +77,9 @@ test('actual strict vault read distinguishes absent/unavailable/corrupt and reta
   assert.equal(restarted.claim(info).ok,false);
   enabled=false;assert.throws(()=>restarted.check(info),/storage/i);enabled=true;
   owner='owner-b';assert.equal(createWriteAttemptFence({store:makeStore()}).check({...info,account:'owner-b'}),null);owner='owner-a';
-  const record=fs.readdirSync(root,{recursive:true}).find(name=>String(name).endsWith('.bin'));
-  fs.writeFileSync(path.join(root,record),Buffer.from('corrupt fixture'));
+  const digest=value=>crypto.createHash('sha256').update(value).digest('hex');
+  const record=path.join(root,digest(owner),'task-'+digest(JSON.stringify([owner,'task','wf:'+claim.entry.actionKey]))+'.bin');
+  fs.writeFileSync(record,Buffer.from('corrupt fixture'));
   const f=fixture({writeFence:createWriteAttemptFence({store:makeStore()})});
   await f.search();const result=await f.run(SEND,args,f.ctx('restart'));
   assert.equal(result.reason,'secure_storage_unavailable');assert.equal(f.calls.length,0);
@@ -147,4 +148,56 @@ test('a superseded manual review never dispatches a send',async()=>{
  const pending=f.run(SEND,args,context);await flush();assert.equal(f.cards.length,1);
  current=false;approve({decision:'approved'});assert.equal((await pending).reason,'cancelled');
  assert.equal(f.calls.length,0);
+});
+
+
+test('normalized secondary claims block case, whitespace, recipient aliases and optional default drift across restart',async()=>{
+ const shared=adapter(),original={recipient_email:'Recipient@Example.Test',subject:'Synthetic  Subject ',body:'Fixture\r\nBody  ',extra_recipients:['CC@Example.Test'],is_html:false};
+ const first=fixture({writeFence:createWriteAttemptFence({store:shared}),execute:()=>{throw new TypeError('connection lost');}});
+ await first.search();
+ assert.equal((await first.run(SEND,original,first.ctx('first'))).status,'unknown');
+ assert.equal(first.executionOptions[0].noAuthRetry,true);
+ const restarted=fixture({writeFence:createWriteAttemptFence({store:shared})});await restarted.search();
+ for(const variant of [
+  {...original,recipient_email:' recipient@example.test ',subject:' synthetic subject',body:'Fixture\nBody',extra_recipients:[' cc@example.test '],include_signature:null},
+  {recipient_email:'recipient@example.test',subject:'Synthetic Subject',body:'Fixture\nBody',extra_recipients:null,is_html:null,include_signature:false},
+  {to:'recipient@example.test',subject:'SYNTHETIC SUBJECT',body:'Fixture\nBody',cc:'cc@example.test'},
+ ]){
+  const result=await restarted.run(SEND,variant,restarted.ctx('near-duplicate'));
+  assert.equal(result.reason,'write_fenced',JSON.stringify(result));
+  assert.equal(result.verification.autoReplayAllowed,false);
+ }
+ assert.equal(restarted.calls.length,0);assert.equal(restarted.cards.length,0);
+ const distinct={...original,body:'Genuinely different content'};
+ assert.equal((await restarted.run(SEND,distinct,restarted.ctx('different'))).status,'done');
+ assert.equal(restarted.cards.length,1);assert.equal(restarted.cards[0].forceManual,true);
+});
+
+test('a near-duplicate confirmed send is not described as an exact match',async()=>{
+ const shared=adapter(),f=fixture({writeFence:createWriteAttemptFence({store:shared})});
+ await f.search();assert.equal((await f.run(SEND,args,f.ctx('original'))).status,'done');
+ const repeat=await f.run(SEND,{...args,recipient_email:' RECIPIENT@EXAMPLE.TEST '},f.ctx('duplicate'));
+ assert.equal(repeat.reason,'write_fenced');assert.match(repeat.message,/similar recent send was confirmed/i);
+ assert.equal(f.calls.length,1);
+});
+
+test('no dispatch replay after ambiguous provider 429, 422, 400 or 401; exact broker preflight may release',async()=>{
+ const failure=(status,code)=>Object.assign(Error('synthetic provider error'),{status,code});
+ for(const [status,code] of [[429,'COMPOSIO_LIMIT'],[422,'COMPOSIO_ACTION_REJECTED'],[400,'GATEWAY_ERROR'],[401,'UNAUTHORIZED'],[403,'FORBIDDEN']]){
+  const shared=adapter(),first=fixture({writeFence:createWriteAttemptFence({store:shared}),execute:()=>{throw failure(status,code);}});
+  await first.search();const result=await first.run(SEND,args,first.ctx('first'));
+  assert.equal(result.status,'unknown',JSON.stringify(result));assert.equal(result.verification.autoReplayAllowed,false);
+  assert.equal(first.executionOptions[0].noAuthRetry,true);
+  const retry=fixture({writeFence:createWriteAttemptFence({store:shared})});await retry.search();
+  assert.equal((await retry.run(SEND,{...args,recipient_email:' RECIPIENT@EXAMPLE.TEST '},retry.ctx('retry'))).reason,'write_fenced');
+  assert.equal(retry.calls.length,0);
+ }
+ const shared=adapter(),first=fixture({writeFence:createWriteAttemptFence({store:shared}),execute:()=>{throw failure(409,'COMPOSIO_CONNECTION_REQUIRED');}});
+ await first.search();const blocked=await first.run(SEND,args,first.ctx('first'));
+ assert.equal(blocked.status,'error');assert.equal(blocked.reason,'connection_required');
+ const fresh=fixture({writeFence:createWriteAttemptFence({store:shared})});await fresh.search();
+ assert.equal((await fresh.run(SEND,args,fresh.ctx('fresh'))).status,'done');
+ assert.equal(fresh.cards.length,1);assert.equal(fresh.cards[0].forceManual,true);
+ const main=fs.readFileSync(path.join(__dirname,'..','main.js'),'utf8');
+ assert.match(main,/onUnauthorizedRefresh: noAuthRetry\?undefined:auth\.onUnauthorizedRefresh/);
 });
