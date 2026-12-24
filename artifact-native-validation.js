@@ -53,6 +53,7 @@ const A='http://schemas.openxmlformats.org/drawingml/2006/main';
 const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const X='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const C='http://schemas.openxmlformats.org/drawingml/2006/chart';
+const relationshipKinds=new Set(['officeDocument','styles','numbering','footnotes','endnotes','settings','theme','fontTable','extended-properties','custom-properties','sharedStrings','worksheet','slideMaster','slide','notesMaster','presProps','viewProps','tableStyles','slideLayout','notesSlide','drawing','chart']);
 const key=(uri,local)=>uri+'|'+local;
 const selected=new Set([
  ...['Default','Override'].map(n=>key(CT,n)),key(REL,'Relationship'),
@@ -71,7 +72,8 @@ function parseXml(bytes,budget){
   const attrs=Object.values(node.attributes);
   requireThat(attrs.length<=100&&attrs.every(a=>a.value.length<=100000));
   // No active field/action, embedded objects, external linking or active controls.
-  requireThat(![key(W,'object'),key(W,'altChunk'),key(W,'instrText'),key(W,'fldSimple'),key(X,'externalReference'),key(X,'definedName')].includes(id));
+  requireThat(![key(W,'object'),key(W,'altChunk'),key(W,'instrText'),key(W,'fldSimple'),key(W,'subDoc'),key(X,'externalReference'),key(X,'definedName'),key(X,'oleObjects'),key(X,'controls'),key(X,'hyperlink'),key(P,'oleObj'),key(P,'control'),key(A,'hlinkClick'),key(A,'hlinkMouseOver')].includes(id));
+  requireThat(!attrs.some(a=>a.local==='action'||a.uri===R&&a.local==='link'));
   if(!root)root=id;
   let item=null;
   if(selected.has(id)){
@@ -131,6 +133,7 @@ function officePackage(bytes,format){
    const path=target.startsWith('/')?posix.normalize(target.slice(1)):posix.normalize(posix.join(posix.dirname(origin),target));
    requireThat(!path.startsWith('../')&&!path.startsWith('/')&&files.has(path));
    const subtype=type.startsWith(R+'/')?type.slice(R.length+1):null;
+   requireThat(type===REL+'/metadata/core-properties'||relationshipKinds.has(subtype));
    if(typeFor[subtype])requireThat(contentType(path)===typeFor[subtype]);
    map.set(id,{type,target:path});
   }
@@ -217,7 +220,7 @@ function verifyPdf(bytes){
   cursor+=line[0].length;
  }
  const trailer=/^trailer\r?\n<<\s*([\s\S]*?)\s*>>\r?\nstartxref/.exec(text.slice(cursor));
- requireThat(trailer&&!/\/(?:Encrypt|Prev|XRefStm)\b/.test(trailer[1])&&Number(/\/Size (\d+)\b/.exec(trailer[1])?.[1])===count);
+ requireThat(trailer&&!/#[0-9A-Fa-f]{2}|\/(?:Encrypt|Prev|XRefStm)\b/.test(trailer[1])&&Number(/\/Size (\d+)\b/.exec(trailer[1])?.[1])===count&&/^trailer\r?\n<<\s*[\s\S]*?\s*>>\r?\nstartxref\r?\n\d+\r?\n%%EOF\s*$/.test(text.slice(cursor)));
  const rootId=Number(/\/Root (\d+) 0 R\b/.exec(trailer[1])?.[1]);requireThat(rootId>0);
  offsets.sort((a,b)=>a.offset-b.offset);const objects=new Map();let expanded=0;
  for(let i=0;i<offsets.length;i++){
@@ -229,13 +232,13 @@ function verifyPdf(bytes){
   // Remove literal/hex strings before scanning PDF names (data literals may
   // contain names). Generated dictionaries use simple PDFKit string escapes.
   const names=header.replace(/\((?:\\[\s\S]|[^\\)])*\)/g,'').replace(/(?<!<)<[0-9A-Fa-f\s]*>(?!>)/g,'');
-  requireThat(!/\/(?:JavaScript|JS|Launch|OpenAction|AA|RichMedia|EmbeddedFile|SubmitForm|ImportData|GoToR|URI|XFA)\b/.test(names));
+  requireThat(!/\/[\w.-]*#[0-9A-Fa-f]{2}|\/(?:JavaScript|JS|Launch|OpenAction|AA|RichMedia|EmbeddedFile|SubmitForm|ImportData|GoToR|URI|XFA|ObjStm|XRef|A)\b/.test(names));
   let body=null;
   if(marker!==-1){
    const length=Number(/\/Length (\d+)\b/.exec(header)?.[1]),begin=start+marker+8;
    requireThat(Number.isSafeInteger(length)&&length>=0&&length<=MAX_PART&&begin+length<next&&text.slice(begin+length,next)==='\nendstream\nendobj\n');
    const data=bytes.subarray(begin,begin+length),filter=/\/Filter\s*\/([A-Za-z0-9]+)/.exec(header)?.[1];
-   requireThat(!filter||filter==='FlateDecode');
+   requireThat(filter==='FlateDecode'||(!filter&&!/\/Filter\b/.test(header)));
    try{body=filter?inflateSync(data,{maxOutputLength:MAX_PART}):data;}catch{fail();}
    expanded+=body.length;requireThat(expanded<=MAX_EXPANDED);
   }

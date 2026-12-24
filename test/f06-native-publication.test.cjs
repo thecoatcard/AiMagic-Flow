@@ -96,3 +96,35 @@ test('restored artifact is tied to its validated byte digest; old or changed rec
  saved.set(card.id,{...old,bytes:Buffer.from([80,75,3,4]).toString('base64')});assert.equal(await fresh().read(card.id),null);
  saved.set(card.id,{...old,previewDigest:'0'.repeat(64)});assert.equal(await fresh().read(card.id),null);
 });
+test('classic PDF generated profile denies escaped action key and unsupported filter array without opening',()=>{
+ const {validateArtifactBytes}=require('../artifact-native-validation');
+ const fixture=(catalogSuffix='',filter='')=>{
+  const objects=[
+   '<<\n/Type /Catalog\n/Pages 2 0 R\n'+catalogSuffix+'\n>>',
+   '<<\n/Type /Pages\n/Count 1\n/Kids [3 0 R]\n>>',
+   '<<\n/Type /Page\n/Parent 2 0 R\n/Contents 4 0 R\n/Resources 5 0 R\n>>',
+   '<<\n/Length 3\n'+filter+'\n>>\nstream\nq Q\nendstream',
+   '<<\n>>'
+  ];
+  let pdf='%PDF-1.3\n';const offsets=[];
+  objects.forEach((obj,i)=>{offsets.push(Buffer.byteLength(pdf,'latin1'));pdf+=(i+1)+' 0 obj\n'+obj+'\nendobj\n';});
+  const xref=Buffer.byteLength(pdf,'latin1');
+  pdf+='xref\n0 6\n0000000000 65535 f \n'+offsets.map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<<\n/Size 6\n/Root 1 0 R\n>>\nstartxref\n'+xref+'\n%%EOF\n';
+  return Buffer.from(pdf,'latin1');
+ };
+ assert.equal(validateArtifactBytes(fixture(),'pdf').pageCount,1);
+ for(const bytes of [fixture('/OpenAction null'),fixture('/Open#41ction null'),fixture('/Type /ObjStm'),fixture('','/Filter [/FlateDecode]')])
+  assert.throws(()=>validateArtifactBytes(bytes,'pdf'),{code:'FLOW_ARTIFACT_NATIVE_INVALID'});
+});
+test('presentation validator rejects an active action tag or unknown internal relationship type',async()=>{
+ const {validateArtifactBytes}=require('../artifact-native-validation'),plan=a.parsePlan(raw('pptx'),'pptx'),good=await a.renderBuffer(plan,'pptx');
+ for(const mutate of [
+  async zip=>{const file='ppt/slides/slide1.xml',text=await zip.file(file).async('string');zip.file(file,text.replace('</p:sld>','<a:hlinkClick action="ppaction://program"/></p:sld>'));},
+  async zip=>{const file='ppt/_rels/presentation.xml.rels',text=await zip.file(file).async('string');zip.file(file,text.replace('/relationships/slideMaster"','/relationships/unverifiedAction"'));}
+ ]){
+  const zip=await JSZip.loadAsync(good);await mutate(zip);
+  assert.throws(()=>validateArtifactBytes(Buffer.alloc(0),'pptx'),{code:'FLOW_ARTIFACT_NATIVE_INVALID'});
+  const bytes=await zip.generateAsync({type:'nodebuffer'});
+  assert.throws(()=>validateArtifactBytes(bytes,'pptx',plan),{code:'FLOW_ARTIFACT_NATIVE_INVALID'});
+ }
+});
