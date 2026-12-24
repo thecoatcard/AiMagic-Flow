@@ -75,6 +75,15 @@ test('absent exact attempt capability fails closed, no legacy link or URL',async
   assert.equal(row.connectReady,false);
 });
 
+test('unavailable trusted scope cannot break otherwise valid catalogue reads',async()=>{
+  const {apps,calls}=setup({connectionAttempts:{getScope:()=>{throw Error('private scope locked')},
+    journal:{read:()=>[],write:()=>{}},requestForScope:async()=>{throw Error('must not call')},openTrustedUrl:async()=>{throw Error('must not open')}}});
+  const page=await apps.page();
+  assert.ok(page.items.length);assert.ok(page.items.every(x=>x.connectReady===false));
+  await assert.rejects(apps.connect('gmail'),{code:'COMPOSIO_CONNECTION_VERIFIER_REQUIRED'});
+  assert.equal(calls.length,1);
+});
+
 test('local disable does not call the server and is per account', async () => {
   const { apps, calls, setAccount } = setup();
   apps.setDisabled('gmail', true);

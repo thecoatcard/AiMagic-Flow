@@ -90,7 +90,7 @@ function createFlowAppConnectAttempts({getScope,requestForScope,journal,openTrus
   const pending=new Map(),polling=new Map();
   const configured=typeof getScope==='function'&&typeof requestForScope==='function'&&
     typeof journal?.read==='function'&&typeof journal?.write==='function'&&typeof openTrustedUrl==='function';
-  const capture=()=>configured?normalizedScope(getScope()):null;
+  const capture=()=>{if(!configured)return null;try{return normalizedScope(getScope());}catch{return null;}};
   const currentScope=(scope,gen=generation)=>{
     if(!scope||gen!==generation)return false;
     const next=capture();
