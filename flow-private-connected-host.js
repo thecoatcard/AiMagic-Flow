@@ -10,6 +10,35 @@ const {safeConnectUrl}=require('./flow-app-connect-attempt');
 const DEFAULT_CONNECTED_CAPABILITIES=Object.freeze({connectionAttempts:false,reviewOrigin:null});
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ACCOUNT=/^[a-f0-9]{24}$/;
+// Keep this narrow legacy read transport contract aligned with the verified
+// server read policy. It is not a substitute for fresh metadata/schema,
+// private connection proof or user intent checks in the tool and server.
+const LEGACY_READS=new Set([
+  'GMAIL_FETCH_EMAILS','GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID','GMAIL_FETCH_MESSAGE_BY_THREAD_ID',
+  'GMAIL_FETCH_THREAD_BY_THREAD_ID','GMAIL_GET_MESSAGE','GMAIL_GET_EMAIL','GMAIL_GET_THREAD',
+  'NOTION_SEARCH','NOTION_SEARCH_NOTION_PAGE','NOTION_RETRIEVE_PAGE','NOTION_GET_PAGE','NOTION_GET_PAGE_MARKDOWN',
+  'NOTION_FETCH_BLOCK_CONTENTS','NOTION_LIST_BLOCK_CHILDREN','NOTION_FETCH_BLOCK_METADATA','NOTION_GET_BLOCK',
+  'GITHUB_GET_REPOSITORY_CONTENT','GITHUB_GET_REPOSITORY','GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER',
+  'GOOGLESHEETS_SEARCH_SPREADSHEETS','GOOGLESHEETS_GET_SHEET_NAMES','GOOGLESHEETS_VALUES_GET',
+  'GOOGLEDRIVE_FIND_FILE','GOOGLEDRIVE_LIST_FILES','GOOGLEDRIVE_GET_FILE_METADATA',
+]);
+const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.getPrototypeOf(value)===Object.prototype;
+function legacyReadEnvelope(body){
+  if(!plain(body)||!LEGACY_READS.has(body.tool)||!plain(body.arguments)||
+    !Object.keys(body).every(key=>['tool','arguments','readConnectionMarker'].includes(key)))return false;
+  const walk=(value,depth=0)=>{
+    if(depth>12)return false;
+    if(Array.isArray(value))return value.length<=100&&value.every(item=>walk(item,depth+1));
+    if(plain(value))return Object.entries(value).every(([name,item])=>{
+      const key=name.replace(/[_-]/g,'').toLowerCase();
+      if(['accountid','connectedaccountid','connectedaccount','composioaccountid','composioaccount','sessionid','installationid','authconfig','authconfigid','owner','ownerid'].includes(key))return false;
+      if(key==='userid'&&!(depth===0&&body.tool.startsWith('GMAIL_')&&name==='user_id'&&item==='me'))return false;
+      return walk(item,depth+1);
+    });
+    return value===null||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value);
+  };
+  return walk(body.arguments);
+}
 const TOOLKIT=/^[a-z][a-z0-9_-]{0,63}$/;
 const STATES=new Set(['submitting','claimed','link_requested','link_issued','callback_ready','callback_processing','verified_active','already_connected','no_auth','unknown','busy','unavailable','callback_not_run','expired_unconfirmed','not_run','closed_verified','unverified']);
 const fail=()=>Object.assign(Error('Verified connected-app account or capability is unavailable or changed.'),{code:'COMPOSIO_IDENTITY_UPGRADE_REQUIRED'});
@@ -36,13 +65,13 @@ function createPrivateConnectedHost({session,storage,getAuth,isAppsAvailable=()=
   const isCurrent=lease=>{try{authFor(lease);return true;}catch{return false;}};
   const enabledLease=()=>{const lease=session.capture();return isAppsAvailable()&&isCurrent(lease)?lease:null;};
   const accountKey=()=>{const lease=session.capture();return isCurrent(lease)?JSON.stringify([lease.issuer,lease.accountId,lease.installationId]):'';};
-  function routeAllowed(apiPath,verb){
+  function routeAllowed(apiPath,verb,body){
     if(typeof apiPath!=='string'||apiPath.length>4096||!apiPath.startsWith('/')||apiPath.includes('\\')||apiPath.includes('#'))return false;
     const pathname=apiPath.split('?')[0];
     if(verb==='GET'&&/^\/v1\/composio\/(?:toolkits|toolkit-status|search|tool-meta|tool-schema|github-repository-summary)$/.test(pathname))return true;
     // The tool layer exposes this legacy endpoint only after its verified-read
     // branch; the backend independently rejects every mutation at the route.
-    if(verb==='POST'&&apiPath==='/v1/composio/execute')return true;
+    if(verb==='POST'&&apiPath==='/v1/composio/execute')return legacyReadEnvelope(body);
     if(allowedConnect&&pathname==='/v1/composio/connect-attempt'&&(verb==='GET'||verb==='POST'&&apiPath===pathname))return true;
     if(reviewOrigin&&apiPath===pathname){
       if(verb==='POST'&&pathname==='/v2/composio/actions/prepare')return true;
@@ -53,7 +82,7 @@ function createPrivateConnectedHost({session,storage,getAuth,isAppsAvailable=()=
   }
   async function request(apiPath,{method='GET',body,signal,noAuthRetry=false,ownerLease}={}){
     const lease=ownerLease??session.capture(),verb=String(method).toUpperCase();
-    if(!routeAllowed(apiPath,verb))throw fail();
+    if(!routeAllowed(apiPath,verb,body))throw fail();
     const privileged=!/^\/v1\/composio\/(?:toolkits)(?:\?|$)/.test(apiPath);
     const current=()=>isCurrent(lease)&&(!privileged||isAppsAvailable())&&!signal?.aborted;
     if(!current())throw fail();

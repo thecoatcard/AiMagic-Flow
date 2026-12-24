@@ -31,6 +31,15 @@ test('default host keeps verified read catalogue, but old OAuth/mutation and ind
  await assert.rejects(()=>h.apps.connect('gmail'),/Verified connected-app authorization/);
  await assert.rejects(()=>h.apps.disconnect(),/independently verified/);
  for(const p of ['/v1/composio/connect','/v1/composio/disconnect-confirmed','/v1/composio/connect-attempt','/v2/composio/actions/prepare'])await assert.rejects(()=>h.host.request(p,{method:'POST'}),/unavailable/);
+ for(const body of [
+   {tool:'GMAIL_SEND_EMAIL',arguments:{recipient_email:'fixture@example.invalid'}},
+   {tool:'UNKNOWN_PROVIDER_ACTION',arguments:{}},
+   {tool:'GMAIL_FETCH_EMAILS',arguments:{query:'fixture'},accountId:'wrong'},
+   {tool:'GMAIL_FETCH_EMAILS',arguments:{connectedAccountId:'wrong'}},
+   {tool:'GMAIL_FETCH_EMAILS',arguments:{user_id:'other@example.invalid'}},
+   {tool:'GMAIL_FETCH_EMAILS',arguments:{nested:{session_id:'wrong'}}},
+   {tool:'GMAIL_FETCH_EMAILS',arguments:{installation_id:'wrong'}},
+ ])await assert.rejects(()=>h.host.request('/v1/composio/execute',{method:'POST',body}),/unavailable/);
  assert.equal(h.calls.length,0);assert.equal(h.opened.length,0);
  await h.apps.page();assert.equal(h.calls[0].path,'/v1/composio/toolkits');
  h.setEnabled(false);await h.apps.page();assert.equal(h.calls.length,2);
@@ -38,7 +47,7 @@ test('default host keeps verified read catalogue, but old OAuth/mutation and ind
 });
 test('captured transport rejects wrong auth owner/install/issuer and no mutation has a refresh callback',async t=>{
  const h=setup(t),lease=h.session.capture();
- await h.host.request('/v1/composio/execute',{method:'POST',body:{tool:'GMAIL_FETCH_EMAILS'},ownerLease:lease});
+ await h.host.request('/v1/composio/execute',{method:'POST',body:{tool:'GMAIL_FETCH_EMAILS',arguments:{query:'fixture'}},ownerLease:lease});
  assert.equal(h.calls[0].accessToken,'synthetic-token-a');assert.equal(h.calls[0].onUnauthorizedRefresh,undefined);
  await h.host.request('/v1/composio/tool-meta?tool=GMAIL_FETCH_EMAILS',{ownerLease:lease});
  assert.equal(typeof h.calls[1].onUnauthorizedRefresh,'function');assert.equal(await h.calls[1].onUnauthorizedRefresh(),'synthetic-refreshed');
