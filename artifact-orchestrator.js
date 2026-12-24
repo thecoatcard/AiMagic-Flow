@@ -146,7 +146,7 @@ function validatePlanGraph(plan, { maxTasks = 24, maxDepth = 2 } = {}) {
 
 function createScopedCheckpointStore(
   adapter,
-  { accountKey, promptHash, runId, version = 1, ttlMs = 30 * 60_000, now = Date.now } = {}
+  { accountKey, promptHash, runId, version = 1, ttlMs = 30 * 60_000, now = Date.now, strictRead = false } = {}
 ) {
   if (typeof accountKey !== 'string' || !accountKey.trim()) {
     throw orchestratorError('CHECKPOINT_INVALID', 'accountKey is required.');
@@ -182,16 +182,19 @@ function createScopedCheckpointStore(
 
   async function read() {
     const record = await getFn(key);
-    if (!isPlainObject(record)) return null;
+    if (record == null) return null;
+    if (isPlainObject(record) && Number.isSafeInteger(record.expiresAt) && record.expires===record.expiresAt && record.expiresAt<=now()) return null;
     if (
+      !isPlainObject(record) ||
       record.version !== version ||
       record.accountKey !== accountKey ||
       record.promptHash !== promptHash ||
       record.runId !== runId ||
       !Number.isSafeInteger(record.expiresAt) ||
-      record.expiresAt <= now() ||
+      record.expires !== record.expiresAt ||
       !isPlainObject(record.completed)
     ) {
+      if (strictRead) throw orchestratorError('CHECKPOINT_INVALID','The saved artifact checkpoint could not be validated.');
       return null;
     }
     return cloneValue(record);
@@ -210,6 +213,7 @@ function createScopedCheckpointStore(
       createdAt: Number.isSafeInteger(state.createdAt) ? state.createdAt : ts,
       updatedAt: ts,
       expiresAt: ts + ttlMs,
+      expires: ts + ttlMs, // flow-vault artifact-checkpoint contract
       tasks: Array.isArray(state.tasks) ? cloneValue(state.tasks) : null,
       completed: cloneValue(state.completed),
       paused: state.paused ? cloneValue(state.paused) : null,

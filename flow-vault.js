@@ -16,7 +16,7 @@ function vault({root,owner,crypto,now=Date.now}){
     if(!info)throw Error('Secure local storage unavailable.');
     const {key,file,folder}=info;
     if(kind==='artifact-checkpoint'){
-      if(!Number.isFinite(value?.expires)||value.expires<=now()||value.expires-now()>86400000||Buffer.byteLength(JSON.stringify(value),'utf8')>2*1024*1024)throw Error('Invalid artifact checkpoint.');
+      if(!Number.isFinite(value?.expires)||(value.expiresAt!==undefined&&value.expiresAt!==value.expires)||value.expires<=now()||value.expires-now()>86400000||Buffer.byteLength(JSON.stringify(value),'utf8')>2*1024*1024)throw Error('Invalid artifact checkpoint.');
       const records=fs.readdirSync(folder).filter(name=>/^artifact-checkpoint-[a-f0-9]{64}\.bin$/.test(name));
       let live=0;
       for(const name of records){const candidate=path.join(folder,name);try{const stat=fs.lstatSync(candidate);if(stat.isSymbolicLink()||!stat.isFile())continue;if(now()-stat.mtimeMs>=86400000)fs.unlinkSync(candidate);else live++;}catch(e){if(e.code!=='ENOENT')throw e;}}
@@ -41,15 +41,21 @@ function vault({root,owner,crypto,now=Date.now}){
   function get(kind,id){
     try{
       const info=locate(kind,id);
-      if(!info)return null;
+      if(!info){
+        if(kind==='artifact-checkpoint')throw Error('Secure checkpoint storage unavailable.');
+        return null;
+      }
       const stat=fs.lstatSync(info.file);
       if(!stat.isFile()||stat.isSymbolicLink()||stat.size>40*1024*1024)throw Error();
       const data=JSON.parse(crypto.decryptString(fs.readFileSync(info.file)));
       if(data.key!==info.key)throw Error();
       if((kind==='file'||kind==='artifact-bundle')&&now()-data.at>=86400000){fs.unlinkSync(info.file);return null;}
-      if(kind==='artifact-checkpoint'&&(!Number.isFinite(data.value?.expires)||data.value.expires<=now()||now()-data.at>=86400000)){fs.unlinkSync(info.file);return null;}
+      if(kind==='artifact-checkpoint'){
+        if(!Number.isFinite(data.value?.expires)||(data.value.expiresAt!==undefined&&data.value.expiresAt!==data.value.expires)||!Number.isFinite(data.at))throw Error('Invalid artifact checkpoint.');
+        if(data.value.expires<=now()||now()-data.at>=86400000){fs.unlinkSync(info.file);return null;}
+      }
       return data.value;
-    }catch(e){return kind==='task'&&e.code!=='ENOENT'?{checkpoint:{blocked:true}}:null;}
+    }catch(e){if(kind==='artifact-checkpoint'&&e.code!=='ENOENT')throw Object.assign(Error('Secure checkpoint could not be read.'),{code:'FLOW_ARTIFACT_CHECKPOINT_READ_FAILED'});return kind==='task'&&e.code!=='ENOENT'?{checkpoint:{blocked:true}}:null;}
   }
   function remove(kind,id){
     const info=locate(kind,id);

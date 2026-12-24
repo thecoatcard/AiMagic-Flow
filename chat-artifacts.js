@@ -466,6 +466,7 @@ function schemaAt(reason,fn){
 }
 function artifactExportError(error){
   const reason=documentReason(error),detail=reason?' Last validation issue: '+reason+'.':'';
+  if(error?.checkpointBlocked)return 'The secure document checkpoint could not be read or saved safely. No additional generation or file write was started at this step. The earlier recovery marker was retained.';
   if(error?.documentReason==='guidanceLimit')return 'The document instructions exceed the safe model input limit. Shorten the selected skill guidance or simplify the request, then retry. No file was created.';
   if(error?.deckRecovery){
     const saved=Number.isInteger(error.resumeParts)?error.resumeParts:0;
@@ -475,6 +476,8 @@ function artifactExportError(error){
       case 'unconfirmed':return 'The earlier slide group has an unconfirmed outcome. No new model request was sent.'+retained+' Repeat the exact request later to check its status.';
       case 'no-id':return 'The earlier slide group has no verifiable request ID. It will not be replayed.'+retained+' A separate, explicit fresh request is needed to start over.';
       case 'terminal-uncertain':return 'The earlier slide group has a terminal receipt but no recoverable plan. It will not be replayed.'+retained+' A separate, explicit fresh request is needed to start over.';
+      case 'publication-unconfirmed':return 'The file creation outcome could not be confirmed. A bounded recovery marker was retained to prevent a duplicate publication.';
+      case 'publication-uncertain':return 'The earlier file publication could not be confirmed. No new model request or file write was attempted.';
       case 'exhausted':return 'The bounded recovery attempts are exhausted. No new model request was sent.'+retained;
       case 'render':return 'The complete slide plan was validated, but local rendering failed before saving.'+retained+' Repeat the exact request to retry rendering without regenerating slides.';
       case 'quota':return 'The document planner reached a request limit.'+retained+' Repeat the exact request when capacity returns.';
@@ -489,6 +492,9 @@ function artifactExportError(error){
       case 'pending':return 'The earlier document group is still running. No new model request was sent.'+retained+' Repeat the exact request later to check its status.';
       case 'unconfirmed':case 'ambiguous':return 'The earlier document group has an unconfirmed outcome.'+retained+' Repeat the exact request later to check its status before generation.';
       case 'no-id':case 'terminal-uncertain':return 'The earlier document group has no safely recoverable plan. It will not be replayed.'+retained+' A separate, explicit fresh request is needed to start over.';
+      case 'publication-unconfirmed':return 'The file creation outcome could not be confirmed. A bounded recovery marker was retained to prevent a duplicate publication.';
+      case 'publication-uncertain':return 'The earlier file publication could not be confirmed. No new model request or file write was attempted.';
+      case 'render':return 'The complete document plan was validated, but local rendering failed before saving.'+retained+' Repeat the exact request to retry rendering without regenerating sections.';
       case 'exhausted':return 'The bounded document recovery attempts are exhausted.'+retained;
       case 'quota':return 'The document planner reached a request limit.'+retained+' Repeat the exact request when capacity returns.';
       case 'auth':return 'The document planner could not authenticate.'+retained+' Sign in again and repeat the exact request.';
@@ -816,9 +822,11 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     if(!record || owner()!==record.account || now()-record.createdAt>=TTL_MS)return null;
     return record;
   }
-  async function create(raw,format,{signal,targetPages,assembledDeck=false}={}){
+  async function create(raw,format,{signal,targetPages,assembledDeck=false,publication}={}){
     const account=owner();
     if(!account||signal?.aborted)throw Error('Sign in to create a document.');
+    if(publication&&(!deckRequestId(publication.id)||!Number.isSafeInteger(publication.createdAt)||publication.createdAt>now()||now()-publication.createdAt>=TTL_MS))
+      throw checkpointStorageError();
     const plan=parsePlan(raw,format,{assembledDeck,trustedPalette:true});
     let bytes;
     try{bytes=await render(plan,format,{targetPages});verifyMagic(bytes,format);}catch(e){if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE')throw e;throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document rendering failed.');}
@@ -826,9 +834,9 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     // Preserve the validated deck scene with its card, not model markup.
     const previewPlan=format==='pptx'?{...plan,slides:plan.slides.map(({notes,...slide})=>slide)}:undefined;
     const actualPages=format==='pdf'&&Array.isArray(targetPages)?countRenderedPdfPages(bytes):null;
-    return persist(account,plan.filename,format,bytes,previewPlan,undefined,actualPages?{pageCount:actualPages}:undefined);
+    return persist(account,plan.filename,format,bytes,previewPlan,undefined,actualPages?{pageCount:actualPages}:undefined,publication);
   }
-  function persist(account,name,format,bytes,previewPlan,derivedFrom,metadata){
+  function persist(account,name,format,bytes,previewPlan,derivedFrom,metadata,publication){
     let total=bytes.length;
     for(const [id,record] of records){
       if(!find(id))records.delete(id);
@@ -839,8 +847,9 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
       total-=oldest.bytes.length;
       records.delete(id);
     }
-    const id=crypto.randomUUID();
-    const createdAt=now();
+    const id=publication?.id||crypto.randomUUID();
+    const createdAt=publication?.createdAt??now();
+    if(records.has(id)||now()-createdAt>=TTL_MS)throw checkpointStorageError();
     const card=Object.freeze({id,name,format,bytes:bytes.length,expiresAt:createdAt+TTL_MS,...(previewPlan&&{slideCount:previewPlan.slides.length}),...(derivedFrom&&{derivedFrom}),...(metadata||{})});
     try{vault?.put('file',id,{card,createdAt,bytes:bytes.toString('base64'),...(previewPlan&&{previewPlan})});}catch{throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','Secure document storage failed.');}
     records.set(id,{account,card,bytes,createdAt,...(previewPlan&&{previewPlan})});
@@ -1212,6 +1221,7 @@ function artifactTaskGraph(queue){
   return {tasks:queue.map((part,i)=>({id:'group-'+i,kind:'synthesis',scope:structuredClone(part),dependsOn:i?['group-'+(i-1)]:[]}))};
 }
 function groupCancellation(){return artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');}
+function checkpointStorageError(){return Object.assign(artifactError('FLOW_ARTIFACT_STORAGE_FAILED','The request checkpoint could not be stored or read safely.'),{checkpointBlocked:true});}
 function documentRecoveryError(reason,completed,original){return Object.assign(original||artifactError('FLOW_ARTIFACT_GATEWAY_FAILED','Document group recovery paused.'),{documentRecovery:reason,resumeParts:completed});}
 function groupCancelled(error,signal,scopeCurrent){
   return signal?.aborted||!scopeCurrent()||['CANCELLED','SCOPE_CHANGED','FLOW_ARTIFACT_CANCELLED'].includes(error?.code);
@@ -1243,6 +1253,44 @@ async function executeArtifactGroups({queue,signal,scopeCurrent,executeTask,spli
   }catch(error){if(rejectStale&&!signal?.aborted&&!scopeCurrent())throw artifactError("FLOW_ARTIFACT_CANCELLED","Document scope changed.");if(groupCancelled(error,signal,scopeCurrent))return null;throw unwrapGroupError(error);}
 }
 
+function publicationState(kind,completed){
+  const createdAt=Date.now();
+  return {kind,completed,createdAt,expires:createdAt+TTL_MS,fileId:crypto.randomUUID(),paused:publicationPause()};
+}
+function validPublicationState(value,kind){
+  try{
+    fields(value,['kind','completed','createdAt','expires','fileId','paused']);
+    if(value.kind!==kind||!validCheckpointInteger(value.completed,1,40)||!Number.isSafeInteger(value.createdAt)||value.createdAt>Date.now()||
+      value.expires!==value.createdAt+TTL_MS||value.expires<=Date.now()||!deckRequestId(value.fileId))return false;
+    fields(value.paused,['kind','requestId','state']);
+    return value.paused.kind==='publish'&&value.paused.requestId===null&&value.paused.state===null;
+  }catch{return false;}
+}
+function validOutlinePause(value,kind,ttl){
+  try{
+    fields(value,['kind','expires','paused']);
+    if(value.kind!==kind||!Number.isSafeInteger(value.expires)||value.expires<=Date.now()||value.expires>Date.now()+ttl)return false;
+    const pause=value.paused;fields(pause,['kind','requestId','state']);
+    return pause.kind==='unknown'&&(pause.requestId===null||!!deckRequestId(pause.requestId))&&(pause.state===null||DECK_STATES.includes(pause.state));
+  }catch{return false;}
+}
+// The outline is also a model dispatch. Its pre-dispatch marker shares the
+// scoped checkpoint record and is replaced by the first validated task graph.
+async function checkpointedOutline({mark,clear,run,signal,scopeCurrent}){
+  if(mark&&!await mark(unknownDeckPause(null)))throw checkpointStorageError();
+  if(signal?.aborted||!scopeCurrent())return null;
+  try{return await run();}
+  catch(error){
+    if(mark&&scopeCurrent()&&!signal?.aborted){
+      if(error?.deckPause){
+        if(!await mark(error.deckPause))throw checkpointStorageError();
+      }else if(['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_GATEWAY_AUTH','FLOW_ARTIFACT_GATEWAY_QUOTA','FLOW_ARTIFACT_SOURCE_LIMIT'].includes(error?.code)){
+        await clear();
+      }
+    }
+    throw error;
+  }
+}
 function validateDocumentCheckpoint(value,spec,format){
   try{
     fields(value,['outline','queue','sections','titles','theme','completed','resumes','splitUsed','resumeSplit','expires','paused']);
@@ -1254,7 +1302,9 @@ function validateDocumentCheckpoint(value,spec,format){
     if(value.theme!=null&&!isTheme(value.theme))return false;
     if(value.paused){
       fields(value.paused,['kind','requestId','state']);
-      if(value.paused.kind!=='unknown'||(value.paused.requestId!==null&&!deckRequestId(value.paused.requestId))||(value.paused.state!==null&&!DECK_STATES.includes(value.paused.state)))return false;
+      if(value.paused.kind==='publish'){
+        if(value.paused.requestId!==null||value.paused.state!==null||queue.length||!value.completed)return false;
+      }else if(value.paused.kind!=='unknown'||(value.paused.requestId!==null&&!deckRequestId(value.paused.requestId))||(value.paused.state!==null&&!DECK_STATES.includes(value.paused.state)))return false;
     }
     const pendingTopics=new Set();
     let previousIndex=-1;
@@ -1284,14 +1334,28 @@ async function generateLongArtifact(options,spec){
   let outline,usage=null,usageKnown=true;
   const addUsage=value=>{if(!value)usageKnown=false;else usage=usage?combinedArtifactUsage(usage,value):value;};
   const key=options.currentScope?.()===options.resumeScope?checkpointKey(options):null;
-  const durableCheckpoint=(options.checkpointStore&&key)?createScopedCheckpointStore(options.checkpointStore,{accountKey:String(options.resumeScope||''),promptHash:key,runId:key,version:1,ttlMs:LONG_CHECKPOINT_TTL}):null;
-  let saved=takeLongCheckpoint(key);
-  if(!saved&&durableCheckpoint){
-    try{const rec=await durableCheckpoint.read();if(rec?.completed?.state)saved=rec.completed.state;}catch{}
+  const durableCheckpoint=(options.checkpointStore&&key)?createScopedCheckpointStore(options.checkpointStore,{accountKey:String(options.resumeScope||''),promptHash:key,runId:key,version:1,ttlMs:LONG_CHECKPOINT_TTL,strictRead:true}):null;
+  const memory=takeLongCheckpoint(key);
+  let saved=memory;
+  if(durableCheckpoint){
+    // Disk is authoritative when provided. Never fall through to stale
+    // in-memory progress or fresh generation after a failed checkpoint read.
+    try{const rec=await durableCheckpoint.read();saved=rec?.completed?.state||null;if(rec&&!saved)throw checkpointStorageError();}
+    catch{if(!scopeCurrent()||signal?.aborted)return null;throw checkpointStorageError();}
   }
+  if(!scopeCurrent()||signal?.aborted)return null;
   if(saved){
     if(!Number.isSafeInteger(saved.expires)||saved.expires<=Date.now()){
       try{await durableCheckpoint?.commitComplete();}catch{}
+      saved=null;
+    }else if(saved.kind==='document-publication'){
+      if(!validPublicationState(saved,'document-publication'))throw checkpointStorageError();
+      throw documentRecoveryError('publication-uncertain',saved.completed);
+    }else if(saved.kind==='document-outline'){
+      if(!validOutlinePause(saved,'document-outline',LONG_CHECKPOINT_TTL))throw checkpointStorageError();
+      const reason=await stage('Check previous document outline status (read only)',()=>deckStatus(saved.paused,options.lookupRequestStatus,signal));
+      if(signal?.aborted||!scopeCurrent())return null;
+      if(reason!=='safe')throw documentRecoveryError(reason,0);
       saved=null;
     }else if(!validateDocumentCheckpoint(saved,spec,format)){
       throw documentRecoveryError('unconfirmed',0);
@@ -1299,6 +1363,7 @@ async function generateLongArtifact(options,spec){
   }
   let expires=saved?.expires||null;
   const resumes=saved?saved.resumes+1:0;
+  if(saved?.paused?.kind==='publish')throw documentRecoveryError('publication-uncertain',saved.completed);
   if(saved?.paused){
     const reason=await stage('Check previous document group status (read only)',()=>deckStatus(saved.paused,options.lookupRequestStatus,signal));
     if(signal?.aborted||!scopeCurrent())return null;
@@ -1315,8 +1380,13 @@ async function generateLongArtifact(options,spec){
       return {heading:'Part '+(i+1),topics};
     })};
   }else{
-    const result=await stage('Plan long document outline',()=>outlineLongDocument({prompt,spec,signal,stream:measured.stream,auth,onAttempt:measured.onAttempt}));
-    if(!result||signal?.aborted)return null;
+    const mark=durableCheckpoint?async paused=>{
+      if(!scopeCurrent())return false;
+      const state={kind:'document-outline',expires:expires??=Date.now()+LONG_CHECKPOINT_TTL,paused};
+      try{await durableCheckpoint.saveTask('state',state);return true;}catch{return false;}
+    }:null;
+    const result=await checkpointedOutline({mark,clear:async()=>{try{await durableCheckpoint?.commitComplete();}catch{}},signal,scopeCurrent,run:()=>stage('Plan long document outline',()=>outlineLongDocument({prompt,spec,signal,stream:measured.stream,auth,onAttempt:measured.onAttempt}))});
+    if(!result||signal?.aborted||!scopeCurrent())return null;
     outline=result.outline;addUsage(result.usage);
   }
   const baseTarget=Math.ceil(spec.targetWords/spec.parts),baseMin=Math.max(150,Math.floor(spec.minWords/spec.parts)),baseMax=Math.ceil(baseTarget*(format==='pdf'?1.30:1.45));
@@ -1341,6 +1411,7 @@ async function generateLongArtifact(options,spec){
     try{await durableCheckpoint.saveTask('state',state);return true;}catch{return false;}
   };
   const forget=async()=>{dropLongCheckpoint(key);if(durableCheckpoint){try{await durableCheckpoint.commitComplete();}catch{}}};
+  let publicationMarked=false;
   const result=await executeArtifactGroups({queue,signal,scopeCurrent,rejectStale:true,maxSplits:splitUsed?0:1,
   executeTask:async task=>{
     if(signal?.aborted||!scopeCurrent())throw groupCancellation();
@@ -1361,7 +1432,7 @@ async function generateLongArtifact(options,spec){
     if(durableCheckpoint){
       const marked=await persistDurable(unknownDeckPause(null));
       if(signal?.aborted||!scopeCurrent())throw groupCancellation();
-      if(!marked)throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','The request checkpoint could not be stored safely.');
+      if(!marked)throw checkpointStorageError();
     }
     try{result=await stage(label,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],stream:measured.stream,onAttempt:measured.onAttempt,
       store:capture,forcedTheme:theme,splitEarly:completed===0&&canSplit(),validatePlan:plan=>{validateLongPart(plan,part,perMin,perMax);if(format==='pdf'&&queue.length===1&&requiresEndingCode(prompt)&&!endsWithCode(plan))bad('endingCode');}}));}
@@ -1379,15 +1450,18 @@ async function generateLongArtifact(options,spec){
       // including any change while the provider request was in flight.
       if(safe&&completed>0&&resumes<MAX_LONG_RESUMES&&options.currentScope?.()===options.resumeScope){
         const cpPayload=snapshot(null,true);
+        const durableSaved=durableCheckpoint?await persistDurable(null,true):false;
+        if(durableCheckpoint&&!durableSaved)throw checkpointStorageError();
         const localSaved=saveLongCheckpoint(key,cpPayload,cpPayload.expires);
-        const durableSaved=await persistDurable(null,true);
         if(localSaved||durableSaved)error.resumeParts=completed;
       }else if(durableCheckpoint){
         if(error?.deckPause){
-          if(await persistDurable(error.deckPause))throw documentRecoveryError(error.deckPause.requestId?'ambiguous':'no-id',completed,error);
+          if(!await persistDurable(error.deckPause))throw checkpointStorageError();
+          throw documentRecoveryError(error.deckPause.requestId?'ambiguous':'no-id',completed,error);
         }else if(['FLOW_ARTIFACT_GATEWAY_AUTH','FLOW_ARTIFACT_GATEWAY_QUOTA'].includes(error?.code)){
-          if(await persistDurable())throw documentRecoveryError(error.code==='FLOW_ARTIFACT_GATEWAY_AUTH'?'auth':'quota',completed,error);
-        }else await forget();
+          if(!await persistDurable())throw checkpointStorageError();
+          throw documentRecoveryError(error.code==='FLOW_ARTIFACT_GATEWAY_AUTH'?'auth':'quota',completed,error);
+        }else if(safe)await forget(); // Known terminal validation failure only.
       }
       throw error;
     }
@@ -1400,10 +1474,10 @@ async function generateLongArtifact(options,spec){
     sections.splice(0,sections.length,...merged);
     addUsage(result.usage);
     completed++;queue.shift();
-    await persistDurable();
+    if(durableCheckpoint&&!await persistDurable())throw checkpointStorageError();
     return {sections:result.card.sections};
   },
-  splitTask:async()=>{splitNext();await persistDurable();await stage('Recover first document part in two smaller groups',async()=>{});},
+  splitTask:async()=>{splitNext();if(durableCheckpoint&&!await persistDurable())throw checkpointStorageError();await stage('Recover first document part in two smaller groups',async()=>{});},
   assemble:parts=>mergeSectionOutputs([{sections:prefixSections},...parts],{mergeRepeatedHeadings:false}),
   publish:async assembled=>{
   if(signal?.aborted||!scopeCurrent())return null;
@@ -1419,17 +1493,39 @@ async function generateLongArtifact(options,spec){
   const words=sectionWordCount(parsed.sections);
   if(words<spec.minWords-spec.parts)bad('minWords');
   if(signal?.aborted||!scopeCurrent())return null;
-  // A crash during an uncertain store commit must not replay publication.
-  await forget();
+  // Mark uncertain publication durably BEFORE creating the file. A crash
+  // after vault.put, but before returning a card, cannot replay this write.
+  let publication;
+  if(key){
+    const state=publicationState('document-publication',completed);
+    // The minimal marker contains no draft content and lasts as long as the
+    // reserved file card. The same scoped key is used for the earlier plan.
+    let marked=false;
+    if(durableCheckpoint){
+      const publishedMarker=createScopedCheckpointStore(options.checkpointStore,{accountKey:String(options.resumeScope),promptHash:key,runId:key,version:1,ttlMs:TTL_MS,strictRead:true});
+      if(scopeCurrent())try{await publishedMarker.saveTask('state',state);marked=true;}catch{}
+    }else marked=saveLongCheckpoint(key,state,state.expires);
+    if(!marked)throw checkpointStorageError();
+    publicationMarked=true;publication={id:state.fileId,createdAt:state.createdAt};
+  }
   if(signal?.aborted||!scopeCurrent())return null;
   let card;
-  try{card=await stage('Render complete long document',()=>store.create(raw,format,{signal,...(format==='pdf'&&{targetPages:[spec.min,spec.max]})}));}
-  catch(error){if(error?.code==='FLOW_ARTIFACT_RENDER_FAILED'&&scopeCurrent()&&!signal?.aborted)await persistDurable();throw error;}
-  if(signal?.aborted||!scopeCurrent())return null;
+  try{card=await stage('Render complete long document',()=>store.create(raw,format,{signal,...(publication&&{publication}),...(format==='pdf'&&{targetPages:[spec.min,spec.max]})}));}
+  catch(error){
+    if(error?.code==='FLOW_ARTIFACT_RENDER_FAILED'&&scopeCurrent()&&!signal?.aborted&&key){
+      const state=snapshot();
+      const safe=durableCheckpoint?await persistDurable():saveLongCheckpoint(key,state,state.expires);
+      if(safe){publicationMarked=false;throw documentRecoveryError('render',completed,error);}
+    }
+    if(publicationMarked)throw documentRecoveryError('publication-unconfirmed',completed,error);
+    throw error;
+  }
+  if(!card||signal?.aborted||!scopeCurrent())return null;
+  await forget();publicationMarked=false;
   const orchestratorMetrics=measured.finish({splits:orchSplits,resumedTasks:resumed});
   return {card,usage:usageKnown?usage:null,longDocument:{parts:outline.parts.length,words,targetPages:[spec.min,spec.max],...(Number.isInteger(card?.pageCount)&&{actualPages:card.pageCount,targetMet:card.pageCount>=spec.min&&card.pageCount<=spec.max}),...(resumed&&{resumedParts:resumed})},orchestratorMetrics};
   }});
-  if(!result)await forget();
+  if(!result&&!publicationMarked)await forget();
   return result;
 }
 // Large deck requests have an explicit bound and independent small plans.
@@ -1526,14 +1622,18 @@ function deckGroupBrief(part){
 const validCheckpointInteger=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 const deckRequestId=id=>typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)?id.toLowerCase():null;
 const DECK_STATES=['ADMITTED','RESERVED','DISPATCHING','FAILED','CANCELLED','SUCCEEDED','UNRESOLVED'];
+function publicationPause(){return {kind:'publish',requestId:null,state:null};}
 function unknownDeckPause(error){
   return {kind:'unknown',requestId:deckRequestId(error?.requestId),state:DECK_STATES.includes(error?.state)?error.state:null};
 }
 function validateLongDeckCheckpoint(record,key,spec){
   try{
-    if(!record||record.version!==1||record.key!==key||!Number.isSafeInteger(record.expires)||record.expires<=Date.now()||record.expires>Date.now()+LONG_DECK_TTL)return null;
+    if(!record||record.version!==1||record.key!==key||!Number.isSafeInteger(record.expires)||record.expires<=Date.now())return null;
     if(Buffer.byteLength(JSON.stringify(record),'utf8')>MAX_ASSEMBLED_PPTX_BYTES)return null;
     const v=record.value;
+    if(v?.kind==='long-pptx-publication')return v.expires===record.expires&&validPublicationState(v,'long-pptx-publication')?v:null;
+    if(record.expires>Date.now()+LONG_DECK_TTL)return null;
+    if(v?.kind==='long-pptx-outline')return v.expires===record.expires&&validOutlinePause(v,'long-pptx-outline',LONG_DECK_TTL)?v:null;
     fields(v,['kind','title','theme','slides','queue','completed','resumes','expires','paused','splitUsed']);
     if(v.splitUsed!==undefined&&typeof v.splitUsed!=='boolean')return null;
     if(v.kind!=='long-pptx'||v.expires!==record.expires||!validCheckpointInteger(v.completed,0,40)||!validCheckpointInteger(v.resumes,0,MAX_LONG_RESUMES))return null;
@@ -1544,7 +1644,9 @@ function validateLongDeckCheckpoint(record,key,spec){
     if(v.theme!==null&&v.theme!==undefined&&!isTheme(v.theme))return null;
     if(v.paused){
       fields(v.paused,['kind','requestId','state']);
-      if(v.paused.kind!=='unknown'||(v.paused.requestId!==null&&!deckRequestId(v.paused.requestId))||(v.paused.state!==null&&!DECK_STATES.includes(v.paused.state)))return null;
+      if(v.paused.kind==='publish'){
+        if(v.paused.requestId!==null||v.paused.state!==null||!Array.isArray(v.queue)||v.queue.length||!v.completed)return null;
+      }else if(v.paused.kind!=='unknown'||(v.paused.requestId!==null&&!deckRequestId(v.paused.requestId))||(v.paused.state!==null&&!DECK_STATES.includes(v.paused.state)))return null;
     }
     const queue=list(v.queue,40).map(part=>{
       fields(part,['heading','detail','topics','count','segment','segments']);
@@ -1577,18 +1679,22 @@ async function readPersistentDeckCheckpoint(adapter,key,spec){
   if(!key||!adapter)return null;
   try{
     const record=await adapter.get(key);
+    if(record==null)return null;
+    if(Number.isSafeInteger(record?.expires)&&record.expires<=Date.now()){
+      await adapter.remove(key);return null;
+    }
     const valid=validateLongDeckCheckpoint(record,key,spec);
-    if(record&&!valid)await removePersistentDeckCheckpoint(adapter,key);
+    if(!valid)throw checkpointStorageError();
     return valid;
-  }catch{return null;}
+  }catch{throw checkpointStorageError();}
 }
 async function writePersistentDeckCheckpoint(adapter,key,value,spec){
   if(!key||!adapter)return false;
   try{
     const record={version:1,key,expires:value.expires,value};
-    if(!validateLongDeckCheckpoint(record,key,spec)){await removePersistentDeckCheckpoint(adapter,key);return false;}
+    if(!validateLongDeckCheckpoint(record,key,spec))return false;
     await adapter.put(key,record);return true;
-  }catch{await removePersistentDeckCheckpoint(adapter,key);return false;}
+  }catch{return false;} // Keep the previous durable marker on failure.
 }
 async function generateLongPptx(options,spec){
   const {prompt,signal,stream,store,auth,guidance,runStage}=options;
@@ -1599,8 +1705,19 @@ async function generateLongPptx(options,spec){
   const key=options.currentScope?.()===options.resumeScope?checkpointKey(options):null;
   const adapter=options.checkpointStore;
   const memory=takeLongCheckpoint(key);
-  let saved=memory||await readPersistentDeckCheckpoint(adapter,key,spec);
-  if(!scopeCurrent())return null;
+  let saved=memory;
+  if(adapter&&key){
+    try{saved=await readPersistentDeckCheckpoint(adapter,key,spec);}
+    catch{if(!scopeCurrent()||signal?.aborted)return null;throw checkpointStorageError();}
+  }
+  if(!scopeCurrent()||signal?.aborted)return null;
+  if(saved?.kind==='long-pptx-publication')throw deckRecoveryError('publication-uncertain',saved.completed);
+  if(saved?.kind==='long-pptx-outline'){
+    const reason=await stage('Check previous presentation outline status (read only)',()=>deckStatus(saved.paused,options.lookupRequestStatus,signal));
+    if(!scopeCurrent()||signal?.aborted)return null;
+    if(reason!=='safe')throw deckRecoveryError(reason,0);
+    saved=null;
+  }
   let resumes=saved?.resumes||0;
   let expires=saved?.expires||null;
   // A resume spends one recovery attempt before dispatch, even if the process
@@ -1609,11 +1726,17 @@ async function generateLongPptx(options,spec){
   const cancel=async()=>{await forget();return null;};
   if(signal?.aborted)return cancel();
   const preserve=async value=>{
-    const local=saveLongCheckpoint(key,structuredClone(value),value.expires);
-    const durable=await writePersistentDeckCheckpoint(adapter,key,value,spec);
-    return local||durable;
+    if(!scopeCurrent())return false;
+    if(adapter&&key){
+      if(!await writePersistentDeckCheckpoint(adapter,key,value,spec))return false;
+      if(!scopeCurrent())return false;
+      saveLongCheckpoint(key,structuredClone(value),value.expires);
+      return true;
+    }
+    return saveLongCheckpoint(key,structuredClone(value),value.expires);
   };
   if(saved){
+    if(saved.paused?.kind==='publish')throw deckRecoveryError('publication-uncertain',saved.completed);
     if(saved.paused){
       const reason=await stage('Check previous slide group status (read only)',()=>deckStatus(saved.paused,options.lookupRequestStatus,signal));
       if(signal?.aborted||!scopeCurrent())return cancel();
@@ -1622,7 +1745,7 @@ async function generateLongPptx(options,spec){
     }
     if(resumes>=MAX_LONG_RESUMES){await preserve(saved);throw deckRecoveryError('exhausted',saved.completed);}
     resumes++;
-    await preserve({...saved,resumes});
+    if(!await preserve({...saved,resumes}))throw checkpointStorageError();
   }
   let title=saved?.title||largeDeckTitle(prompt),theme=saved?.theme||explicitArtifactTheme(prompt),slides=saved?.slides||[],queue=saved?.queue;
   const customPalette=explicitPptxPalette(prompt);
@@ -1634,7 +1757,12 @@ async function generateLongPptx(options,spec){
     let groups;
     if(spec.modules.length){groups=spec.modules;}
     else{
-      const outline=await stage('Plan large presentation outline',()=>planLongPptxOutline({prompt,spec,signal,stream:measured.stream,auth,onAttempt:measured.onAttempt}));
+      const mark=adapter&&key?async paused=>{
+        if(!scopeCurrent())return false;
+        expires=expires||Date.now()+LONG_DECK_TTL;
+        return writePersistentDeckCheckpoint(adapter,key,{kind:'long-pptx-outline',expires,paused},spec);
+      }:null;
+      const outline=await checkpointedOutline({mark,clear:forget,signal,scopeCurrent,run:()=>stage('Plan large presentation outline',()=>planLongPptxOutline({prompt,spec,signal,stream:measured.stream,auth,onAttempt:measured.onAttempt}))});
       if(!outline||signal?.aborted||!scopeCurrent())return cancel();groups=outline.parts;title=outline.title;addUsage(outline.usage);
     }
     // Allocate exactly the requested target, then divide any oversized module
@@ -1656,7 +1784,7 @@ async function generateLongPptx(options,spec){
   const seen=new Set(slides.map(slideIdentity));
   const expiry=()=> (!expires||expires>Date.now())&&options.currentScope?.()===options.resumeScope;
   const snapshot=(paused)=>({kind:'long-pptx',title,theme:theme||null,slides,queue,completed,resumes,expires,splitUsed,...(paused&&{paused})});
-  let allowRecovery=false;
+  let allowRecovery=false,publicationMarked=false;
   const prefixSlides=structuredClone(slides);
   try{
   const result=await executeArtifactGroups({queue,signal,scopeCurrent,maxSplits:splitUsed?0:1,
@@ -1675,9 +1803,10 @@ async function generateLongPptx(options,spec){
     let result;
     // The durable pre-dispatch marker prevents a crash from making an
     // unconfirmed in-flight group look safe to send again.
-    if(key&&adapter&&expiry()){
+    if(key&&adapter){
       expires=expires||Date.now()+LONG_DECK_TTL;
-      await preserve(snapshot(unknownDeckPause(null)));
+      allowRecovery=true;
+      if(!expiry()||!await preserve(snapshot(unknownDeckPause(null))))throw checkpointStorageError();
       if(signal?.aborted||!scopeCurrent())throw groupCancellation();
     }
     try{result=await stage('Write slide group '+(completed+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:[],stream:measured.stream,onAttempt:measured.onAttempt,store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedSlideCount:part.count,manualRecovery:true,splitEarly:canSplit,validatePlan:plan=>validateDeckPart(plan,part,seen)}));}
@@ -1695,6 +1824,7 @@ async function generateLongPptx(options,spec){
           allowRecovery=true;
           throw deckRecoveryError(resumes>=MAX_LONG_RESUMES?'exhausted':paused&&!paused.requestId?'no-id':reason,completed,error);
         }
+        if(adapter&&key){allowRecovery=true;throw checkpointStorageError();}
       }
       throw error;
     }
@@ -1703,9 +1833,9 @@ async function generateLongPptx(options,spec){
     addUsage(result.usage);for(const slide of result.card.slides){seen.add(slideIdentity(slide));slides.push(slide);}completed++;queue.shift();
     // Persist only the complete, validated group before dispatching the next
     // one. The first durable group starts a fixed bounded recovery window.
-    if(adapter&&key&&expiry()){
+    if(adapter&&key){
       expires=expires||Date.now()+LONG_DECK_TTL;
-      await preserve(snapshot());
+      if(!expiry()||!await preserve(snapshot())){allowRecovery=true;throw checkpointStorageError();}
     }
     return {slides:result.card.slides};
   },
@@ -1731,9 +1861,9 @@ async function generateLongPptx(options,spec){
           {...part,count:part.count-firstCount,topics:secondTopics,segment:baseSeg+1,segments:newSegments}
         );
         splitUsed=true;totalParts++;orchSplits++;usageKnown=false;
-        if(adapter&&key&&expiry()){
+        if(adapter&&key){
           expires=expires||Date.now()+LONG_DECK_TTL;
-          await preserve(snapshot());
+          if(!expiry()||!await preserve(snapshot())){allowRecovery=true;throw checkpointStorageError();}
         }
         await stage('Recover first slide group in two smaller groups',async()=>{});
   },
@@ -1745,13 +1875,19 @@ async function generateLongPptx(options,spec){
   const raw=JSON.stringify({filename:stem+'.pptx',title:title||'Presentation',theme:theme||DEFAULT_THEME,slides:assembled.slides,...(customPalette&&{customPalette})});
   try{parsePlan(raw,'pptx',{assembledDeck:true,trustedPalette:true});}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Assembled presentation exceeded safe validation limits.');}
   if(signal?.aborted||!scopeCurrent())return cancel();
-  // Never leave a ready-to-render checkpoint during an uncertain store
-  // commit: a crash after publishing can otherwise create duplicate files.
-  await forget();
-  if(signal?.aborted||!scopeCurrent())return cancel();
+  // Persist the pre-publication marker, rather than deleting the checkpoint
+  // before the UUID-based file commit. Only a positive returned card can clear it.
+  let publication;
+  if(key){
+    allowRecovery=true;
+    const state=publicationState('long-pptx-publication',completed);
+    if(!await preserve(state))throw checkpointStorageError();
+    publicationMarked=true;publication={id:state.fileId,createdAt:state.createdAt};
+  }
+  if(signal?.aborted||!scopeCurrent())return null;
   let card;
   try{
-    card=await stage('Render complete '+spec.target+'-slide presentation',()=>store.create(raw,'pptx',{signal,assembledDeck:true,...(customPalette&&{trustedPalette:true})}));
+    card=await stage('Render complete '+spec.target+'-slide presentation',()=>store.create(raw,'pptx',{signal,assembledDeck:true,...(publication&&{publication}),...(customPalette&&{trustedPalette:true})}));
   }catch(error){
     // makeStore reports renderer errors before any persistence call. Regain
     // the validated plan only on this known pre-commit failure, never on an
@@ -1759,17 +1895,19 @@ async function generateLongPptx(options,spec){
     if(error?.code==='FLOW_ARTIFACT_RENDER_FAILED'&&expiry()&&!signal?.aborted){
       expires=expires||Date.now()+LONG_DECK_TTL;
       if(await preserve(snapshot())){
-        allowRecovery=true;
+        publicationMarked=false;allowRecovery=true;
         throw deckRecoveryError(resumes>=MAX_LONG_RESUMES?'exhausted':'render',completed,error);
       }
     }
+    if(publicationMarked)throw deckRecoveryError('publication-unconfirmed',completed,error);
     throw error;
   }
-  if(signal?.aborted||!scopeCurrent())return cancel();
+  if(!card||signal?.aborted||!scopeCurrent())return null;
+  await forget();publicationMarked=false;allowRecovery=false;
   const orchestratorMetrics=measured.finish({splits:orchSplits,resumedTasks:saved?.completed||0});
   return {card,usage:usageKnown?usage:null,longPptx:{slideCount:spec.target,parts:totalParts,requestedRange:[spec.min,spec.max],...(saved&&{resumedParts:saved.completed})},orchestratorMetrics};
   }});
-  if(!result)return cancel();
+  if(!result)return publicationMarked?null:cancel();
   return result;
   }catch(error){if(!allowRecovery)await forget();throw error;}
 }

@@ -218,8 +218,10 @@ test('known precommit render failure retains completed deck; unknown storage fai
  const real=a.makeStore({owner:()=> 'owner'});
  const result=await a.generateArtifact({...opts,stream:async()=>assert.fail('no model replay'),store:real});
  assert.equal(result.card.slideCount,120);assert.equal(disk.size,0);
- await assert.rejects(a.generateArtifact({...opts,stream:async p=>fixture(p),store:{create:async()=>{assert.equal(disk.size,0,'checkpoint cleared before uncertain publish');throw Object.assign(Error('storage uncertainty'),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});}}}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
- assert.equal(disk.size,0);a.clearLongCheckpoints();
+ await assert.rejects(a.generateArtifact({...opts,stream:async p=>fixture(p),store:{create:async()=>{assert.equal(disk.size,1,'durable checkpoint retained before uncertain publish');assert.equal([...disk.values()][0].value.paused.kind,'publish');throw Object.assign(Error('storage uncertainty'),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});}}}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
+ assert.equal(disk.size,1);a.clearLongCheckpoints();
+ await assert.rejects(a.generateArtifact({...opts,stream:async()=>assert.fail('no provider replay after uncertain publish'),store:{create:async()=>assert.fail('no duplicate publication')}}),e=>e.deckRecovery==='publication-uncertain');
+ assert.equal(disk.size,1);a.clearLongCheckpoints();
 });
 test('planner instruction UTF-8 cap never clips mandatory schema, safety or retry clauses',async()=>{
  const {CHAT_LIMITS}=require('../gateway-client');
