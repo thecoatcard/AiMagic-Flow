@@ -419,7 +419,12 @@ function comparisonScope(prompt,limit){
   // finance/admissions/registration contexts, not names of employers such as
   // banks, lenders or universities. Later matching must prove an actual role
   // within the application context, not just a reported occupation.
-  const nonJobReceipt=value=>/\b(?:(?:credit card|(?:personal|business|student|home|auto|car) loan|loan|mortgage|(?:college|university|school) admission|visa|scholarship|bank account|membership)\s+(?:application|registration|request)|(?:application|registration|request)\s+(?:for|to open)\s+(?:an? |the |your )?(?:credit card|(?:personal|business|student|home|auto|car) loan|loan|mortgage|(?:college|university|school) admission|visa|scholarship|bank account|membership)|(?:profile|account)\s+(?:registration|activation|verification|creation)|registration\s+(?:for|of)\s+(?:your|a)\s+(?:profile|account))\b/i.test(value);
+  const alternativePurpose='(?:credit card|(?:personal )?line of credit|(?:personal|business|student|home|auto|car) loan|loan|mortgage|(?:college|university|school) admission|visa|scholarship|bank account|account opening|opening (?:a |your )?(?:bank )?account|housing rental|rental housing|rental|tenant|membership)';
+  // A purpose immediately attached to the receipt is different from an
+  // employer name or role title, e.g. Account Opening Specialist.
+  const receiptBoundary='(?=\\s*(?:$|[.!?,:;]|(?:was|were|has|have|is|are|received|recieved|submitted|confirmation|receipt|approved|accepted|completed)\\b))';
+  const alternativeReceipt=new RegExp('\\b'+alternativePurpose+'\\s+(?:application|registration|request)'+receiptBoundary+'|\\b(?:application|registration|request)\\s+(?:for|to open)\\s+(?:an? |the |your )?'+alternativePurpose+receiptBoundary,'i');
+  const nonJobReceipt=value=>alternativeReceipt.test(value)||/\b(?:(?:profile|account)\s+(?:registration|activation|verification|creation)|registration\s+(?:for|of)\s+(?:your|a)\s+(?:profile|account))\b/i.test(value);
   const employmentContext=value=>/\b(?:job\s+application|employment\s+application|application\s+(?:for|to)\s+(?:the\s+|a\s+)?(?:role|position|job|vacancy)|recruit(?:ment|ing|er)|hiring\s+team|careers\s+team|talent\s+acquisition|(?:role|position|vacancy)\s+(?:at|with|of|for))\b/i.test(value);
   const mail=[],rows=[];
   let sheetId=null,tab=null,ambiguous=false,requested=false,returnedMessages=0,datesComplete=true,failureInfo=null,coverage=null;
@@ -515,7 +520,7 @@ function comparisonScope(prompt,limit){
           const meta=[m.sender,m.from].map(clean).filter(Boolean);
           const text=normalize(heading+' '+preview+' '+body);
           if(sensitive.test(heading+' '+preview+' '+body+' '+meta.join(' ')))return [];
-          if(jobReceipt&&(nonJobReceipt(heading)||nonJobReceipt(preview+' '+body)&&!employmentContext(heading+' '+preview+' '+body)))return [];
+          if(jobReceipt&&[heading,preview,body].some(nonJobReceipt))return [];
           const explicitReceiptSubject=/\b(?:your application for|application recei?ved|submitted|confirmed|confirmation)\b/i.test(heading);
           const genericWelcome=/^welcome\b/i.test(heading)&&(!/(?:application|applying)\b/i.test(heading)||/\b(?:account|profile|getting started|verify|platform|portal|board|community|candidate)\b/i.test(heading));
           if(jobReceipt&&(/\b(?:rejected|not selected|unsuccessful|withdrawn|application status update|interview invitation|not received|not recieved|(?:college|university) admission application|application for (?:a |the )?(?:personal loan|credit card|mortgage))\b/i.test(heading)||

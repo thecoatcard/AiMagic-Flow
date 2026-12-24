@@ -381,6 +381,10 @@ test('receipt matching rejects finance, admission and profile applications with 
    {subject:'University admission application received',preview:'Application received. '+person},
    {subject:'For your Acme Software Engineer profile registration',preview:'Your application was received.'},
    {subject,preview:'Application received. '+person},
+   {subject:'Application received: Acme Software Engineer',preview:'We received your application for a personal line of credit.'},
+   {subject:'Application received: Acme Software Engineer',preview:'Account opening application confirmation.'},
+   {subject:'Application received: Acme Software Engineer',preview:'Housing rental application submitted.'},
+   {subject:'Acme Software Engineer job application confirmation',preview:'We received your application for a personal line of credit.'},
  ];
  for(const [index,message] of cases.entries()){
    const f=fixture({payloads:{[GMAIL]:{messages:[{...message,messageId:'false_receipt_'+index}]}}});
@@ -399,5 +403,17 @@ test('employment context accepts legitimate bank, university and ordinary ATS ro
  ];
  const f=fixture({payloads:{[GMAIL]:{messages},[VALUES]:{range:'Applications!A1:D5',values:[['Company','Role','Status'],['North Bank','Software Engineer','Applied'],['West University','Research Engineer','Applied'],['Cedar Systems','Java Developer','Applied'],['Orchid Labs','Backend Developer','Applied']]}}});
  const result=await f.run();assert.equal(result.status,'ok',JSON.stringify(result));assert.equal(result.evidence.length,5);
+ for(const message of messages)assert.ok(JSON.stringify(result.evidence).includes(message.messageId));
+});
+
+
+test('explicit alternative receipt purposes do not exclude real employment at banking or housing companies',async()=>{
+ const messages=[
+   {messageId:'account_specialist_123',subject:'North Bank - Account Opening Specialist job application confirmation',preview:'Your job application was received.'},
+   {messageId:'housing_engineer_123',subject:'Home Rental Housing Software Engineer application received',preview:'Thank you for applying to Home Rental Housing for the Software Engineer position.'},
+   {messageId:'card_product_hire_123',subject:'Cedar Bank Credit Card Product Manager job application confirmation',preview:'We received your application for the Credit Card Product Manager position.'},
+ ];
+ const f=fixture({payloads:{[GMAIL]:{messages},[VALUES]:{range:'Applications!A1:D4',values:[['Company','Role','Status'],['North Bank','Account Opening Specialist','Applied'],['Home Rental Housing','Software Engineer','Applied'],['Cedar Bank','Credit Card Product Manager','Applied']]}}});
+ const result=await f.run(); assert.equal(result.status,'ok',JSON.stringify(result)); assert.equal(result.evidence.length,4);
  for(const message of messages)assert.ok(JSON.stringify(result.evidence).includes(message.messageId));
 });
