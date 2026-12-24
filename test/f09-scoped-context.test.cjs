@@ -44,3 +44,8 @@ test('context is bound to exact workflow step and expired or unrecognized refere
 test('delayed adapter validation is bounded by the single optional retrieval deadline',async()=>{
  const f=fixture(),original=f.adapter.select;f.adapter.select=async a=>{await new Promise(r=>setTimeout(r,20));return original(a);};f.adapter.validate=()=>new Promise(()=>{});const start=Date.now();assert.equal((await f.select({budget:{timeoutMs:35}})).state,'invalidated');assert.ok(Date.now()-start<150);
 });
+test('explicit context invalidation aborts an in-flight transport and suppresses stale completion',async()=>{
+ const f=fixture();const {contextRef}=await f.select();let ready,release,actualSignal,published=0;const started=new Promise(r=>ready=r);
+ const pending=f.service.runWithContext({ownerLease:f.session.capture(),runId:'run-1',contextRef},(_data,signal,canDispatch)=>{assert.equal(canDispatch(),true);actualSignal=signal;ready();return new Promise(r=>release=r);},()=>published++);
+ await started;f.service.forget(contextRef);assert.equal(actualSignal.aborted,true);release('stale private result');assert.equal((await pending).state,'invalidated');assert.equal(published,0);
+});

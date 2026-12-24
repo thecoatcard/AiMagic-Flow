@@ -24,12 +24,13 @@ function contextRow(r,kind,scope,now){
 }
 function createScopedContext({session,adapters={},now=Date.now}={}){
  const active=new Map(),MAX_REFS=32,TTL=15*60*1000;
- const current=(s,signal)=>!signal?.aborted&&validLease(s.lease)&&session?.isCurrent(s.lease)===true&&s.expiresAt>now();
- const clean=()=>{for(const[id,s]of active)if(!current(s))active.delete(id);};
+ const current=(s,signal)=>!signal?.aborted&&!s.controller?.signal.aborted&&validLease(s.lease)&&session?.isCurrent(s.lease)===true&&s.expiresAt>now();
+ const drop=id=>{const s=active.get(id);if(!s)return false;s.controller.abort();return active.delete(id);};
+ const clean=()=>{for(const[id,s]of active)if(!current(s))drop(id);};
  const timed=async(scope,signal,work,deadline=now()+scope.budget.timeoutMs)=>{
   if(!current(scope,signal))return {state:'invalidated'};
   const remaining=deadline-now();if(remaining<=0)return {state:'unavailable'};
-  const c=new AbortController(),combined=AbortSignal.any([c.signal,scope.lease.signal,...(signal?[signal]:[])]);
+  const c=new AbortController(),combined=AbortSignal.any([c.signal,scope.lease.signal,...(scope.controller?[scope.controller.signal]:[]),...(signal?[signal]:[])]);
   let timer,abort;try{
    const interrupted=new Promise(resolve=>{abort=()=>resolve({state:'invalidated'});combined.addEventListener('abort',abort,{once:true});timer=setTimeout(()=>{resolve({state:'unavailable'});c.abort();},remaining);});
    const result=await Promise.race([interrupted,Promise.resolve().then(()=>{combined.throwIfAborted();return work(combined);}).then(value=>({state:'completed',value}),()=>({state:'unavailable'}))]);
@@ -37,7 +38,7 @@ function createScopedContext({session,adapters={},now=Date.now}={}){
   }finally{clearTimeout(timer);combined.removeEventListener('abort',abort);c.abort();}
  };
  function syncValid(s,signal){
-  if(!current(s,signal)||!s.refs.length)return false;
+  if(!current(s,signal)||!s.refs.length||s.id&&active.get(s.id)!==s)return false;
   try{return s.kinds.every(kind=>{const refs=s.refs.filter(r=>r.sourceKind===kind);return !refs.length||refs.every(r=>!r.expiresAt||Date.parse(r.expiresAt)>now())&&adapters[kind]?.isCurrent?.({ownerLease:s.lease,refs})===true;});}catch{return false;}
  }
  async function validateScope(s,signal,deadline=now()+s.budget.timeoutMs){
@@ -64,7 +65,7 @@ function createScopedContext({session,adapters={},now=Date.now}={}){
   },deadline);
   if(selection.state!=='completed')return {state:selection.state};if(!selection.value)return {state:'empty'};
   scope.refs=Object.freeze(scope.refs);if(!await validateScope(scope,signal,deadline))return {state:'invalidated'};
-  const contextRef=Object.freeze({id:randomUUID(),digest:digest(scope.refs),revision:1});active.set(contextRef.id,{...scope,digest:contextRef.digest});return {state:'ready',contextRef};
+  const contextRef=Object.freeze({id:randomUUID(),digest:digest(scope.refs),revision:1});active.set(contextRef.id,{...scope,id:contextRef.id,digest:contextRef.digest,controller:new AbortController()});return {state:'ready',contextRef};
  }
  function lookup({ownerLease,runId,stepId,contextRef,signal}={}){clean();const s=contextRef&&active.get(contextRef.id);return s&&s.lease===ownerLease&&s.runId===runId&&s.stepId===stepId&&s.digest===contextRef.digest&&contextRef.revision===1&&current(s,signal)?s:null;}
  async function validate(input){const s=lookup(input);return !!s&&await validateScope(s,input.signal);}
@@ -80,13 +81,13 @@ function createScopedContext({session,adapters={},now=Date.now}={}){
    while(out.length){const text=JSON.stringify({kind:'retrieved_context',sources:out});if(Buffer.byteLength(text)<=s.budget.bytes)return text;out.pop();}return null;
   },deadline);
   if(payload.state!=='completed'||typeof payload.value!=='string'||!await validateScope(s,input.signal,deadline)||!syncValid(s,input.signal))return {state:'invalidated'};
-  const transportSignal=AbortSignal.any([s.lease.signal,...(input.signal?[input.signal]:[])]);
+  const transportSignal=AbortSignal.any([s.lease.signal,s.controller.signal,...(input.signal?[input.signal]:[])]);
   let result;try{result=await transport(payload.value,transportSignal,()=>syncValid(s,transportSignal));}catch{return {state:'unavailable'};}
   if(!await validateScope(s,input.signal)||!syncValid(s,input.signal))return {state:'invalidated'};
   // Publication callback must be synchronous; async publication requires another guard at its own boundary.
   if(publish){const published=publish(result,()=>syncValid(s,input.signal));if(published&&typeof published.then==='function')return {state:'invalidated'};}
   return {state:'completed',result};
  }
- return Object.freeze({selectContext,validate,isCurrent,runWithContext,forget:contextRef=>active.delete(contextRef?.id),clear:()=>active.clear()});
+ return Object.freeze({selectContext,validate,isCurrent,runWithContext,forget:contextRef=>drop(contextRef?.id),clear:()=>{for(const id of active.keys())drop(id);}});
 }
 module.exports={createScopedContext,CONTEXT_DATA_POLICY,LIMITS};
