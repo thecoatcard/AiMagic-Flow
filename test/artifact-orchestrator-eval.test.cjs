@@ -129,7 +129,9 @@ test('eval 1: 15–20 page Java PDF recovers missing heading/word floor and resu
   assert.equal(file.bytes.subarray(0, 5).toString(), '%PDF-');
   const pages = [...file.bytes.toString('latin1').matchAll(/\/Count\s+(\d+)/g)].map((m) => Number(m[1]));
   const pageCount = pages.length ? Math.max(...pages) : 0;
-  assert.ok(pageCount >= 10 && pageCount <= 28, `unexpected Java PDF page count: ${pageCount}`);
+  assert.ok(pageCount >= 15 && pageCount <= 20, `unexpected Java PDF page count: ${pageCount}`);
+  assert.equal(result.longDocument.actualPages,pageCount);
+  assert.equal(result.longDocument.targetMet,true);
 
   recordMetric('1. Java 15-20p PDF (retry+resume)', {
     calls: totalCalls,
@@ -198,7 +200,10 @@ test('eval 2: 8–10 page Software Testing study guide generates real themed PDF
   assert.equal(file.bytes.subarray(0, 5).toString(), '%PDF-');
   const pages = [...file.bytes.toString('latin1').matchAll(/\/Count\s+(\d+)/g)].map((m) => Number(m[1]));
   const pageCount = pages.length ? Math.max(...pages) : 0;
-  assert.ok(pageCount >= 5 && pageCount <= 15, `unexpected guide page count: ${pageCount}`);
+  assert.ok(pageCount >= 8 && pageCount <= 10, `unexpected guide page count: ${pageCount}`);
+  assert.equal(result.longDocument.actualPages,pageCount);
+  assert.equal(result.longDocument.targetMet,true);
+  assert.equal(result.orchestratorMetrics.calls,calls);
 
   recordMetric('2. Testing guide 8-10p PDF', {
     calls,
@@ -515,6 +520,13 @@ test('eval 7: source-grounded dated news PPT preserves exact publisher URLs and 
   assert.ok(allXml.includes(indiaUrl), 'missing exact India article URL');
   assert.ok(allXml.includes(worldUrl), 'missing exact World article URL');
   assert.ok(allXml.includes('Published: '+todayIso), 'missing ISO publication date in generated PPTX notes');
+  const slideXml=(await Promise.all(Object.keys(zip.files).filter(p=>/^ppt\/slides\/slide\d+\.xml$/.test(p)).map(p=>zip.file(p).async('string')))).join('\n');
+  assert.ok(slideXml.includes('Published: '+todayIso),'publication date must also be visible on source slide');
+  // Native renderer wraps a long URL into several adjacent text runs.
+  // Reassemble the runs instead of mistaking OOXML layout for missing text.
+  const visibleText=[...slideXml.matchAll(/<a:t>(.*?)<\/a:t>/g)].map(m=>m[1]).join('');
+  assert.ok(visibleText.includes(indiaUrl)&&visibleText.includes(worldUrl),'exact URLs must be visible on source slides');
+  assert.ok(slideXml.includes(india.publisher)&&slideXml.includes(world.publisher),'publisher must be visible on source slide');
 
   // Verify the deterministic local news PPT composer preserves BOTH exact URLs AND publication dates.
   const { newsExcerptPptPlan } = require('../chat-artifact-news');

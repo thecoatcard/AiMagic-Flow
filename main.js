@@ -1414,7 +1414,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
     })() : format ? await (async () => {
       const signal=controller.signal;
       const current=()=>!signal.aborted&&sessionGuard.isCurrent(generation)&&!signingOut;
-      const evidence=[],sources=[],cards=[];
+      const evidence=[],sources=[],cards=[],pageTargetNotes=[];
       // Stable owner + conversation identity lets the same explicitly retried
       // request resume after restart; generation/current guards ensure an
       // in-flight old session can never read or write another account's vault.
@@ -1528,11 +1528,12 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
             const usage=normalizeUsage(result.usage);
             if(usage)flowEngine.recordUsage(usage);
             cards.push(result.card);
+            if(result.longDocument?.targetMet===false){const [min,max]=result.longDocument.targetPages;pageTargetNotes.push('The complete PDF is '+result.longDocument.actualPages+' pages (requested '+min+(max===min?'':'–'+max)+'). No filler was added and no content was removed to force pagination.');}
           }
           bundle.remember(cards.at(-1));
         }
         cards.push(...await bundle.complete());
-        return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'.':'No file was created.')+(format.formats.includes('xlsx')&&files.xlsxLimitations(prompt).length?' Partial workbook: '+files.xlsxLimitations(prompt).map(x=>x.detail).join(' ')+' See the Export limitations sheet.':'')+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
+        return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'.':'No file was created.')+(pageTargetNotes.length?' '+pageTargetNotes.join(' '):'')+(format.formats.includes('xlsx')&&files.xlsxLimitations(prompt).length?' Partial workbook: '+files.xlsxLimitations(prompt).map(x=>x.detail).join(' ')+' See the Export limitations sheet.':'')+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
       }catch(error){
         return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'. ':'')+
           (error?.code==='FLOW_NEWS_EXACT_COUNT'?'Verified content and visible sources do not fit exactly '+error.requestedSlides+' slides without padding or omission. No PPTX was created. Try '+error.availableSlides+' slides or adjust the requested number of stories.':files.artifactExportError(error)));

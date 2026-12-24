@@ -359,6 +359,18 @@ test('(h) quota (429), timeout, and unknown_delivery persist paused state with n
     assert.equal(published, false);
     const saved = await store.read();
     assert.equal(saved.paused.code, label);
+    await assert.rejects(runArtifactPlan({
+      plan:{tasks:[makeTask('t1')]},checkpointStore:store,
+      executeTask:async()=>assert.fail('unreconciled pause must never dispatch'),
+      publish:async()=>assert.fail('unreconciled pause must never publish'),
+    }),e=>e.paused===true&&e.code===label);
+    const recovered=await runArtifactPlan({
+      plan:{tasks:[makeTask('t1')]},checkpointStore:store,
+      reconcilePaused:async pause=>pause.code===label,
+      executeTask:async()=>({sections:[{heading:'Recovered',paragraphs:['Validated']}]}),
+      publish:async assembled=>assembled,
+    });
+    assert.equal(recovered.ok,true);
   }
 });
 

@@ -332,9 +332,13 @@ async function runArtifactPlan({
   repairTask,
   publish,
   checkpointStore,
+  reconcilePaused,
   signal,
   isScopeCurrent,
   maxConcurrency = 2,
+  maxTasks = 24,
+  maxDepth = 2,
+  assemble = mergeSectionOutputs,
   maxRetries = 2,
   maxSplits = 2,
   maxRepairs = 2,
@@ -383,7 +387,11 @@ async function runArtifactPlan({
     }
   };
 
-  validatePlanGraph(plan);
+  if (!Number.isInteger(maxTasks) || maxTasks < 1 || maxTasks > 40 || !Number.isInteger(maxDepth) || maxDepth < 0 || maxDepth > 40 || typeof assemble !== "function") {
+    throw orchestratorError("PLAN_INVALID", "Invalid orchestration bounds or assembler.");
+  }
+  const graphLimits = { maxTasks, maxDepth };
+  validatePlanGraph(plan, graphLimits);
   let tasks = plan.tasks.map(t => ({ ...t, dependsOn: [...(t.dependsOn || [])] }));
   let completed = {};
   let createdAt = startTime;
@@ -395,8 +403,19 @@ async function runArtifactPlan({
     if (saved) {
       createdAt = Number.isSafeInteger(saved.createdAt) ? saved.createdAt : startTime;
       if (Array.isArray(saved.tasks) && saved.tasks.length > 0) {
-        validatePlanGraph({ ...plan, tasks: saved.tasks });
+        validatePlanGraph({ ...plan, tasks: saved.tasks }, graphLimits);
         tasks = saved.tasks.map(t => ({ ...t, dependsOn: [...(t.dependsOn || [])] }));
+      }
+      // A saved pause means a previous dispatch or publication was not
+      // confirmed. Never replay it just because a caller opened a new run.
+      if (saved.paused) {
+        assertActive();
+        const safe = typeof reconcilePaused === 'function' && await reconcilePaused(cloneValue(saved.paused), {signal});
+        assertActive();
+        if (safe !== true) {
+          throw orchestratorError(PAUSE_CODES.has(saved.paused.code) ? saved.paused.code : 'unknown_delivery',
+            'The previous artifact outcome has not been safely reconciled.', { paused: true, metrics: finalizeMetrics() });
+        }
       }
       for (const t of tasks) {
         if (Object.prototype.hasOwnProperty.call(saved.completed, t.id)) {
@@ -407,7 +426,7 @@ async function runArtifactPlan({
     }
   }
 
-  let splitCount = 0;
+  let splitCount = Math.max(0, tasks.length - plan.tasks.length);
   let repairCount = 0;
   const retryCounts = new Map();
   const splitDone = new Set();
@@ -449,7 +468,7 @@ async function runArtifactPlan({
       return t;
     }).filter(Boolean);
     nextTasks.splice(idx, 0, ...normalized);
-    validatePlanGraph({ ...plan, tasks: nextTasks });
+    validatePlanGraph({ ...plan, tasks: nextTasks }, graphLimits);
     tasks = nextTasks;
   }
 
@@ -482,7 +501,7 @@ async function runArtifactPlan({
           const paused = {
             code: pauseCode,
             taskId: task.id,
-            message: err?.message || `Paused on ${pauseCode}.`,
+            message: `Paused on ${pauseCode}.`,
             at: now(),
           };
           await persistCheckpoint(paused);
@@ -535,7 +554,7 @@ async function runArtifactPlan({
         const paused = {
           code: diagCode,
           taskId: task.id,
-          message: validation.message || `Paused on ${diagCode}.`,
+          message: `Paused on ${diagCode}.`,
           at: now(),
         };
         await persistCheckpoint(paused);
@@ -636,9 +655,15 @@ async function runArtifactPlan({
 
   assertActive();
   const orderedParts = tasks.map(t => completed[t.id]);
-  const assembled = mergeSectionOutputs(orderedParts);
+  const assembled = await assemble(orderedParts, { tasks: cloneValue(tasks), signal });
   const finalMetrics = finalizeMetrics();
 
+  assertActive();
+  // Keep a durable pre-commit marker so a crash during publish cannot make
+  // an already-written file appear to be safe to publish again.
+  if (checkpointStore) {
+    await persistCheckpoint({ code: 'unknown_delivery', phase: 'publish', taskId: null, message: 'Publication outcome unconfirmed.', at: now() });
+  }
   assertActive();
   const published = await publish(assembled, {
     completed: cloneValue(completed),

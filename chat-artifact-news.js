@@ -143,7 +143,7 @@ async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}
       if(plan.requestedStories&&evidence.length>=plan.requestedStories)break;
       if(used.has(detail.url))continue;used.add(detail.url);
       // Preserve both the timestamp provenance and the exact excerpt link.
-      evidence.push({heading:clean(region.name+': '+story.title,150),url:detail.url,publishedAt:story.publishedAt,text:[region.name,story.title,'Reported by '+story.publisher+'; dated news feed '+(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(story.publishedDate||'')?story.publishedDate:story.publishedAt),'Date source: '+story.url,'Public search excerpt (not full article): '+detail.snippet,'Excerpt source: '+detail.url].join('\n')});
+      evidence.push({heading:clean(region.name+': '+story.title,150),url:detail.url,publishedAt:story.publishedAt,publisher:story.publisher,text:[region.name,story.title,'Reported by '+story.publisher+'; dated news feed '+(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(story.publishedDate||'')?story.publishedDate:story.publishedAt),'Date source: '+story.url,'Public search excerpt (not full article): '+detail.snippet,'Excerpt source: '+detail.url].join('\n')});
     }
     evidence.sort((a,b)=>groups.findIndex(({region})=>a.text.startsWith(region.name+'\n'))-groups.findIndex(({region})=>b.text.startsWith(region.name+'\n')));
     for(const {region} of groups){

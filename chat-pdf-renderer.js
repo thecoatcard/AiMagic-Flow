@@ -6,7 +6,7 @@
 const path=require('node:path');
 const PDFDocument=require('pdfkit');
 const {pdfPalette}=require('./chat-artifact-palettes');
-const display=value=>value===null?'':String(value);
+const display=value=>value==null?'':String(value);
 const fontError=()=>Object.assign(Error('A required Unicode font is unavailable on this PC.'),{code:'FLOW_ARTIFACT_FONT_UNAVAILABLE'});
 
 function paragraphBlocks(paragraphs){
@@ -219,7 +219,7 @@ async function renderPdfProfile(plan,{maxBytes,profile}){
       const overall=labelHeight+rows.reduce((sum,row,i)=>sum+height(row)+(i?profile.diagramGap:0),0);
       // Keep compact diagrams together, but start longer diagrams when two
       // complete nodes fit rather than leaving half an empty page.
-      const firstTwo=labelHeight+height(rows[0])+height(rows[1])+profile.diagramGap;
+      const firstTwo=labelHeight+(rows[0]?height(rows[0]):0)+(rows[1]?height(rows[1])+profile.diagramGap:0);
       ensure(overall<=pageBody*0.36?overall:firstTwo);label();
       rows.forEach((row,index)=>{
         const h=height(row),connector=index?profile.diagramGap:0;
@@ -303,11 +303,11 @@ async function renderPdfProfile(plan,{maxBytes,profile}){
         const rows=wrap(first.text,width-15,profile.body,'body').length,full=rows*profile.bodyStep;
         firstHeight=full<=pageBody*.25?full:Math.min(2,rows)*profile.bodyStep;
       }else if(first?.kind==='diagram'){
-        const steps=first.steps.map(step=>wrap(step,Math.min(width-42,428)-54,10.6,'body'));
+        const steps=(first.steps||[]).map(step=>wrap(step,Math.min(width-42,428)-54,10.6,'body'));
         const h=row=>Math.max(profile.diagramMin,row.length*profile.bodyStep+16);
         const titleHeight=wrap(first.title,width,11.5,'bold').length*16+7;
         const total=titleHeight+steps.reduce((n,row,i)=>n+h(row)+(i?profile.diagramGap:0),0);
-        firstHeight=total<=pageBody*.36?total:titleHeight+h(steps[0])+h(steps[1])+profile.diagramGap;
+        firstHeight=total<=pageBody*.36?total:titleHeight+(steps[0]?h(steps[0]):0)+(steps[1]?h(steps[1])+profile.diagramGap:0);
       }else if(first?.kind==='table')firstHeight=tableMetrics(first).keep;
       ensure(Math.min(headingHeight+firstHeight,pageBody));
       textBlock(section.heading,15,'bold',{step:20,gap:6,color:P.heading});
