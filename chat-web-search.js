@@ -189,7 +189,7 @@ async function searchPublicWeb(query,{signal,withStatus=false,htmlSearch=searchD
       if(result)result.provider=provider===rssSearch?'Bing RSS':'DuckDuckGo';
       if(result?.results?.length){
         if(!first)first=result;
-        if(!dateRequest||result.results.some(r=>exactDateExcerpt(r.snippet)))return withStatus?result:result.results;
+        if(!dateRequest||result.results.some(r=>exactDateExcerpt(r.snippet,query)?.kind==='event context'))return withStatus?result:result.results;
       }else if(result?.status==='insufficient'||result?.status==='no_results'&&rawStatus==='unavailable')rawStatus=result.status;
     }catch{}
   }

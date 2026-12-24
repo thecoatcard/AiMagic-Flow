@@ -37,6 +37,9 @@ test('native exact 12-task workbook contains dynamic formulas, conditional forma
  assert.equal(dashboard.getCell('B6').value.result,1/3);assert.equal(dashboard.getCell('B6').numFmt,'0.0%');
  assert.equal(book.getWorksheet('Tasks').conditionalFormattings.length,3);
  const zip=await JSZip.loadAsync(bytes);
+ const styles=await zip.file('xl/styles.xml').async('string');
+ assert.equal([...styles.matchAll(/<fgColor rgb="([A-F0-9]+)"\/><bgColor rgb="\1"\/>/g)].length,3);
+ assert.doesNotMatch(styles,/<name [^>]+\/>(?:(?!<\/font>)[^])*?<sz /);
  const chart=await zip.file('xl/charts/chart1.xml').async('string');
  assert.match(chart,/<c:barChart>/);assert.match(chart,/<c:barDir val="col"\/>/);
  assert.match(chart,/\$A\$2:\$A\$4/);assert.match(chart,/\$B\$2:\$B\$4/);

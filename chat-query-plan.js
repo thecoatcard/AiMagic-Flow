@@ -68,21 +68,32 @@ function specificPage(url){
 }
 const MONTH='(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?';
 const DATE=new RegExp('\\b(?:'+MONTH+'\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+20\\d{2}|\\d{1,2}(?:st|nd|rd|th)?\\s+'+MONTH+'\\s+20\\d{2}|20\\d{2}-\\d{2}-\\d{2})\\b','i');
-function exactDateExcerpt(text){
- const snippet=String(text||'');const match=snippet.match(DATE);if(!match)return null;
- const value=match[0].replace(/(\d)(?:st|nd|rd|th)/gi,'$1').replace(/\./g,'');const parsed=Date.parse(/^20\d{2}-/.test(value)?value:value+' GMT');if(!Number.isFinite(parsed))return null;
+function exactDateExcerpt(text,query=''){
+ const snippet=String(text||'').slice(0,8192);
+ const release=/\brelease(?:d)?\b/i.test(query);
+ const version=query.match(/\b\d+\.\d+(?:\.\d+)?\b/)?.[0];
+ let mention=null;
+ for(const match of snippet.matchAll(new RegExp(DATE.source,'gi'))){
+ const value=match[0].replace(/(\d)(?:st|nd|rd|th)/gi,'$1').replace(/\./g,'');const parsed=Date.parse(/^20\d{2}-/.test(value)?value:value+' GMT');if(!Number.isFinite(parsed))continue;
  const day=Number(value.match(/^20\d{2}-\d{2}-(\d{2})$/)?.[1]||value.match(/\b(\d{1,2})\b/)?.[1]);
- if(!day||new Date(parsed).getUTCDate()!==day)return null;
+ if(!day||new Date(parsed).getUTCDate()!==day)continue;
  // Preserve the source wording around the date. Do not use the result index timestamp as the event date.
  const start=Math.max(0,match.index-80),end=Math.min(snippet.length,match.index+match[0].length+80);
  const excerpt=snippet.slice(start,end).trim();
- return {date:match[0],excerpt,kind:/\b(?:release date|released|launch date|launched|publication date|published|announced|announcement date|available (?:on|since))\b/i.test(excerpt)?'event context':'date mentioned'};
+ const before=snippet.slice(start,match.index),after=snippet.slice(match.index+match[0].length,end);
+ const near=before.split(/[.!?]\s+/).pop().match(/\b\d+\.\d+(?:\.\d+)?(?:[a-z]+\d+)?\b/gi)?.at(-1);
+ if(version&&near&&near!==version&&near!==version+'.0')continue;
+ const label=before.match(/\b(release date|released|launch date|launched|publication date|published|announced|announcement date|available)\s*(?:on|since|was|is)?\s*[:–-]?\s*$/i)?.[1] || after.match(/^\s*[-–,:]?\s*(?:was the )?(release date|launch date|publication date)\b/i)?.[1];
+ if(label&&(!release||/^release/i.test(label)))return {date:match[0],excerpt,kind:'event context'};
+ mention??={date:match[0],excerpt,kind:'date mentioned'};
+ }
+ return mention;
 }
 function rankPublicEvidence(raw,query,max=8,{exactDate=false}={}){
   const subject=tokens(query),byUrl=new Map();
   for(const item of Array.isArray(raw)?raw:[]){
     const url=canonical(item?.url);if(!url)continue;
-    const title=String(item?.title||'').trim().slice(0,240),snippet=String(item?.snippet||'').trim().slice(0,700);
+    const title=String(item?.title||'').trim().slice(0,240),rawSnippet=String(item?.snippet||'').trim(),snippet=rawSnippet.slice(0,700);
     if(!title)continue;
     const terms=tokens(title+' '+snippet),match=[...subject].filter(t=>terms.has(t)).length;
     const requestedVersion=exactDate?String(query).match(/\b\d+\.\d+(?:\.\d+)?\b/)?.[0]:null;
@@ -93,7 +104,7 @@ function rankPublicEvidence(raw,query,max=8,{exactDate=false}={}){
     // Deduplicate by canonical link and prefer a matching specific page with
     // actual content. Homepages may provide context but cannot be evidence
     // of a current fact without supporting details.
-    const specific=specificPage(url),dateEvidence=exactDate?exactDateExcerpt(snippet):null,score=match*4+(specific?4:0)+(snippet?2:0)+(dateEvidence?(dateEvidence.kind==='event context'?12:5):0)+(/\b(?:official|documentation|release notes|research paper|government)\b/i.test(title)?1:0);
+    const specific=specificPage(url),dateEvidence=exactDate?exactDateExcerpt(rawSnippet,query):null,score=match*4+(specific?4:0)+(snippet?2:0)+(dateEvidence?(dateEvidence.kind==='event context'?12:5):0)+(/\b(?:official|documentation|release notes|research paper|government)\b/i.test(title)?1:0);
     const row={title,url,snippet,...(dateEvidence&&{dateEvidence}),score,specific,host:new URL(url).hostname.replace(/^www\./,'')};
     const prior=byUrl.get(url);
     // Alternate searches may recover the same article with an actual snippet.
@@ -108,7 +119,7 @@ function rankPublicEvidence(raw,query,max=8,{exactDate=false}={}){
   }
   return out;
 }
-function usableEvidence(rows,plan){return rows.some(r=>(r.specific||plan.allowHomepage)&&r.snippet&&(!plan.exactDate||r.dateEvidence));}
+function usableEvidence(rows,plan){return rows.some(r=>(r.specific||plan.allowHomepage)&&r.snippet&&(!plan.exactDate||r.dateEvidence?.kind==='event context'));}
 async function researchPublicSearch(plan,{search,signal,maxQueries=2,onActivity=()=>{}}={}){
   if(!plan||!search||signal?.aborted)return {results:[],sources:[],searched:false,status:signal?.aborted?'cancelled':'unavailable',insufficient:true};
   let collected=[],searched=false,successful=0,failed=0,insufficientRaw=false;const providers=new Set();
@@ -129,7 +140,7 @@ async function researchPublicSearch(plan,{search,signal,maxQueries=2,onActivity=
   const ranked=rankPublicEvidence(collected,plan.query,8,{exactDate:plan.exactDate}),support=ranked.filter(r=>(r.specific||plan.allowHomepage)&&r.snippet);
   const results=(support.length?support:[]).map(({title,url,snippet,dateEvidence})=>({title,url,snippet,...(dateEvidence&&{dateEvidence})}));
   const status=signal?.aborted?'cancelled':results.length?'ok':collected.length||insufficientRaw?'insufficient':successful?'no_results':'unavailable';
-  return { results, sources:results.map(({title,url})=>({title,url})), searched, insufficient:!results.length,exactDateEvidence:plan.exactDate?results.some(r=>r.dateEvidence):undefined,provider:providers.size===1?[...providers][0]:providers.size?'Public web search':undefined,status,attempts:successful+failed,failedAttempts:failed };
+  return { results, sources:results.map(({title,url})=>({title,url})), searched, insufficient:!results.length,exactDateEvidence:plan.exactDate?results.some(r=>r.dateEvidence?.kind==='event context'):undefined,provider:providers.size===1?[...providers][0]:providers.size?'Public web search':undefined,status,attempts:successful+failed,failedAttempts:failed };
 }
 const SEARCH_STATUS_MESSAGES=Object.freeze({ok:'Article-specific search excerpts retrieved',no_results:'Web search returned no results',insufficient:'Search results lacked relevant usable evidence',unavailable:'Web search is unavailable',cancelled:'Web search stopped'});
 function searchStatusMessage(status){return SEARCH_STATUS_MESSAGES[status]||'Web search status unavailable';}

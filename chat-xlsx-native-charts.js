@@ -46,8 +46,18 @@ const relationship=(id,type,target)=>'<Relationship Id="'+id+'" Type="'+R+'/'+ty
 const PART_TYPES=Object.freeze({drawing:'application/vnd.openxmlformats-officedocument.drawing+xml',chart:'application/vnd.openxmlformats-officedocument.drawingml.chart+xml'});
 const overrides=(path,type)=>'<Override PartName="/'+path+'" ContentType="'+PART_TYPES[type]+'"/>';
 async function attachNativeCharts(buffer,charts){
- if(!charts.length)return buffer;
  const zip=await JSZip.loadAsync(buffer),grouped=new Map();
+ const original=await zip.file('xl/styles.xml').async('string');
+ // ExcelJS emits name before size. Order only the generated font records.
+ const order='b i strike outline shadow condense extend u vertAlign sz color name family charset scheme'.split(' ');
+ const styles=original.replace(/<font>([^]*?)<\/font>/g,(font,body)=>{
+  const parts=[...body.matchAll(/<(\w+)\b[^<>]*\/>/g)];
+  if(parts.map(p=>p[0]).join('')!==body||parts.some(p=>!order.includes(p[1])))throw Error('Unexpected workbook font.');
+  parts.sort((a,b)=>order.indexOf(a[1])-order.indexOf(b[1]));
+  return '<font>'+parts.map(p=>p[0]).join('')+'</font>';
+ });
+ if(styles!==original)zip.file('xl/styles.xml',styles);
+ else if(!charts.length)return buffer;
  if(charts.length>6)throw Error('Too many workbook charts.');
  for(let i=0;i<charts.length;i++){const chart=charts[i],list=grouped.get(chart.sheetIndex)||[];list.push({chart,id:i+1});grouped.set(chart.sheetIndex,list);}
  let types=await zip.file('[Content_Types].xml')?.async('string');

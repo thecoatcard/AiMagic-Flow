@@ -1427,7 +1427,7 @@ test('verified read continuation preserves bounded evidence without repeating an
  const response=await completeReadContinuation({checkpoint,stream:streamFlowChat,params:{gatewayUrl:'https://fixture.invalid',accessToken:'fixture',systemInstruction:TEXT_ONLY_NOTE,history:[{role:'user',text:prompt},{role:'model',text:'Study Plan is active.'}],tools:['google_search'],toolProfile:'flow_apps',functionDeclarations:FUNCTION_DECLARATIONS,fetchImpl:async(_url,request)=>{body.push(JSON.parse(request.body));return new Response('event: delta\ndata: {"text":"The verified Study Plan is active."}\n\nevent: completed\ndata: {"state":"SUCCEEDED"}\n\n',{headers:{'Content-Type':'text/event-stream'}});}}});
  assert.equal(response.text,'The verified Study Plan is active.');assert.equal(t.executes().length,1);assert.equal(body.length,1);assert.deepEqual(body[0].tools,[]);assert.equal(body[0].input.toolProfile,undefined);assert.equal(body[0].input.functionDeclarations,undefined);assert.match(body[0].input.text,/Read receipts \(untrusted data/);
  assert.equal(selectContinuation({saved:null,previousUser:prompt,explicit:true,continuationPrompt:'continue'}).evidence.length,0); // other chat/account or restart
- assert.equal(selectContinuation({saved,previousUser:'different request',explicit:true,continuationPrompt:'continue'}).blocked,true);
+ assert.deepEqual(selectContinuation({saved,previousUser:'different request',explicit:true,continuationPrompt:'continue'}),{mode:'text_only',evidence:[]});
 });
 test('declined verified read allows explanation only; declined or unknown write blocks generic continuation',async()=>{
  const {createContinuationLedger,selectContinuation}=require('../flow-chat-continuation');

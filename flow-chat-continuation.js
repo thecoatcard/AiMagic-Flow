@@ -40,6 +40,7 @@ function selectContinuation({saved,previousUser,explicit,continuationPrompt}){
   const checkpoint=saved.checkpoint;
   if(checkpoint?.blocked)return checkpoint;
   if(checkpoint&&(saved.lastPrompt===previousUser||checkpoint.originalPrompt===previousUser))return checkpoint;
+  if(checkpoint?.mode==='text_only'&&previousUser&&continuationPrompt)return {mode:'text_only',evidence:[]};
   return {blocked:true};
  }
  // No trusted action checkpoint: a generic follow-up is explanation-only.

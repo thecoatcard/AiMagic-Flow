@@ -85,8 +85,8 @@ test('private attachment, prior owner, unconfirmed fragments and old gateway do 
  }finally{await h.service.end();}
 });
 test('voice and typed task preview share the narrow scheduling recognizer',()=>{
- for(const p of ['Every day at 10 PM, check my job application emails','/task remind me tomorrow at 9 AM','Every Monday check news at 9 AM'])assert.equal(scheduleIntent(p),true);
- for(const p of ['How to check email every day?', 'Never check my email every day','Write a schedule for a daily workout'])assert.equal(scheduleIntent(p),false);
+ for(const p of ['Tomorrow at 10 PM, remind me to rest','22:00 every day check my job application emails','10 PM check my job application emails every day','Today at 9 AM remind me to rest','Every day at 10 PM, check my job application emails','/task remind me tomorrow at 9 AM','Every Monday check news at 9 AM'])assert.equal(scheduleIntent(p),true);
+ for(const p of ['Check my emails today','Summarize today’s news','How to check email every day?', 'Never check my email every day','Write a schedule for a daily workout'])assert.equal(scheduleIntent(p),false);
  assert.equal(scheduleText('/task Check my email every day'), 'Check my email every day');
 });
 

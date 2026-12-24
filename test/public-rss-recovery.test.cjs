@@ -60,3 +60,12 @@ test('historical detail RSS uses literal topic years rather than unsupported web
  const calls=[];const result=await collectNewsEvidence(p,{preferExcerpts:true,fetchImpl:async()=>new Response('<rss></rss>'),newsRss:async(q,opts)=>{calls.push(q);assert.equal(opts.region,undefined);return {status:'ok',results:[{title:'AI startup announces new research tools',url:'https://news.example/article/ai-startup-research-tools-123456',snippet:'The organization describes new research tools announced during its annual public developer meeting.',publisher:'Research News',publishedAt:'2025-05-20T12:00:00Z'},{title:'AI startup announces current product',url:'https://news.example/article/ai-current-product-launch-123457',snippet:'A current announcement.',publisher:'Current News',publishedAt:'2026-12-23T00:00:00Z'}]}},withStatus:true});
  assert.deepEqual(calls,['artificial intelligence news 2024 2025']);assert.equal(result.results.length,1);assert.equal(result.results[0].publishedDate,'2025-05-20');
 });
+test('maintenance dates cannot suppress the exact release evidence search',async()=>{
+ const stale={...primary,snippet:'Updated January 2, 2025.'};
+ const query='Python 3.13.0 release date';
+ const result=await searchPublicWeb(query,{rssSearch:async()=>[stale],htmlSearch:async()=>[primary]});
+ assert.equal(result[0].snippet,primary.snippet);
+ const {rankPublicEvidence}=require('../chat-query-plan');
+ const snippet='x'.repeat(750)+' '+stale.snippet+' '+primary.snippet;
+ assert.equal(rankPublicEvidence([{...primary,snippet}],query,8,{exactDate:true})[0].dateEvidence.date,'Oct. 7, 2024');
+});
