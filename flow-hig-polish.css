@@ -243,8 +243,13 @@
   color:var(--danger-ink);
 }
 .aimagic-frame .aimagic-stop-btn:hover:not(:disabled) {
-  background:color-mix(in srgb,var(--danger-solid) 86%,var(--ink));
-  border-color:color-mix(in srgb,var(--danger-solid) 86%,var(--ink));
+  background:color-mix(in srgb,var(--danger-solid) 86%,#000);
+  border-color:color-mix(in srgb,var(--danger-solid) 86%,#000);
+  color:var(--danger-ink);
+}
+.aimagic-frame .aimagic-stop-btn:active:not(:disabled) {
+  background:color-mix(in srgb,var(--danger-solid) 78%,#000);
+  border-color:color-mix(in srgb,var(--danger-solid) 78%,#000);
   color:var(--danger-ink);
 }
 .aimagic-frame .aimagic-stop-btn:focus-visible {

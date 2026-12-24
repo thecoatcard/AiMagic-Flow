@@ -898,7 +898,12 @@ function createComposioTools({
         return finish(notRun('schema_unverified','The exact Gmail draft/send schema is unavailable. This action was not run. Do not guess, switch from draft to direct send, or retry this action automatically.'),'schema_unavailable',toolkit);
       }
       if (meta.schemaStatus && meta.schemaStatus !== 'available') {
-        const schemaReason = meta.errorKind && ['tool_unavailable','schema_unsupported','schema_too_large','schema_mismatch'].includes(meta.errorKind) ? meta.errorKind : 'schema_unverified';
+        const schemaReason = meta.errorKind && ['tool_unavailable','schema_unsupported','schema_too_large','schema_mismatch'].includes(meta.errorKind) ? meta.errorKind
+          : meta.schemaStatus === 'not_found' ? 'tool_unavailable'
+          : meta.schemaStatus === 'unsupported' ? 'schema_unsupported'
+          : meta.schemaStatus === 'too_large' ? 'schema_too_large'
+          : meta.schemaStatus === 'mismatch' ? 'schema_mismatch'
+          : 'schema_unverified';
         return finish(envelope({ status: 'error', reason: schemaReason, message: FAILURE_TEXT[schemaReason] || 'The action schema could not be verified. No action was taken. Search for a different suitable action.' }), 'schema_unavailable', toolkit);
       }
       // Enforce immutable reviewed-draft binding on follow-up Gmail sends while

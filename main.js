@@ -1701,7 +1701,7 @@ async function startChat({ prompt: rawPrompt, systemInstruction: rawSystemInstru
       }catch(error){
         const reason=error?.deckRecovery||error?.documentRecovery;
         const retained=Number.isInteger(error?.resumeParts)&&error.resumeParts>0;
-        const recoverable=['retry','render','quota','auth','pending','unconfirmed','ambiguous'].includes(reason)||
+        const recoverable=['retry','render','quota','auth','pending','unconfirmed','ambiguous','page-target'].includes(reason)||
           (!reason&&retained&&error?.code==='FLOW_ARTIFACT_PLAN_INVALID');
         const freshRetry=!artifactResumeOnly&&!reason&&!retained&&!error?.deckPause&&
           ['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_GATEWAY_AUTH','FLOW_ARTIFACT_GATEWAY_QUOTA'].includes(error?.code);

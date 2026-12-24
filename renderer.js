@@ -47,7 +47,7 @@ const pendingChats = new Map(); // conversationId -> active run state
 const composerDraftCache = new Map(); // conversationId -> { owner, text, attachments: [{name,mimeType,size,persisted:false}] }
 let unsentAttachmentMeta = [];
 let voiceTaskPreviewNav = false;
-const supportsConcurrentRuns = () => typeof window.api?.getActiveRuns === 'function';
+const supportsConcurrentRuns = () => false; // Single-run renderer buffers (chatStreamEl/Buffer/Sources/Activity) are not yet keyed by requestId.
 const MAX_CONCURRENT_CHATS = 2;
 function syncPendingChatPointer() {
   pendingChat = (activeConversationId && pendingChats.get(activeConversationId)) || pendingChats.values().next().value || null;
@@ -912,6 +912,7 @@ async function chatSend(visualRepair=null) {
   chatHistory.push(entry);
   saveChatHistory({scopeNew:true});
   composerDraftCache.delete(activeConversationId);
+  unsentAttachmentMeta = [];
   setPendingRun({id:activeConversationId,owner:historyOwner,history:chatHistory,entry,rows:null});
   renderSidebarHistory();
 
@@ -1550,7 +1551,7 @@ function appendRunMetadata(bubble,message,reopened=true) {
   if(metaList.length){
     const wrap=document.createElement('div');wrap.className='flow-attachment-meta-list';wrap.setAttribute('aria-label','Attachment details');
     for(const item of metaList){
-      const chip=document.createElement('span');chip.className='flow-attachment-chip flow-attachment-meta';chip.dataset.persisted='false';
+      const chip=document.createElement('span');chip.className='flow-attachment-meta';chip.dataset.persisted='false';
       const kb=item.size?Math.ceil(item.size/1024)+' KB · ':'';
       chip.textContent=item.name+' ('+kb+'not saved)';
       chip.title='Metadata only ('+item.mimeType+'). Reattach this file to send it again.';
@@ -2957,6 +2958,11 @@ if (window.voiceApi) {
   window.voiceApi.onEvent((e) => {
     if(e?.type==='workflow-start')voiceWorkflowStart(e);
     else if(e?.type==='workflow-event')voiceWorkflowEvent(e);
+    else if (e?.type === 'workflow-mode' && liveVoiceState !== 'idle') {
+      if (e.mode === 'legacy' || e.mode === 'unavailable') {
+        voiceNotice(e.mode === 'unavailable' ? 'Live Voice workflow mode is unavailable; continuing with basic voice.' : 'Live Voice is using legacy workflow mode.');
+      }
+    }
     else if (e?.type === 'state') drawLiveVoice(e);
     else if(e?.type==='tool-activity')voiceToolActivity(e);
     else if(e?.type==='tool-turn-complete'&&e.chatId===liveVoiceChatId){if(e.turnId===voiceActivityTurn)finishVoiceActivity(voiceActivityOutcome,true);else rememberVoiceFinishedTurn(e.turnId);}

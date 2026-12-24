@@ -3,9 +3,24 @@ const { contextBridge, ipcRenderer } = require('electron');
 const on = (ch, cb) => ipcRenderer.on(ch, (_e, p) => cb(p));
 // A new renderer/reload must not reuse a prior in-flight request ID.
 let chatRequestId = null;
+const activeChatRequestIds = new Set();
 const nextChatRequestId=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const trackChatRequestId = (id) => {
+  chatRequestId = id;
+  activeChatRequestIds.add(id);
+  while (activeChatRequestIds.size > 16) activeChatRequestIds.delete(activeChatRequestIds.values().next().value);
+  return id;
+};
+const isTrackedChatRequestId = (id) => !!id && (activeChatRequestIds.has(id) || id === chatRequestId);
 const onChat = (channel, callback) => on(channel, ({ requestId, value }) => {
-  if (requestId === chatRequestId) callback(value);
+  if (!isTrackedChatRequestId(requestId)) return;
+  callback(value);
+  if (channel === 'chat:done' || channel === 'chat:error') {
+    queueMicrotask(() => {
+      activeChatRequestIds.delete(requestId);
+      if (chatRequestId === requestId) chatRequestId = null;
+    });
+  }
 });
 
 contextBridge.exposeInMainWorld('api', {
@@ -31,7 +46,7 @@ contextBridge.exposeInMainWorld('api', {
   autoApprovalSet: (enabled) => ipcRenderer.invoke('approval:auto-set', enabled === true),
   onAutoApprovalStatus: (cb) => on('approval:auto-status', cb),
   onConsentBackdrop: (cb) => on('consent:backdrop', cb),
-  onApproval: (cb) => on('approval:event', (evt) => { if (evt && (evt.requestId === chatRequestId || (evt.kind === 'control' && /^(desktop|browser)\./.test(evt.operation)))) cb(evt); }),
+  onApproval: (cb) => on('approval:event', (evt) => { if (evt && (isTrackedChatRequestId(evt.requestId) || (evt.kind === 'control' && /^(desktop|browser)\./.test(evt.operation)))) cb(evt); }),
   skills: {
     list: () => ipcRenderer.invoke('skills:list'),
     set: p => ipcRenderer.invoke('skills:set',p),
@@ -58,9 +73,10 @@ contextBridge.exposeInMainWorld('api', {
   setToastOpacity: (pct) => ipcRenderer.send('settings:toast-opacity', pct),
   setTheme: (mode) => ipcRenderer.send('settings:theme', mode),
   capture: () => ipcRenderer.invoke('capture'),
-  startChat: (req) => ipcRenderer.send('chat:start', { ...req, requestId: (chatRequestId=nextChatRequestId()) }),
+  startChat: (req) => ipcRenderer.send('chat:start', { ...req, requestId: trackChatRequestId(nextChatRequestId()) }),
   generateChatTitle: (prompt) => ipcRenderer.invoke('chat:generate-title', prompt),
-  stopChat: () => ipcRenderer.send('chat:stop'),
+  stopChat: (target) => ipcRenderer.send('chat:stop', target),
+  getActiveRuns: () => ipcRenderer.invoke('chat:active-runs'),
   readAloud: (id,text) => ipcRenderer.invoke('chat:read-aloud',{id,text}),
   stopReadAloud: () => ipcRenderer.invoke('chat:stop-read-aloud'),
   onReadAloudEnded: (cb)=>on('chat:read-aloud-ended',cb),

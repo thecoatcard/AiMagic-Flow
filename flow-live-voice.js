@@ -37,6 +37,7 @@ function friendlyError(err) {
   if (code === 'SESSION_LIMIT') return MSG.limit;
   if (code === 'RATE_LIMITED') return 'Live Voice requests are arriving too quickly. Wait before starting again.';
   if (status === 429 && err?.liveLimitReason === 'concurrent') return 'Another session is using the available Live Voice capacity. Wait for it to finish before starting again.';
+  if (status === 429 && (err?.liveLimitReason === 'recovering' || err?.staleSlot === true)) return 'A previous Live Voice session is still closing. Wait a moment and try again.';
   if (err?.liveLimitReason === 'quota' || (!status && code === 'QUOTA_EXCEEDED')) return MSG.quota;
   if (status === 429 || code === 'QUOTA_EXCEEDED') return 'Live Voice reached a usage limit. The service did not specify which limit. Try again later.';
   if (status === 503 && code === 'SERVICE_STARTING') return 'AiMagic is still starting. Try Live Voice again shortly.';
@@ -876,7 +877,7 @@ function createLiveVoice({
     delegate.cancelActive?.();
     if (TERMINAL_CODES.has(code)) {
       const limitErr = code === 'QUOTA_EXCEEDED'
-        ? { code, status: 429, ...(TERMINAL_CODES.has(code) && ['concurrent','quota'].includes(info?.closing?.limit_reason) ? { liveLimitReason: info.closing.limit_reason } : {}) }
+        ? { code, status: 429, ...(TERMINAL_CODES.has(code) && ['concurrent','quota','recovering'].includes(info?.closing?.limit_reason) ? { liveLimitReason: info.closing.limit_reason } : {}) }
         : { code };
       const message = code === 'SESSION_LIMIT' ? MSG.limit
         : ['RATE_LIMITED','QUOTA_EXCEEDED'].includes(code) ? friendlyError(limitErr)

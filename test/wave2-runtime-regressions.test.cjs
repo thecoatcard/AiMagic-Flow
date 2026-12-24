@@ -399,3 +399,146 @@ test('Bug L: main.js chat:active-runs is owner/generation-scoped and redacted; g
     (e) => { assert.equal(e.claimRef, 'clm_1234abcd'); return true; }
   );
 });
+
+// -------------------- Wave 4 Integration Seams --------------------
+
+test('Seam 1: preload tracks concurrent chatRequestIds, forwards stopChat target, and exposes getActiveRuns', async () => {
+  const src = fs.readFileSync(require.resolve('../preload.js'), 'utf8');
+  const exposed = new Map();
+  const listeners = new Map();
+  const sent = [];
+  const invoked = [];
+  let seq = 0;
+  const fakeIpc = {
+    on: (ch, fn) => {
+      if (!listeners.has(ch)) listeners.set(ch, []);
+      listeners.get(ch).push(fn);
+    },
+    removeListener: () => {},
+    send: (ch, arg) => sent.push([ch, arg]),
+    invoke: async (ch, arg) => { invoked.push([ch, arg]); return ch === 'chat:active-runs' ? { ok: true, runs: [{ requestId: 'r1' }] } : null; },
+  };
+  const emit = (ch, payload) => (listeners.get(ch) || []).forEach((fn) => fn({}, payload));
+  vm.runInNewContext(src, {
+    require: (id) => {
+      if (id === 'electron') return { contextBridge: { exposeInMainWorld: (name, api) => exposed.set(name, api) }, ipcRenderer: fakeIpc };
+      throw new Error('Unexpected require: ' + id);
+    },
+    globalThis: { crypto: { randomUUID: () => `req-${++seq}` } },
+    queueMicrotask,
+  });
+  const api = exposed.get('api');
+  const chunks = [], files = [], done = [], approvals = [];
+  api.onChunk((v) => chunks.push(v));
+  api.onGeneratedFile((v) => files.push(v));
+  api.onDone((v) => done.push(v));
+  api.onApproval((v) => approvals.push(v));
+
+  api.startChat({ prompt: 'First' });
+  api.startChat({ prompt: 'Second' });
+  assert.deepEqual(sent.map((x) => x[1].requestId), ['req-1', 'req-2']);
+
+  emit('chat:chunk', { requestId: 'req-1', value: 'A1' });
+  emit('chat:chunk', { requestId: 'req-2', value: 'B1' });
+  emit('approval:event', { requestId: 'req-1', id: 'ap1' });
+  emit('approval:event', { requestId: 'req-2', id: 'ap2' });
+  emit('approval:event', { requestId: 'req-stale', id: 'ap-stale' });
+  assert.deepEqual(chunks, ['A1', 'B1']);
+  assert.deepEqual(approvals.map((a) => a.id), ['ap1', 'ap2']);
+
+  emit('chat:done', { requestId: 'req-1', value: 'Done A' });
+  await new Promise((r) => queueMicrotask(r));
+  assert.deepEqual(done, ['Done A']);
+  emit('chat:file', { requestId: 'req-1', value: { id: 'stale-file' } });
+  emit('chat:file', { requestId: 'req-2', value: { id: 'live-file' } });
+  assert.deepEqual(files.map((f) => f.id), ['live-file']);
+
+  api.stopChat('req-2');
+  api.stopChat({ requestId: 'req-2', discardCheckpoint: true });
+  assert.deepEqual(sent.slice(-2), [
+    ['chat:stop', 'req-2'],
+    ['chat:stop', { requestId: 'req-2', discardCheckpoint: true }],
+  ]);
+
+  const active = await api.getActiveRuns();
+  assert.deepEqual(active, { ok: true, runs: [{ requestId: 'r1' }] });
+  assert.deepEqual(invoked, [['chat:active-runs', undefined]]);
+});
+
+test('Seam 2: main.js treats page-target documentRecovery as resumable', () => {
+  const main = fs.readFileSync(require.resolve('../main.js'), 'utf8');
+  assert.match(main, /const recoverable=\[[^\]]*'page-target'[^\]]*\]\.includes\(reason\)/);
+});
+
+test('Seam 3: flow-composio-tools maps HTTP 200 schemaStatus while keeping GMAIL_EXACT_WRITE_SCHEMA fail-closed', async () => {
+  const cases = [
+    ['not_found', 'tool_unavailable'],
+    ['unsupported', 'schema_unsupported'],
+    ['too_large', 'schema_too_large'],
+  ];
+  for (const [schemaStatus, expectedReason] of cases) {
+    const SLACK = 'SLACK_SEND_MESSAGE';
+    const GMAIL = 'GMAIL_SEND_EMAIL';
+    const tools = createComposioTools({
+      apps: { isDisabled: () => false },
+      getAccount: () => 'acct-1',
+      requestApproval: async () => { throw new Error('approval must not be requested'); },
+      request: async (path) => {
+        if (path.startsWith('/v1/composio/search')) {
+          return { results: [{ primaryToolSlugs: [SLACK, GMAIL] }], toolSchemas: {} };
+        }
+        if (path.startsWith('/v1/composio/tool-meta')) {
+          const tool = new URL('http://x' + path).searchParams.get('tool');
+          return { tool, schemaStatus };
+        }
+        throw new Error('Unexpected path: ' + path);
+      },
+    });
+    await tools.handle({ name: 'composio_search', args: { query: 'send message' } }, { chatId: 'c1', userRequest: 'Send a message' });
+    const slackOut = await tools.handle({ name: 'composio_propose_action', args: { tool: SLACK, arguments: { channel: '#general', text: 'hi' } } }, { chatId: 'c1', userRequest: 'Send a message' });
+    assert.equal(slackOut.status, 'error', `slack status for ${schemaStatus}`);
+    assert.equal(slackOut.reason, expectedReason, `slack reason for ${schemaStatus}`);
+    const gmailOut = await tools.handle({ name: 'composio_propose_action', args: { tool: GMAIL, arguments: { recipient_email: 'a@example.test', subject: 'Hi', body: 'Hello' } } }, { chatId: 'c1', userRequest: 'Send email' });
+    assert.equal(gmailOut.status, 'not_run', `gmail status for ${schemaStatus}`);
+    assert.equal(gmailOut.reason, 'schema_unverified', `gmail reason for ${schemaStatus}`);
+  }
+});
+
+test('Seam 4: flow-live-voice reports recovering limit_reason and staleSlot distinctly', async () => {
+  const notices = [];
+  const voice1 = createLiveVoice({
+    connect: async () => { throw Object.assign(new Error('recovering'), { status: 429, code: 'QUOTA_EXCEEDED', staleSlot: true }); },
+    audio: { start: async () => ({ ok: true }), stop: async () => {}, flush: () => {}, mute: () => {}, play: () => {} },
+    delegate: { begin: () => {}, endAll: () => {}, cancelReviews: () => {}, cancelActive: () => {}, pendingCount: () => 0, awaitingReview: () => false },
+    emit: (e) => notices.push(e),
+  });
+  const res1 = await voice1.start();
+  assert.equal(res1.ok, false);
+  assert.match(res1.error, /still closing/i);
+  assert.doesNotMatch(res1.error, /did not specify/i);
+
+  const endReasons = [];
+  let onClose;
+  const voice2 = createLiveVoice({
+    connect: async (opts) => {
+      onClose = opts.onClose;
+      return { sendAudio() {}, sendAudioEnd() {}, sendToolResult() {}, sendText() {}, ping() {}, reauth() {}, close() {} };
+    },
+    audio: { start: async () => ({ ok: true }), stop: async () => {}, flush: () => {}, mute: () => {}, play: () => {} },
+    delegate: { begin: () => {}, endAll: () => {}, cancelReviews: () => {}, cancelActive: () => {}, pendingCount: () => 0, awaitingReview: () => false },
+    emit: (e) => { if (e.type === 'state' && e.state === 'idle' && e.message) endReasons.push(e.message); },
+  });
+  assert.equal((await voice2.start()).ok, true);
+  onClose({ code: 4409, closing: { code: 'QUOTA_EXCEEDED', limit_reason: 'recovering' } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(endReasons.length, 1);
+  assert.match(endReasons[0], /still closing/i);
+  assert.doesNotMatch(endReasons[0], /did not specify/i);
+});
+
+test('Seam 5: renderer.js handles voice workflow-mode events gently', () => {
+  const renderer = fs.readFileSync(require.resolve('../renderer.js'), 'utf8');
+  assert.match(renderer, /e\?\.type === 'workflow-mode' && liveVoiceState !== 'idle'/);
+  assert.match(renderer, /Live Voice workflow mode is unavailable/);
+  assert.match(renderer, /Live Voice is using legacy workflow mode/);
+});

@@ -244,8 +244,8 @@ test('eval 3: 100–150 slide synthetic deck builds exact 125-slide native PPTX 
           theme: 'forest',
           slides: Array.from({ length: count }, (_, i) => ({
             title: `Lesson ${first + i}`,
-            body: `${ctx.group} detailed explanation ${first + i}`,
-            notes: `Notes ${first + i} ${i === 0 ? ctx.assignedTopics.join(' ') : ''}`,
+            body: `${ctx.group} detailed explanation ${first + i}${i === 0 ? ` — ${ctx.assignedTopics.join(' ')}` : ''}`,
+            notes: `Notes ${first + i}`,
           })),
         }),
       };
