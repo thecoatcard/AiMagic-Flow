@@ -2,6 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os');
 const {makeStore}=require('../chat-artifacts');
 const {createArtifactOpener,safeName}=require('../chat-artifact-open');
+const {createOwnerSession}=require('../flow-owner-session');
 async function fixture(t, options={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'flow-open-test-'));
  let account='alice',generation=1,now=1000,focus=true,visible=true,opened=[];
@@ -10,9 +11,13 @@ async function fixture(t, options={}){
  const win={webContents:{mainFrame:{}},isFocused:()=>focus,isVisible:()=>visible};
  const event={sender:win.webContents,senderFrame:win.webContents.mainFrame};
  const managed=path.join(root,'managed');
- const opener=createArtifactOpener({store,getWindow:()=>win,getGeneration:()=>generation,root:managed,now:()=>now,ttlMs:200,maxCopies:2,openPath:async f=>{opened.push(f);assert.equal(await fs.readFile(f,'utf8'),'hello');return '';},...options});
+ const session=createOwnerSession({identity:()=>account?{issuer:'https://fixture.example',accountId:account,installationId:'fixture'}:null});session.sync();
+ const journals=new Map();
+ const ownerOptions={captureOwner:()=>session.capture(),isOwnerCurrent:l=>session.isCurrent(l),getJournal:l=>({get:()=>{session.requireCurrent(l);return structuredClone(journals.get(l.accountId)||null);},put:entries=>{session.requireCurrent(l);journals.set(l.accountId,structuredClone(entries));}}),effect:(l,guard,fn)=>session.effect(()=>session.isCurrent(l)&&guard(),fn)};
+
+ const opener=createArtifactOpener({...ownerOptions,store,getWindow:()=>win,getGeneration:()=>generation,root:managed,now:()=>now,ttlMs:200,maxCopies:2,openPath:async f=>{opened.push(f);assert.equal(await fs.readFile(f,'utf8'),'hello');return '';},...options});
  t.after(async()=>{await opener.sweep();for(const d of await fs.readdir(managed).catch(()=>[])){for(const n of await fs.readdir(path.join(managed,d)).catch(()=>[]))await fs.chmod(path.join(managed,d,n),0o600).catch(()=>{});} await fs.rm(root,{recursive:true,force:true});});
- return {opener,card,event,win,managed,store,opened,setAccount:a=>{account=a;},setGeneration:n=>{generation=n;},setNow:n=>{now=n;},focus:f=>{focus=f;},visible:v=>{visible=v;}};
+ return {opener,card,event,win,managed,store,opened,ownerOptions,journals,setAccount:a=>{account=a;session.sync();},setGeneration:n=>{generation=n;},setNow:n=>{now=n;},focus:f=>{focus=f;},visible:v=>{visible=v;}};
 }
 test('only opaque signed-owner artifact IDs from focused main frame open the read-only exact local copy',async t=>{
  const h=await fixture(t);
@@ -39,16 +44,16 @@ test('failed association, concurrent opens, stale generation, deleted artifact a
  f.store.remove(f.card.id);assert.equal((await f.opener.handle(f.event,f.card.id)).ok,false);
  const max=await fixture(t,{maxCopies:1});assert.equal((await max.opener.handle(max.event,max.card.id)).ok,true);assert.equal((await max.opener.handle(max.event,max.card.id)).ok,false);
 });
-test('startup sweeps only managed copies and logout invalidates in-flight reads',async t=>{
+test('startup preserves unknown legacy paths and logout invalidates in-flight reads',async t=>{
  const h=await fixture(t);
  await h.opener.sweep();
  const old=path.join(h.managed,'open-'+require('node:crypto').randomUUID());await fs.mkdir(old);await fs.writeFile(path.join(old,'old.txt'),'old');
  const unrelated=path.join(h.managed,'unrelated.txt');await fs.writeFile(unrelated,'keep');
- await h.opener.sweep();await assert.rejects(fs.stat(old),{code:'ENOENT'});assert.equal(await fs.readFile(unrelated,'utf8'),'keep');
+ await h.opener.sweep();assert.equal(await fs.readFile(path.join(old,'old.txt'),'utf8'),'old');assert.equal(await fs.readFile(unrelated,'utf8'),'keep');
  let unblock,entered;const started=new Promise(r=>entered=r);
  const store={card:h.store.card,read:async id=>{entered();await new Promise(r=>unblock=r);return h.store.read(id);}};
  let called=false;
- const opener=createArtifactOpener({store,getWindow:()=>h.win,getGeneration:()=>1,root:h.managed,now:()=>1000,openPath:async()=>{called=true;return '';}});
+ const opener=createArtifactOpener({...h.ownerOptions,store,getWindow:()=>h.win,getGeneration:()=>1,root:h.managed,now:()=>1000,openPath:async()=>{called=true;return '';}});
  const pending=opener.handle(h.event,h.card.id);await started;opener.clear();unblock();assert.equal((await pending).cancelled,true);assert.equal(called,false);
  // remove the deliberately unrelated fixture file before fixture teardown
  await fs.unlink(unrelated);
@@ -71,3 +76,38 @@ test('deleting a generated artifact revokes only its managed preview copy',async
  assert.equal((await h.opener.handle(h.event,h.card.id)).ok,false);
 });
 
+test('owner-proven journal reconciles exact interrupted copies after restart without scanning unowned sibling',async t=>{
+ const h=await fixture(t);
+ assert.equal((await h.opener.handle(h.event,h.card.id)).ok,true);
+ const file=h.opened[0],entry=h.journals.get('alice')[0];
+ assert.equal(entry.state,'opened');
+ const uncontrolled=path.join(h.managed,'open-'+require('node:crypto').randomUUID());
+ await fs.mkdir(uncontrolled);await fs.writeFile(path.join(uncontrolled,'notes.txt'),'unrelated');
+ let now=1300;
+ const second=createArtifactOpener({...h.ownerOptions,store:h.store,getWindow:()=>h.win,getGeneration:()=>1,root:h.managed,now:()=>now,openPath:async()=>''});
+ h.setAccount('bob');
+ assert.equal(await second.sweep(),0);assert.equal(await fs.readFile(file,'utf8'),'hello');
+ h.setAccount('alice');
+ assert.equal(await second.sweep(),0);await assert.rejects(fs.stat(file),{code:'ENOENT'});
+ assert.equal(await fs.readFile(path.join(uncontrolled,'notes.txt'),'utf8'),'unrelated');
+ assert.deepEqual(h.journals.get('alice'),[]);
+});
+test('changed inode at exact managed filename remains untouched and retained in owner journal',async t=>{
+ const h=await fixture(t);
+ assert.equal((await h.opener.handle(h.event,h.card.id)).ok,true);
+ const file=h.opened[0],moved=path.join(path.dirname(file),'original.txt');
+ await fs.chmod(file,0o600);await fs.rename(file,moved);
+ await fs.writeFile(file,'replacement');
+ h.setNow(1300);
+ assert.ok(await h.opener.sweep()>0);
+ assert.equal(await fs.readFile(file,'utf8'),'replacement');assert.equal(await fs.readFile(moved,'utf8'),'hello');
+ assert.equal(h.journals.get('alice').length,1);
+});
+test('failed owner journal cannot write plaintext or launch native app, missing owner adapter fails closed',async t=>{
+ let launched=0;
+ const h=await fixture(t,{getJournal:()=>({get:()=>null,put(){throw Error('fixture journal write failure');}}),openPath:async()=>{launched++;return '';}});
+ assert.equal((await h.opener.handle(h.event,h.card.id)).ok,false);
+ assert.equal(launched,0);
+ assert.deepEqual(await fs.readdir(h.managed),[]);
+ assert.throws(()=>createArtifactOpener({store:h.store,root:h.managed,getWindow:()=>h.win,getGeneration:()=>1,openPath:async()=>''}),/Owner-bound/);
+});
