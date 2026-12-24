@@ -1,15 +1,20 @@
 {
   "shippedBundle": {
     "path": "flow-dist/flow-engine.js",
-    "bytes": 1190230,
-    "sha256": "cb8350496d0e2c284267ee114f8c9d870fd8d464f4568ad83c0de64fb222fa78"
+    "bytes": 1201205,
+    "sha256": "352cd76db6875d53ff9f16517e73dd16e90eb7916f5eaac3cf041927150d2e75"
   },
   "sdk": "@google/genai 1.52.0",
   "flowDictationRevision": "178520f (desktop 0.0.26). The shipped bundle was built from a different revision.",
   "files": [
     {
+      "file": "src/core/ask-memory-intent.ts",
+      "sha256": "0c4eef6a352f3905f05bc5b4818bffa04191d0f2b715a9884b86480e72770614",
+      "origin": "rewritten"
+    },
+    {
       "file": "src/core/ask.ts",
-      "sha256": "f211ebdd5f3fd2ed3100f599e11c0f8f90dda0e38a1801a941397ac7f4537184",
+      "sha256": "d455fa06b45d2bb2780e648e17ce774528407fdf9ffb3f8234914f4ace0faebe",
       "origin": "rewritten"
     },
     {
@@ -21,7 +26,7 @@
     },
     {
       "file": "src/core/cleanup.ts",
-      "sha256": "4a893a3d45f92cfc5a723a5e5280310439f50f8785aff423cbb6549cd659da1f",
+      "sha256": "6559bdfabf0c12d4f2c2169caf9c2871fdd07582d42b6f6c67a78f97f2adde38",
       "origin": "rewritten"
     },
     {
@@ -31,7 +36,7 @@
     },
     {
       "file": "src/core/config.ts",
-      "sha256": "b5e677f1346d0079a197025312f0e52648acb9e3c0c879455287a9894f7b2a49",
+      "sha256": "cfee07637fe1ee79f06fc721bc608253b3d82fd220fbb972e058f26bf4c1b8af",
       "origin": "rewritten"
     },
     {
@@ -55,7 +60,7 @@
     },
     {
       "file": "src/core/gateway.ts",
-      "sha256": "0b1be5317fca25cd1095bf235fb11335bb9484480f600d7cc71562d19cfa2e97",
+      "sha256": "206a6368a3323598e6b2f6a970bb129ae627413d5c5850b90ef8d9e4e0f5b8ff",
       "origin": "rewritten"
     },
     {
@@ -212,7 +217,7 @@
     },
     {
       "file": "src/desktop/owner-state.ts",
-      "sha256": "d1c93af3f5d7006ad95f18997b1f683b84db508946377c9118680a7bfa1bbd18",
+      "sha256": "6e1def8d8a413040bca7852af47be4eddcf4f5103111ddfce7af9236090a807c",
       "origin": "rewritten"
     },
     {
@@ -279,7 +284,7 @@
     },
     {
       "file": "src/flow-entry.ts",
-      "sha256": "ab96d8ffe6db95826e6e671509ed12916cf4c7ed8e4d3ef5476642cfa69400f4",
+      "sha256": "b77c1f96693875eec44fe279430ac26453d401d44f6a5e21c886597cb8b0600a",
       "origin": "rewritten"
     }
   ]

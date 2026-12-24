@@ -1,3 +1,4 @@
+// Rewritten for AiMagic Flow: deterministic Quick Ask memory intent handling.
 import type { AskResult, AskContext } from './ask';
 import type { Note, Reminder, Repeat } from './memory';
 const command=(q:string)=>q.trim().replace(/^(?:please\s+|(?:can|could|would|will) you\s+)+/i,'').trim();
