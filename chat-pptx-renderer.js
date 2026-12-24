@@ -271,6 +271,18 @@ async function renderPresentation(plan){
   }
   if(scene.notes)slide.addNotes(scene.notes);
  }
- return Buffer.from(await deck.write({outputType:'nodebuffer'}));
+ const bytes=Buffer.from(await deck.write({outputType:'nodebuffer'}));
+ // PptxGenJS 4.0.1 emits one phantom slide-master content-type override
+ // per additional slide, though the actual deck uses one shared master.
+ // Canonicalize only its exact generated absent-master declarations; any other
+ // manifest defect is left for the native package validator to reject.
+ const zip=await require('jszip').loadAsync(bytes);
+ const part=zip.file('[Content_Types].xml');
+ if(!part)throw Error('Missing presentation content types.');
+ const xml=await part.async('string');
+ const fixed=xml.replace(/<Override PartName="\/(ppt\/slideMasters\/slideMaster\d+\.xml)" ContentType="application\/vnd\.openxmlformats-officedocument\.presentationml\.slideMaster\+xml"\s*\/>/g,(entry,name)=>zip.file(name)?entry:'');
+ if(fixed===xml)return bytes;
+ zip.file('[Content_Types].xml',fixed);
+ return Buffer.from(await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE'}));
 }
 module.exports={sceneFor,renderSlideSvg,renderPresentation};

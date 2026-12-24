@@ -12,6 +12,7 @@ const {compileWorkbookFeatures,applyWorkbookFeatures,workbookFeatures,WORKBOOK_F
 const {attachNativeCharts}=require('./chat-xlsx-native-charts');
 const {requestedWorkbookSheetCount}=require('./chat-xlsx-sheet-count');
 const {ARTIFACT_QUALITY_GUIDANCE}=require('./flow-artifact-quality');
+const {validateArtifactBytes,VERSION:NATIVE_VALIDATION_VERSION}=require('./artifact-native-validation');
 const FORMATS=Object.freeze({pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',csv:'text/csv',txt:'text/plain',json:'application/json'});
 const MAX_ASSEMBLED_PPTX_BYTES=1024*1024,MAX_ASSEMBLED_SLIDES=150;
 const MAX_PLAN_BYTES=256*1024,MAX_FILE_BYTES=12*1024*1024,MAX_ARTIFACTS=20,TTL_MS=24*60*60_000;
@@ -1126,7 +1127,9 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
       if(saved?.card?.id===id&&saved.card.expiresAt>now()&&typeof saved.bytes==='string'){
         try{
           record={...saved,bytes:Buffer.from(saved.bytes,'base64'),account:owner()};
-          verifyMagic(record.bytes,record.card.format);
+          const validation=validateArtifactBytes(record.bytes,record.card.format);
+          if(!saved.validation||saved.validation.version!==NATIVE_VALIDATION_VERSION||saved.validation.sha256!==validation.sha256||saved.validation.bytes!==validation.bytes||record.card.bytes!==validation.bytes||record.card.expiresAt!==record.createdAt+TTL_MS||record.card.slideCount!==validation.slideCount||record.card.sheetCount!==validation.sheetCount||record.card.pageCount!==validation.pageCount)return null;
+          if(saved.previewPlan&&saved.previewDigest!==crypto.createHash('sha256').update(JSON.stringify(saved.previewPlan)).digest('hex'))return null;
         }catch{return null;}
       }
     }
@@ -1145,12 +1148,12 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
       ...(!parsed.theme&&isTheme(style?.theme)&&{theme:style.theme}),
       ...(resolvedPaper&&resolvedPaper!=='white'&&{paper:resolvedPaper}),
     }:parsed;
-    let bytes;
-    try{bytes=await render(plan,format,{targetPages,...(resolvedPaper&&{paper:resolvedPaper})});verifyMagic(bytes,format);}catch(e){if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE')throw e;throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document rendering failed.');}
+    let bytes,validation;
+    try{bytes=await render(plan,format,{targetPages,...(resolvedPaper&&{paper:resolvedPaper})});validation=validateArtifactBytes(bytes,format,plan);}catch(e){if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE')throw e;throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document rendering failed.');}
     if(signal?.aborted||owner()!==account)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
     // Preserve the validated deck scene with its card, not model markup.
     const previewPlan=format==='pptx'?{...plan,slides:plan.slides.map(({notes,...slide})=>slide)}:undefined;
-    const actualPages=format==='pdf'&&Array.isArray(targetPages)?countRenderedPdfPages(bytes):null;
+    const actualPages=format==='pdf'?validation.pageCount:null;
     if(format==='pdf'&&targetPages!==undefined){
       if(!Array.isArray(targetPages)||targetPages.length!==2||
         !targetPages.every(n=>Number.isInteger(n)&&n>=1&&n<=40)||targetPages[0]>targetPages[1]||actualPages===null)
@@ -1165,13 +1168,13 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     };
     const rawMeta={
       ...(actualPages?{pageCount:actualPages}:{}),
-      ...(format==='xlsx'?{xlsxFeatures:workbookFeatures(plan),sheetCount:plan.sheets.length}:{}),
+      ...(format==='xlsx'?{xlsxFeatures:{formulaCount:validation.formulaCount,conditionalFormatCount:validation.conditionalFormatCount,chartCount:validation.chartCount},sheetCount:validation.sheetCount}:{}),
       ...styleMeta,
     };
     const metadata=Object.keys(rawMeta).length?rawMeta:undefined;
-    return persist(account,plan.filename,format,bytes,previewPlan,undefined,metadata,publication);
+    return persist(account,plan.filename,format,bytes,previewPlan,undefined,metadata,publication,validation);
   }
-  function persist(account,name,format,bytes,previewPlan,derivedFrom,metadata,publication){
+  function persist(account,name,format,bytes,previewPlan,derivedFrom,metadata,publication,validation){
     let total=bytes.length;
     for(const [id,record] of records){
       if(!find(id))records.delete(id);
@@ -1185,14 +1188,16 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     const id=publication?.id||crypto.randomUUID();
     const createdAt=publication?.createdAt??now();
     if(records.has(id)||now()-createdAt>=TTL_MS)throw checkpointStorageError();
-    const card=Object.freeze({id,name,format,bytes:bytes.length,expiresAt:createdAt+TTL_MS,...(previewPlan&&{slideCount:previewPlan.slides.length}),...(derivedFrom&&{derivedFrom}),...(metadata||{})});
-    try{vault?.put('file',id,{card,createdAt,bytes:bytes.toString('base64'),...(previewPlan&&{previewPlan})});}catch{throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','Secure document storage failed.');}
-    records.set(id,{account,card,bytes,createdAt,...(previewPlan&&{previewPlan})});
+    if(!validation||validation.bytes!==bytes.length)throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Document verification receipt missing.');
+    const card=Object.freeze({id,name,format,bytes:bytes.length,expiresAt:createdAt+TTL_MS,...(previewPlan&&{slideCount:validation.slideCount}),...(derivedFrom&&{derivedFrom}),...(metadata||{})});
+    const previewDigest=previewPlan?crypto.createHash('sha256').update(JSON.stringify(previewPlan)).digest('hex'):null;
+    try{vault?.put('file',id,{card,createdAt,bytes:bytes.toString('base64'),validation,...(previewPlan&&{previewPlan,previewDigest})});}catch{throw artifactError('FLOW_ARTIFACT_STORAGE_FAILED','Secure document storage failed.');}
+    records.set(id,{account,card,bytes:Buffer.from(bytes),createdAt,validation,...(previewPlan&&{previewPlan,previewDigest})});
     return card;
   }
   async function read(id){
     const record=find(id);
-    return record ? {card:record.card,bytes:record.bytes} : null;
+    return record ? {card:record.card,bytes:Buffer.from(record.bytes),validation:record.validation} : null;
   }
   function preview(id,index){
     if(typeof id!=='string'||!Number.isInteger(index)||index<0||index>=MAX_ASSEMBLED_SLIDES)return null;
@@ -1214,19 +1219,20 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     if(!account||!source||source.card.format!=='pptx'||!source.previewPlan)
       throw artifactError('FLOW_ARTIFACT_SOURCE_EMPTY','The source presentation is no longer available.');
     if(signal?.aborted)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
-    let bytes,name;
+    let bytes,name,validation;
     try{
       const plan=parsePlan(JSON.stringify(source.previewPlan),'pptx',{assembledDeck:source.card.slideCount>40,trustedPalette:true});
       if(plan.slides.length!==source.card.slideCount)throw Error('Source page count does not match.');
       name=filename(source.card.name.replace(/\.pptx$/i,'.pdf'),'pdf');
       bytes=await require('./chat-pptx-pdf-mirror').renderPresentationPdf(plan,{signal,maxBytes:MAX_FILE_BYTES,onPage});
-      verifyMagic(bytes,'pdf');
+      validation=validateArtifactBytes(bytes,'pdf');
+      if(validation.pageCount!==plan.slides.length)throw Error('Derived page count mismatch.');
     }catch(e){
       if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE'||e?.code==='FLOW_ARTIFACT_CANCELLED')throw e;
       throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Slide PDF rendering failed.');
     }
     if(signal?.aborted||owner()!==account||!find(sourceId))throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
-    return persist(account,name,'pdf',bytes,undefined,sourceId);
+    return persist(account,name,'pdf',bytes,undefined,sourceId,{pageCount:validation.pageCount},undefined,validation);
   }
   const bundleCheckpoints=new Map(),bundleId=id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);
   function bundleRead(id){
@@ -1411,7 +1417,8 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
       lastReasonCode=e.documentReason;docReason=documentReason(e);planReason=e.planReason||(e.documentReason==='truncated'?'truncated output':docReason)||planReason;previousUsage=out.usage;continue;
     }
     if(signal?.aborted)return null;
-    const card=await store.create(raw,format,{signal,...(format==='pdf'&&{style:pdfStyle(prompt)}),...(format==='pptx'&&customPalette&&{trustedPalette:true})});
+    const pages=format==='pdf'&&!validatePlan?documentPageTarget(prompt):null;
+    const card=await store.create(raw,format,{signal,...(format==='pdf'&&{style:pdfStyle(prompt),...(pages&&{targetPages:pages})}),...(format==='pptx'&&customPalette&&{trustedPalette:true})});
     return {card,usage:attempt?combinedArtifactUsage(previousUsage,out.usage):out.usage,...(layoutRepaired&&{layoutRepaired:true})};
   }
   bad();
@@ -1518,6 +1525,12 @@ function readerSectionHeadings(sections){
       return {...section,heading:code&&/^[A-Za-z][A-Za-z0-9+#.-]{0,29}$/.test(code.language)?'Worked example ('+code.language+')':'Worked code example'};
     return unscaffolded&&unscaffolded!==h?{...section,heading:unscaffolded}:section;
   });
+}
+function documentPageTarget(prompt){
+  const match=String(prompt||'').match(/\b(\d{1,3})(?:\s*(?:-|\u2013|\u2014|to)\s*(\d{1,3}))?\s*(?:-\s*)?pages?\b/i);
+  if(!match)return null;
+  const min=Number(match[1]),max=Number(match[2]||match[1]);
+  return min>=1&&max>=min&&max<=40?[min,max]:null;
 }
 function longDocumentSpec(format,prompt){
   if(!['pdf','docx'].includes(format))return null;
@@ -1957,7 +1970,7 @@ async function generateLongArtifact(options,spec){
     const measurePlan=async plan=>{
       const measured=await renderPdfWithMeta(paper?{...plan,paper}:plan,{maxBytes:MAX_FILE_BYTES,targetPages:[spec.min,spec.max],paper});
       verifyMagic(measured?.bytes,'pdf');
-      const actual=countRenderedPdfPages(measured.bytes),targetMet=actual!==null&&actual>=spec.min&&actual<=spec.max;
+      const actual=validateArtifactBytes(measured.bytes,'pdf').pageCount,targetMet=actual!==null&&actual>=spec.min&&actual<=spec.max;
       if(actual===null||actual!==measured.pages||measured.targetMet!==targetMet)
         throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Could not verify rendered PDF page count before saving.');
       return measured;
