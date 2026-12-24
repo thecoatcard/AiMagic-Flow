@@ -217,6 +217,8 @@ function createScopedCheckpointStore(
       tasks: Array.isArray(state.tasks) ? cloneValue(state.tasks) : null,
       completed: cloneValue(state.completed),
       paused: state.paused ? cloneValue(state.paused) : null,
+      ...(Array.isArray(state.pauses)&&{pauses:cloneValue(state.pauses)}),
+      ...(isPlainObject(state.budget)&&{budget:cloneValue(state.budget)}),
     };
     await putFn(key, envelope);
     return envelope;
@@ -404,6 +406,8 @@ async function runArtifactPlan({
   let tasks = plan.tasks.map(t => ({ ...t, dependsOn: [...(t.dependsOn || [])] }));
   let completed = {};
   let createdAt = startTime;
+  let savedBudget=null;
+  const pauses=new Map();
 
   assertActive();
 
@@ -417,14 +421,25 @@ async function runArtifactPlan({
       }
       // A saved pause means a previous dispatch or publication was not
       // confirmed. Never replay it just because a caller opened a new run.
-      if (saved.paused) {
+      const savedPauses=Array.isArray(saved.pauses)?saved.pauses:saved.paused?[saved.paused]:[];
+      if(saved.pauses!==undefined&&(!Array.isArray(saved.pauses)||saved.pauses.length>maxTasks+1||
+        saved.pauses.some(p=>!isPlainObject(p)||!PAUSE_CODES.has(p.code)||(p.taskId!==null&&typeof p.taskId!=='string'))))
+        throw orchestratorError('CHECKPOINT_INVALID','Saved per-task pauses are invalid.');
+      for(const paused of savedPauses){
         assertActive();
-        const safe = typeof reconcilePaused === 'function' && await reconcilePaused(cloneValue(saved.paused), {signal});
+        const safe=typeof reconcilePaused==='function'&&await reconcilePaused(cloneValue(paused),{signal});
         assertActive();
-        if (safe !== true) {
-          throw orchestratorError(PAUSE_CODES.has(saved.paused.code) ? saved.paused.code : 'unknown_delivery',
-            'The previous artifact outcome has not been safely reconciled.', { paused: true, metrics: finalizeMetrics() });
-        }
+        if(safe!==true)throw orchestratorError(PAUSE_CODES.has(paused.code)?paused.code:'unknown_delivery',
+          'The previous artifact outcome has not been safely reconciled.',{paused:true,metrics:finalizeMetrics()});
+      }
+      if(saved.budget!==undefined){
+        const b=saved.budget;
+        if(!isPlainObject(b)||!Number.isSafeInteger(b.calls)||b.calls<0||b.calls>160||
+          !Number.isSafeInteger(b.repairs)||b.repairs<0||b.repairs>160||
+          !Number.isSafeInteger(b.splits)||b.splits<0||b.splits>40||
+          !Array.isArray(b.retries)||b.retries.length>40||b.retries.some(x=>!Array.isArray(x)||x.length!==2||typeof x[0]!=='string'||!Number.isSafeInteger(x[1])||x[1]<0||x[1]>160))
+          throw orchestratorError('CHECKPOINT_INVALID','Saved orchestration budget is invalid.');
+        savedBudget=b;
       }
       for (const t of tasks) {
         if (Object.prototype.hasOwnProperty.call(saved.completed, t.id)) {
@@ -435,18 +450,33 @@ async function runArtifactPlan({
     }
   }
 
-  let splitCount = Math.max(0, tasks.length - plan.tasks.length);
-  let repairCount = 0;
-  const retryCounts = new Map();
+  let splitCount = Math.max(savedBudget?.splits||0,tasks.length-plan.tasks.length);
+  let repairCount = savedBudget?.repairs||0;
+  let totalCalls=savedBudget?.calls||0;
+  const retryCounts = new Map(savedBudget?.retries||[]);
   const splitDone = new Set();
   const inFlight = new Set();
   const runningPromises = new Map();
   let fatalError = null;
 
-  async function persistCheckpoint(paused = null) {
-    if (!checkpointStore) return;
+  let checkpointTail=Promise.resolve(),checkpointFailed=false;
+  async function persistCheckpoint(paused=null,clearTask=null){
+    if(!checkpointStore)return;
     assertActive();
-    await checkpointStore.write({ createdAt, tasks, completed, paused });
+    if(clearTask!==null)pauses.delete(clearTask);
+    if(paused)pauses.set(paused.taskId??'@publish',cloneValue(paused));
+    // Serialize snapshots so a successful sibling cannot erase another
+    // task's paused/dispatching marker or roll back a spent retry budget.
+    const next=checkpointTail.then(async()=>{
+      assertActive();
+      if(checkpointFailed)throw orchestratorError('CHECKPOINT_INVALID','Previous checkpoint commit failed.');
+      const list=[...pauses.values()];
+      try{await checkpointStore.write({createdAt,tasks:cloneValue(tasks),completed:cloneValue(completed),paused:list[0]||null,pauses:list,
+        budget:{calls:totalCalls,repairs:repairCount,splits:splitCount,retries:[...retryCounts]}});}
+      catch(err){checkpointFailed=true;throw err;}
+    });
+    checkpointTail=next.catch(()=>{});
+    return next;
   }
 
   function applySplit(task, subtasks) {
@@ -489,7 +519,10 @@ async function runArtifactPlan({
       assertActive();
       const attempt = (retryCounts.get(task.id) || 0) + 1;
       const t0 = now();
-      metrics.calls++;
+      if(totalCalls>=160)throw orchestratorError('TASK_BUDGET','Durable artifact call budget exhausted.');
+      metrics.calls++;totalCalls++;
+      await persistCheckpoint({code:'unknown_delivery',phase:'dispatch',taskId:task.id,at:now()});
+      assertActive();
 
       let output;
       try {
@@ -527,10 +560,12 @@ async function runArtifactPlan({
         if (usedRetries < retryCap) {
           retryCounts.set(task.id, usedRetries + 1);
           metrics.retries++;
+          await persistCheckpoint(null,task.id);
           await sleep(backoffMs, signal);
           continue;
         }
 
+        await persistCheckpoint(null,task.id);
         throw orchestratorError(err?.code || 'TASK_FAILED', err?.message || `Task "${task.id}" failed.`, {
           completedCount: Object.keys(completed).length,
           paused: false,
@@ -554,7 +589,7 @@ async function runArtifactPlan({
       if (validation.ok) {
         assertActive();
         completed[task.id] = output;
-        await persistCheckpoint(null);
+        await persistCheckpoint(null,task.id);
         return;
       }
 
@@ -587,7 +622,7 @@ async function runArtifactPlan({
         splitDone.add(task.id);
         splitCount++;
         metrics.splits++;
-        await persistCheckpoint(null);
+        await persistCheckpoint(null,task.id);
         return;
       }
 
@@ -595,12 +630,14 @@ async function runArtifactPlan({
         assertActive();
         repairCount++;
         metrics.repairs++;
+        await persistCheckpoint(null,task.id);
         const repairedSpec = await repairTask(currentTask, { code: diagCode, output, validation });
         currentTask = isPlainObject(repairedSpec) ? { ...currentTask, ...repairedSpec, id: task.id } : currentTask;
         repaired = true;
         continue;
       }
 
+      await persistCheckpoint(null,task.id);
       throw orchestratorError(diagCode, validation.message || `Task "${task.id}" failed validation (${diagCode}).`, {
         completedCount: Object.keys(completed).length,
         paused: false,

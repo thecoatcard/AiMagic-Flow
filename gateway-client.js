@@ -481,6 +481,53 @@ function parseSseBlock(block) {
   return { event, id, data };
 }
 
+const RECOVERY_UUID=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const RECOVERY_DIGEST=/^[a-f0-9]{64}$/;
+function recoveryCanonical(value){
+  if(value===null||['string','boolean','number'].includes(typeof value))return JSON.stringify(value);
+  if(Array.isArray(value))return '['+value.map(recoveryCanonical).join(',')+']';
+  if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+recoveryCanonical(value[k])).join(',')+'}';
+  throw new GatewayError('Invalid recovery request payload.',{code:'INVALID_CONFIG'});
+}
+const recoveryHash=value=>crypto.createHash('sha256').update(recoveryCanonical(value)).digest('hex');
+function validRecoveryProof(p){return !!p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).sort().join(',')==='byte_count,digest,event_count,kind,version'&&
+  p.version===1&&p.kind==='text'&&RECOVERY_DIGEST.test(p.digest??'')&&Number.isSafeInteger(p.event_count)&&p.event_count>=2&&p.event_count<=4096&&
+  Number.isSafeInteger(p.byte_count)&&p.byte_count>0&&p.byte_count<=1024*1024;}
+function createRecoveryFrameVerifier(requestId){
+  if(!RECOVERY_UUID.test(requestId??''))throw new GatewayError('Recovery response identity missing.',{code:'OUTCOME_UNKNOWN'});
+  let last=0,byteCount=0,tool=false,finished=false;
+  const seen=new Map(),hash=crypto.createHash('sha256');
+  function accept(parsed){
+    const {event,data,id}=parsed;
+    if(!data||typeof data!=='object'||Array.isArray(data)||data.request_id!==requestId||!Number.isSafeInteger(data.event_id)||String(data.event_id)!==id||data.event_id<1||data.event_id>4096||
+      !['started','delta','tool_call','completed','error'].includes(event))throw new GatewayError('Recovery stream identity or sequence invalid.',{code:'OUTCOME_UNKNOWN',requestId});
+    const seq=data.event_id,digest=recoveryHash({event,data});
+    if(seq<=last){if(seen.get(seq)===digest)return null;throw new GatewayError('Recovery stream duplicate conflict.',{code:'OUTCOME_UNKNOWN',requestId});}
+    if(finished||seq!==last+1||seq===1&&event!=='started'||seq!==1&&event==='started')throw new GatewayError('Recovery stream sequence gap.',{code:'OUTCOME_UNKNOWN',requestId});
+    if(event==='delta'){
+      if(typeof data.text!=='string')throw new GatewayError('Recovery stream text invalid.',{code:'OUTCOME_UNKNOWN',requestId});
+      byteCount+=Buffer.byteLength(data.text,'utf8');
+      if(byteCount>1024*1024)throw new GatewayError('Recovery stream exceeds approved bounds.',{code:'OUTCOME_UNKNOWN',requestId});
+      hash.update(JSON.stringify([requestId,seq,data.text])+'\n');
+    }
+    if(event==='tool_call')tool=true;
+    let proof=null;
+    if(event==='completed'||event==='error'){
+      finished=true;
+      if(event==='completed'&&data.state!=='SUCCEEDED')throw new GatewayError('Recovery terminal state invalid.',{code:'OUTCOME_UNKNOWN',requestId});
+      if(data.output_proof!==undefined){
+        if(event!=='completed'||tool||data.truncated===true||!validRecoveryProof(data.output_proof)||data.output_proof.event_count!==last||
+          data.output_proof.byte_count!==byteCount||data.output_proof.digest!==hash.copy().digest('hex'))
+          throw new GatewayError('Recovery terminal output digest does not match received frames.',{code:'OUTCOME_UNKNOWN',requestId});
+        proof=data.output_proof;
+      }
+    }
+    seen.set(seq,digest);last=seq;
+    return {version:1,requestId,eventId:seq,event,digest,...(event==='delta'&&{text:data.text}),...(proof&&{outputProof:proof})};
+  }
+  return {accept};
+}
+
 async function* iterateBodyChunks(body) {
   if (!body) return;
   if (typeof body.getReader === 'function') {
@@ -551,6 +598,7 @@ async function streamFlowChat({
   onAdmissionWaiting,
   admissionWaitMs = 60000,
   admissionRetryDelayMs = 1000,
+  recovery,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -595,20 +643,38 @@ async function streamFlowChat({
     tools: Array.isArray(tools) ? tools : [],
   });
 
+  let preparedRecovery=null;
+  function checkRecovery(){
+    if(recovery&&(!recovery.isCurrent()||signal?.aborted))throw new GatewayError('Recovery workflow session changed.',{code:'REQUEST_CANCELLED'});
+  }
+  if(recovery!==undefined){
+    if(recovery?.version!==1||!RECOVERY_UUID.test(idempotencyKey??'')||
+      [recovery.isCurrent,recovery.onPrepared,recovery.onFrame].some(fn=>typeof fn!=='function'))throw new GatewayError('Recovery workflow contract unavailable.',{code:'INVALID_CONFIG'});
+    checkRecovery();
+    preparedRecovery={idempotencyKey:key,payloadDigest:recoveryHash({model,input,tools:Array.isArray(tools)?tools:[]})};
+    if(await recovery.onPrepared({...preparedRecovery})!==true)throw new GatewayError('Recovery preparation was not durably saved.',{code:'OUTCOME_UNKNOWN'});
+    checkRecovery();
+    // Probe the bound protocol without sending prompt content or creating a
+    // request. A missing receipt is not proof of non-dispatch; the caller
+    // must already own a fresh or independently reconciled attempt.
+    const prior=await fetchFlowRecoveryStatus({gatewayUrl,accessToken,...preparedRecovery,signal,fetchImpl,isCurrent:recovery.isCurrent});
+    checkRecovery();
+    if(prior)throw stateOnlyError(prior,200);
+  }
   const request = () => fetchWithAuthRefresh({
     accessToken,
-    onUnauthorizedRefresh,
-    makeRequest: (token) => fetchWithRetry(fetchImpl, `${baseUrl}/v1/ai/stream`, {
+    onUnauthorizedRefresh:recovery?undefined:onUnauthorizedRefresh,
+    makeRequest: (token) => {checkRecovery();return fetchWithRetry(fetchImpl, `${baseUrl}/v1/ai/stream`, {
       method: 'POST',
-      headers: buildAuthHeaders({
+      headers: {...buildAuthHeaders({
         accessToken: token,
         idempotencyKey: key,
         contentType: 'application/json',
         accept: 'text/event-stream',
-      }),
+      }),...(recovery&&{'X-Flow-Recovery':'1'})},
       body,
       signal,
-    }, { timeoutMs: Infinity, totalTimeoutMs: Infinity, delaysMs: [400], retryTimeout: false, retryJsonErrors: false }),
+    }, { timeoutMs: Infinity, totalTimeoutMs: Infinity, delaysMs: recovery?[]:[400], retryTimeout: false, retryJsonErrors: false });},
   });
 
   let response;
@@ -635,6 +701,7 @@ async function streamFlowChat({
     if (waits) try { onAdmissionWaiting(false); } catch {}
   }
 
+  if(recovery){checkRecovery();if(response.headers?.get?.('x-flow-recovery')!=='1')throw new GatewayError('Bound recovery protocol not confirmed.',{code:'OUTCOME_UNKNOWN'});}
   if (response.headers?.get?.('content-type')?.includes('application/json')) {
     const payload = await response.json();
     // Only a confirmed failed/cancelled replay may be resubmitted, within the original budget.
@@ -649,14 +716,21 @@ async function streamFlowChat({
   let completed = false;
   let truncated = false;
   let accumulated = '';
-  let requestId = null;
+  let requestId = recovery?response.headers?.get?.('x-request-id'):null;
+  const verifier=recovery?createRecoveryFrameVerifier(requestId):null;
+  let recoveryProof=null;
   let modelUsed = null;
   let usage = null;
   let state = null;
   const toolCalls = [];
 
-  const handleParsed = (parsed) => {
+  const handleParsed = async (parsed) => {
     if (!parsed) return;
+    if(verifier){
+      checkRecovery();const frame=verifier.accept(parsed);if(!frame)return;
+      if(await recovery.onFrame(frame)!==true)throw new GatewayError('Verified recovery frame could not be saved.',{code:'OUTCOME_UNKNOWN',requestId,partialText:accumulated});
+      checkRecovery();if(frame.outputProof)recoveryProof=frame.outputProof;
+    }
     const { event, data } = parsed;
     if (data?.request_id) requestId = data.request_id;
     onEvent?.(parsed);
@@ -719,7 +793,7 @@ async function streamFlowChat({
       while ((match = /\r?\n\r?\n/.exec(buffer)) !== null) {
         const block = buffer.slice(0, match.index);
         buffer = buffer.slice(match.index + match[0].length);
-        handleParsed(parseSseBlock(block));
+        await handleParsed(parseSseBlock(block));
         if (completed) break;
       }
       if (completed) break;
@@ -728,7 +802,7 @@ async function streamFlowChat({
     if (!completed && !signal?.aborted) {
       buffer += decoder.decode();
       if (buffer.trim()) {
-        handleParsed(parseSseBlock(buffer));
+        await handleParsed(parseSseBlock(buffer));
       }
     }
   } catch (err) {
@@ -815,6 +889,7 @@ async function streamFlowChat({
     ...(truncated && { truncated: true }),
     idempotencyKey: key,
     toolCalls,
+    ...(recoveryProof&&{recoveryProof}),
   };
 }
 
@@ -960,6 +1035,50 @@ async function fetchFlowCapabilities({
   });
   if (!response.ok) throw await readErrorResponse(response);
   return response.json();
+}
+
+async function fetchFlowRecoveryStatus({gatewayUrl,accessToken,idempotencyKey,payloadDigest,requestId=null,signal=AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),fetchImpl=globalThis.fetch,isCurrent=()=>true}){
+  if(!RECOVERY_UUID.test(idempotencyKey??'')||!RECOVERY_DIGEST.test(payloadDigest??'')||requestId!==null&&!RECOVERY_UUID.test(requestId))
+    throw new GatewayError('Exact recovery identity required.',{code:'INVALID_REQUEST'});
+  const check=()=>{if(signal?.aborted||!isCurrent())throw new GatewayError('Recovery workflow session changed.',{code:'REQUEST_CANCELLED'});};
+  check();
+  const response=await fetchImpl(normalizeGatewayUrl(gatewayUrl)+'/v2/ai/recovery/status',{method:'GET',headers:{
+    ...buildAuthHeaders({accessToken,idempotencyKey,accept:'application/json'}),'X-Flow-Request-Digest':payloadDigest,...(requestId&&{'X-Flow-Request-Id':requestId})},signal});
+  check();
+  if(response.status===404){const payload=await response.json().catch(()=>null);check();if(payload?.code==='RECOVERY_UNAVAILABLE')return null;
+    throw new GatewayError('Bound recovery protocol unavailable.',{status:404,code:'RECOVERY_UNAVAILABLE'});}
+  if(!response.ok)throw await readErrorResponse(response);
+  const value=await response.json();check();
+  if(!value||value.version!==1||!RECOVERY_UUID.test(value.request_id??'')||requestId!==null&&value.request_id!==requestId||
+     value.operation!=='flow_chat'||value.dispatch_status!==undefined&&!['not_dispatched','unconfirmed'].includes(value.dispatch_status)||value.dispatch_status==='not_dispatched'&&value.state!=='CANCELLED'||!['ADMITTED','RESERVED','DISPATCHING','SUCCEEDED','FAILED','CANCELLED','UNRESOLVED'].includes(value.state)||
+     value.output_proof!==null&&(value.state!=='SUCCEEDED'||!validRecoveryProof(value.output_proof)))
+    throw new GatewayError('Recovery receipt identity or proof invalid.',{code:'OUTCOME_UNKNOWN'});
+  const usage=value.usage&&typeof value.usage==='object'&&!Array.isArray(value.usage)?Object.fromEntries(
+    Object.entries(value.usage).filter(([k,v])=>['input_tokens','output_tokens','total_tokens','thinking_tokens','cached_input_tokens','prompt_tokens','completion_tokens','promptTokenCount','candidatesTokenCount','thoughtsTokenCount','totalTokenCount'].includes(k)&&Number.isSafeInteger(v)&&v>=0||
+      k==='source'&&['observed','estimated'].includes(v))):null;
+  return {version:1,request_id:value.request_id,operation:value.operation,state:value.state,
+    usage:usage&&Object.keys(usage).length?usage:null,output_proof:value.output_proof,
+    ...(value.dispatch_status&&{dispatch_status:value.dispatch_status})};
+}
+
+// This verifies local encrypted frame data against the authoritative server
+// completion receipt. Metadata alone never supplies missing text. No provider
+// call, transport retry, stored tool arguments, or suffix synthesis happens.
+function recoverFlowText({requestId,status,frames}){
+  const proof=status?.output_proof;
+  if(!RECOVERY_UUID.test(requestId??'')||status?.request_id!==requestId||status?.state!=='SUCCEEDED'||status?.operation!=='flow_chat'||!validRecoveryProof(proof)||
+    !Array.isArray(frames)||frames.length!==proof.event_count)return null;
+  const hash=crypto.createHash('sha256');let bytes=0,text='';
+  for(let i=0;i<frames.length;i++){
+    const f=frames[i],seq=i+1;
+    if(!f||f.requestId!==requestId||f.eventId!==seq||f.version!==1||f.event!==(seq===1?'started':'delta'))return null;
+    if(seq===1){if(f.text!==undefined)return null;continue;}
+    if(typeof f.text!=='string')return null;
+    bytes+=Buffer.byteLength(f.text,'utf8');if(bytes>proof.byte_count||bytes>1024*1024)return null;
+    hash.update(JSON.stringify([requestId,seq,f.text])+'\n');text+=f.text;
+  }
+  if(bytes!==proof.byte_count||hash.digest('hex')!==proof.digest)return null;
+  return {text,requestId,recoveryProof:proof,usage:status.usage??null,state:'SUCCEEDED',recovered:true};
 }
 
 async function fetchFlowRequestStatus({
@@ -1792,6 +1911,8 @@ module.exports = {
   checkFlowGatewayStatus,
   fetchFlowCapabilities,
   fetchFlowRequestStatus,
+  fetchFlowRecoveryStatus,
+  recoverFlowText,
   createFlowLiveSession,
   requestFlowOtp,
   verifyFlowOtpAndLogin,

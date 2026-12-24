@@ -488,3 +488,25 @@ test('(l) maxConcurrency is strictly capped at 2', async () => {
 
   assert.equal(maxActive, 2);
 });
+test('parallel sibling completion never erases a paused task or its recovery requirement',async()=>{
+ const adapter=memoryAdapter(),store=createScopedCheckpointStore(adapter,{accountKey:'fixture',promptHash:'pause',runId:'run'});
+ let bStarted,releaseB;const bGate=new Promise(r=>releaseB=r),started=new Promise(r=>bStarted=r);
+ const plan={tasks:[makeTask('a'),makeTask('b')]};
+ const work=runArtifactPlan({plan,checkpointStore:store,maxConcurrency:2,maxRetries:0,
+   executeTask:async t=>{if(t.id==='b'){bStarted();await bGate;return {sections:[]};}await started;throw Object.assign(Error('unknown'),{code:'OUTCOME_UNKNOWN'});},publish:()=>assert.fail('incomplete publication')});
+ const rejected=assert.rejects(work,{code:'unknown_delivery'});await started;
+ for(let i=0;i<50;i++){if((await store.read())?.paused)break;await new Promise(r=>setImmediate(r));}
+ assert.equal((await store.read()).paused.taskId,'a');releaseB();await rejected;
+ const saved=await store.read();assert.equal(saved.paused.taskId,'a');assert.ok(saved.completed.b);
+ let calls=0;await assert.rejects(runArtifactPlan({plan,checkpointStore:store,executeTask:async()=>{calls++;return {sections:[]};},publish:()=>null}),{code:'unknown_delivery'});
+ assert.equal(calls,0);
+});
+test('repair budget persists across explicit resume and cannot be reset by another attempt',async()=>{
+ const store=createScopedCheckpointStore(memoryAdapter(),{accountKey:'fixture',promptHash:'repair',runId:'run'});
+ const p={tasks:[makeTask('a')]};let calls=0,repairs=0;
+ const args={plan:p,checkpointStore:store,maxConcurrency:1,maxRetries:0,maxRepairs:1,
+  executeTask:async()=>{calls++;return {sections:[]};},
+  validateTask:async()=>({ok:false,code:'missing_topic'}),repairTask:async t=>{repairs++;return t;},publish:()=>assert.fail('invalid publication')};
+ await assert.rejects(runArtifactPlan(args),{code:'missing_topic'});assert.equal(repairs,1);
+ await assert.rejects(runArtifactPlan(args),{code:'missing_topic'});assert.equal(repairs,1,'resume must not refresh the repair allowance');
+});
