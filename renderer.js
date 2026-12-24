@@ -1128,8 +1128,10 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
     if(Array.isArray(fileIds))for(const id of fileIds.slice(0,7)){
       const slot=document.createElement('div');
       bubble.append(slot);
-      window.api.fileInfo(id).then(file=>{
-        if(file)appendDownload(slot,file);
+      const revision=acctSession?.privateStorageRevision;
+      window.api.fileInfo(id,revision).then(file=>{
+        if(!slot.isConnected||acctSession?.privateStorageRevision!==revision)return;
+        if(file)appendDownload(slot,file,revision);
         else slot.textContent='Download expired or deleted.';
       }).catch(()=>{slot.textContent='Download unavailable.';});
     }
@@ -1373,9 +1375,9 @@ function renderChatHistory({ sidebar = true } = {}) {
 
 async function deleteConversation(id) {
   const conversation = conversations.find((item) => item.id === id);
-  const owner=historyOwner;
+  const owner=historyOwner,revision=acctSession?.privateStorageRevision;
   if (!conversation || !await window.confirmFlowAction('Delete this conversation?', 'This conversation will be deleted from this device. This cannot be undone.', 'Delete')) return false;
-  if(owner!==historyOwner||!conversations.includes(conversation))return false;
+  if(owner!==historyOwner||acctSession?.privateStorageRevision!==revision||!conversations.includes(conversation))return false;
   if(pendingChats.has(id))abortPendingChat('interrupted',id);
   composerDraftCache.delete(id);
   const remaining = conversations.filter((item) => item.id !== id);
@@ -1388,7 +1390,7 @@ async function deleteConversation(id) {
   conversations = remaining;
   for(const message of conversation.messages){
     if(Array.isArray(message.fileIds))for(const fileId of message.fileIds.slice(0,7))
-      window.api.deleteFile?.(fileId).catch(()=>{});
+      window.api.deleteFile?.(fileId,revision).catch(()=>{});
   }
   if(voiceBinding?.conversationId===id){invalidateVoiceBinding();void window.voiceApi?.end();}
   if (activeConversationId === id) startNewChat(false);
@@ -1634,7 +1636,7 @@ function chatChunkReceived(chunk) {
 
 // Preview one validated local slide at a time; the download is still the
 // actual opaque PPTX artifact. SVG stays in an <img>, never injected into DOM.
-function appendSlidePreview(card,file){
+function appendSlidePreview(card,file,revision){
   if(file.format!=='pptx'||!Number.isInteger(file.slideCount)||file.slideCount<1||file.slideCount>150||typeof window.api.previewSlide!=='function')return;
   card.classList.add('generated-presentation');
   const region=document.createElement('section');region.className='slide-preview';region.setAttribute('role','region');region.setAttribute('aria-label','Presentation preview');region.tabIndex=0;
@@ -1659,15 +1661,15 @@ function appendSlidePreview(card,file){
     index=target;const request=++serial;controls(true);
     image.hidden=true;image.removeAttribute('src');placeholder.hidden=false;placeholder.textContent='Loading slide preview...';
     try{
-      const result=await window.api.previewSlide(file.id,target);
-      if(serial!==request||!card.isConnected)return;
+      const result=await window.api.previewSlide(file.id,target,revision);
+      if(serial!==request||!card.isConnected||acctSession?.privateStorageRevision!==revision)return;
       if(!result||result.index!==target||result.slideCount!==file.slideCount||typeof result.svgDataUrl!=='string'||
         result.svgDataUrl.length>180000||!/^data:image\/svg\+xml;base64,[A-Za-z0-9+/]+={0,2}$/.test(result.svgDataUrl))
         throw Error('Preview unavailable.');
       image.alt='Slide '+(target+1)+': '+String(result.title||'').slice(0,75);
       image.src=result.svgDataUrl;image.hidden=false;placeholder.hidden=true;
     }catch{
-      if(serial!==request||!card.isConnected)return;
+      if(serial!==request||!card.isConnected||acctSession?.privateStorageRevision!==revision)return;
       image.hidden=true;placeholder.hidden=false;placeholder.textContent='Preview unavailable. You can still download the PowerPoint file.';
     }finally{if(serial===request&&card.isConnected)controls();}
   }
@@ -1682,7 +1684,7 @@ function appendSlidePreview(card,file){
   // appendDownload attaches the card immediately after this synchronous call.
   queueMicrotask(()=>{if(card.isConnected)void load(0);});
 }
-function appendDownload(host,file) {
+function appendDownload(host,file,revision=acctSession?.privateStorageRevision) {
       const card = document.createElement('aside');
       card.className = 'generated-file';
       const label = document.createElement('strong');
@@ -1695,7 +1697,7 @@ function appendDownload(host,file) {
       button.onclick = async () => {
         button.disabled = true;
         try {
-          const result = await window.api.downloadFile(file.id);
+          const result = await window.api.downloadFile(file.id,revision);
           if (!result.cancelled) status.textContent = result.ok ? 'Saved' : result.error || 'Could not save. Choose a new filename.';
         } catch { status.textContent = 'Could not save this file.'; }
         finally { button.disabled = false; }
@@ -1707,7 +1709,7 @@ function appendDownload(host,file) {
       open.onclick=async()=>{
         open.disabled=true;
         try{
-          const result=await window.api.openGeneratedFile(file.id);
+          const result=await window.api.openGeneratedFile(file.id,revision);
           if(!result.cancelled)status.textContent=result.ok?'Opened a temporary copy. Edits do not update this chat file.':result.error||'Could not open this file.';
         }catch{status.textContent='Could not open this file.';}
         finally{open.disabled=false;}
@@ -1718,7 +1720,7 @@ function appendDownload(host,file) {
       remove.onclick=async()=>{
         if(!await window.confirmFlowAction('Delete file?', 'Remove this download from this device?', 'Delete'))return;
         try{
-          if(await window.api.deleteFile(file.id))card.replaceChildren('File deleted');
+          if(await window.api.deleteFile(file.id,revision))card.replaceChildren('File deleted');
           else status.textContent='This file is no longer available.';
         }catch{status.textContent='Could not delete file.';}
       };
@@ -1733,7 +1735,7 @@ function appendDownload(host,file) {
       details.className = 'generated-file-details';
       details.append(label,status);
       card.append(icon,details,actions);
-      appendSlidePreview(card,file);
+      appendSlidePreview(card,file,revision);
       host.append(card);
 }
 
@@ -1905,6 +1907,7 @@ function paintChatMarkdown(host, text, streaming = false) {
   if (!state) {
     const view = document.createElement('div');
     view.className = 'aiMagic-markdown-fragment';
+    if(Number.isSafeInteger(acctSession?.privateStorageRevision))view.dataset.ownerRevision=String(acctSession.privateStorageRevision);
     state = { view, waiting: false };
     chatMarkdownSlots.set(host, state);
     host.replaceChildren(view);
@@ -2021,7 +2024,9 @@ $('aiMagic-chat-messages').addEventListener('click', async (event) => {
     download.disabled = true;
     const originalLabel = download.getAttribute('aria-label');
     try {
-      const result = await window.api.downloadChatAsset({ kind:'code', name:download.dataset.fileName, content:window.AiMagicMessageRenderer.decodeCode(source.dataset.code) });
+      const revision=Number(download.closest('[data-owner-revision]')?.dataset.ownerRevision);
+      if(!Number.isSafeInteger(revision)||revision!==acctSession?.privateStorageRevision)return;
+      const result = await window.api.downloadChatAsset({ kind:'code', name:download.dataset.fileName, content:window.AiMagicMessageRenderer.decodeCode(source.dataset.code) },revision);
       if (result?.ok) {
         download.querySelector('[data-icon=download]')?.setAttribute('hidden','');
         download.querySelector('[data-icon=saved]')?.removeAttribute('hidden');

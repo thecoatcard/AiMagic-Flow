@@ -25,7 +25,7 @@ if(!process.versions.electron){
   ipcMain.handle('chat:delete-file',(_e,id)=>{deleted.push(id);return store.remove(id)});
   await win.loadFile(path.resolve(__dirname,'../index.html'));
   const run=s=>win.webContents.executeJavaScript(s);const wait=async s=>{const deadline=Date.now()+7000;while(!await run(s)){assert.ok(Date.now()<deadline,s);await delay(15)}};
-  await wait("document.getElementById('aiMagic-chat-input').checkVisibility()");
+  await wait("document.getElementById('aiMagic-chat-input').checkVisibility()&&acctSession?.privateStorageRevision===1");
   await run("appendDownload(document.getElementById('aiMagic-chat-messages'),"+JSON.stringify(card)+");");
   await wait("document.querySelector('.slide-preview-image')?.complete&&document.querySelector('.slide-preview-image').naturalWidth>0");
   assert.deepEqual(previews,[[card.id,0]]);

@@ -21,7 +21,7 @@ if(!process.versions.electron){
   ipcMain.handle('chat:download-file',(_e,value)=>{downloadCalls.push(value);return {ok:true};});
   await win.loadFile(path.resolve(__dirname,'../index.html'));
   const run=s=>win.webContents.executeJavaScript(s);const wait=async s=>{const deadline=Date.now()+5000;while(!await run(s)){assert.ok(Date.now()<deadline,s);await delay(15)}};
-  await wait("document.getElementById('aiMagic-chat-input').checkVisibility()");
+  await wait("document.getElementById('aiMagic-chat-input').checkVisibility()&&acctSession?.privateStorageRevision===1");
   await run("appendDownload(document.getElementById('aiMagic-chat-messages'),"+JSON.stringify({id,name:'fixture.pdf',format:'pdf',bytes:1024,expiresAt:Date.now()+60_000})+");");
   assert.equal(await run("[...document.querySelectorAll('.generated-file-actions button')].map(b=>b.textContent).join('|')"),'Open|Download|Delete file');
   await run("document.querySelector('.generated-file-actions button').click()");await wait("document.querySelector('.generated-file small').textContent==='No default association'");

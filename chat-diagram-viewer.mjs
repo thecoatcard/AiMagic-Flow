@@ -111,12 +111,12 @@ function exportDiagram(svg) {
   if(new TextEncoder().encode(text).length>MAX_EXPORT_BYTES)throw new Error('Diagram is too large to save as SVG.');
   return text;
 }
-async function download(svg, control, status) {
-  if(control.disabled || !svg)return;
+async function download(svg, control, status, ownerRevision) {
+  if(control.disabled || !svg||!Number.isSafeInteger(ownerRevision))return;
   if(!window.api?.downloadChatAsset){status.textContent='Saving is unavailable.';return;}
   control.disabled=true;status.textContent='';
   try {
-    const result=await window.api.downloadChatAsset({kind:'diagram',name:'diagram.svg',content:exportDiagram(svg)});
+    const result=await window.api.downloadChatAsset({kind:'diagram',name:'diagram.svg',content:exportDiagram(svg)},ownerRevision);
     status.textContent=result?.ok?'Diagram saved.':result?.cancelled?'':result?.error||'Could not save the diagram.';
   }catch(error){status.textContent=error?.message||'Could not save the diagram.';}
   finally {control.disabled=false;}
@@ -168,7 +168,7 @@ function finishViewer(viewer) {
   const target=viewer.opener?.isConnected ? viewer.opener : viewer.host.querySelector('.flow-diagram-expand');
   if(target?.isConnected)target.focus({preventScroll:true});
 }
-function openViewer(host,render,opener) {
+function openViewer(host,render,opener,ownerRevision) {
   if(activeViewer)finishViewer(activeViewer);
   const dialog=document.createElement('dialog');dialog.className='flow-diagram-dialog';
   dialog.setAttribute('aria-label','Expanded diagram');
@@ -181,7 +181,7 @@ function openViewer(host,render,opener) {
   const plus=button('+','btn quiet flow-diagram-zoom',()=>{viewer.zoom=Math.min(2.5,viewer.zoom+.25);resizeViewer(viewer);});
   plus.setAttribute('aria-label','Zoom in');
   const reset=button('Reset','btn quiet flow-diagram-reset',()=>{viewer.zoom=1;resizeViewer(viewer);});
-  const save=button('Download','btn quiet flow-diagram-download',()=>download(viewer.svg,save,status));
+  const save=button('Download','btn quiet flow-diagram-download',()=>download(viewer.svg,save,status,ownerRevision));
   const close=button('Close','btn flow-diagram-close',()=>finishViewer(viewer));
   close.setAttribute('autofocus','');
   const viewport=label('','flow-diagram-viewport');viewport.tabIndex=0;
@@ -211,6 +211,7 @@ export function refreshDiagramViewer() {
   if(activeViewer?.dialog.open)renderExpanded(activeViewer);
 }
 export function mountStaticDiagram(host,svgMarkup,render) {
+  const ownerRevision=Number(host.closest('[data-owner-revision]')?.dataset.ownerRevision);
   const svg=importStatic(svgMarkup);
   fitInline(svg);
   const card=label('','flow-diagram-card');
@@ -218,13 +219,13 @@ export function mountStaticDiagram(host,svgMarkup,render) {
   const title=label('Diagram','flow-diagram-bar-title','span');
   const controls=label('','flow-diagram-actions');
   const status=label('','flow-diagram-inline-status','span');status.setAttribute('role','status');
-  const expand=button('Expand','btn quiet flow-diagram-expand',()=>openViewer(host,render,expand));
+  const expand=button('Expand','btn quiet flow-diagram-expand',()=>openViewer(host,render,expand,ownerRevision));
   expand.setAttribute('aria-label','Expand diagram');
-  const save=button('Download','btn quiet flow-diagram-download',()=>download(svg,save,status));
+  const save=button('Download','btn quiet flow-diagram-download',()=>download(svg,save,status,ownerRevision));
   save.setAttribute('aria-label','Download diagram as SVG');
   const canvas=label('','aiMagic-mermaid');canvas.tabIndex=0;canvas.setAttribute('aria-label','Diagram preview, fit to frame; expand for full-size detail');
   canvas.append(svg);
-  svg.addEventListener('click',()=>{if(!window.getSelection()?.toString())openViewer(host,render,expand);});
+  svg.addEventListener('click',()=>{if(!window.getSelection()?.toString())openViewer(host,render,expand,ownerRevision);});
   controls.append(status,expand,save);bar.append(title,controls);card.append(bar,canvas);
   const current=document.activeElement,hadFocus=host.contains(current);
   const previousAction=current?.classList.contains('flow-diagram-download')?save:current?.classList.contains('flow-diagram-expand')?expand:canvas;
@@ -235,9 +236,10 @@ export function mountStaticDiagram(host,svgMarkup,render) {
 // Charts already have a trusted interactive inline renderer. Reuse the same
 // expanded canvas and validated Save As bridge without replacing its tooltips.
 export function attachChartVisualActions(host,figure,render) {
+  const ownerRevision=Number(host.closest('[data-owner-revision]')?.dataset.ownerRevision);
   const controls=label('','flow-diagram-actions');
   const status=label('','flow-diagram-inline-status','span');status.setAttribute('role','status');
-  const expand=button('Expand','btn quiet flow-diagram-expand',()=>openViewer(host,render,expand));expand.setAttribute('aria-label','Expand chart');
-  const save=button('Download','btn quiet flow-diagram-download',()=>{try{download(importStatic(render()),save,status);}catch{status.textContent='Could not save the chart.';}});save.setAttribute('aria-label','Download chart as SVG');
+  const expand=button('Expand','btn quiet flow-diagram-expand',()=>openViewer(host,render,expand,ownerRevision));expand.setAttribute('aria-label','Expand chart');
+  const save=button('Download','btn quiet flow-diagram-download',()=>{try{download(importStatic(render()),save,status,ownerRevision);}catch{status.textContent='Could not save the chart.';}});save.setAttribute('aria-label','Download chart as SVG');
   controls.append(status,expand,save);figure.prepend(controls);
 }

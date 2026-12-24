@@ -55,3 +55,17 @@ test('async-local task adapter retains original exact lease across owner transit
  identity={...identity,accountId:'B'};const b=session.sync();scope.bind(b).put('task','fixture',{newOwner:'B'});resume();
  await assert.rejects(pending);assert.throws(()=>scope.current());
 });
+
+test('preload never relabels delayed raw code or SVG from A as current B or later A lease',async()=>{
+ const vm=require('node:vm'),src=fs.readFileSync(require.resolve('../preload.js'),'utf8');
+ const handlers={},world={},writes=[];let revision=1;
+ const ipcRenderer={on:(ch,fn)=>{handlers[ch]=fn;},invoke:async(channel,...args)=>{if(channel==='owner:revision')return revision;writes.push([channel,...args]);return {ok:true};},send:()=>{}};
+ vm.runInNewContext(src,{require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>{world[name]=value;}},ipcRenderer}),globalThis:{},Promise});
+ const svg={kind:'diagram',name:'old.svg',content:'<svg>old A</svg>'},code={kind:'code',name:'old.js',content:'private A'};
+ for(const [next,old] of [[2,1],[3,1]]){revision=next;handlers['auth:session-changed']({}, {privateStorageRevision:next});
+  for(const payload of [svg,code])await assert.rejects(world.api.downloadChatAsset(payload,old));
+  await assert.rejects(world.api.downloadChatAsset(code));
+ }
+ assert.equal(writes.length,0);
+ await world.api.downloadChatAsset({...code,content:'current A'},3);assert.equal(writes.length,1);assert.equal(writes[0].at(-1),3);
+});

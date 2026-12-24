@@ -47,11 +47,11 @@ if(!process.versions.electron){
     await win.loadFile(path.join(root,'index.html'));
     const run=src=>win.webContents.executeJavaScript(src);
     const wait=async src=>{const until=Date.now()+5000;while(!await run(src)){assert.ok(Date.now()<until,src);await delay(25)}};
-    await wait("document.getElementById('aiMagic-chat-input').checkVisibility()");
+    await wait("document.getElementById('aiMagic-chat-input').checkVisibility()&&acctSession?.privateStorageRevision===1");
     assert.equal(await run('loadChatMarkdown().then(value=>!!value)'),true);
     const source='# exact Unicode fixture 🧪\r\nprint("héllo")';
     const markdown='\x60\x60\x60python\n'+source+'\n\x60\x60\x60';
-    await run(`(()=>{const c=document.createElement('div');c.id='download-fixture';c.className='aiMagic-chat-message-content';c.innerHTML=window.AiMagicMessageRenderer.render(${JSON.stringify(markdown)});document.getElementById('aiMagic-chat-messages').append(c);c.scrollIntoView();})()`);
+    await run(`(()=>{const c=document.createElement('div');c.id='download-fixture';c.className='aiMagic-chat-message-content';document.getElementById('aiMagic-chat-messages').append(c);paintChatMarkdown(c,${JSON.stringify(markdown)});c.scrollIntoView();})()`);
     const info=await run("(()=>{const c=document.getElementById('download-fixture'),b=c.querySelector('.aiMagic-download-btn');return {copy:!!c.querySelector('.aiMagic-copy-btn'),highlight:!!c.querySelector('.language-python'),text:b.textContent.trim(),label:b.getAttribute('aria-label'),title:b.title,name:b.dataset.fileName}})()");
     assert.deepEqual(info,{copy:true,highlight:true,text:'',label:'Download python code',title:'Download code',name:'code.py'});
     assert.equal(dialogs.length,0);
