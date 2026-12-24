@@ -336,8 +336,11 @@ function refreshHydratedDiagrams() {
       try { renderDiagram(host, decodeCode(host.dataset.src)); } catch {}
     }
     for (const host of document.querySelectorAll('.aiMagic-rich[data-kind="flow-svg"][data-ready]')) {
-      try { renderVector(host,decodeCode(host.dataset.src)); }
-      catch { showVectorFallback(host,decodeCode(host.dataset.src)); }
+      let code;
+      try { code = decodeCode(host.dataset.src); }
+      catch { showVectorFallback(host,''); continue; }
+      try { renderVector(host,code); }
+      catch { showVectorFallback(host,code); }
     }
   });
 }

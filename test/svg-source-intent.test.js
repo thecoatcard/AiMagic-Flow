@@ -22,9 +22,13 @@ test('only balanced non-SVG wrappers qualify as ordinary nested markup',()=>{
    '<document data="a > b"><svg/><section><svg></svg></section></document>',
    '<?xml version="1.0"?><document><!-- <svg/> --><svg/></document>',
    '<document><![CDATA[<svg>]]><s:svg xmlns:s="urn:example"/></document>',
+   '<?fixture query="a?b"?>\n<document><svg/></document>',
+   '<?fixture payload="? <svg/>"?>\n<document/>',
    '<div><svg>example</svg></div>',
  ])assert.equal(isStandaloneSvgSource(source),false,source);
  for(const source of [
+   '<?fixture query="a?b"?>\n<svg/>',
+   '<?fixture payload="? <svg/>"?>\n<note>Recovery prose</note>\n<svg>',
    '<note>Recovery prose <svg viewBox="broken">',
    '<note>Recovery prose</note>\n<svg>',
    '<note><svg/></wrong>',

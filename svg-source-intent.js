@@ -28,7 +28,7 @@
   // expand XML entities, load external content or relax the diagram validator.
   function isStandaloneSvgSource(value){
     if(typeof value!=='string')return false;
-    const markup=value.replace(/<!--(?:(?!--)[\s\S])*-->|<\?[^?]*\?>|<!\[CDATA\[[\s\S]*?\]\]>/g,'');
+    const markup=value.replace(/<!--(?:(?!--)[\s\S])*-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>/g,'');
     const candidate=/<\s*(?:[A-Za-z_][\w.-]*:)?svg(?=[\s/>"'=]|$)/i;
     const first=/<\s*(?:!DOCTYPE\s+([A-Za-z_][\w:.-]*)|([A-Za-z_][\w:.-]*))(?=[\s/>"'=]|$)/i.exec(markup);
     if(!first)return false;

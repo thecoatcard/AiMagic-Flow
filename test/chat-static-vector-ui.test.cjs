@@ -266,6 +266,14 @@ if(!process.versions.electron){
   assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card').length"),0,'unsafe marker/transform rejected');
   assert.equal(await run("document.querySelectorAll('#out .aiMagic-vector-fallback').length"),badAuthored.length);
   assert.equal(await run("window.__pwned||0"),0);
+  // A corrupt hydrated source must not abort theme refresh for other diagrams.
+  await render(fence('flow-svg',example)+'\n\n'+fence('flow-svg',spatial));
+  await wait("document.querySelectorAll('#out [data-kind=flow-svg] .flow-diagram-card svg').length===2");
+  await run("(()=>{const [bad,good]=document.querySelectorAll('#out [data-kind=flow-svg]');bad.dataset.src='%invalid-base64%';window.goodBeforeTheme=good.querySelector('svg');window.themeErrors=[];window.addEventListener('error',e=>window.themeErrors.push(e.message));const root=document.documentElement;root.classList.remove('theme-dark');root.classList.add('theme-light');delete root.dataset.palette;})()");
+  await wait("!!document.querySelector('#out .aiMagic-vector-fallback')&&document.querySelector('#out [data-kind=flow-svg] svg')!==window.goodBeforeTheme");
+  assert.equal(await run("window.themeErrors.length"),0);
+  assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card svg').length"),1);
+  assert.equal(await run("document.querySelector('#out .aiMagic-vector-fallback .flow-diagram-download')===null"),true);
   assert.equal(external,0);console.log('18 theme/viewport fits, 9 expanded semantic palettes, three native-validated SVG exports, '+attacks.length+' hostile cases safely shown as source.');
   win.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
