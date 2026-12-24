@@ -1509,7 +1509,7 @@ async function verifyFlowOtpAndLogin({
       email: user?.email || normalizedEmail,
       role: user?.role || null,
       plan: user?.plan || null,
-      ...(require('./flow-owner-session').normalizeAccountId(sessionPayload?.user?.accountId) && {accountId:sessionPayload.user.accountId}),
+      ...(sessionPayload?.product===FLOW_PRODUCT&&require('./flow-owner-session').normalizeAccountId(sessionPayload?.user?.accountId) && {accountId:sessionPayload.user.accountId}),
     },
     raw: sessionPayload,
   };
@@ -1566,7 +1566,7 @@ async function refreshFlowSession({
     accessExpiresIn: payload?.access_expires_in ?? null,
     refreshToken: nextRefreshToken,
     refreshExpiresAt: payload?.refresh_expires_at ?? null,
-    user: payload?.user ? {email:payload.user.email,role:payload.user.role,plan:payload.user.plan,...(require('./flow-owner-session').normalizeAccountId(payload.user.accountId)&&{accountId:payload.user.accountId})} : null,
+    user: payload?.user ? {email:payload.user.email,role:payload.user.role,plan:payload.user.plan,...(payload?.product===FLOW_PRODUCT&&payload?.installation_id===instId&&require('./flow-owner-session').normalizeAccountId(payload.user.accountId)&&{accountId:payload.user.accountId})} : null,
     raw: payload,
   };
 }

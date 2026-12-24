@@ -6,13 +6,13 @@ const {createApprovals}=require('../flow-approvals');
 const {scheduleIntent,scheduleText}=require('../flow-schedule-intent');
 const turn=(session,text)=>{session.h.onTranscript({role:'input',text,final:true,finished:true});};
 const tick=async()=>{for(let i=0;i<12;i++)await new Promise(resolve=>setImmediate(resolve));};
-function fixture(execute,{native=()=>true,getWorkflowTools,speak=async()=>null}={}){
- const events=[],sessions=[],ipc=new Map(),runs=[],plays=[];let owner='fixture',generation=1;
- const service=createLiveVoiceService({
+function fixture(execute,{native=()=>true,getWorkflowTools,speak=async()=>null,ownerRevisionCurrent=()=>true}={}){
+ const events=[],sessions=[],ipc=new Map(),runs=[],plays=[];let owner='fixture',generation=1,audioStarts=0;
+ const service=createLiveVoiceService({isOwnerRevisionCurrent:ownerRevisionCurrent,
    runWorkflow:async ctx=>{runs.push(ctx);await execute(ctx);},shouldUseWorkflow:native,getWorkflowTools,
    workflowReviewCount:()=>0,speakWorkflow:speak,
    ipcMain:{handle:(name,fn)=>ipc.set(name,fn)},fromMainWindow:e=>e===true,
-   getEngine:()=>({startLiveVoice:async()=>({ok:true}),stopLiveVoice:async()=>{},playLiveVoice:b=>plays.push(b),interruptLiveVoice(){}}),
+   getEngine:()=>({startLiveVoice:async()=>{audioStarts++;return {ok:true};},stopLiveVoice:async()=>{},playLiveVoice:b=>plays.push(b),interruptLiveVoice(){}}),
    gates:createFlowGates({initial:{liveVoice:true,apps:true}}),
    approvals:createApprovals({getAccount:()=>owner,send:()=>{}}),composioTools:{handle:async()=>{throw Error('Provider native tool must not execute');}},
    getAuth:()=>({gatewayUrl:'https://fixture.invalid'}),hasAuth:()=>!!owner,getAccount:()=>owner,getGeneration:()=>generation,
@@ -24,9 +24,25 @@ function fixture(execute,{native=()=>true,getWorkflowTools,speak=async()=>null}=
    },
    send:(_,event)=>events.push(event),controlStart:async()=>({ok:true}),retryDelaysMs:[0],progressSpeech:async()=>null,
  });
- return {service,events,sessions,runs,plays,invoke:(name,...args)=>ipc.get('voice:'+name)(true,...args),switch:()=>{owner='other';generation++;}};
+ return {service,events,sessions,runs,plays,audioStarts:()=>audioStarts,invoke:(name,...args)=>ipc.get('voice:'+name)(true,...args),switch:()=>{owner='other';generation++;}};
 }
 const conversationId='39be93b1-fd64-4ea4-a366-1f4e1b46c433';
+test('private voice start rejects missing and stale owner revision before microphone or provider session',async()=>{
+ let current=1;
+ const h=fixture(async()=>{}, {ownerRevisionCurrent:rev=>rev===current});
+ try{
+   for(const revision of [undefined,null,0])assert.equal((await h.invoke('start',conversationId,[],revision)).ok,false);
+   assert.equal(h.audioStarts(),0);assert.equal(h.sessions.length,0);
+   assert.equal((await h.invoke('start',conversationId,[],1)).ok,true);
+   assert.equal(h.audioStarts(),1);assert.equal(h.sessions.length,1);await h.invoke('end');
+   current=2;h.switch();
+   assert.equal((await h.invoke('start',conversationId,[{role:'user',text:'old private fixture'}],1)).ok,false);
+   assert.equal(h.audioStarts(),1);assert.equal(h.sessions.length,1);
+   assert.equal((await h.invoke('start',conversationId,[],2)).ok,true);
+   assert.equal(h.audioStarts(),2);
+ }finally{await h.invoke('end');}
+});
+
 test('actual finalized natural PDF request dispatches shared workflow even if provider says it cannot generate; no provider tool or output execution',async()=>{
  const h=fixture(async ctx=>{
    assert.equal(ctx.prompt,'Create a Java PDF on like it should be detailed on Java streams');

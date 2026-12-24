@@ -110,16 +110,16 @@ async function captureSnapshot() {
 }
 
 var Inserter = class {
-  constructor(captureGuard=()=>()=>true){this.captureGuard=captureGuard;}
+  constructor(captureGuard=()=>()=>true,runEffect=(_current,work)=>work(),runCleanup=work=>work()){this.captureGuard=captureGuard;this.runEffect=runEffect;this.runCleanup=runCleanup;}
   resetOwner(){
     this.prepared=null;this.lastInsertAt=0;this.lastWindowId=undefined;
     const pending=this.pending;
-    if(pending){clearTimeout(pending.timer);void this.exclusive(async()=>{
+    if(pending){clearTimeout(pending.timer);void this.runCleanup(()=>this.exclusive(async()=>{
       if(this.pending!==pending)return;this.pending=null;
       // Restore the original OS clipboard only while it is still ours; never
       // overwrite a newer copy from the next account.
       if(await ownsClipboard(pending.version,pending.text))await restore(pending.saved);
-    }).catch(()=>{});}
+    })).catch(()=>{});}
   }
   checkGuard(current){if(!current())throw Error("Session changed");}
   lastInsertAt = 0;
@@ -151,7 +151,7 @@ var Inserter = class {
     return fresh.saved;
   }
   insert(text, html, windowId) {
-    const current=this.captureGuard();return this.exclusive(()=>this.paste(text,html,windowId,current));
+    const current=this.captureGuard();return this.runEffect(current,()=>this.exclusive(()=>this.paste(text,html,windowId,current)));
   }
   async paste(text, html, windowId,current=()=>true) {
     this.checkGuard(current);checkTarget(windowId);
@@ -183,13 +183,29 @@ var Inserter = class {
       }).catch(() => {});
     }, RESTORE_DELAY_MS);
   }
+  copyTextOwned(text,current=this.captureGuard()){
+    return this.runEffect(current,()=>this.exclusive(async()=>{
+      this.checkGuard(current);
+      const saved=await this.takeSnapshot();this.checkGuard(current);
+      const before=clipboardVersion();
+      await import_electron3.clipboard.writeText(text);
+      if(this.pending)clearTimeout(this.pending.timer);this.pending=null;
+      const version=clipboardVersion();
+      if(current())return true;
+      // A native asynchronous write can finish after sign-out, but the next
+      // private owner is held locked until this effect drains. Restore only
+      // if a known clipboard version and exact text still prove our copy.
+      if(Number.isInteger(before)&&Number.isInteger(version)&&((version-before)>>>0)===1&&await import_electron3.clipboard.readText()===text&&clipboardVersion()===version)await restore(saved);
+      return false;
+    }));
+  }
   /**
    * The selected text in the focused app ('' when nothing is selected), copied with Ctrl+C. The
    * clipboard is put back afterwards. Release any shortcut modifiers still held so the
    * focused app receives Ctrl+C.
    */
   copySelection(maxWaitMs = 480, windowId) {
-    const current=this.captureGuard();return this.exclusive(()=>this.copy(maxWaitMs,windowId,current));
+    const current=this.captureGuard();return this.runEffect(current,()=>this.exclusive(()=>this.copy(maxWaitMs,windowId,current)));
   }
   async copy(maxWaitMs,windowId,current=()=>true) {
     this.checkGuard(current);checkTarget(windowId);

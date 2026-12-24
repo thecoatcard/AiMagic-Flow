@@ -62,3 +62,34 @@ test('authenticated identity endpoint preserves exact verified installation, pro
    if(ok)assert.deepEqual(await call,{accountId:'stable-record-123',installationId:'fixture-install'});else await assert.rejects(call,/identity/i);
  }
 });
+
+test('staged local export cannot publish after signout or account switch, and preserves previous target',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'owner-export-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ let identity=state('A'),entered,release;const owner=createOwnerSession({identity:()=>identity}),a=owner.sync();
+ const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ const storage=createOwnerStore({root:path.join(root,'owner-data'),session:owner,crypto:codec(),beforeExportPublish:()=>{entered();return gate;}});
+ const target=path.join(root,'export.json');fs.writeFileSync(target,'existing-user-file');
+ const exporting=storage.exportOwned(a,target,Buffer.from('private-A export'));const rejection=assert.rejects(exporting,/session/i);
+ await started;identity=state('B');owner.revoke();assert.equal(owner.sync(),null);
+ assert.equal(fs.readFileSync(target,'utf8'),'existing-user-file');release();await rejection;await owner.drain();
+ assert.equal(owner.sync().accountId,'B');assert.equal(fs.readFileSync(target,'utf8'),'existing-user-file');
+ assert.ok(fs.readdirSync(root).every(name=>!name.startsWith('.flow-export-')));
+ identity=state('A');const a2=owner.sync();assert.notEqual(a2.epoch,a.epoch);
+ await assert.rejects(storage.exportOwned(a,target,Buffer.from('stale')),/session/i);
+ await storage.exportOwned(a2,target,Buffer.from('user-approved A2 export'));
+ assert.equal(fs.readFileSync(target,'utf8'),'user-approved A2 export');
+});
+
+test('login and refresh preserve only a server-bound Flow immutable identity, not legacy or mismatched responses',async()=>{
+ const {verifyFlowOtpAndLogin,refreshFlowSession}=require('../gateway-client');
+ const base={gatewayUrl:'https://fixture.example',email:'synthetic@example.invalid',otp:'000000',platform:'win32',version:'1.0.30'};
+ const tokenFixture={installation_id:'fixture-install',product:'flow',access_token:'fixture-access',refresh_token:'fixture-refresh',user:{email:base.email,accountId:'authoritative-id'}};
+ for(const [payload,expected] of [[tokenFixture,'authoritative-id'],[{...tokenFixture,product:'dictation'},undefined],[{...tokenFixture,user:{email:base.email}},undefined],[{...tokenFixture,user:{email:base.email,accountId:'bad@email.invalid'}},undefined]]){
+   const login=await verifyFlowOtpAndLogin({...base,fetchImpl:async url=>Response.json(url.endsWith('/auth/verify')?{token:'legacy-slot',user:{email:base.email,accountId:'legacy-must-not-bind'}}:payload)});
+   assert.equal(login.user.accountId,expected);
+ }
+ for(const [payload,expected] of [[tokenFixture,'authoritative-id'],[{...tokenFixture,product:undefined},undefined],[{...tokenFixture,installation_id:'other-install'},undefined],[{...tokenFixture,installation_id:undefined},undefined]]){
+   const refresh=await refreshFlowSession({gatewayUrl:base.gatewayUrl,installationId:'fixture-install',refreshToken:'old-token',fetchImpl:async()=>Response.json(payload)});
+   assert.equal(refresh.user.accountId,expected);
+ }
+});

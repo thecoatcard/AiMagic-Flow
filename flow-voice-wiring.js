@@ -13,6 +13,7 @@ function createLiveVoiceService({
   ipcMain,
   fromMainWindow,
   getEngine,
+  isOwnerRevisionCurrent=()=>false,
   beforeAudioStart = () => {},
   gates,
   approvals,
@@ -100,7 +101,7 @@ function createLiveVoiceService({
     if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
     try { return fn(...args); } catch { return { ok: false, error: 'Live Voice request failed.' }; }
   };
-  ipcMain.handle('voice:start', guard((conversationId,history) => service.start(conversationId,history)));
+  ipcMain.handle('voice:start',guard((conversationId,history,ownerRevision)=>isOwnerRevisionCurrent(ownerRevision)?service.start(conversationId,history):{ok:false,error:'Account identity changed or is unverified. Live Voice was not started.'}));
   ipcMain.handle('voice:end', guard(async () => { await service.end('user'); return { ok: true }; }));
   ipcMain.handle('voice:mute', guard((muted) => ({ ok: service.setMuted(muted === true) })));
   ipcMain.handle('voice:interrupt', guard(() => ({ ok: service.interrupt() })));

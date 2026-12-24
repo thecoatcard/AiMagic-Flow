@@ -842,6 +842,7 @@ async function chatSend(visualRepair=null) {
   if(chatStreaming && !(supportsConcurrentRuns() && pendingChats.size < MAX_CONCURRENT_CHATS && !pendingChats.has(activeConversationId))){updatePendingComposer();return;}
   if (fileComposer.preparing || liveVoiceState!=='idle') return;
   if(!historyOwner||historyOwner!==voiceHistoryOwner(acctSession))return showComposerError('Account identity is not verified. Sign in again to use private chat.');
+  const ownerRevision=acctSession.privateStorageRevision;
   const inputEl = $('aiMagic-chat-input');
   const rawPrompt = visualRepair?'Regenerate this visual':inputEl.value.trim();
   const resumeOnly=!visualRepair&&artifactRecoveryDraft?.owner===historyOwner&&
@@ -884,12 +885,13 @@ async function chatSend(visualRepair=null) {
     inputEl.disabled = true;
     try {
       attachments = await fileComposer.readForSubmit();
-      if (revision !== composerRevision || !acctSession?.authenticated) return;
+      if (revision!==composerRevision||acctSession?.privateStorageRevision!==ownerRevision||!acctSession?.authenticated)return;
     } catch (error) {
       if (revision === composerRevision) fileComposer.setError(error.message || 'Could not read the attachment.');
       return;
     } finally { if (revision === composerRevision) inputEl.disabled = false; }
   }
+  if(acctSession?.privateStorageRevision!==ownerRevision)return;
   if (chatVoiceState === 'idle') setVoiceUi('idle');
 
   const displayText = rawPrompt || '(Solve this)';
@@ -926,6 +928,7 @@ async function chatSend(visualRepair=null) {
   chatStreamEl = chatAppendBubble('ai', '', true, undefined, undefined, undefined, undefined, window.FlowSvgSourceIntent?.wantsSvgSource(displayText) === true, window.FlowSvgSourceIntent?.wantsMermaidSource(displayText) === true);
 
   window.api.startChat({
+    ownerRevision,
     prompt: rawPrompt || CHAT_DEFAULT_PROMPT,
     conversationId: activeConversationId,
     systemInstruction: visualRepair?undefined:CHAT_SYSTEM_INSTRUCTION,
@@ -1287,12 +1290,12 @@ function queueConversationTitle(conversation){
     try{writeHistoryFor(conversation);}catch{}
     return;
   }
-  const text=AimagicChatTitles.context(first.text),owner=historyOwner,originalTitle=conversation.title;
+  const text=AimagicChatTitles.context(first.text),owner=historyOwner,ownerRevision=acctSession.privateStorageRevision,originalTitle=conversation.title;
   conversation.titleState=text&&window.api.generateChatTitle?'requested':'fallback';
   try{writeHistoryFor(conversation);}catch{conversation.titleState='fallback';return;}
   if(conversation.titleState!=='requested')return;
-  const current=()=>historyOwner===owner&&voiceHistoryOwner(acctSession)===owner&&conversations.includes(conversation)&&conversation.titleState==='requested'&&conversation.title===originalTitle;
-  Promise.resolve().then(()=>current()?window.api.generateChatTitle(text):null).catch(()=>null).then(value=>{
+  const current=()=>historyOwner===owner&&voiceHistoryOwner(acctSession)===owner&&acctSession?.privateStorageRevision===ownerRevision&&conversations.includes(conversation)&&conversation.titleState==='requested'&&conversation.title===originalTitle;
+  Promise.resolve().then(()=>current()?window.api.generateChatTitle(text,ownerRevision):null).catch(()=>null).then(value=>{
     if(!current())return;
     const title=AimagicChatTitles.validate(value,text);
     if(title){conversation.title=title;conversation.titleState='generated';}
@@ -1964,17 +1967,10 @@ function paintChatMarkdown(host, text, streaming = false) {
 }
 
 async function copyChatText(value) {
-  try {
-    await window.api.copyText(value);
-    return true;
-  } catch {
-    try {
-      await navigator.clipboard.writeText(value);
-      return true;
-    } catch {
-      return false;
-    }
-  }
+  const ownerRevision=acctSession?.privateStorageRevision;
+  if(!historyOwner||historyOwner!==voiceHistoryOwner(acctSession))return false;
+  try{return (await window.api.copyText(value,ownerRevision))===true&&acctSession?.privateStorageRevision===ownerRevision;}
+  catch{return false;} // A guard/permission rejection must not fall back to the renderer clipboard.
 }
 
 $('aiMagic-chat-messages').addEventListener('click', async (event) => {
@@ -1989,18 +1985,18 @@ $('aiMagic-chat-messages').addEventListener('click', async (event) => {
   const speechBtn=event.target.closest('.aiMagic-msg-action-btn[data-speak-message]');
   if(speechBtn){
     if(readingMessage?.button===speechBtn){stopChatReadAloud();return;}
-    if(!window.api.readAloud)return;
+    if(!window.api.readAloud||!speechBtn.isConnected||historyOwner!==voiceHistoryOwner(acctSession)||!historyOwner)return;
     const id=globalThis.crypto?.randomUUID?.()||String(Date.now())+'-'+Math.random();
     clearReadAloud();
     readingMessage={id,button:speechBtn};
     readAloudState(speechBtn,true);
     let ok=false;
-    try{ok=await window.api.readAloud(id,speechBtn.dataset.speakMessage);}catch{}
+    try{ok=await window.api.readAloud(id,speechBtn.dataset.speakMessage,acctSession.privateStorageRevision);}catch{}
     if(!ok&&readingMessage?.id===id){clearReadAloud(id);window.showFlowError?.('Read aloud is unavailable. End Live Voice or try again.');}
     return;
   }
   const msgCopyBtn = event.target.closest('.aiMagic-msg-action-btn[data-copy-message]');
-  if (msgCopyBtn && !msgCopyBtn.dataset.copying) {
+  if(msgCopyBtn?.isConnected&&!msgCopyBtn.dataset.copying) {
     msgCopyBtn.dataset.copying = '1';
     const label = msgCopyBtn.querySelector('span');
     const copied = await copyChatText(msgCopyBtn.dataset.copyMessage);
@@ -2975,7 +2971,9 @@ if (window.voiceApi) {
     }
     voiceStartConversation=existing?.id||null;
     const context=existing?.messages?.slice(-20).map(m=>({role:m.role,text:m.text}));
-    const res = await window.voiceApi.start(voiceStartConversation||undefined,context).catch(() => null);
+    const ownerRevision=acctSession.privateStorageRevision;
+    const res=await window.voiceApi.start(voiceStartConversation||undefined,context,ownerRevision).catch(()=>null);
+    if(acctSession?.privateStorageRevision!==ownerRevision)return;
     if (!res?.ok) {
       if (res?.cancelled === true) return;
       drawLiveVoice({ state: 'idle', muted: false });
@@ -3499,7 +3497,7 @@ $('ref-copy').onclick = () => {
   const code = $('ref-code').textContent;
   if (code && code !== '-') {
     const current = accountActionScope();
-    void window.api.copyText(code)
+    void window.api.copyText(code,acctSession?.privateStorageRevision)
       .then((ok) => { if (current()) helpSay('ref-msg', ok === false ? 'Could not copy code.' : 'Code copied.', ok === false); })
       .catch(() => { if (current()) helpSay('ref-msg', 'Could not copy code.', true); });
   }

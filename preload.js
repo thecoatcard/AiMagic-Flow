@@ -95,16 +95,16 @@ contextBridge.exposeInMainWorld('api', {
   setTheme: (mode) => ipcRenderer.send('settings:theme', mode),
   capture: () => ipcRenderer.invoke('capture'),
   startChat: (req) => ipcRenderer.send('chat:start', { ...req, requestId: trackChatRequestId(nextChatRequestId()) }),
-  generateChatTitle: (prompt) => ipcRenderer.invoke('chat:generate-title', prompt),
+  generateChatTitle:(prompt,ownerRevision)=>ipcRenderer.invoke('chat:generate-title',prompt,ownerRevision),
   stopChat,
   getActiveRuns: () => ipcRenderer.invoke('chat:active-runs'),
-  readAloud: (id,text) => ipcRenderer.invoke('chat:read-aloud',{id,text}),
+  readAloud:(id,text,ownerRevision)=>ipcRenderer.invoke('chat:read-aloud',{id,text,ownerRevision}),
   stopReadAloud: () => ipcRenderer.invoke('chat:stop-read-aloud'),
   onReadAloudEnded: (cb)=>on('chat:read-aloud-ended',cb),
   startChatVoice: () => ipcRenderer.invoke('chat:voice-start'),
   stopChatVoice: () => ipcRenderer.invoke('chat:voice-stop'),
   getChatVoiceText: () => ipcRenderer.invoke('chat:voice-text'),
-  copyText: (text) => ipcRenderer.invoke('clipboard:write', text),
+  copyText:(text,ownerRevision)=>ipcRenderer.invoke('clipboard:write',text,ownerRevision),
   downloadChatAsset: (request) => ipcRenderer.invoke('chat:download-asset', { kind:request?.kind, name:request?.name, content:request?.content }),
   openExternal: (url) => ipcRenderer.invoke('links:open-external', url),
   getShortcuts: () => ipcRenderer.invoke('shortcuts:get'),
@@ -141,7 +141,7 @@ contextBridge.exposeInMainWorld('api', {
 
 // Live Voice (plan phase 3). Main owns the call, the microphone and every approval. This only sends clicks and shows state.
 contextBridge.exposeInMainWorld('voiceApi', {
-  start: (conversationId,history) => ipcRenderer.invoke('voice:start',conversationId,history),
+  start:(conversationId,history,ownerRevision)=>ipcRenderer.invoke('voice:start',conversationId,history,ownerRevision),
   end: () => ipcRenderer.invoke('voice:end'),
   mute: (muted) => ipcRenderer.invoke('voice:mute', muted === true),
   interrupt: () => ipcRenderer.invoke('voice:interrupt'),

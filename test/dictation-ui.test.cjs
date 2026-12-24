@@ -53,7 +53,7 @@ if (!process.versions.electron) {
     const handlers = {
       'auth:session-status': () => sessionState,
       'settings:get': () => settings,
-      'settings:set': (patch) => { Object.assign(settings.app, patch); return settings; },
+      'settings:set': (revision,patch) => {assert.equal(revision,1);Object.assign(settings.app,patch);return settings;},
       'personal:get': () => ({ recentApps: [], dictionary: [], snippets: [], appTones: {} }),
       'shortcuts:get': () => ({ shortcuts: {} }),
       'window:is-maximized': () => false,

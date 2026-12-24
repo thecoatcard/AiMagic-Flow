@@ -120,7 +120,7 @@ function editor() {
   const edit = text => { state.text = text; state.version++; };
   const clipboard = {
     async readText() { return state.text; },
-    async writeText(text) { edit(text); state.written?.(text); },
+    async writeText(text) { await state.beforeWrite?.(text);edit(text);state.written?.(text); },
     async clear() { edit(''); },
   };
   const { Inserter } = load('inserter.js', {
@@ -131,7 +131,7 @@ function editor() {
     },
     './win-foreground': { foregroundWindowId: () => state.focus, clipboardVersion: () => state.version },
   });
-  return { state, edit, inserter: new Inserter() };
+  return {state,edit,Inserter,inserter:new Inserter()};
 }
 
 test('switching windows during async clipboard writes never pastes, copies or presses into the new window', async () => {
@@ -144,6 +144,30 @@ test('switching windows during async clipboard writes never pastes, copies or pr
   await assert.rejects(inserter.press('enter', 10), /Active window changed/);
   assert.equal(state.text, 'original');
   assert.deepEqual(state.taps, []);
+});
+
+test('delayed owner-private clipboard copy drains before B activates and never overwrites a newer external copy',async()=>{
+  const {createOwnerSession}=require('../../flow-owner-session');
+  for(const newer of [null,'newer clipboard','private A fixture']){
+    const {state,edit,Inserter}=editor();
+    let identity={issuer:'https://fixture.example',accountId:'A',installationId:'install'};
+    const owner=createOwnerSession({identity:()=>identity}),a=owner.sync();
+    const inserter=new Inserter(()=>()=>owner.isCurrent(a),(current,work)=>owner.effect(current,work),work=>owner.cleanup(work));
+    let entered,release;
+    const started=new Promise(resolve=>entered=resolve),nativeGate=new Promise(resolve=>release=resolve);
+    state.beforeWrite=async text=>{if(text==='private A fixture'){entered();await nativeGate;}};
+    state.written=text=>{if(newer!==null&&text==='private A fixture')edit(newer);};
+    const copy=inserter.copyTextOwned('private A fixture');
+    await started;
+    identity={...identity,accountId:'B'};owner.revoke();assert.equal(owner.sync(),null);assert.equal(owner.transitioning(),true);
+    assert.equal(owner.capture(),null,'new private owner cannot activate during the old native write');
+    release();assert.equal(await copy,false);await owner.drain();
+    assert.equal(state.text,newer??'original','restore only the exact still-owned write');
+    const b=owner.sync();assert.equal(b.accountId,'B');
+    identity={...identity,accountId:'A'};const next=owner.sync();assert.notEqual(next,a);
+    await assert.rejects(inserter.copyTextOwned('stale A copy'),/session changed/i);
+    assert.equal(state.text,newer??'original');
+  }
 });
 
 test('stale prefetch and rapid pastes preserve a newer user clipboard, even for the same text', async () => {

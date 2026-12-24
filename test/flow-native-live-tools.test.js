@@ -95,7 +95,7 @@ function fixture(opts={}){
   const session={h,frames:[],sendToolResult:(id,name,response)=>session.frames.push({id,name,response}),sendText:()=>{throw Error('native voice must not fabricate user turns');},sendAudio(){},sendAudioEnd(){},ping(){},close(){},reauth(){}};
   sessions.push(session);return session;
  };
- svc=createLiveVoiceService({gates,approvals,composioTools,getAccount:()=>account,getGeneration:()=>generation,hasAuth:()=>signedIn,getAuth:()=>({gatewayUrl:'https://gw.invalid',accessToken:'fixture',installationId:'inst'}),refreshToken:async()=>null,
+ svc=createLiveVoiceService({isOwnerRevisionCurrent:()=>true,gates,approvals,composioTools,getAccount:()=>account,getGeneration:()=>generation,hasAuth:()=>signedIn,getAuth:()=>({gatewayUrl:'https://gw.invalid',accessToken:'fixture',installationId:'inst'}),refreshToken:async()=>null,
    createLiveSession:makeSession,send:(_c,p)=>events.push(p),ipcMain:{handle:(n,fn)=>calls.push([n,fn])},fromMainWindow:opts.fromMainWindow||(()=>true),
    getEngine:()=>({startLiveVoice:async()=>({ok:true}),stopLiveVoice:async()=>{},playLiveVoice(){},interruptLiveVoice(){},muteLiveVoice(){}}),
    controlStart:async req=>{controlCalls.push(req);return {ok:true}},retryDelaysMs:[0],progressSpeech:async()=>null,progressTiming:{manualPublicReview:false,...opts.progressTiming},searchPublic:opts.searchPublic,newsResearch:opts.newsResearch,

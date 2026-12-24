@@ -192,14 +192,14 @@ function acceptEngineIdentity(session){
   verifiedEngineIdentity=accountId?{issuer:session.baseUrl,accountId,installationId:session.installationId}:null;
 }
 const engineOwnerSession = createOwnerSession({
-  identity:()=>hasGatewayAuth()&&verifiedEngineIdentity&&verifiedEngineIdentity.issuer===gatewayAuth.baseUrl&&verifiedEngineIdentity.accountId===gatewayAuth.user?.accountId&&verifiedEngineIdentity.installationId===gatewayAuth.installationId?verifiedEngineIdentity:null,
+  identity:()=>hasGatewayAuth()&&isSecureStorageAvailable()&&verifiedEngineIdentity&&verifiedEngineIdentity.issuer===gatewayAuth.baseUrl&&verifiedEngineIdentity.accountId===gatewayAuth.user?.accountId&&verifiedEngineIdentity.installationId===gatewayAuth.installationId?verifiedEngineIdentity:null,
 });
 const engineOwnerStore = require('./flow-owner-store').createOwnerStore({
   root:path.join(app.getPath('userData'),'private-engine-v1'),session:engineOwnerSession,crypto:safeStorage,
 });
 function resetEngineOwner(){
   verifiedEngineIdentity=null;engineOwnerSession.revoke();
-  flowEngine?.resetSession();
+  flowEngine?.resetSession();quickAsk?.cancelAll();quickAskPanel?.reset();readAloud.stop();void liveVoiceService?.end('account-change');
   clearPrivateToast();stopTypingMode();
 }
 async function verifyRestoredEngineIdentity(){
@@ -213,10 +213,16 @@ async function verifyRestoredEngineIdentity(){
     saveGatewaySession(next);gatewayAuth=next;acceptEngineIdentity(next);notifySessionChanged();
   }catch{/* Private storage stays locked. Existing encrypted records are never assigned to an unverified session. */}
 }
+let ownerDrainInFlight=null;
 function syncEngineOwner(){
   const previous=engineOwnerSession.capture(),next=engineOwnerSession.sync();
   if(previous!==next)flowEngine?.resetSession();
   flowEngine?.refreshOwner?.();
+  if(!next&&hasGatewayAuth()&&verifiedEngineIdentity&&engineOwnerSession.hasEffects()&&!ownerDrainInFlight){
+    ownerDrainInFlight=engineOwnerSession.drain().finally(()=>{
+      ownerDrainInFlight=null;if(hasGatewayAuth()&&verifiedEngineIdentity)notifySessionChanged();
+    });
+  }
 }
 // A free Render host sleeps when idle. A cheap GET /health every 5 minutes keeps it awake while signed in.
 const WARMUP_INTERVAL_MS = 5 * 60_000;
@@ -1284,6 +1290,7 @@ liveVoiceService = createLiveVoiceService({
   ipcMain,
   fromMainWindow: (e) => !!win && !win.isDestroyed() && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame,
   getEngine: () => flowEngine,
+  isOwnerRevisionCurrent:revision=>engineOwnerSession.matchesRevision(revision),
   beforeAudioStart: () => readAloud.stop(),
   gates: flowGates,
   approvals: flowApprovals,
@@ -2316,12 +2323,11 @@ app.whenReady().then(() => {
     updateTrayMenu();
     return app.getLoginItemSettings().openAtLogin;
   });
-  ipcMain.handle('clipboard:write', async (e, text) => {
-    if (!fromMainWindow(e)) return false;
-    const value = String(text ?? '');
-    if (Buffer.byteLength(value, 'utf8') > 1024 * 1024) return false;
-    await clipboard.writeText(value);
-    return true;
+  ipcMain.handle('clipboard:write',async(e,text,ownerRevision)=>{
+    if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(ownerRevision)||typeof text!=='string')return false;
+    if(Buffer.byteLength(text,'utf8')>1024*1024)return false;
+    const lease=engineOwnerSession.capture();
+    return flowEngine?.copyOwnedText(text,lease)??false;
   });
   ipcMain.handle('links:open-external', async (event, value) => {
     if (!fromMainWindow(event) || typeof value !== 'string' || value.length > 2048) return false;
@@ -2351,13 +2357,17 @@ app.whenReady().then(() => {
     return captureScreen({ target: { windowHandle: String(hwnd) } });
   });
   ipcMain.handle('chat:read-aloud',(e,req)=>{
-    if(!fromMainWindow(e)||typeof req?.id!=='string'||req.id.length>80||typeof req?.text!=='string')return false;
+    if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(req?.ownerRevision)||typeof req?.id!=='string'||req.id.length>80||typeof req?.text!=='string')return false;
     return readAloud.start('chat',req.text,error=>sendWindowMessage('chat:read-aloud-ended',{id:req.id,...(error&&{error})}));
   });
   ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)?readAloud.stop('chat'):false);
-  ipcMain.handle('chat:generate-title',(e,prompt)=>fromMainWindow(e)&&e.senderFrame===win.webContents.mainFrame?chatTitleGenerator.request(prompt,{reportDeferral:true}):null);
+  ipcMain.handle('chat:generate-title',(e,prompt,ownerRevision)=>fromMainWindow(e)&&engineOwnerSession.matchesRevision(ownerRevision)?chatTitleGenerator.request(prompt,{reportDeferral:true}):null);
   ipcMain.on('chat:start', (e, req) => {
     if (!fromMainWindow(e) || !req || typeof req !== 'object' || Array.isArray(req)) return;
+    if(!engineOwnerSession.matchesRevision(req.ownerRevision)){
+      if(typeof req.requestId==='string'&&req.requestId.length<=128)sendWindowMessage('chat:error',{requestId:req.requestId,value:{message:'Account identity changed or is unverified. No request was started.',retrySafe:false}});
+      return;
+    }
     startChat(req);
   });
   ipcMain.on('chat:stop', (e, target) => {
@@ -2750,8 +2760,9 @@ async function solveCodingFromScreen() {
     return;
   }
 
-  codingInFlight = true;
   const usageOwner=engineOwnerSession.capture(),generation=sessionGuard.current();
+  if(!usageOwner){showToast('Account identity is not verified. Sign in again.',2500);return;}
+  codingInFlight = true;
   const current=()=>hasGatewayAuth()&&sessionGuard.isCurrent(generation);
   try {
     const cap = await captureScreen();
@@ -2810,8 +2821,10 @@ async function solveCodingFromScreen() {
       code = code.replace(/^```[\w+-]*\r?\n?/, '').replace(/```\s*$/, '').trim();
     }
 
-    if(!current())return;await clipboard.writeText(code);
-    if(!current())return;showToast(`Code copied (${appShortcuts.typingMode} to type)`, 3500);
+    if(!current()||!engineOwnerSession.isCurrent(usageOwner))return;
+    const copied=await flowEngine.copyOwnedText(code,usageOwner);
+    if(!current()||!engineOwnerSession.isCurrent(usageOwner))return;
+    if(!copied){showToast('Could not copy the answer.',2500);return;}showToast(`Code copied (${appShortcuts.typingMode} to type)`, 3500);
   } catch (err) {
     if(current()){const message=await describeInferenceError(err);if(current())showToast(message,4000);}
   } finally {

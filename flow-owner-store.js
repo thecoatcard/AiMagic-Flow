@@ -29,7 +29,7 @@ function putValue(crypto,file,data,before){
     const reread=getValue(crypto,file);if(JSON.stringify(reread)!==JSON.stringify(data))throw unavailable();
   }finally{try{fs.unlinkSync(tmp);}catch{}}
 }
-function createOwnerStore({root,session,crypto}){
+function createOwnerStore({root,session,crypto,beforeExportPublish}){
   function bind(lease,kind,validate=()=>true){
     session.requireCurrent(lease);
     if(!kinds.has(kind))throw unavailable();
@@ -55,7 +55,23 @@ function createOwnerStore({root,session,crypto}){
       remove(){const {file,data}=read();if(data===null)return false;session.requireCurrent(lease);fs.unlinkSync(file);return true;},
     });
   }
-  return {bind};
+  async function exportOwned(lease,target,bytes){
+    session.requireCurrent(lease);
+    if(typeof target!=='string'||!path.isAbsolute(target)||!Buffer.isBuffer(bytes)||bytes.length>MAX)throw unavailable();
+    // The user selected the local plaintext export path in a native dialog.
+    // Stage privately, publish atomically only while the same lease is valid,
+    // and never remove an existing target when the session changes.
+    return session.effect(()=>session.isCurrent(lease),async()=>{
+      const tmp=path.join(path.dirname(target),'.flow-export-'+randomUUID()+'.tmp');
+      try{
+        const fd=await fs.promises.open(tmp,'wx',0o600);
+        try{await fd.writeFile(bytes);await fd.sync();}finally{await fd.close();}
+        if(beforeExportPublish)await beforeExportPublish();
+        session.requireCurrent(lease);fs.renameSync(tmp,target);return true;
+      }finally{try{fs.unlinkSync(tmp);}catch{}}
+    });
+  }
+  return {bind,exportOwned};
 }
 // Device-owner recovery is deliberately separate from account-bound store. No
 // automatic assignment or discovery of archive content from the normal account UI.

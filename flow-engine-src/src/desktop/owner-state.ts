@@ -6,7 +6,7 @@ import { addUsage, emptyUsage, monthKey } from '../core/usage';
 import { ConfigStore } from './config-store';
 
 type Lease = any;
-type OwnerHost = {session:{capture():Lease,isCurrent(lease:Lease):boolean,requireCurrent(lease:Lease):Lease,revision():number|null},storage:{bind(lease:Lease,kind:string,validate:(value:any)=>boolean):any},isTrustedFrame(event:any):boolean};
+type OwnerHost = {session:{capture():Lease,isCurrent(lease:Lease):boolean,requireCurrent(lease:Lease):Lease,revision():number|null,effect(current:()=>boolean,work:()=>Promise<any>):Promise<any>,cleanup(work:()=>Promise<any>):Promise<any>,transitioning():boolean},storage:{exportOwned(lease:Lease,target:string,bytes:Buffer):Promise<boolean>,bind(lease:Lease,kind:string,validate:(value:any)=>boolean):any},isTrustedFrame(event:any):boolean};
 const isObj=(v:any)=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const isDate=(v:any)=>typeof v==='string'&&Number.isFinite(Date.parse(v));
 const bounded=(v:any,max=100000)=>typeof v==='string'&&v.length<=max;

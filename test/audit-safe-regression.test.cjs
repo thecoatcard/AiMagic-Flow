@@ -40,6 +40,7 @@ function fixture() {
     quickAsk: { cancelAll: mark('quick.cancel') }, quickAskPanel: { reset: mark('quick.reset') },
     refreshInFlight: null, abortAllRuns: mark('chat.abort'),
     readAloud: { stop: mark('speech.stop') }, flowEngine: { resetSession: mark('engine.reset') },
+    resetEngineOwner:mark('engine.reset'),acceptEngineIdentity:mark('identity.accept'),
     flowApps: { clear: mark('apps.clear') }, controlController: { endSession: mark('control.end') },
     selectedWindowId: 'old-window',
     browserMode: { signOut: async () => { calls.push(['browser.signOut', env.gatewayAuth.email]); } },
@@ -91,7 +92,7 @@ test('successful account replacement clears provider/control/approval state befo
   assert.equal(f.env.autoConsentGeneration, 2);
   assert.equal(f.env.gatewayAuth.email, 'next@example.test');
   const names = f.calls.map(x => x[0]), notify = names.indexOf('session.notify');
-  for (const name of ['apps.clear', 'control.end', 'browser.signOut', 'approvals.cancel', 'composio.clear', 'continuations.clear', 'controlTool.clear', 'session.bump', 'voice.end', 'files.clear']) {
+  for (const name of ['apps.clear', 'control.end', 'browser.signOut', 'approvals.cancel', 'composio.clear', 'continuations.clear', 'controlTool.clear', 'session.bump','engine.reset','identity.accept','voice.end','files.clear']) {
     assert.ok(names.indexOf(name) >= 0 && names.indexOf(name) < notify, name);
   }
   assert.deepEqual(f.calls.find(x => x[0] === 'browser.signOut'), ['browser.signOut', 'previous@example.test']);

@@ -47,7 +47,7 @@ if (!process.versions.electron) {
     ipcMain.handle('approval:pending',()=>({ok:true,items:[]}));
     ipcMain.handle('chat:generate-title',()=>({ok:true,title:'Scroll fixture'}));
     const copies=[], downloads=[];
-    ipcMain.handle('clipboard:write',(_e,text)=>{copies.push(text);return true;});
+    ipcMain.handle('clipboard:write',(_e,text,revision)=>{assert.equal(revision,1);copies.push(text);return true;});
     ipcMain.handle('chat:download-asset',(_e,request)=>{downloads.push(request);return {ok:true};});
     const requests=[]; let stops=0;
     ipcMain.on('chat:start',(_e, req)=>requests.push(req));

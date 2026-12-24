@@ -5,7 +5,7 @@
 //     main.js supplies in `opts.gateway`. There is no direct Gemini path and no local API key: without a signed-in
 //     session every AI entry point fails closed.
 import { randomUUID } from 'node:crypto';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import * as path from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, screen } from 'electron';
 import { UiohookKey, uIOhook } from 'uiohook-napi';
@@ -310,7 +310,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   // Load the answer card while the app is idle, so the first answer shows at once.
   setTimeout(() => answers.warm(), 2000).unref?.();
   const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
-  const inserter = new Inserter(()=>{const generation=account;return ()=>generation===account&&signedIn();});
+  const inserter=new Inserter(()=>{const generation=account;return ()=>generation===account&&signedIn();},
+    (current:any,work:any)=>opts.owner?.session.effect(current,work)??work(),(work:any)=>opts.owner?.session.cleanup(work)??work());
   let status = { state: 'hidden', canCopy: false, canRetry: false };
   const showStatus = (s: any) => {
     status = { ...s, canCopy: Boolean(dictation.canCopy), canRetry: Boolean(dictation.recovery) };
@@ -319,7 +320,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     if (settings && !settings.isDestroyed()) settings.webContents.send('dictation:status', status);
   };
   const dictation: any = new Dictation({
-    canStart: () => signedIn() && !chatVoice && !debugStt && !liveVoice,
+    canStart: () => signedIn() && !opts.owner?.session.transitioning() && !chatVoice && !debugStt && !liveVoice,
     editSelection: () => store.get().app.editSelection,
     isMicMuted,
     mic: {
@@ -408,13 +409,14 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     },
     describeError: describeError,
   });
-  const copyLast = async () => {
-    if (!signedIn() || !dictation.lastText) return false;
-    try { await clipboard.writeText(dictation.lastText); return true; }
+  const copyLast=async(lease?:any)=>{
+    if(!signedIn()||!dictation.lastText)return false;const generation=account,text=dictation.lastText;
+    const current=()=>generation===account&&signedIn()&&(!lease||opts.owner?.session.isCurrent(lease)===true);
+    try{return await inserter.copyTextOwned(text,current);}
     catch { return false; }
   };
   handleTrusted('dictation:status',()=>signedIn()?status:{state:'hidden',canCopy:false,canRetry:false});
-  handlePrivate('dictation:copy-last', (_lease)=>copyLast());
+  handlePrivate('dictation:copy-last',lease=>copyLast(lease));
   handlePrivate('dictation:retry-last',()=>signedIn()?dictation.retryLast():{ok:false,error:SIGN_IN_MSG});
   handlePrivate('dictation:discard-retry', () => {
     if (dictation.recovery) {
@@ -495,8 +497,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   );
   handlePrivate('history:copy',async(lease,id:unknown)=>{
     const e=typeof id==='string'?history.get(id,lease):void 0;
-    requireLease(lease);if(e)await clipboard.writeText(e.text);
-    return !!e;
+    requireLease(lease);return e?inserter.copyTextOwned(e.text,()=>opts.owner?.session.isCurrent(lease)===true):false;
   });
   handlePrivate('history:remove',(lease,id:unknown)=>{
     if(typeof id==='string')history.remove(id,lease);
@@ -590,12 +591,14 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   });
   handlePrivate('personal:export',async(lease)=>{
     const r = await dialog.showSaveDialog({
+      title:'Export private personalization to an unencrypted local file',
       defaultPath: 'flow-personalization.json',
       filters: [{ name: 'JSON', extensions: ['json'] }],
     });
     if (r.canceled || !r.filePath) return { ok: false };
-    requireLease(lease);await writeFile(r.filePath,JSON.stringify(exportPersonalization(store.get(lease,true)),null,2));
-    return { ok: true };
+    requireLease(lease);
+    const bytes=Buffer.from(JSON.stringify(exportPersonalization(store.get(lease,true)),null,2),'utf8');
+    await opts.owner!.storage.exportOwned(lease,r.filePath,bytes);return {ok:true};
   });
   handlePrivate('personal:import',async(lease)=>{
     const r = await dialog.showOpenDialog({
@@ -712,6 +715,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       return { ok: false, error: 'Voice recording already in progress.' };
     }
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
+    if(opts.owner?.session.transitioning())return {ok:false,error:'Wait for the previous account operation to finish.'};
     if (isMicMuted()) {
       debugLog('chat-voice-error', { stage: 'mic', type: 'MicMuted' });
       return { ok: false, error: 'Microphone is muted. Unmute it in Windows settings.' };
@@ -832,6 +836,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       return { ok: false, error: liveVoice ? 'Live Voice is already running.' : 'Finish dictation first, then start Live Voice.' };
     }
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
+    if(opts.owner?.session.transitioning())return {ok:false,error:'Wait for the previous account operation to finish.'};
     if (isMicMuted()) {
       debugLog('live-voice-error', { stage: 'mic', type: 'MicMuted' });
       return { ok: false, error: 'Microphone is muted. Unmute it in Windows settings.' };
@@ -930,6 +935,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     stopQuickAskSpeech: () => stopSpeaking('shared'),
     cancelQuickAsk,
     copyLastDictation: copyLast,
+    copyOwnedText: async(text:string,lease:any)=>{try{requireLease(lease);return await inserter.copyTextOwned(text,()=>opts.owner?.session.isCurrent(lease)===true);}catch{return false;}},
     startChatVoice,
     stopChatVoice,
     isChatVoiceActive: () => !!chatVoice,

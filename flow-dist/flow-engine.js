@@ -28560,8 +28560,10 @@ async function captureSnapshot() {
   return version === clipboardVersion() ? { saved, version, at: Date.now() } : null;
 }
 var Inserter = class {
-  constructor(captureGuard = () => () => true) {
+  constructor(captureGuard = () => () => true, runEffect = (_current, work) => work(), runCleanup = (work) => work()) {
     this.captureGuard = captureGuard;
+    this.runEffect = runEffect;
+    this.runCleanup = runCleanup;
   }
   resetOwner() {
     this.prepared = null;
@@ -28570,11 +28572,11 @@ var Inserter = class {
     const pending2 = this.pending;
     if (pending2) {
       clearTimeout(pending2.timer);
-      void this.exclusive(async () => {
+      void this.runCleanup(() => this.exclusive(async () => {
         if (this.pending !== pending2) return;
         this.pending = null;
         if (await ownsClipboard(pending2.version, pending2.text)) await restore(pending2.saved);
-      }).catch(() => {
+      })).catch(() => {
       });
     }
   }
@@ -28612,7 +28614,7 @@ var Inserter = class {
   }
   insert(text, html, windowId) {
     const current3 = this.captureGuard();
-    return this.exclusive(() => this.paste(text, html, windowId, current3));
+    return this.runEffect(current3, () => this.exclusive(() => this.paste(text, html, windowId, current3)));
   }
   async paste(text, html, windowId, current3 = () => true) {
     this.checkGuard(current3);
@@ -28648,6 +28650,21 @@ var Inserter = class {
       });
     }, RESTORE_DELAY_MS);
   }
+  copyTextOwned(text, current3 = this.captureGuard()) {
+    return this.runEffect(current3, () => this.exclusive(async () => {
+      this.checkGuard(current3);
+      const saved = await this.takeSnapshot();
+      this.checkGuard(current3);
+      const before = clipboardVersion();
+      await import_electron32.clipboard.writeText(text);
+      if (this.pending) clearTimeout(this.pending.timer);
+      this.pending = null;
+      const version = clipboardVersion();
+      if (current3()) return true;
+      if (Number.isInteger(before) && Number.isInteger(version) && version - before >>> 0 === 1 && await import_electron32.clipboard.readText() === text && clipboardVersion() === version) await restore(saved);
+      return false;
+    }));
+  }
   /**
    * The selected text in the focused app ('' when nothing is selected), copied with Ctrl+C. The
    * clipboard is put back afterwards. Release any shortcut modifiers still held so the
@@ -28655,7 +28672,7 @@ var Inserter = class {
    */
   copySelection(maxWaitMs = 480, windowId) {
     const current3 = this.captureGuard();
-    return this.exclusive(() => this.copy(maxWaitMs, windowId, current3));
+    return this.runEffect(current3, () => this.exclusive(() => this.copy(maxWaitMs, windowId, current3)));
   }
   async copy(maxWaitMs, windowId, current3 = () => true) {
     this.checkGuard(current3);
@@ -29398,10 +29415,14 @@ function startFlowEngine(opts = {}) {
   }, () => !liveVoice && !chatVoice && !debugStt && dictation.state === "idle");
   setTimeout(() => answers.warm(), 2e3).unref?.();
   const isMicMuted = () => !store.get().app.micDeviceId && isInputMuted() === true;
-  const inserter = new Inserter(() => {
-    const generation = account;
-    return () => generation === account && signedIn();
-  });
+  const inserter = new Inserter(
+    () => {
+      const generation = account;
+      return () => generation === account && signedIn();
+    },
+    (current3, work) => opts.owner?.session.effect(current3, work) ?? work(),
+    (work) => opts.owner?.session.cleanup(work) ?? work()
+  );
   let status = { state: "hidden", canCopy: false, canRetry: false };
   const showStatus = (s2) => {
     status = { ...s2, canCopy: Boolean(dictation.canCopy), canRetry: Boolean(dictation.recovery) };
@@ -29410,7 +29431,7 @@ function startFlowEngine(opts = {}) {
     if (settings && !settings.isDestroyed()) settings.webContents.send("dictation:status", status);
   };
   const dictation = new Dictation({
-    canStart: () => signedIn() && !chatVoice && !debugStt && !liveVoice,
+    canStart: () => signedIn() && !opts.owner?.session.transitioning() && !chatVoice && !debugStt && !liveVoice,
     editSelection: () => store.get().app.editSelection,
     isMicMuted,
     mic: {
@@ -29524,17 +29545,18 @@ function startFlowEngine(opts = {}) {
     },
     describeError
   });
-  const copyLast = async () => {
+  const copyLast = async (lease) => {
     if (!signedIn() || !dictation.lastText) return false;
+    const generation = account, text = dictation.lastText;
+    const current3 = () => generation === account && signedIn() && (!lease || opts.owner?.session.isCurrent(lease) === true);
     try {
-      await import_electron6.clipboard.writeText(dictation.lastText);
-      return true;
+      return await inserter.copyTextOwned(text, current3);
     } catch {
       return false;
     }
   };
   handleTrusted("dictation:status", () => signedIn() ? status : { state: "hidden", canCopy: false, canRetry: false });
-  handlePrivate("dictation:copy-last", (_lease) => copyLast());
+  handlePrivate("dictation:copy-last", (lease) => copyLast(lease));
   handlePrivate("dictation:retry-last", () => signedIn() ? dictation.retryLast() : { ok: false, error: SIGN_IN_MSG });
   handlePrivate("dictation:discard-retry", () => {
     if (dictation.recovery) {
@@ -29621,8 +29643,7 @@ function startFlowEngine(opts = {}) {
   handlePrivate("history:copy", async (lease, id) => {
     const e2 = typeof id === "string" ? history.get(id, lease) : void 0;
     requireLease(lease);
-    if (e2) await import_electron6.clipboard.writeText(e2.text);
-    return !!e2;
+    return e2 ? inserter.copyTextOwned(e2.text, () => opts.owner?.session.isCurrent(lease) === true) : false;
   });
   handlePrivate("history:remove", (lease, id) => {
     if (typeof id === "string") history.remove(id, lease);
@@ -29726,12 +29747,14 @@ function startFlowEngine(opts = {}) {
   });
   handlePrivate("personal:export", async (lease) => {
     const r2 = await import_electron6.dialog.showSaveDialog({
+      title: "Export private personalization to an unencrypted local file",
       defaultPath: "flow-personalization.json",
       filters: [{ name: "JSON", extensions: ["json"] }]
     });
     if (r2.canceled || !r2.filePath) return { ok: false };
     requireLease(lease);
-    await (0, import_promises4.writeFile)(r2.filePath, JSON.stringify(exportPersonalization(store.get(lease, true)), null, 2));
+    const bytes = Buffer.from(JSON.stringify(exportPersonalization(store.get(lease, true)), null, 2), "utf8");
+    await opts.owner.storage.exportOwned(lease, r2.filePath, bytes);
     return { ok: true };
   });
   handlePrivate("personal:import", async (lease) => {
@@ -29850,6 +29873,7 @@ function startFlowEngine(opts = {}) {
       return { ok: false, error: "Voice recording already in progress." };
     }
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
+    if (opts.owner?.session.transitioning()) return { ok: false, error: "Wait for the previous account operation to finish." };
     if (isMicMuted()) {
       debugLog("chat-voice-error", { stage: "mic", type: "MicMuted" });
       return { ok: false, error: "Microphone is muted. Unmute it in Windows settings." };
@@ -29981,6 +30005,7 @@ function startFlowEngine(opts = {}) {
       return { ok: false, error: liveVoice ? "Live Voice is already running." : "Finish dictation first, then start Live Voice." };
     }
     if (!signedIn()) return { ok: false, error: SIGN_IN_MSG };
+    if (opts.owner?.session.transitioning()) return { ok: false, error: "Wait for the previous account operation to finish." };
     if (isMicMuted()) {
       debugLog("live-voice-error", { stage: "mic", type: "MicMuted" });
       return { ok: false, error: "Microphone is muted. Unmute it in Windows settings." };
@@ -30087,6 +30112,14 @@ function startFlowEngine(opts = {}) {
     stopQuickAskSpeech: () => stopSpeaking("shared"),
     cancelQuickAsk,
     copyLastDictation: copyLast,
+    copyOwnedText: async (text, lease) => {
+      try {
+        requireLease(lease);
+        return await inserter.copyTextOwned(text, () => opts.owner?.session.isCurrent(lease) === true);
+      } catch {
+        return false;
+      }
+    },
     startChatVoice,
     stopChatVoice,
     isChatVoiceActive: () => !!chatVoice,
