@@ -1264,7 +1264,8 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
       if(e?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE'||e?.code==='FLOW_ARTIFACT_CANCELLED')throw e;
       throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Slide PDF rendering failed.');
     }
-    if(signal?.aborted||owner()!==account||!find(sourceId))throw artifactError('FLOW_ARTIFACT_CANCELLED','Document request was cancelled.');
+    const latestSource=find(sourceId,{durable:!!vault});
+    if(signal?.aborted||owner()!==account||!latestSource||latestSource.manifestDigest!==source.manifestDigest)throw artifactError('FLOW_ARTIFACT_CANCELLED','Document source or owner changed.');
     return persist(account,name,'pdf',bytes,undefined,sourceId,{pageCount:validation.pageCount},publication,validation,undefined,planDigest);
   }
   const bundleCheckpoints=new Map(),bundleId=id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);
@@ -1295,7 +1296,12 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
        expected.manifestDigest!==undefined&&record.manifestDigest!==expected.manifestDigest)return null;
     return Object.freeze({artifactId:id,format:record.card.format,sha256:record.validation.sha256,bytes:record.validation.bytes,validatorVersion:record.validation.version,manifestDigest:record.manifestDigest,planDigest:record.planDigest,...(record.requirementsDigest&&{requirementsDigest:record.requirementsDigest}),...(record.card.derivedFrom&&{derivedFrom:record.card.derivedFrom}),cardRef:id});
   }
-  return {create,read,receipt,preview,derivePdf,bundleRead,bundleWrite,bundleRemove,reservePublication(){if(!owner())throw checkpointStorageError();return {id:crypto.randomUUID(),createdAt:now()};},remove(id){
+  function bundleProof(id){
+    const record=find(id,{durable:!!vault});
+    if(!record)return null;
+    return freezeArtifactData({id,card:record.card,sha256:record.validation.sha256,planDigest:record.planDigest,manifestDigest:record.manifestDigest,...(record.requirementsDigest&&{requirementsDigest:record.requirementsDigest}),validation:record.validation});
+  }
+  return {create,read,receipt,bundleProof,preview,derivePdf,bundleRead,bundleWrite,bundleRemove,reservePublication(){if(!owner())throw checkpointStorageError();return {id:crypto.randomUUID(),createdAt:now()};},remove(id){
     if(!find(id))return false;
     vault?.remove('file',id);records.delete(id);return true;
   },clear:()=>{records.clear();bundleCheckpoints.clear();},card:id=>find(id)?.card||null};

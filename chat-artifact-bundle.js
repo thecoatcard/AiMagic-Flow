@@ -37,10 +37,18 @@ function createArtifactBundle({deliverables,formats,scope,prompt,store,signal,cu
   const key=enabled&&typeof scope==='string'&&scope.length<=2000&&typeof prompt==='string'&&prompt.length<=240000
     ?createHash('sha256').update(JSON.stringify(['bundle-v1',scope,prompt,nodes])).digest('hex'):null;
   const current=()=>!signal?.aborted&&(!key||typeof currentScope!=='function'||currentScope()===scope);
-  const cards=new Map(),states=new Map(),reusedCards=[];
+  const cards=new Map(),proofs=new Map(),states=new Map(),reusedCards=[];
   let checkpointFailed=false,pendingPublication=null;
   const recoveryBlocked=()=>Object.assign(Error('The previous artifact publication or checkpoint could not be confirmed. No duplicate file was created.'),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
   const hasPresentation=nodes.some(n=>n.kind==='pptx'&&n.role==='primary');
+  const digest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+  const identity=p=>p&&typeof p.id==='string'&&digest(p.sha256)&&digest(p.planDigest)&&digest(p.manifestDigest)&&
+    (p.requirementsDigest===undefined||digest(p.requirementsDigest))?{id:p.id,sha256:p.sha256,planDigest:p.planDigest,manifestDigest:p.manifestDigest,...(p.requirementsDigest&&{requirementsDigest:p.requirementsDigest})}:null;
+  const verify=(id,expected)=>{
+    const proof=store.bundleProof?.(id),actual=identity(proof),wanted=expected?identity(expected):actual;
+    if(!actual||!wanted||JSON.stringify(actual)!==JSON.stringify(wanted)||proof.card?.id!==id||proof.validation?.sha256!==actual.sha256)throw recoveryBlocked();
+    return proof;
+  };
   const supported=node=>node.role==='primary'||hasPresentation&&(node.kind==='pdf'&&node.relationship==='mirror'||node.kind==='verification');
   for(const n of nodes)states.set(n.kind,supported(n)?'pending':'unsupported');
   // Restored receipt IDs are trusted only after the owner-scoped store
@@ -48,21 +56,21 @@ function createArtifactBundle({deliverables,formats,scope,prompt,store,signal,cu
   if(key&&current())try{
     const saved=store.bundleRead(key);
     if(saved!=null){
-      if(saved.version!==1||!saved.cards||Array.isArray(saved.cards)||typeof saved.cards!=='object'||saved.pendingPublication!=null||Object.keys(saved.cards).some(k=>!nodes.some(n=>n.kind===k&&supported(n))))throw recoveryBlocked();
+      if(saved.version!==2||!saved.cards||Array.isArray(saved.cards)||typeof saved.cards!=='object'||saved.pendingPublication!=null||Object.keys(saved.cards).some(k=>!nodes.some(n=>n.kind===k&&supported(n))))throw recoveryBlocked();
       for(const n of nodes){
         if(!Object.hasOwn(saved.cards,n.kind))continue;
-        const id=saved.cards[n.kind];
-        if(typeof id!=='string')throw recoveryBlocked();
-        const card=store.card(id);
-        if(!card||card.format!==(n.kind==='verification'?'txt':n.kind))throw recoveryBlocked();
+        const expected=saved.cards[n.kind],id=expected?.id;
+        if(typeof id!=='string'||!identity(expected))throw recoveryBlocked();
+        const proof=verify(id,expected),card=proof.card;
+        if(card.format!==(n.kind==='verification'?'txt':n.kind))throw recoveryBlocked();
         if(n.role==='dependent'&&n.kind!=='verification'&&(!supported(n)||card.derivedFrom!==cards.get('pptx')?.id))throw recoveryBlocked();
-        cards.set(n.kind,card);states.set(n.kind,'done');reusedCards.push(card);
+        cards.set(n.kind,card);proofs.set(n.kind,identity(proof));states.set(n.kind,'done');reusedCards.push(card);
       }
     }
   }catch{throw recoveryBlocked();}
   function save(){
     if(!key||!current())return;
-    try{store.bundleWrite(key,{version:1,cards:Object.fromEntries([...cards].map(([kind,card])=>[kind,card.id])),...(pendingPublication&&{pendingPublication})});}
+    try{store.bundleWrite(key,{version:2,cards:Object.fromEntries(proofs),...(pendingPublication&&{pendingPublication})});}
     catch{checkpointFailed=true;throw recoveryBlocked();}
   }
   function reserve(kind){
@@ -77,10 +85,13 @@ function createArtifactBundle({deliverables,formats,scope,prompt,store,signal,cu
   function remember(card){
     if(!enabled||!current()||!card)return;
     const node=nodes.find(n=>n.role==='primary'&&n.kind===card.format);
-    if(!node||store.card(card.id)?.format!==node.kind)return;
-    cards.set(node.kind,card);states.set(node.kind,'done');save();
+    if(!node)return;
+    const proof=verify(card.id);
+    if(proof.card.format!==node.kind)throw recoveryBlocked();
+    cards.set(node.kind,proof.card);proofs.set(node.kind,identity(proof));states.set(node.kind,'done');save();
   }
   function receipts(){
+    for(const [kind,card] of cards)verify(card.id,proofs.get(kind));
     return nodes.map(n=>({kind:n.kind,role:n.role,state:states.get(n.kind),...(n.relationship&&{relationship:n.relationship}),...(cards.has(n.kind)&&{card:cards.get(n.kind)})}));
   }
   async function complete(){
@@ -92,12 +103,14 @@ function createArtifactBundle({deliverables,formats,scope,prompt,store,signal,cu
       const base=cards.get('pptx');
       if(!base){states.set(n.kind,'blocked');continue;}
       try{
+        verify(base.id,proofs.get('pptx'));
         const publication=reserve(n.kind);
         const card=await onStage('Create PDF from validated presentation',()=>store.derivePdf(base.id,{signal,publication}),signal);
         if(!current())return added;
-        if(!card||card.format!=='pdf'||card.derivedFrom!==base.id||store.card(card.id)?.format!=='pdf')throw Error('Missing derived artifact receipt.');
-        if(card.id!==publication.id)throw recoveryBlocked();
-        cards.set(n.kind,card);states.set(n.kind,'done');added.push(card);pendingPublication=null;save();
+        if(!card||card.format!=='pdf'||card.derivedFrom!==base.id||card.id!==publication.id)throw recoveryBlocked();
+        verify(base.id,proofs.get('pptx'));const proof=verify(card.id);
+        if(proof.card.format!=='pdf'||proof.card.derivedFrom!==base.id)throw recoveryBlocked();
+        cards.set(n.kind,proof.card);proofs.set(n.kind,identity(proof));states.set(n.kind,'done');added.push(proof.card);pendingPublication=null;save();
       }catch(error){states.set(n.kind,'failed');if(!knownPrecommit(error))throw recoveryBlocked();pendingPublication=null;save();}
     }
     if(nodes.some(n=>n.kind==='verification'&&n.role==='dependent')&&current()&&states.get('verification')!=='done'){
@@ -108,8 +121,8 @@ function createArtifactBundle({deliverables,formats,scope,prompt,store,signal,cu
         for(const n of nodes.filter(n=>n.kind!=='verification')){
           const card=cards.get(n.kind);
           if(card){
-            const saved=await store.read(card.id);
-            if(!saved||saved.card.id!==card.id||saved.bytes.length!==card.bytes||!saved.validation||saved.validation.bytes!==card.bytes)throw Error('Stored artifact receipt mismatch.');
+            const saved=verify(card.id,proofs.get(n.kind));
+            if(saved.validation.bytes!==card.bytes)throw recoveryBlocked();
             lines.push(label(n.kind)+': '+card.name+'; '+card.bytes+' bytes; stored artifact available.');
             if(saved.validation.slideCount)lines.push('Validated editable slide plan: '+saved.validation.slideCount+' slides (native file count confirmed).');
             if(n.kind==='pdf'&&n.relationship==='mirror')lines.push('Derived from the exact validated presentation scene; speaker notes excluded.');
@@ -121,10 +134,10 @@ function createArtifactBundle({deliverables,formats,scope,prompt,store,signal,cu
         const publication=reserve('verification');
         const card=await onStage('Create structural verification report',()=>store.create(raw,'txt',{signal,publication}),signal);
         if(!current())return added;
-        if(!card||card.format!=='txt'||store.card(card.id)?.format!=='txt')throw Error('Missing verification receipt.');
-        if(card.id!==publication.id)throw recoveryBlocked();
-        cards.set('verification',card);states.set('verification','done');added.push(card);pendingPublication=null;save();
-      }catch(error){states.set('verification','failed');if(pendingPublication&&!knownPrecommit(error))throw recoveryBlocked();pendingPublication=null;save();}
+        if(!card||card.format!=='txt'||card.id!==publication.id)throw recoveryBlocked();
+        const proof=verify(card.id);if(proof.card.format!=='txt')throw recoveryBlocked();
+        cards.set('verification',proof.card);proofs.set('verification',identity(proof));states.set('verification','done');added.push(proof.card);pendingPublication=null;save();
+      }catch(error){states.set('verification','failed');if(error?.code==='FLOW_ARTIFACT_STORAGE_FAILED'||pendingPublication&&!knownPrecommit(error))throw recoveryBlocked();pendingPublication=null;save();}
     }
     // Retry only unfinished suites, never reuse a fully completed previous
     // request just because the same words are typed later.

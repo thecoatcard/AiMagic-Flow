@@ -142,3 +142,26 @@ test('corrupt bundle checkpoint blocks new dispatch and does not silently discar
  assert.throws(()=>bundle({...store,bundleRead(){throw Error('fixture corrupted encrypted record');}}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
  assert.throws(()=>bundle({...store,bundleRead:()=>({version:1,cards:{pptx:'missing'}})}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
 });
+test('same-store cached bundle cards cannot certify lost durable parent or child records',async()=>{
+ const records=new Map();
+ const key=(kind,id)=>kind+':'+id;
+ const v={get:(kind,id)=>structuredClone(records.get(key(kind,id))||null),put:(kind,id,value)=>records.set(key(kind,id),structuredClone(value)),remove:(kind,id)=>records.delete(key(kind,id))};
+ const store=makeStore({owner:()=> 'alice',vault:v});
+ const card=await store.create(JSON.stringify(deck),'pptx'),b=bundle(store);b.remember(card);
+ const exact=records.get(key('file',card.id));
+ records.delete(key('file',card.id));
+ assert.ok(store.card(card.id),'prior in-memory card is still cached');
+ assert.throws(()=>bundle(store),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
+ await assert.rejects(()=>b.complete(),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
+ assert.equal([...records.keys()].filter(n=>n.startsWith('file:')).length,0);
+ records.set(key('file',card.id),exact);
+ let deleted=false;
+ await assert.rejects(()=>store.derivePdf(card.id,{onPage:()=>{if(!deleted){deleted=true;records.delete(key('file',card.id));}}}),{code:'FLOW_ARTIFACT_CANCELLED'});
+ assert.equal([...records.keys()].filter(n=>n.startsWith('file:')).length,0);
+ records.set(key('file',card.id),exact);
+ const retry=bundle(store),created=await retry.complete(),pdf=created.find(c=>c.format==='pdf');
+ assert.ok(pdf);
+ records.delete(key('file',pdf.id));
+ assert.ok(store.card(pdf.id));
+ assert.throws(()=>retry.receipts(),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
+});
