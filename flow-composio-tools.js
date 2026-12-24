@@ -28,6 +28,15 @@ const VOICE_SCHEMA_LOOKUPS = 3;
 const VOICE_SCHEMA_TIMEOUT_MS = 7_000;
 const VOICE_SCHEMA_BUDGET = 15 * 1024;
 const VOICE_SCHEMA_MAX = 8 * 1024;
+const GMAIL_EXACT_WRITE_SCHEMA = new Set(['GMAIL_CREATE_EMAIL_DRAFT','GMAIL_CREATE_DRAFT','GMAIL_SEND_EMAIL','GMAIL_SEND_DRAFT']);
+function gmailWriteDiscovery(tool,query){
+  if(!GMAIL_EXACT_WRITE_SCHEMA.has(tool))return false;
+  if(query.toUpperCase().includes(tool))return true;
+  const draft=/\bdraft(?:s|ing)?\b/i.test(query),send=/\b(?:send|sending|deliver)\b/i.test(query);
+  if(send&&draft)return tool==='GMAIL_SEND_DRAFT';
+  if(send)return tool==='GMAIL_SEND_EMAIL';
+  return draft&&tool!=='GMAIL_SEND_EMAIL'&&tool!=='GMAIL_SEND_DRAFT';
+}
 // The gateway needs a non-empty `text` on a request. Tool turns in history may carry empty text.
 const TOOL_RESULTS_MARKER = '(tool results)';
 const TOOL_SLUG = /^[A-Z][A-Z0-9_]{1,119}$/;
@@ -483,14 +492,15 @@ function createComposioTools({
         while (discovered.size > 64) discovered.delete(discovered.keys().next().value);
         if (tools.length < 8) tools.push({ tool, toolkit, summary: tool.toLowerCase().replaceAll('_', ' ').slice(0, 96) });
       }
-      if (source === 'voice') {
+      const gmailWriteTargets=source==='voice'?[]:tools.filter(item=>gmailWriteDiscovery(item.tool,discoveryQuery)).slice(0,2);
+      if (source === 'voice'||gmailWriteTargets.length) {
         // The compact catalogue can intentionally omit schemas. Native Live
         // cannot call a separate schema function, so hydrate the first useful
         // missing metadata records in parallel, without executing any action.
         // Only discoverable exact slugs already accepted above can be hydrated.
-        const needsSchema = tools.filter(item => {
+        const needsSchema = (source==='voice'?tools:gmailWriteTargets).filter(item => {
           const schema = discovered.get(item.tool)?.schema;
-          return !schema || byteLength(JSON.stringify(schema)) > VOICE_SCHEMA_MAX;
+          return !schema || byteLength(JSON.stringify(schema)) > (source==='voice'?VOICE_SCHEMA_MAX:3*1024);
         }).slice(0, VOICE_SCHEMA_LOOKUPS);
         const deadline = AbortSignal.timeout(VOICE_SCHEMA_TIMEOUT_MS);
         const metaSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -503,7 +513,7 @@ function createComposioTools({
         })));
 
         if (signal?.aborted || !isUserRequestCurrent() || !isAppsAvailable() || account !== syncAccount() || epoch !== scopeEpoch)
-          return envelope({ status:'not_run',reason:'cancelled',message:'The spoken request or connected-app account changed. Search again.' });
+          return envelope({ status:'not_run',reason:'cancelled',message:'The request or connected-app account changed. Search again.' });
         for (const row of hydrated) {
           if (row.status === 'rejected') {
             if (row.reason?.status === 401 || row.reason?.status === 403) throw row.reason;
@@ -515,41 +525,53 @@ function createComposioTools({
           if (meta.toolMatches && meta.schemaStatus === 'available' && meta.inputSchema) {
             const prior = discovered.get(tool);
             if (prior) discovered.set(tool,{ ...prior, schema:meta.inputSchema });
-          } else item.schemaStatus = ['too_large','unsupported'].includes(meta.schemaStatus) ? meta.schemaStatus : 'unavailable';
+          } else {
+            item.schemaStatus = ['too_large','unsupported'].includes(meta.schemaStatus) ? meta.schemaStatus : 'unavailable';
+            // A fresh authoritative failure for the requested Gmail mutation
+            // must not be obscured by stale discovery metadata.
+            if(gmailWriteTargets.includes(item)){
+              const prior=discovered.get(tool);
+              if(prior)discovered.set(tool,{...prior,schema:null});
+            }
+          }
         }
         // Deliver exact structured schemas, not a stringified preview. Budget
         // response bytes below the 24 KiB Live frame cap.
-        let budget = VOICE_SCHEMA_BUDGET;
+        let budget = source==='voice'?VOICE_SCHEMA_BUDGET:10*1024;
         for (let i=tools.length-1;i>=0;i--) if (apps?.isDisabled?.(tools[i].toolkit)) tools.splice(i,1);
-        for (const item of tools) {
+        const schemaOrder=source==='voice'?tools:[...gmailWriteTargets.filter(item=>tools.includes(item)),...tools.filter(item=>!gmailWriteTargets.includes(item))];
+        for (const item of schemaOrder) {
           const schema = discovered.get(item.tool)?.schema;
           if (!schema) { item.schemaStatus ||= 'not_included'; continue; }
           const json = JSON.stringify(schema), size = byteLength(json);
-          if (size > VOICE_SCHEMA_MAX) { item.schemaStatus = 'too_large'; continue; }
+          if (size > (source==='voice'||gmailWriteTargets.includes(item)?VOICE_SCHEMA_MAX:3*1024)) { item.schemaStatus = 'too_large'; continue; }
           if (size > budget) { item.schemaStatus = 'not_included'; continue; }
           budget -= size;
           item.inputSchema = JSON.parse(json);
           item.schemaStatus = 'available';
         }
         if (voicePlan && apps?.isDisabled?.('googlesheets')) return envelope({status:'not_run',reason:'app_disabled',message:'Google Sheets is turned off in Flow Settings. No action was taken.'});
-        const ready = tools.filter(item=>item.schemaStatus==='available').length;
+        const ready = (gmailWriteTargets.length?gmailWriteTargets:tools).filter(item=>tools.includes(item)&&item.schemaStatus==='available').length;
         note({kind:'search',outcome:'ok',ms:now()-started,cacheHit:hit});
         return envelope({status:'ok',tools,discoveryStatus:ready?'ready':tools.length?'needs_narrower_search':'empty',
+          ...(gmailWriteTargets.length&&{message:ready?'Use only the exact returned Gmail action schema. Preparing or finding a draft is not permission to send it. A send always requires review.':'The requested Gmail draft or send action was found, but its exact provider schema was not available. Do not guess arguments or substitute a send for a draft. No email action was taken.'}),
           ...(voicePlan && {targetToolkit:'googlesheets',message:ready?'Use the returned exact Sheets read actions and their schemas. Search by title, list tabs, then get values as needed. Discovery is not proof of account access.':tools.length?'Relevant actions were discovered but their schemas are not ready; search for an exact Sheets action. Do not report a connection error.':'No relevant Google Sheets read actions were found in this discovery response. Try a specific capability query such as google sheets search spreadsheets by name, get sheet names, or get range values. This is not a connection error.'})});
       }
       // Include a compact schema for the first few results so the model need not guess arguments.
       let budget = 6 * 1024;
-      for (const item of tools.slice(0, 3)) {
+      for (const item of tools) {
         const schema = discovered.get(item.tool)?.schema;
-        if (!schema) continue;
+        if (!schema||tools.indexOf(item)>=3){item.schemaStatus='not_included';continue;}
         const json = JSON.stringify(schema);
         const size = byteLength(json);
-        if (size > 3 * 1024 || size > budget) continue;
+        if (size > 3 * 1024){item.schemaStatus='too_large';continue;}
+        if (size > budget){item.schemaStatus='not_included';continue;}
         budget -= size;
         item.inputSchema = JSON.parse(json);
+        item.schemaStatus='available';
       }
       note({ kind: 'search', outcome: 'ok', ms: now() - started, cacheHit: hit });
-      return envelope({ status: 'ok', tools });
+      return envelope({ status:'ok',tools,discoveryStatus:tools.some(item=>item.schemaStatus==='available')?'ready':tools.length?'needs_narrower_search':'empty' });
     } catch (err) {
       const kind = classifyFailure(err).kind;
       note({ kind: 'search', outcome: kind, ms: now() - started });
@@ -583,6 +605,9 @@ function createComposioTools({
       return finish(envelope({ status: 'error', message: 'Use an exact action name from composio_search.' }), 'invalid_tool');
     }
     const toolkit = toolkitOf(tool);
+    if(['GMAIL_SEND_EMAIL','GMAIL_SEND_DRAFT'].includes(tool)&&isUserRequestCurrent()&&
+      /\b(?:(?:do not|don't|never)\s+(?:actually\s+)?send|without sending|draft only)\b/i.test(userRequest||''))
+      return finish(notRun('scope_mismatch','The current request explicitly prohibits sending. No email was sent.'),'scope_mismatch',toolkit);
     if (apps?.isDisabled?.(toolkit)) {
       return finish(notRun('app_disabled', 'This app is turned off in Flow Settings. No action was taken.'), 'app_disabled', toolkit);
     }
@@ -617,6 +642,8 @@ function createComposioTools({
       if (!ownerStillValid()) return finish(notRun('cancelled'), 'cancelled', toolkit);
       // A missing schema must not be silently authorized. Known malformed
       // arguments are refused; otherwise an unverified action needs review.
+      if(GMAIL_EXACT_WRITE_SCHEMA.has(tool)&&(!meta.verifiedWrite||meta.schemaStatus!=='available'||!isPlainObject(meta.inputSchema)))
+        return finish(notRun('schema_unverified','The exact Gmail draft/send schema is unavailable. This action was not run. Do not guess, switch from draft to direct send, or retry this action automatically.'),'schema_unavailable',toolkit);
       if (meta.schemaStatus && meta.schemaStatus !== 'available') return finish(envelope({ status: 'error', reason:'schema_unverified', message: 'The action schema could not be verified. No action was taken. Search for a different suitable action.' }), 'schema_unavailable', toolkit);
       if(comparisonRead&&(!meta.verifiedRead||meta.schemaStatus!=='available'||!isPlainObject(meta.inputSchema)))
         return finish(notRun('schema_unverified','The comparison needs a verified read schema. No action was taken.'),'schema_unavailable',toolkit);
@@ -939,16 +966,17 @@ async function runToolLoop({
   // An explicitly supplied liveness predicate may keep a reviewed legacy test
   // workflow alive without certifying unfinalized speech as read authority.
   const active=()=>!signal?.aborted&&isWorkflowCurrent();
-  const checkpoint=()=>({originalPrompt,batches:[...batches],toolTurns:toolTurns.slice(-28),attempted:[...attempted].slice(-512).map(([key,result])=>[key,{status:result.status,message:'Previously attempted; consult the verified receipt.'}]),receipts:retainedReceipts(receipts),blocked:stopReason==='unknown'||stopReason==='declined',...(stopReason==='read_unavailable'&&{readUnavailable:true})});
+  const checkpoint=()=>({originalPrompt,batches:[...batches],toolTurns:toolTurns.slice(-28),attempted:[...attempted].slice(-512).map(([key,result])=>[key,{status:result.status,message:'Previously attempted; consult the verified receipt.'}]),receipts:retainedReceipts(receipts),blocked:['unknown','declined','schema_unverified'].includes(stopReason),...(stopReason==='read_unavailable'&&{readUnavailable:true})});
   const emitStop=()=>{
     const writes=receipts.filter(r=>r.tool.startsWith('NOTION_')&&/^(?:NOTION_)(?:CREATE|APPEND|UPDATE|INSERT|ADD)/.test(r.tool)&&r.status==='done');
     const targetIds=[...new Set(writes.flatMap(r=>r.ids||[]))].slice(0,3);
     const tail=targetIds.length?' Confirmed Notion object ID(s): '+targetIds.join(', ')+'.':'';
     const note=stopReason==='unknown'?'An action may already have completed. Check the destination before requesting any further changes; I will not automatically repeat it.':
+      stopReason==='schema_unverified'?'The exact provider schema for the requested Gmail draft/send was unavailable. That action was not run. Earlier confirmed actions remain as recorded. No further tool calls were made.':
       stopReason==='declined'?'An action was not approved or was blocked. No further tool actions were run.':
       stopReason==='read_unavailable'?'A read could not be confirmed or was not approved. No further tool calls were made. You can continue the explanation using the available evidence.':
       stopReason==='stalled'?'I stopped after repeated tool requests failed or made no new progress. Check the completed work before trying again.':
-      'The bounded tool budget is reached. Any remaining sections are incomplete; continue only from verified saved progress.';
+      'The bounded tool budget is reached. No further tool actions were run. Only confirmed work should be treated as complete; continue only from verified saved progress.';
     const prefix=allText.trim()?'\n\n':'';
     const message=prefix+note+(writes.length?' Confirmed Notion write steps: '+writes.length+'.':'')+tail;
     allText+=message;sendText(message);
@@ -1032,8 +1060,9 @@ async function runToolLoop({
         if(result.status==='done'&&batchKey(call))batches.add(batchKey(call));
         receipts.push(safeReceipt(call,result));
         if(result.status==='unknown')stopReason=verifiedContinuationRead?'read_unavailable':'unknown';
+        else if(result.reason==='schema_unverified'&&GMAIL_EXACT_WRITE_SCHEMA.has(call.args?.tool))stopReason='schema_unverified';
         else if(result.status==='not_run'||['scope_mismatch','connection_required','access_denied','session_unconfirmed'].includes(result.reason))stopReason=verifiedContinuationRead?'read_unavailable':'declined';
-        else if(['done','started'].includes(result.status)||result.status==='ok'&&(call.name!=='composio_search'||Array.isArray(result.tools)&&result.tools.length)||Array.isArray(result.results)&&result.results.length)progressed=true;
+        else if(['done','started'].includes(result.status)||result.status==='ok'&&(call.name!=='composio_search'||Array.isArray(result.tools)&&result.tools.length&&(!result.discoveryStatus||result.discoveryStatus==='ready'))||Array.isArray(result.results)&&result.results.length)progressed=true;
       }
       onActivity(toolActivityLabel(call,result??null));
       toolResults.push({id:call.id,name:call.name,result});

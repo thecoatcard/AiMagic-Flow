@@ -1445,3 +1445,104 @@ test('declined verified read allows explanation only; declined or unknown write 
   assert.equal(next.blocked===true,tool===REPLY);
  }
 });
+
+
+test('typed draft discovery hydrates the exact fourth missing schema; a reviewed draft never becomes a send',async()=>{
+ const DRAFT='GMAIL_CREATE_EMAIL_DRAFT',SEND='GMAIL_SEND_EMAIL';
+ const inputSchema={type:'object',properties:{recipient_email:{type:'string'},subject:{type:'string'},body:{type:'string'}},required:['recipient_email','subject','body']};
+ const t=setup({auto:true,userRequest:'Prepare a Gmail draft to person@example.test, do not send it.',
+  search:{results:[{primaryToolSlugs:[READ,'GMAIL_LIST_LABELS',SEND,DRAFT]}],toolSchemas:{}},
+  meta:{[DRAFT]:{version:'w1',readOnly:false,schemaStatus:'available',inputSchema},[SEND]:{version:'w1',readOnly:false,schemaStatus:'available',inputSchema}}});
+ t.policy.enable('u1');
+ const found=await search(t,'Gmail create email draft');
+ assert.equal(found.discoveryStatus,'ready');
+ assert.deepEqual(found.tools.find(item=>item.tool===DRAFT).inputSchema,inputSchema);
+ assert.equal(found.tools.find(item=>item.tool===SEND).schemaStatus,'not_included');
+ assert.equal(t.calls.filter(c=>c.path.includes('/tool-meta')).length,1);
+ const args={recipient_email:'person@example.test',subject:'Synthetic',body:'Test-only draft body'};
+ const pending=propose(t,'draft',DRAFT,args);
+ await t.flush();assert.equal(t.cards().length,1);assert.equal(t.executes().length,0);
+ assert.equal(t.cards()[0].canTrust,false);
+ assert.equal(t.cards()[0].details.risk,'write');
+ t.click('approved');assert.equal((await pending).status,'done');
+ assert.deepEqual(t.executes().map(c=>c.body),[{tool:DRAFT,arguments:args}]);
+});
+
+test('fresh explicit send keeps a manual exact review and refuses missing or wrong authoritative schema',async()=>{
+ const SEND='GMAIL_SEND_EMAIL',schema={type:'object',properties:{recipient_email:{type:'string'},subject:{type:'string'},body:{type:'string'}},required:['recipient_email','subject','body']};
+ const args={recipient_email:'recipient@example.test',subject:'Synthetic',body:'Fixture only'};
+ for(const authoritative of [
+   {version:'w1',readOnly:false,schemaStatus:'unsupported',inputSchema:null},
+   {version:'w1',readOnly:false,schemaStatus:'available',inputSchema:null},
+   {version:'w1',readOnly:true,schemaStatus:'available',inputSchema:schema},
+   {version:'w1',readOnly:false,schemaStatus:undefined,inputSchema:schema},
+ ]){
+   const t=setup({auto:true,userRequest:'Fine, send the email.',search:{results:[{primaryToolSlugs:[SEND]}],toolSchemas:{[SEND]:{inputSchema:schema}}},meta:{[SEND]:authoritative}});
+   t.policy.enable('u1');
+   await search(t,'Gmail send email');
+   const result=await propose(t,'send',SEND,args);
+   assert.equal(result.status,'not_run');assert.equal(result.reason,'schema_unverified');
+   assert.equal(t.cards().length,0);assert.equal(t.executes().length,0);
+ }
+ const t=setup({auto:true,userRequest:'Fine, send the email.',search:{results:[{primaryToolSlugs:[SEND]}],toolSchemas:{}},meta:{[SEND]:{version:'w2',readOnly:false,schemaStatus:'available',inputSchema:schema}}});
+ t.policy.enable('u1');const found=await search(t,'Gmail send email');
+ assert.equal(found.tools[0].schemaStatus,'available');
+ const approval=propose(t,'send',SEND,args);await t.flush();
+ assert.equal(t.cards().length,1);assert.equal(t.executes().length,0);
+ assert.equal(t.cards()[0].canTrust,false);
+ t.click('declined');assert.equal((await approval).status,'not_run');
+ assert.equal(t.executes().length,0);
+ // New explicit action with freshly verified schema still needs one exact card.
+ const second=propose(t,'send-new',SEND,args);await t.flush();
+ assert.equal(t.cards().length,2);assert.equal(t.executes().length,0);
+ t.click('approved');assert.equal((await second).status,'done');
+ assert.equal(t.executes().length,1);assert.deepEqual(t.executes()[0].body.arguments,args);
+});
+
+test('unverified draft schema is a finite no-execution stop, not direct-send fallback or budget exhaustion',async()=>{
+ const DRAFT='GMAIL_CREATE_EMAIL_DRAFT',SEND='GMAIL_SEND_EMAIL';
+ const t=setup({search:{results:[{primaryToolSlugs:[DRAFT,SEND]}],toolSchemas:{}},meta:{[DRAFT]:{version:'v1',readOnly:false,schemaStatus:'unsupported',inputSchema:null}}});
+ const calls=[];let turn=0;
+ const result=await runToolLoop({
+  prompt:'Create a Gmail draft; do not send it.',chatId:t.ctx.chatId,
+  streamTurn:async({final})=>(async function*(){
+    turn++;
+    if(final)return;
+    if(turn===1)yield {toolCall:{id:'discovery',name:'composio_search',args:{query:'Gmail create email draft'}}};
+    else {
+      yield {toolCall:{id:'draft',name:'composio_propose_action',args:{tool:DRAFT,arguments:{}}}};
+      yield {toolCall:{id:'fallback',name:'composio_propose_action',args:{tool:SEND,arguments:{}}}};
+    }
+  })(),
+  handle:async(call,ctx)=>{calls.push(call);return t.tools.handle(call,ctx);},
+ });
+ assert.equal(result.stopReason,'schema_unverified');
+ assert.equal(result.hitLimit,false);assert.equal(result.checkpoint.blocked,true);
+ assert.equal(calls.length,2);assert.equal(t.executes().length,0);assert.equal(t.cards().length,0);
+ assert.match(result.text,/exact provider schema.*unavailable.*not run/s);
+});
+
+test('schema-less search is not progress and cannot consume the full tool budget',async()=>{
+ let round=0,dispatches=0;
+ const result=await runToolLoop({prompt:'Prepare a draft',chatId:'schema-missing',
+  streamTurn:async({final})=>(async function*(){if(!final)yield {toolCall:{id:'s'+(++round),name:'composio_search',args:{query:'different search '+round}}};})(),
+  handle:async()=>{dispatches++;return {status:'ok',discoveryStatus:'needs_narrower_search',tools:[{tool:'GMAIL_CREATE_EMAIL_DRAFT',schemaStatus:'unavailable'}]};},
+ });
+ assert.equal(dispatches,3);assert.equal(result.hitLimit,false);assert.equal(result.stopReason,'stalled');
+});
+
+
+test('explicit no-send clause blocks a direct Gmail send even with an available schema',async()=>{
+ const SEND='GMAIL_SEND_EMAIL',DRAFT_SEND='GMAIL_SEND_DRAFT';
+ const schema={type:'object',properties:{body:{type:'string'}},required:['body']};
+ for(const tool of [SEND,DRAFT_SEND]){
+  const t=setup({auto:true,userRequest:'Prepare a draft; do not send it.',
+   search:{results:[{primaryToolSlugs:[tool]}],toolSchemas:{[tool]:{inputSchema:schema}}},
+   meta:{[tool]:{version:'w1',readOnly:false,schemaStatus:'available',inputSchema:schema}}});
+  t.policy.enable('u1');
+  await search(t,'Gmail send email');
+  const out=await propose(t,'forbidden-send',tool,{body:'Synthetic test'});
+  assert.equal(out.status,'not_run');assert.equal(out.reason,'scope_mismatch');
+  assert.equal(t.cards().length,0);assert.equal(t.executes().length,0);
+ }
+});
