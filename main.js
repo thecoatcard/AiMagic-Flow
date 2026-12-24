@@ -196,6 +196,8 @@ const engineOwnerSession = createOwnerSession({
 const engineOwnerStore = require('./flow-owner-store').createOwnerStore({
   root:path.join(app.getPath('userData'),'private-engine-v1'),session:engineOwnerSession,crypto:safeStorage,
 });
+const historyStore=require('./flow-history-store').createHistoryStore({root:path.join(app.getPath('userData'),'private-history-v3'),session:engineOwnerSession,crypto:safeStorage});
+
 function invalidateEngineIdentityForRefresh(){
   // A credential refresh can lose the authenticated account proof without a
   // normal sign-out. Fence all old operations before publishing replacement auth.
@@ -1307,6 +1309,8 @@ liveVoiceService = createLiveVoiceService({
   fromMainWindow: (e) => !!win && !win.isDestroyed() && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame,
   getEngine: () => flowEngine,
   isOwnerRevisionCurrent:revision=>engineOwnerSession.matchesRevision(revision),
+  captureOwner:()=>engineOwnerSession.capture(),isOwnerCurrent:lease=>engineOwnerSession.isCurrent(lease),
+  persistHistoryEvent:(lease,scope,event)=>{const fileIds=event.type==='document-ready'&&event.card?.id?[event.card.id]:[];for(const id of fileIds)if(!artifactStoreFor(lease).card(id))throw Error('Unavailable artifact receipt.');return historyStore.appendVoice(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,eventId:event.id,role:event.type==='document-ready'?'output':event.role,text:event.text,turnId:event.turnId,fileIds});},
   beforeAudioStart: () => readAloud.stop(),
   gates: flowGates,
   approvals: flowApprovals,
@@ -2226,6 +2230,22 @@ app.whenReady().then(() => {
   const appsCall = async (fn) => {
     try { return { ok: true, ...(await fn()) }; } catch (err) { return { ok: false, error: formatGatewayError(err) }; }
   };
+  const historyCall=(e,revision,fn)=>{
+    if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(revision))return {ok:false,error:'Verified account changed or is unavailable.'};
+    const lease=engineOwnerSession.capture();
+    try{const value=fn(lease);engineOwnerSession.requireCurrent(lease);return {ok:true,value};}
+    catch(error){return {ok:false,error:'Protected history is unavailable or changed. Existing data was preserved.',code:error?.code==='FLOW_HISTORY_CONFLICT'?'conflict':'unavailable'};}
+  };
+  ipcMain.handle('history:chat-list',(e,options,revision)=>historyCall(e,revision,lease=>historyStore.list(lease,options)));
+  ipcMain.handle('history:chat-page',(e,id,options,revision)=>historyCall(e,revision,lease=>historyStore.page(lease,id,options)));
+  ipcMain.handle('history:chat-commit',(e,op,revision)=>historyCall(e,revision,lease=>{
+    // Renderer can request a new user input or metadata/delete, but cannot
+    // author terminal model output, run progress, voice proof or artifact receipts.
+    if(Array.isArray(op?.messages))for(const message of op.messages){
+      if(message?.role!=='user'||message?.run?.state!=='running'||message?.run?.seq!==1||Object.keys(message.run).some(key=>!['id','assistantMessageId','state','seq','startedAt','reportedActions'].includes(key))||message.run.reportedActions!==0||typeof message.run.id!=='string'||!/^[a-f0-9-]{36}$/i.test(message.run.id)||typeof message.run.assistantMessageId!=='string'||!/^[a-f0-9-]{36}$/i.test(message.run.assistantMessageId)||message.voiceCommit||message.voiceTurn||message.fileIds||message.sources||message.activity||message.quote||message.artifactRecovery)throw Error('Authoritative history projection required.');
+    }
+    return historyStore.commit(lease,op);
+  }));
   const privateArtifactCall=(e,revision,fn,failed=null)=>{
     if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(revision))return failed;
     const lease=engineOwnerSession.capture();

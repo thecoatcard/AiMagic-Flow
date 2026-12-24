@@ -768,18 +768,28 @@ function detachPendingChat() {
   while(host.firstChild)fragment.append(host.firstChild);
   pendingChat.rows=fragment;
 }
-function savePendingHistory(run) {
+async function savePendingHistory(run) {
   if(!run||run.owner!==historyOwner||run.owner!==voiceHistoryOwner(acctSession))return false;
   const conversation=conversations.find(c=>c.id===run.id);
   if(!conversation||historyScope(conversation)!==run.owner)return false;
   conversation.updatedAt=new Date().toISOString();
   conversation.messages=run.history.slice();
   conversations.sort((a,b)=>Date.parse(b.updatedAt||b.createdAt)-Date.parse(a.updatedAt||a.createdAt));
-  try {writeHistoryFor(conversation);return true;}
+  try {await writeHistoryFor(conversation);return true;}
   catch {reportHistoryError('Could not save this chat run.');return false;}
+}
+async function refreshMainProjection(run){
+ const conversation=conversations.find(c=>c.id===run.id),owner=run.owner,revision=acctSession?.privateStorageRevision;if(!conversation||!historyCurrent(owner,revision))return false;
+ try{const result=await window.api.historyPage(revision,run.id,{offset:0,limit:1});if(!historyCurrent(owner,revision)||!result?.ok||!result.value)throw Error('Projection unavailable.');
+ const writer=historyWriter(conversation);writer.revision=result.value.revision;conversation.revision=writer.revision;conversation.updatedAt=result.value.updatedAt;
+ // Main owns terminal bytes and stable IDs. Transient render cache is not a
+ // durable source and cannot change the committed projection.
+ conversation.messages=run.history.slice();return true;
+ }catch{reportHistoryError('Protected run history could not be confirmed.');return false;}
 }
 function stopProgressTimer(){if(progressSaveTimer!==null)clearTimeout(progressSaveTimer);progressSaveTimer=null;}
 function persistPendingProgress() {
+  // Model progress is transient here. A05 journal is the durable authority.
   if(!pendingChat||progressSaveTimer!==null)return;
   const run=pendingChat;
   progressSaveTimer=setTimeout(()=>{
@@ -787,7 +797,6 @@ function persistPendingProgress() {
     if(pendingChat!==run||!chatStreaming)return;
     run.entry.run.reportedActions=chatActivityView?.model?.steps?.length||0;
     run.entry.run.partialPreview=chatStreamBuffer.slice(0,12000);
-    savePendingHistory(run);
   },700);
 }
 function settlePendingRun(run,state,activity=null) {
@@ -839,8 +848,11 @@ function abortPendingChat(state, targetId = undefined) {
 }
 
 async function chatSend(visualRepair=null) {
+  if(historySendPending)return;
   if(chatStreaming && !(supportsConcurrentRuns() && pendingChats.size < MAX_CONCURRENT_CHATS && !pendingChats.has(activeConversationId))){updatePendingComposer();return;}
   if (fileComposer.preparing || liveVoiceState!=='idle') return;
+  if(!privateHistoryReadable)return showComposerError('Protected history is loading or unavailable. Try again after it is verified.');
+  const selected=conversations.find(c=>c.id===activeConversationId);if(selected?.loaded===false||selected?.nextOffset!=null)return showComposerError('Load the remaining conversation messages before sending a follow-up.');
   if(!historyOwner||historyOwner!==voiceHistoryOwner(acctSession))return showComposerError('Account identity is not verified. Sign in again to use private chat.');
   const ownerRevision=acctSession.privateStorageRevision;
   const inputEl = $('aiMagic-chat-input');
@@ -901,9 +913,9 @@ async function chatSend(visualRepair=null) {
   // write newly authenticated turns or their attachment metadata to the shared key.
   const current=conversations.find(c=>c.id===activeConversationId);
   if(current&&!historyScope(current))activeConversationId=null;
-  const runId=globalThis.crypto?.randomUUID?.()||String(Date.now());
-  const entry={role:'user',text:displayText,...(visualRepair?{visualRepair:true}:{}),...(attachments?{attachmentCount:Math.min(attachments.length,4),...(attachmentMeta.length?{attachments:attachmentMeta}:{})}:{}),
-    run:{id:runId,state:'running',startedAt:new Date().toISOString(),reportedActions:0}};
+  const runId=newHistoryId(),assistantMessageId=newHistoryId();
+  const entry={id:newHistoryId(),role:'user',text:displayText,...(visualRepair?{visualRepair:true}:{}),...(attachments?{attachmentCount:Math.min(attachments.length,4),...(attachmentMeta.length?{attachments:attachmentMeta}:{})}:{}),
+    run:{id:runId,assistantMessageId,state:'running',seq:1,startedAt:new Date().toISOString(),reportedActions:0}};
   const userBubble = chatAppendBubble('user', displayText);
   appendRunMetadata(userBubble,entry,false);
   inputEl.value = '';
@@ -911,11 +923,12 @@ async function chatSend(visualRepair=null) {
   inputEl.focus();
 
   const historyToSend = !visualRepair&&chatHistory.length > 0 ? chatHistory.slice(-20).map(({role,text})=>({role,text})) : undefined;
-  chatHistory.push(entry);
-  saveChatHistory({scopeNew:true});
+  chatHistory.push(entry);historySendPending=true;
+  const saving=saveChatHistory({scopeNew:true}),submittedChat=activeConversationId;let saved=false;try{saved=await saving;}finally{historySendPending=false;}
+  if(!saved||acctSession?.privateStorageRevision!==ownerRevision||activeConversationId!==submittedChat){showComposerError('Request was not sent because protected history could not be saved.');return;}
   composerDraftCache.delete(activeConversationId);
   unsentAttachmentMeta = [];
-  setPendingRun({id:activeConversationId,owner:historyOwner,history:chatHistory,entry,rows:null});
+  setPendingRun({id:activeConversationId,owner:historyOwner,history:chatHistory,entry,assistantMessageId,rows:null});
   renderSidebarHistory();
 
   endAllApprovalCards('cancelled');
@@ -928,7 +941,7 @@ async function chatSend(visualRepair=null) {
   chatStreamEl = chatAppendBubble('ai', '', true, undefined, undefined, undefined, undefined, window.FlowSvgSourceIntent?.wantsSvgSource(displayText) === true, window.FlowSvgSourceIntent?.wantsMermaidSource(displayText) === true);
 
   window.api.startChat({
-    ownerRevision,
+    ownerRevision,historyRunId:runId,historyUserMessageId:entry.id,historyAssistantMessageId:assistantMessageId,
     prompt: rawPrompt || CHAT_DEFAULT_PROMPT,
     conversationId: activeConversationId,
     systemInstruction: visualRepair?undefined:CHAT_SYSTEM_INSTRUCTION,
@@ -1187,64 +1200,74 @@ function normalizeSavedConversations(items) {
     }),
   })):[];
 }
-function partitionHistory(all,owner) {
-  // Unknown older records stay outside normal account history until granular reviewed recovery.
-  unassignedConversations=[];
-
-  let scoped=[];privateHistoryReadable=true;
-  if(owner)try{
-    const stored=JSON.parse(localStorage.getItem(ownerHistoryKey(owner))||'[]');
-    if(!Array.isArray(stored))throw new Error('Invalid stored history');
-    const interrupted=stored.some(c=>historyScope(c)===owner&&c.messages?.some(m=>m.run?.state==='running'));
-    scoped=normalizeSavedConversations(stored).filter(c=>historyScope(c)===owner);
-    const priorTitles=new Map(stored.filter(c=>c&&historyScope(c)===owner).map(c=>[c.id,String(c.title||'Previous conversation')]));
-    const repairedTitles=scoped.some(c=>priorTitles.get(c.id)!==c.title);
-    if(interrupted){
-      // A new renderer cannot resume an old local IPC request. Stop any
-      // surviving main-process stream, persist interrupted state, never replay.
-      window.api.stopChat();
-    }
-    if(interrupted||repairedTitles)localStorage.setItem(ownerHistoryKey(owner),JSON.stringify(scoped));
-  }catch{privateHistoryReadable=false;reportHistoryError('Could not load your private voice conversations.');}
-  conversations=scoped;
-  conversations.sort((a,b)=>Date.parse(b.updatedAt||b.createdAt)-Date.parse(a.updatedAt||a.createdAt));
+// Conversation persistence belongs exclusively to main. This cache is transient
+// and keyed to the exact renderer owner epoch. Never consult old localStorage.
+let historyLoadSequence=0,historyRevision=null,historyNextOffset=null,historyWriters=new Map(),historyOwnerEpoch=null,historySendPending=false;
+function historyCurrent(owner,revision){return !!owner&&owner===historyOwner&&owner===voiceHistoryOwner(acctSession)&&acctSession?.privateStorageRevision===revision;}
+function transientConversation(row,owner){return {...row,chatOwner:owner,messages:[],loaded:false};}
+async function loadMoreHistory(){
+  if(historyNextOffset===null)return false;
+  const owner=historyOwner,revision=acctSession?.privateStorageRevision,offset=historyNextOffset;
+  if(!historyCurrent(owner,revision))return false;
+  const result=await window.api.historyList(revision,{offset,limit:50,...(historyRevision!==null&&{cursorRevision:historyRevision})});
+  if(!historyCurrent(owner,revision))return false;
+  if(!result?.ok)throw Error('Could not load saved history.');
+  const page=result.value;for(const row of page.items)if(!conversations.some(c=>c.id===row.id))conversations.push(transientConversation(row,owner));
+  historyNextOffset=page.nextOffset;historyRevision=page.revision;renderChatHistory();return true;
 }
-function applyHistoryOwner(owner) {
-  if(owner===historyOwner)return;
-  historyOwner=owner;
-  if(!historyReady)return;
-  partitionHistory(conversations,owner);
-  conversationSearchCache=new WeakMap();
-  if(activeConversationId&&!conversations.some(c=>c.id===activeConversationId)){
-    abortPendingChat('interrupted');startNewChat(false);
-  }
-  renderChatHistory();
-  if(owner&&!activeConversationId&&conversations.length)openConversation(conversations[0].id);
+function partitionHistory(_all,owner){
+  conversations=[];unassignedConversations=[];historyRevision=null;historyNextOffset=null;historyWriters=new Map();privateHistoryReadable=!owner;
+  const serial=++historyLoadSequence,revision=acctSession?.privateStorageRevision;
+  if(!owner||!window.api.historyList)return Promise.resolve(false);
+  return window.api.historyList(revision,{offset:0,limit:50}).then(result=>{
+    if(serial!==historyLoadSequence||!historyCurrent(owner,revision))return false;
+    if(!result?.ok)throw Error('Could not load saved history.');
+    conversations=result.value.items.map(row=>transientConversation(row,owner));historyRevision=result.value.revision;historyNextOffset=result.value.nextOffset;privateHistoryReadable=true;renderChatHistory();
+    if(!activeConversationId&&conversations.length)void openConversation(conversations[0].id);return true;
+  }).catch(()=>{if(serial===historyLoadSequence&&historyCurrent(owner,revision)){privateHistoryReadable=false;reportHistoryError('Protected chat history could not be read. Existing data was preserved.');}return false;});
 }
-function writePrivateVoiceHistory(visible=conversations){
-  if(!historyOwner||!privateHistoryReadable)throw new Error('Private voice history is unavailable');
-  localStorage.setItem(ownerHistoryKey(historyOwner),JSON.stringify(visible.filter(c=>historyScope(c)===historyOwner)));
+function applyHistoryOwner(owner){
+  const epoch=acctSession?.privateStorageRevision??null;if(owner===historyOwner&&epoch===historyOwnerEpoch)return;historyOwner=owner;historyOwnerEpoch=epoch;if(!historyReady)return;
+  conversationSearchCache=new WeakMap();if(activeConversationId)startNewChat(false);void partitionHistory(conversations,owner);renderChatHistory();
 }
-function writeLegacyConversations(){throw new Error('Older device history is quarantined.');}
-function writeVisibleHistory(visible=conversations) {
-  if(historyOwner)writePrivateVoiceHistory(visible);
-}
-async function recoverUnassignedHistory(){
-  $('chat-history-status').textContent='Older device chats are quarantined. Ownership-specific recovery is not available in this version.';
+const newHistoryId=()=>globalThis.crypto.randomUUID();
+function historyWriter(conversation){
+ let writer=historyWriters.get(conversation.id);
+ if(!writer){writer={revision:conversation.revision||0,known:new Map(),meta:null,tail:Promise.resolve()};if(conversation.revision>0)for(const row of conversation.messages||[])if(row.id)writer.known.set(row.id,JSON.stringify(row));historyWriters.set(conversation.id,writer);}return writer;
 }
 function writeHistoryFor(conversation,visible=conversations){
-  if(historyScope(conversation)===historyOwner&&historyScope(conversation))writePrivateVoiceHistory(visible);
-  else if(!historyScope(conversation))writeLegacyConversations(visible);
-  else throw new Error('Conversation owner changed');
+ const owner=historyOwner,revision=acctSession?.privateStorageRevision;
+ if(!conversation||historyScope(conversation)!==owner||!historyCurrent(owner,revision)||!privateHistoryReadable)throw Error('Private history is unavailable.');
+ const writer=historyWriter(conversation),deleting=!visible.includes(conversation);
+ const meta={title:conversation.title,createdAt:conversation.createdAt,updatedAt:conversation.updatedAt,...(conversation.titleState&&{titleState:conversation.titleState}),...(Number.isInteger(conversation.titleRetries)&&{titleRetries:conversation.titleRetries})};
+ const rows=deleting?[]:(conversation.messages||[]).map(m=>{if(!m.id)m.id=newHistoryId();return structuredClone(m);});
+ const task=async()=>{
+  if(!historyCurrent(owner,revision))throw Error('Private history session changed.');
+  const changed=rows.filter(m=>m.role==='user'&&m.run?.state==='running'&&m.run?.seq===1&&!m.voiceCommit&&!writer.known.has(m.id));
+  // Each request is a bounded incremental mutation, never a whole-history snapshot.
+  const batches=[];let batch=[],n=0;for(const m of changed){const size=new TextEncoder().encode(JSON.stringify(m)).length;if(size>62000)throw Error('Message exceeds secure history limit.');if(n+size>62000){batches.push(batch);batch=[];n=0;}batch.push(m);n+=size;}if(batch.length)batches.push(batch);
+  if(deleting)batches.push([]);else if(!batches.length&&writer.meta!==JSON.stringify(meta))batches.push([]);
+  for(const messages of batches){
+    if(!historyCurrent(owner,revision))throw Error('Private history session changed.');
+    const operation={chatId:conversation.id,opId:newHistoryId(),expectedRevision:writer.revision,...(deleting?{delete:true}:{metadata:meta,messages})};
+    const result=await window.api.historyCommit(revision,operation);if(!result?.ok||!historyCurrent(owner,revision))throw Error('Protected conversation save failed.');
+    writer.revision=result.value.revision;conversation.revision=writer.revision;writer.meta=JSON.stringify(meta);if(historyNextOffset!==null){historyNextOffset=0;historyRevision=null;}for(const m of messages)writer.known.set(m.id,JSON.stringify(m));
+  }
+  if(deleting)historyWriters.delete(conversation.id);return true;
+ };
+ writer.tail=writer.tail.then(task);writer.tail.catch(()=>{if(historyCurrent(owner,revision))reportHistoryError('Could not save protected chat history. Existing data was preserved.');});return writer.tail;
 }
+function writePrivateVoiceHistory(conversation){return writeHistoryFor(conversation);}
+async function writeVisibleHistory(visible=conversations){for(const chat of conversations)if(!visible.includes(chat))await writeHistoryFor(chat,visible);}
+function recoverUnassignedHistory(){ $('chat-history-status').textContent='Older device chats are quarantined. Ownership-specific recovery is not available in this version.'; }
 function writeLegacyHistory(){/* Preserve unknown device history unchanged. */}
-function saveChatHistory({scopeNew=false}={}) {
+async function saveChatHistory({scopeNew=false}={}) {
   if (!chatHistory.length) {
     if (!activeConversationId) return;
     const removed=conversations.find(c=>c.id===activeConversationId);
     const remaining = conversations.filter((item) => item.id !== activeConversationId);
     try {
-      writeHistoryFor(removed,remaining);
+      await writeHistoryFor(removed,remaining);
       conversations = remaining;
       activeConversationId = null;
     } catch {
@@ -1268,18 +1291,18 @@ function saveChatHistory({scopeNew=false}={}) {
   conversation.messages = chatHistory.slice();
   conversations.sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt));
   try {
-    writeHistoryFor(conversation);
+    await writeHistoryFor(conversation);
     writeLegacyHistory(conversation);
     $('chat-history-status').textContent = '';
   } catch {
-    reportHistoryError('Could not save chat history. Device storage may be full.');
+    reportHistoryError('Could not save chat history. Device storage may be full.');return false;
   }
-  renderChatHistory();
+  renderChatHistory();return true;
 }
 
 // Retry at most twice after local deferral or transient rejection without a receipt.
 // No assistant response text, attachment content, or tool results are sent.
-function queueConversationTitle(conversation){
+async function queueConversationTitle(conversation){
   if(!conversation||conversation.titleState!=='pending'||!conversations.includes(conversation)||!historyOwner||!acctSession?.authenticated||historyOwner!==voiceHistoryOwner(acctSession))return;
   const firstIndex=conversation.messages.findIndex(m=>m.role==='user'&&AimagicChatTitles.substantive(m.text));
   if(firstIndex<0||!conversation.messages.slice(firstIndex+1).some(m=>m.role==='model'&&m.text))return;
@@ -1289,21 +1312,21 @@ function queueConversationTitle(conversation){
   const named=AimagicChatTitles.explicitArtifactTitle(first.text);
   if(named){
     conversation.titleState='fallback';
-    try{writeHistoryFor(conversation);}catch{}
+    try{await writeHistoryFor(conversation);}catch{}
     return;
   }
   const text=AimagicChatTitles.context(first.text),owner=historyOwner,ownerRevision=acctSession.privateStorageRevision,originalTitle=conversation.title;
   conversation.titleState=text&&window.api.generateChatTitle?'requested':'fallback';
-  try{writeHistoryFor(conversation);}catch{conversation.titleState='fallback';return;}
+  try{await writeHistoryFor(conversation);}catch{conversation.titleState='fallback';return;}
   if(conversation.titleState!=='requested')return;
   const current=()=>historyOwner===owner&&voiceHistoryOwner(acctSession)===owner&&acctSession?.privateStorageRevision===ownerRevision&&conversations.includes(conversation)&&conversation.titleState==='requested'&&conversation.title===originalTitle;
-  Promise.resolve().then(()=>current()?window.api.generateChatTitle(text,ownerRevision):null).catch(()=>null).then(value=>{
+  Promise.resolve().then(()=>current()?window.api.generateChatTitle(text,ownerRevision):null).catch(()=>null).then(async value=>{
     if(!current())return;
     const title=AimagicChatTitles.validate(value,text);
     if(title){conversation.title=title;conversation.titleState='generated';}
     else if(value?.status==='deferred'&&(conversation.titleRetries||0)<2){conversation.titleRetries=(conversation.titleRetries||0)+1;conversation.titleState='pending';}
     else{conversation.titleState='fallback';}
-    try{writeHistoryFor(conversation);}catch{conversation.title=originalTitle;conversation.titleState='fallback';return;}
+    try{await writeHistoryFor(conversation);}catch{conversation.title=originalTitle;conversation.titleState='fallback';return;}
     if(title)renderChatHistory();
     else if(conversation.titleState==='pending')setTimeout(()=>{
       // No retry after rename, deletion, account switch, or another completed title.
@@ -1382,7 +1405,7 @@ async function deleteConversation(id) {
   composerDraftCache.delete(id);
   const remaining = conversations.filter((item) => item.id !== id);
   try {
-    writeHistoryFor(conversation,remaining);
+    await writeHistoryFor(conversation,remaining);
   } catch {
     reportHistoryError('Could not update saved conversations.');
     return false;
@@ -1472,6 +1495,7 @@ function renderSidebarHistory() {
     row.append(open, remove);
     fragment.append(row);
   }
+  if(historyNextOffset!==null){const more=document.createElement('button');more.className='btn';more.textContent='Load more chats';more.onclick=()=>void loadMoreHistory().catch(()=>reportHistoryError('Could not load more chats.'));fragment.append(more);}
   list.replaceChildren(fragment);
 }
 
@@ -1515,9 +1539,9 @@ function appendRunMetadata(bubble,message,reopened=true) {
     }
     bubble.append(wrap);
   }
-  if(!reopened||!message.run||message.run.state==='completed'||message.run.state==='running')return;
+  if(!reopened||!message.run||message.run.state==='completed')return;
   const label=document.createElement('div');label.className='flow-attachment-sent';
-  const state=message.run.state;
+  const state=message.run.state==='running'?'interrupted':message.run.state;
   label.textContent=state==='interrupted'?'Previous run interrupted; outcome unconfirmed. Check before retrying.':state==='stopped'?'Run stopped.':state==='failed'?'Run failed. Check the response before retrying.':'Run outcome unconfirmed. Check before retrying.';
   bubble.append(label);
   if(state==='interrupted'&&typeof message.run.partialPreview==='string'&&message.run.partialPreview){
@@ -1525,7 +1549,7 @@ function appendRunMetadata(bubble,message,reopened=true) {
     summary.textContent='Partial reply before interruption';pre.textContent=message.run.partialPreview.slice(0,12000);d.append(summary,pre);bubble.append(d);
   }
 }
-function openConversation(id) {
+async function openConversation(id) {
   stopChatReadAloud();
   const conversation = conversations.find((item) => item.id === id);
   if (!conversation) return;
@@ -1545,10 +1569,19 @@ function openConversation(id) {
     restoreComposerDraft(id);
     navigateToPage('chat');scrollChatToBottom();return;
   }
+  if(conversation.loaded===false){
+    const owner=historyOwner,revision=acctSession?.privateStorageRevision;
+    const start=Math.max(0,conversation.messageCount-50);
+    try{const result=await window.api.historyPage(revision,id,{offset:start,limit:50,revision:conversation.revision});if(!historyCurrent(owner,revision)||activeConversationId!==id)return;if(!result?.ok||!result.value)throw Error('Saved chat unavailable.');
+      conversation.messages=result.value.messages;conversation.loaded=true;conversation.earlierOffset=start;conversation.nextOffset=result.value.nextOffset;
+      const writer=historyWriter(conversation);writer.meta=JSON.stringify({title:conversation.title,createdAt:conversation.createdAt,updatedAt:conversation.updatedAt,...(conversation.titleState&&{titleState:conversation.titleState}),...(Number.isInteger(conversation.titleRetries)&&{titleRetries:conversation.titleRetries})});
+    }catch{if(historyCurrent(owner,revision)&&activeConversationId===id)reportHistoryError('Could not load protected conversation.');return;}
+  }
   chatHistory = conversation.messages.slice();
   clearDeferredChatVisuals();
   $('aiMagic-chat-messages').replaceChildren();
   if (!chatHistory.length) $('aiMagic-chat-messages').innerHTML = WELCOME_HTML;
+  if(conversation.earlierOffset>0){const more=document.createElement('button');more.className='btn';more.textContent='Load earlier messages';more.onclick=()=>void loadConversationPage(conversation,true);$('aiMagic-chat-messages').append(more);}
   let svgSource = false, mermaidSource = false;
   for (const message of chatHistory) {
     if (message.role === 'user') {
@@ -1559,6 +1592,7 @@ function openConversation(id) {
     if(message.role==='user')appendRunMetadata(bubble,message);
     if(message.role==='model'&&message===chatHistory.at(-1))appendArtifactRecovery(bubble,message.artifactRecovery,chatHistory.at(-2));
   }
+  if(conversation.nextOffset!=null){const more=document.createElement('button');more.className='btn';more.textContent='Load later messages';more.onclick=()=>void loadConversationPage(conversation,false);$('aiMagic-chat-messages').append(more);}
   updatePendingComposer();
   restoreComposerDraft(id);
   navigateToPage('chat');
@@ -1582,6 +1616,15 @@ function resetComposer() {
   resizeChatInput();
 }
 
+async function loadConversationPage(conversation,earlier){
+ const owner=historyOwner,revision=acctSession?.privateStorageRevision;if(!historyCurrent(owner,revision)||activeConversationId!==conversation.id)return;
+ const offset=earlier?Math.max(0,conversation.earlierOffset-50):conversation.nextOffset;if(offset==null)return;
+ try{const result=await window.api.historyPage(revision,conversation.id,{offset,limit:earlier?Math.min(50,conversation.earlierOffset-offset):50,revision:conversation.revision});if(!historyCurrent(owner,revision)||activeConversationId!==conversation.id)return;if(!result?.ok||!result.value)throw Error('Unavailable');
+ const rows=result.value.messages;const writer=historyWriter(conversation);for(const row of rows)writer.known.set(row.id,JSON.stringify(row));
+ if(earlier){conversation.messages=[...rows,...conversation.messages];conversation.earlierOffset=offset;}else{conversation.messages.push(...rows);conversation.nextOffset=result.value.nextOffset;}
+ await openConversation(conversation.id);
+ }catch{reportHistoryError('Could not load more protected history.');}
+}
 function startNewChat(openChat = true) {
   stopChatReadAloud();
   saveComposerDraft(activeConversationId);
@@ -1739,7 +1782,7 @@ function appendDownload(host,file,revision=acctSession?.privateStorageRevision) 
       host.append(card);
 }
 
-function chatStreamDone(fullText) {
+async function chatStreamDone(fullText) {
   if(!chatStreaming||!pendingChat||pendingChat.owner!==historyOwner)return;
   const run=pendingChat,visible=pendingChatVisible(),pinned=visible&&chatViewportPinned();
   cancelPendingStreamPaint();
@@ -1764,15 +1807,15 @@ function chatStreamDone(fullText) {
     if(artifactRecovery)appendArtifactRecovery(chatStreamEl,artifactRecovery,run.entry);
     if(finalText)appendAiCopyAction(row,finalText);
   }
-  run.history.push({role:'model',text:resultText,...(artifactRecovery?{artifactRecovery}:{}),...(completedFiles.length?{fileIds:completedFiles.map(f=>f.id)}:{}),sources:chatStreamSources,quote:chatStreamQuote,...(activity?{activity}:{})});
-  savePendingHistory(run);
+  run.history.push({id:run.assistantMessageId||newHistoryId(),role:'model',text:resultText,...(artifactRecovery?{artifactRecovery}:{}),...(completedFiles.length?{fileIds:completedFiles.map(f=>f.id)}:{}),sources:chatStreamSources,quote:chatStreamQuote,...(activity?{activity}:{})});
+  await refreshMainProjection(run);
   if(completed)queueConversationTitle(conversations.find(c=>c.id===run.id));
   deletePendingRun(run.id);chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
   setStreamingState(pendingChats.size>0);renderChatHistory();
   if(pinned)scrollChatToBottom();
 }
 
-function chatStreamError(value) {
+async function chatStreamError(value) {
   if(!chatStreaming||!pendingChat||pendingChat.owner!==historyOwner)return;
   const run=pendingChat,visible=pendingChatVisible();
   const retrySafe=typeof value==='string'||value?.retrySafe===true;
@@ -1785,8 +1828,8 @@ function chatStreamError(value) {
   // Keep the original prompt and a truthful terminal state, even when the user
   // has left the conversation. Never restore a retry into another chat.
   const resultText=chatStreamBuffer?chatStreamBuffer+'\n\n'+message:message;
-  run.history.push({role:'model',text:resultText,...(activity?{activity}:{})});
-  savePendingHistory(run);
+  run.history.push({id:run.assistantMessageId||newHistoryId(),role:'model',text:resultText,...(activity?{activity}:{})});
+  await refreshMainProjection(run);
   const inputEl=$('aiMagic-chat-input');
   if(visible&&retrySafe&&inputEl&&chatLastPrompt&&!inputEl.value.trim()){
     inputEl.value=resumeSafe&&!chatLastHadFiles?'Continue':chatLastPrompt;resizeChatInput();
@@ -2262,7 +2305,7 @@ $('chat-history-clear').addEventListener('click', async () => {
   composerDraftCache.clear();
   abortPendingChat('interrupted', null);
   try {
-    writeVisibleHistory([]);
+    await writeVisibleHistory([]);
   } catch {
     $('chat-history-status').textContent = 'Could not clear saved conversations.';
     return;
@@ -2651,7 +2694,7 @@ function bindVoiceHistory(chatId,providedId) {
   }
   return voiceBinding;
 }
-function commitVoiceHistory(e) {
+async function commitVoiceHistory(e) {
   const binding=voiceBinding;
   if(!binding||liveVoiceState==='idle'||e.chatId!==binding.chatId||binding.owner!==historyOwner||
      binding.owner!==voiceHistoryOwner(acctSession)||!['input','output'].includes(e.role)||typeof e.id!=='string'||
@@ -2667,7 +2710,7 @@ function commitVoiceHistory(e) {
   }
   if(conversation.messages.some(m=>m.voiceCommit===marker))return;
   const voiceTurn=e.role==='output'&&typeof e.turnId==='string'&&/^\d{1,12}:\d{1,12}$/.test(e.turnId)?e.chatId+':'+e.turnId:'';
-  conversation.messages=[...conversation.messages,{role:e.role==='input'?'user':'model',text,voiceCommit:marker,...(e.type==='document-ready'&&e.card?.id&&{fileIds:[e.card.id]}),...(voiceTurn&&{voiceTurn})}];
+  conversation.messages=[...conversation.messages,{id:e.history?.row?.id||newHistoryId(),role:e.role==='input'?'user':'model',text,voiceCommit:marker,...(e.type==='document-ready'&&e.card?.id&&{fileIds:[e.card.id]}),...(voiceTurn&&{voiceTurn})}];
   const first=conversation.messages.find(m=>m.role==='user'&&m.text);
   const subject=conversation.messages.find(m=>m.role==='user'&&AimagicChatTitles.substantive(m.text));
   if(conversation.titleState==='pending'&&['Live Voice','New conversation'].includes(conversation.title)&&subject)conversation.title=AimagicChatTitles.fallback(subject.text);
@@ -2675,8 +2718,8 @@ function commitVoiceHistory(e) {
   if(activeConversationId===conversation.id)chatHistory=conversation.messages.slice();
   conversations.sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
   try{
-    writePrivateVoiceHistory();
-    $('chat-history-status').textContent='';
+    if(e.history?.row?.id&&Number.isSafeInteger(e.history.revision)){conversation.revision=e.history.revision;const writer=historyWriter(conversation);writer.revision=e.history.revision;writer.known.set(e.history.row.id,JSON.stringify(e.history.row));$('chat-history-status').textContent='';}
+    else if(e.historyUnavailable)reportHistoryError('Live Voice transcript could not be saved securely.');
   }catch{reportHistoryError('Could not save Live Voice conversation. Device storage may be full.');}
   renderChatHistory();
   if(e.role==='output')queueConversationTitle(conversation);
@@ -2794,7 +2837,7 @@ function rememberVoiceFinishedTurn(turnId){
   if(typeof turnId!=='string'||!/^\d{1,12}:\d{1,12}$/.test(turnId))return;
   voiceFinishedTurns.add(turnId);if(voiceFinishedTurns.size>180)voiceFinishedTurns.delete(voiceFinishedTurns.values().next().value);
 }
-function persistVoiceActivity(turnId,activity){
+async function persistVoiceActivity(turnId,activity){
   const binding=voiceBinding;
   if(!binding||binding.chatId!==liveVoiceChatId||binding.owner!==historyOwner||binding.owner!==voiceHistoryOwner(acctSession)||activeConversationId!==binding.conversationId||!activity?.steps?.length||!AimagicActivity.parseToolSnapshot(activity))return;
   const conversation=conversations.find(c=>c.id===binding.conversationId&&historyScope(c)===binding.owner);
@@ -2804,7 +2847,7 @@ function persistVoiceActivity(turnId,activity){
   if(!message||message.activity)return;
   message.activity=activity;
   if(activeConversationId===conversation.id)chatHistory=conversation.messages.slice();
-  try{writePrivateVoiceHistory();}catch{reportHistoryError('Could not save Live Voice activity. Device storage may be full.');}
+  // Voice activity remains transient until main verifies its receipt.
 }
 function finishVoiceActivity(outcome = voiceActivityOutcome, completed=false) {
   const turnId=voiceActivityTurn;

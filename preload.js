@@ -46,6 +46,9 @@ const stopChat = target => {
 };
 
 contextBridge.exposeInMainWorld('api', {
+  historyList:(revision,options)=>invokeArtifact('history:chat-list',revision,options),
+  historyPage:(revision,id,options)=>invokeArtifact('history:chat-page',revision,id,options),
+  historyCommit:(revision,op)=>invokeArtifact('history:chat-commit',revision,op),
   status: () => ipcRenderer.invoke('auth:status'),
   gatewayStatus: () => ipcRenderer.invoke('gateway:status'),
   requestOtp: (payload) => ipcRenderer.invoke('auth:request-otp', payload),

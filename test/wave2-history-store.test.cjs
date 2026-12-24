@@ -13,7 +13,7 @@ test('encrypted per-conversation commit, duplicate ACK, stale CAS, restart and t
  assert.equal(store.commit(lease,second).revision,2);assert.equal(store.read(lease,'chat-A').messages.length,2);
  const reopened=createHistoryStore({root,session,crypto});assert.equal(reopened.commit(lease,second).revision,2);
  assert.equal(reopened.commit(lease,{chatId:'chat-A',opId:'op-delete',expectedRevision:2,delete:true}).revision,3);
- assert.equal(reopened.read(lease,'chat-A'),null);assert.throws(()=>reopened.commit(lease,{...second,opId:'late',expectedRevision:3}));
+ assert.equal(reopened.read(lease,'chat-A'),null);assert.throws(()=>reopened.commit(lease,second));assert.throws(()=>reopened.commit(lease,{...second,opId:'late',expectedRevision:3}));assert.equal(reopened.commit(lease,{chatId:'chat-A',opId:'op-delete',expectedRevision:2,delete:true}).revision,3);
 });
 test('account switch, stale cursor and scoped retrieval revisions cannot resurrect or expose history',t=>{
  const {root,session,lease,switch:change}=fixture(t),store=createHistoryStore({root,session,crypto});create(store,lease);
@@ -50,4 +50,21 @@ test('lost ACK after durable head returns exact receipt, rebuilds index, rejects
  const operation={chatId:'chat-A',opId:'lost-ack',expectedRevision:1,metadata:{title:'Renamed',createdAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'}};assert.throws(()=>store.commit(lease,operation));
  const reopened=createHistoryStore({root,session,crypto});assert.equal(reopened.commit(lease,operation).revision,2);assert.equal(reopened.list(lease).items[0].title,'Renamed');assert.throws(()=>reopened.list(lease,{cursorRevision:prior}));
  const head=fs.readdirSync(root,{recursive:true}).find(x=>x.endsWith('.head.bin'));fs.writeFileSync(path.join(root,head),'corrupt');assert.throws(()=>createHistoryStore({root,session,crypto}).read(lease,'chat-A'));assert.equal(reopened.isTombstoned(lease,'run-A','chat-A'),true);
+});
+
+test('journal-authorized main terminal projection binds exact stable messages and receipt sequence; cannot resurrect after delete',t=>{
+ const {root,session,lease}=fixture(t),store=createHistoryStore({root,session,crypto});create(store,lease);
+ const terminal={chatId:'chat-A',runId:'run-A',userMessageId:'message-A',assistantMessageId:'assistant-A',seq:17,terminalState:'completed',text:'confirmed output'};
+ assert.throws(()=>store.projectTerminal(lease,{...terminal,runId:'wrong'}));assert.equal(store.projectTerminal(lease,terminal).revision,2);assert.equal(store.projectTerminal(lease,terminal).revision,2);
+ assert.throws(()=>store.projectTerminal(lease,{...terminal,text:'fabricated'}));assert.throws(()=>store.projectTerminal(lease,{...terminal,seq:18}));
+ assert.equal(store.read(lease,'chat-A').messages[0].run.receiptSeq,17);assert.equal(store.read(lease,'chat-A').messages[1].text,'confirmed output');
+ store.commit(lease,{chatId:'chat-A',opId:'delete',expectedRevision:2,delete:true});assert.throws(()=>store.projectTerminal(lease,terminal));
+});
+
+test('native finalized voice receipts are stable, dedupe exact events and bind shared workflow only to the actual input',t=>{
+ const {root,session,lease}=fixture(t),store=createHistoryStore({root,session,crypto});const event={chatId:'voice-chat',voiceChatId:'voice-session',eventId:'1',role:'input',text:'finalized voice fixture'};
+ const committed=store.appendVoice(lease,event);assert.equal(store.appendVoice(lease,event).row.id,committed.row.id);assert.throws(()=>store.appendVoice(lease,{...event,text:'forged'}));
+ const bound=store.bindVoiceRun(lease,{chatId:event.chatId,voiceChatId:event.voiceChatId,eventId:event.eventId,runId:'voice-run',assistantMessageId:'voice-answer'});assert.equal(bound.id,committed.row.id);assert.equal(bound.run.seq,1);
+ assert.equal(store.input(lease,event.chatId,bound.id,'voice-run','voice-answer').text,event.text);assert.equal(store.input(lease,event.chatId,bound.id,'voice-run','wrong'),null);
+ assert.throws(()=>store.bindVoiceRun(lease,{chatId:event.chatId,voiceChatId:event.voiceChatId,eventId:event.eventId,runId:'wrong',assistantMessageId:'voice-answer'}));
 });
