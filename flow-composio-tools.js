@@ -913,7 +913,7 @@ function createComposioTools({
     const notionProblem = notionWriteProblem(tool, exactArgs);
     if (notionProblem) return finish(envelope({ status:'error', reason:'arguments_invalid', message:notionProblem }), 'invalid_args', toolkit);
     const summary = typeof args.summary === 'string' ? stripControl(args.summary).slice(0, 200) : '';
-    const ownerStillValid = () => !signal?.aborted && isAppsAvailable() && syncAccount() === account && scopeEpoch === epoch && !apps?.isDisabled?.(toolkit);
+    const ownerStillValid = () => !signal?.aborted && ctx.isWorkflowCurrent?.() !== false && isAppsAvailable() && syncAccount() === account && scopeEpoch === epoch && !apps?.isDisabled?.(toolkit);
 
     let meta;
     try { meta = await readMeta(tool, signal); } catch (err) {
@@ -1487,7 +1487,7 @@ async function runToolLoop({
         totalCalls++;
         onActivity(toolActivityLabel(call));
         let verifiedContinuationRead=call.name==='composio_search'||call.name==='web_search';
-        try{result=await handle(call,{chatId,signal,userRequest,previousUserRequest:prior,readScopeId,isUserRequestCurrent,onContinuationRead:value=>{verifiedContinuationRead=value===true;}});}
+        try{result=await handle(call,{chatId,signal,userRequest,previousUserRequest:prior,readScopeId,isUserRequestCurrent,isWorkflowCurrent,onContinuationRead:value=>{verifiedContinuationRead=value===true;}});}
         catch{result=envelope({status:call.name==='composio_propose_action'||call.name==='control_start'?'unknown':'error',message:'The tool request failed before a result could be verified.'});}
         if(!result||typeof result!=='object')result=envelope({status:'error',message:'No confirmed tool response.'});
         attempted.set(key,result);

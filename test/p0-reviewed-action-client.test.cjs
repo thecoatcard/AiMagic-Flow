@@ -129,3 +129,14 @@ test('legacy automatic consent cannot open independent write review',async()=>{
   const server=fixture(),f=toolFixture({reviewClient:server.client,manual:async()=>({decision:'approved',automatic:true})});await f.search();
   assert.equal((await f.run(SEND,args)).status,'not_run');assert.equal(server.calls.length,0);
 });
+
+test('superseded same-owner workflow cannot launch or execute after delayed local approval',async()=>{
+  let release,entered,current=true;
+  const started=new Promise(resolve=>entered=resolve);
+  const server=fixture(),f=toolFixture({reviewClient:server.client,manual:()=>{entered();return new Promise(resolve=>release=resolve);}});
+  f.ctx.isWorkflowCurrent=()=>current;
+  await f.search();
+  const pending=f.run(SEND,args);await started;current=false;release({decision:'approved'});
+  const outcome=await pending;assert.equal(outcome.status,'not_run');assert.equal(outcome.reason,'cancelled');
+  assert.equal(f.cards.length,1);assert.equal(server.calls.length,0);assert.equal(f.calls.filter(x=>x==='/v1/composio/execute').length,0);
+});
