@@ -22,14 +22,14 @@ if(!process.versions.electron){
   let account=user('first@example.invalid'),callId='',conversationId='',serial=0;
   const requestedIds=[],requestedHistory=[];
   const card={id:'a1b2c3d4-e5f6-47ab-88ab-0123456789ab',name:'voice-fixture.pdf',format:'pdf',bytes:1024,expiresAt:Date.now()+60000};
-  const send=e=>w.webContents.send('voice:event',e);
+  const send=e=>protectedGui.sendVoice(e);
   const state=(s)=>send({type:'state',state:s,chatId:callId,conversationId,muted:false,busy:false});
   const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
   const handlers={
    'auth:session-status':()=>account,'owner:revision':()=>null,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
    'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
    'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,enabled:false,available:true}),
-   'dictation:status':()=>({state:'hidden'}),'voice:start':(requested,history)=>{requestedIds.push(requested??null);requestedHistory.push(history??null);callId='voice-test-'+(++serial);conversationId=requested||require('node:crypto').randomUUID();state('listening');return{ok:true,chatId:callId,conversationId}},
+   'dictation:status':()=>({state:'hidden'}),'voice:start':(requested,history)=>{requestedIds.push(requested??null);requestedHistory.push(history??null);callId='voice-test-'+(++serial);const result=protectedGui.voiceStart(callId,requested);conversationId=result.conversationId;state('listening');return result},
    'chat:file-info':id=>account.email==='first@example.invalid'&&id===card.id?card:null,
    'voice:end':()=>{state('idle');return{ok:true}},'voice:mute':()=>({ok:true}),
   };
@@ -38,11 +38,12 @@ if(!process.versions.electron){
   const wait=async code=>{const until=Date.now()+6000;while(!await run(code)){assert.ok(Date.now()<until,code);await delay(30)}};
   const caption=(role,id,text,type='transcript')=>send({type,chatId:callId,role,id,text,final:true});
   const commit=(role,id,text)=>caption(role,id,text,'transcript-committed');
-  const getScoped=()=>run("JSON.parse(localStorage.getItem(ownerHistoryKey(historyOwner))||'[]')");
-  const changeAccount=async next=>{account=next;w.webContents.send('auth:session-changed',next);await wait(next.authenticated?'acctSession?.email==='+JSON.stringify(next.email):"!acctSession?.authenticated");};
+  const getScoped=()=>protectedGui.owner.capture()?protectedGui.list():[];
+  const changeAccount=async next=>{account=next;w.webContents.send('auth:session-changed',protectedGui.status());await wait(next.authenticated?'acctSession?.email==='+JSON.stringify(next.email):"!acctSession?.authenticated");};
   const start=async()=>{const next='voice-test-'+(serial+1);await run("document.getElementById('aiMagic-live-voice-btn').click()");await wait("voiceBinding?.chatId==="+JSON.stringify(next));};
+  const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:w,getStatus:()=>account});
   await w.loadFile(path.join(root,'index.html'));
-  await wait("acctSession?.authenticated===true&&historyReady&&document.getElementById('aiMagic-live-voice-btn').checkVisibility()");
+  await wait("acctSession?.authenticated===true&&historyReady&&privateHistoryReadable&&document.getElementById('aiMagic-live-voice-btn').checkVisibility()");
   await run("localStorage.setItem(CONVERSATIONS_KEY,JSON.stringify([{id:'legacy-unowned',title:'Legacy typed history',messages:[{role:'user',text:'Legacy typed history'}]}]));chatHistory=[{role:'user',text:'Legacy typed history'}];");
   const oldId=await run('activeConversationId');
   await start();
@@ -91,7 +92,7 @@ if(!process.versions.electron){
   const secondId=await run('voiceBinding.conversationId');
   const secondKey=await run('ownerHistoryKey(historyOwner)');
   assert.notEqual(secondKey,ownerKey);
-  assert.equal(JSON.parse(await run('localStorage.getItem('+JSON.stringify(ownerKey)+')'))[0].messages.length,4);
+  assert.equal(protectedGui.read(voiceId),null,'second owner cannot open first history');
   await run("window.confirmFlowAction=async()=>true;deleteConversation("+JSON.stringify(secondId)+")");
   await wait("!conversations.some(c=>c.id==="+JSON.stringify(secondId)+")");
   commit('output','2','do not resurrect deleted chat');await delay(60);assert.deepEqual(await getScoped(),[]);
@@ -108,19 +109,18 @@ if(!process.versions.electron){
   assert.deepEqual((await getScoped())[0].messages.at(-1).fileIds,[card.id]);
   await changeAccount(user('second@example.invalid'));
   commit('output','2','stale across account switch');await delay(60);
-  const first=JSON.parse(await run('localStorage.getItem('+JSON.stringify(ownerKey)+')'));
-  assert.equal(first[0].messages.length,6);assert.deepEqual(first[0].messages.at(-1).fileIds,[card.id]);
+  assert.equal(protectedGui.read(voiceId),null,'other owner cannot open private transcript');
   assert.deepEqual(await getScoped(),[]);assert.ok(!(await run('document.body.textContent')).includes(card.name));
   await start();commit('input','1','Second account retained');
   await wait("conversations.some(c=>c.title==='Second account retained')");
   await run("document.getElementById('voice-end').click()");await wait("liveVoiceState==='idle'");
   await changeAccount(user('first@example.invalid'));
-  await run('openConversation('+JSON.stringify(voiceId)+')');await wait("document.querySelector('.generated-file strong')?.textContent==="+JSON.stringify(card.name));assert.equal(await run("document.querySelectorAll('.generated-file').length"),1);
+  assert.equal(protectedGui.read(voiceId).messages.length,6);assert.deepEqual(protectedGui.read(voiceId).messages.at(-1).fileIds,[card.id]);await run('openConversation('+JSON.stringify(voiceId)+')');await wait("document.querySelector('.generated-file strong')?.textContent==="+JSON.stringify(card.name));assert.equal(await run("document.querySelectorAll('.generated-file').length"),1);
   // A typed conversation must remain the same scoped conversation when
   // today's Live session starts. Shared workflow events render exactly like
   // typed activity/files and persist independently of the native captions.
   const typedId=require('node:crypto').randomUUID();
-  await run('conversations.unshift({id:'+JSON.stringify(typedId)+',chatOwner:historyOwner,title:"Typed Java",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),messages:[{role:"user",text:"Typed prior request"},{role:"model",text:"Typed prior answer"}]});writePrivateVoiceHistory();openConversation('+JSON.stringify(typedId)+')');
+  protectedGui.seed({id:typedId,title:'Typed Java',messages:[{role:'user',text:'Typed prior request'},{role:'model',text:'Typed prior answer'}]});await w.loadFile(path.join(root,'index.html'));await wait('privateHistoryReadable&&conversations.some(c=>c.id==='+JSON.stringify(typedId)+')');await run('openConversation('+JSON.stringify(typedId)+')');await wait('chatHistory.length===2');
   await start();
   assert.equal(await run('activeConversationId'),typedId);assert.equal(requestedIds.at(-1),typedId);
   assert.deepEqual(requestedHistory.at(-1),[{role:'user',text:'Typed prior request'},{role:'model',text:'Typed prior answer'}]);
@@ -146,10 +146,9 @@ if(!process.versions.electron){
   await run('openConversation('+JSON.stringify(typedId)+')');
   await wait("document.querySelector('.generated-file strong')?.textContent==="+JSON.stringify(card.name));
   assert.equal(await run("document.querySelectorAll('.generated-file').length"),1);
-  await run("document.getElementById('chat-history-clear').click()");
-  await wait("conversations.length===0");
-  assert.deepEqual(JSON.parse(await run('localStorage.getItem('+JSON.stringify(ownerKey)+')')),[]);
-  assert.equal(JSON.parse(await run('localStorage.getItem('+JSON.stringify(secondKey)+')'))[0].title,'Second account retained');
+  await run("window.confirmFlowAction=async()=>true;document.getElementById('chat-history-clear').click()");
+  try{await wait("conversations.length===0");}catch(e){console.error('clear state',await run("JSON.stringify({status:document.getElementById('chat-history-status').textContent,rows:conversations.map(c=>({id:c.id,revision:c.revision,writer:historyWriters.get(c.id)?.revision}))})"),protectedGui.list().map(c=>({id:c.id,revision:c.revision})));throw e;}
+  assert.deepEqual(protectedGui.list(),[]);await changeAccount(user('second@example.invalid'));assert.equal(protectedGui.list()[0].title,'Second account retained');
   w.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
 }

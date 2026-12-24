@@ -45,13 +45,14 @@ if (!process.versions.electron) {
       'tasks:list':()=>({ok:true,items:[]}),
     })) ipcMain.handle(channel,fn);
     const requests=[]; let stops=0;
-    ipcMain.on('chat:start',(_e, req)=>requests.push(req));
+    ipcMain.on('chat:start',(_e, req)=>requests.push(protectedGui.accept(_e,req)));
     ipcMain.on('chat:stop',()=>stops++);
-    await win.loadFile(path.join(root,'index.html'));
+    const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win:win});
+  await win.loadFile(path.join(root,'index.html'));
     const run=source=>win.webContents.executeJavaScript(source);
     const wait=async source=>{const end=Date.now()+5000;while(!await run(source)){assert.ok(Date.now()<end,source);await delay(15);}};
     const waitRequest=async count=>{const end=Date.now()+5000;while(requests.length<count){assert.ok(Date.now()<end,'chat:start');await delay(10);}return requests[count-1].requestId;};
-    const send=(requestId,channel,value)=>win.webContents.send(channel,{requestId,value});
+    const send=(requestId,channel,value)=>protectedGui.send(requestId,channel,value);
     await wait("document.getElementById('aiMagic-chat-input').checkVisibility()");
     assert.equal(await run('loadChatMarkdown().then(value=>!!value)'),true);
     await run(`window.rowPaints=[]; { const previous=AimagicActivity.ActivityView.prototype._paintRows;
@@ -246,13 +247,13 @@ if (!process.versions.electron) {
     assert.equal(await run("document.querySelector('.aiMagic-error').textContent.includes('Press Enter to continue')"),true);
     await run("chatSend()");const resume=await waitRequest(8);
     assert.notEqual(resume,partialError);assert.equal(requests[7].prompt,'Continue');
-    assert.ok(requests[7].history.some(t=>t.role==='model'&&t.text.includes('FIRST_RELIABLE_SECTION')));
+    assert.equal(requests[7].history,undefined,'renderer cannot supply provider history');assert.ok(protectedGui.read(requests[7].conversationId).messages.some(t=>t.role==='model'&&t.text.includes('FIRST_RELIABLE_SECTION')),'confirmed partial preserved by host');
     send(resume,'chat:chunk','RESUMED_SECTION');send(resume,'chat:done','RESUMED_SECTION');
     await wait("!chatStreaming&&document.getElementById('aiMagic-chat-messages').textContent.includes('RESUMED_SECTION')");
     assert.ok(await run("document.getElementById('aiMagic-chat-messages').textContent.includes('FIRST_RELIABLE_SECTION')"));
     await run("startNewChat();chatAppendBubble('model','Legacy fixture',false,[],null,{v:1,outcome:'done',ms:2000,steps:[{label:'Preparing your request',ms:2000,status:'done'}]})");
     assert.equal(await run("document.querySelector('.wl')===null"),true);
-    await win.loadFile(path.join(root,'index.html'));await wait("historyReady&&document.getElementById('aiMagic-chat-input').checkVisibility()");
+    await win.loadFile(path.join(root,'index.html'));await wait("historyReady&&privateHistoryReadable&&document.getElementById('aiMagic-chat-input').checkVisibility()");
     await run('openConversation('+JSON.stringify(firstConversation)+')');await wait("document.querySelectorAll('.wl-step').length===22");
     assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-expanded')"),'true');assert.equal(await run("document.querySelector('.wl-metric').textContent"),'80 tokens/s');assert.ok(await run("document.querySelector('.wl-elapsed').checkVisibility()"));
     win.destroy(); app.exit(0);
