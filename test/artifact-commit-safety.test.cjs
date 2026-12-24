@@ -139,3 +139,64 @@ test('real owner-scoped vault preserves independent worker receipts and native P
   const file=await opts.store.read(result.card.id);assert.equal(file.bytes.subarray(0,5).toString(),'%PDF-');assert.equal(file.card.bytes,file.bytes.length);
   setAccount('owner-b');assert.equal(await opts.store.read(result.card.id),null);
 });
+
+test('Test15 full-key publication marker remains authoritative after Test16 upgrade; no model or second file write',async t=>{
+  a.clearLongCheckpoints();
+  const {adapter,records,owner,v}=fakeVault(t),scope='owner-a/upgrade',format='pdf',prompt=prompts.pdf;
+  const key=require('node:crypto').createHash('sha256').update(JSON.stringify([scope,prompt,format,''])).digest('hex');
+  const cp=createScopedCheckpointStore(adapter,{accountKey:scope,promptHash:key,runId:key,version:1,ttlMs:24*60*60*1000,strictRead:true});
+  const createdAt=Date.now(),fileId=require('node:crypto').randomUUID();
+  const real=a.makeStore({owner,vault:v});
+  const publication={id:fileId,createdAt};
+  await cp.saveTask('state',{kind:'document-publication',completed:2,createdAt,expires:createdAt+24*60*60*1000,fileId,paused:{kind:'publish',requestId:null,state:null}});
+  const card=await real.create(JSON.stringify({filename:'Published.pdf',title:'Published',sections:[{heading:'Prior publication',paragraphs:['Existing validated content.']}]}),'pdf',{publication});
+  assert.equal(card.id,fileId);assert.equal(records('file-').length,1);assert.equal(records('artifact-checkpoint-').length,1);
+  await assert.rejects(a.generateArtifact({format,prompt,resumeScope:scope,currentScope:()=>scope,checkpointStore:adapter,stream:async()=>assert.fail('no upgrade model replay'),store:{create:async()=>assert.fail('no duplicate file')} }),e=>e.documentRecovery==='publication-uncertain');
+  assert.equal(records('file-').length,1);assert.equal(records('artifact-checkpoint-').length,1);assert.ok(await cp.read());
+});
+test('failed pre-publish page verification retains validated plan with no file and no later model replay',async t=>{
+  a.clearLongCheckpoints();
+  const {adapter,records,owner,v}=fakeVault(t),scope='owner-a/page-verify';
+  const opts={format:'pdf',prompt:prompts.pdf,resumeScope:scope,currentScope:()=>scope,checkpointStore:adapter};
+  let writes=0,modelCalls=0;
+  await assert.rejects(a.generateArtifact({...opts,stream:async p=>{modelCalls++;return response('pdf',p);},
+    runStage:async(label,fn)=>{if(label==='Verify PDF page target before saving')throw Error('page measurement unavailable');return fn();},
+    store:{create:async()=>{writes++;assert.fail('Do not publish after failed verification');}}
+  }),e=>e.code==='FLOW_ARTIFACT_RENDER_FAILED'&&e.documentRecovery==='render');
+  assert.ok(modelCalls>1);assert.equal(writes,0);assert.equal(records('file-').length,0);assert.equal(records('artifact-checkpoint-').length,1);
+  a.clearLongCheckpoints();
+  // Repeated verifier error proves the actual fully validated checkpoint is
+  // reused; never regenerate completed sections to recover a local error.
+  await assert.rejects(a.generateArtifact({...opts,resumeOnly:true,stream:async()=>assert.fail('no model replay'),
+    runStage:async(label,fn)=>{if(label==='Verify PDF page target before saving')throw Error('page verifier unavailable again');return fn();},store:{create:async()=>assert.fail('no file write')}
+  }),e=>e.code==='FLOW_ARTIFACT_RENDER_FAILED'&&e.documentRecovery==='render');
+  assert.equal(records('file-').length,0);assert.equal(records('artifact-checkpoint-').length,1);
+});
+test('native store refuses actual out-of-range bytes and unreadable PDF page count before writing any file',async t=>{
+  const {owner,v,records}=fakeVault(t),raw=JSON.stringify({filename:'Target.pdf',title:'Target',sections:[{heading:'Target',paragraphs:['One page worth of material.']}]});
+  const real=a.makeStore({owner,vault:v});
+  await assert.rejects(real.create(raw,'pdf',{targetPages:[10,12]}),e=>e.code==='FLOW_ARTIFACT_PAGE_TARGET'&&e.actualPages===1);
+  assert.equal(records('file-').length,0);
+  const unverifiable=a.makeStore({owner,vault:v,render:async()=>Buffer.from('%PDF-unknown dictionary')});
+  await assert.rejects(unverifiable.create(raw,'pdf',{targetPages:[1,1]}),e=>e.code==='FLOW_ARTIFACT_RENDER_FAILED');
+  assert.equal(records('file-').length,0);
+  const valid=await real.create(raw,'pdf',{targetPages:[1,1]});
+  assert.equal(valid.pageCount,1);assert.equal(records('file-').length,1);
+  const saved=await real.read(valid.id);assert.ok(saved.bytes.subarray(0,5).equals(Buffer.from('%PDF-')));
+});
+
+test('final independent page mismatch after passing precheck restores validated plan and retries exactly once without model',async t=>{
+  a.clearLongCheckpoints();
+  const {adapter,records,owner,v}=fakeVault(t),scope='owner-a/final-page-mismatch';
+  const opts={format:'pdf',prompt:prompts.pdf,resumeScope:scope,currentScope:()=>scope,checkpointStore:adapter};
+  const onePage=await a.renderBuffer(a.parsePlan(JSON.stringify({filename:'One.pdf',title:'Short',sections:[{heading:'Short',paragraphs:['Short fixture only.']}]}),'pdf'),'pdf');
+  let renders=0;
+  const wrong=a.makeStore({owner,vault:v,render:async()=>{renders++;return onePage;}});
+  await assert.rejects(a.generateArtifact({...opts,stream:async p=>response('pdf',p),store:wrong}),
+    e=>e.code==='FLOW_ARTIFACT_PAGE_TARGET'&&e.documentRecovery==='page-target'&&e.actualPages===1);
+  assert.equal(renders,1);assert.equal(records('file-').length,0);assert.equal(records('artifact-checkpoint-').length,1);
+  a.clearLongCheckpoints();
+  const real=a.makeStore({owner,vault:v});
+  const result=await a.generateArtifact({...opts,resumeOnly:true,stream:async()=>assert.fail('must reuse all validated sections'),store:real});
+  assert.equal(result.card.pageCount,10);assert.equal(records('file-').length,1);assert.equal(records('artifact-checkpoint-').length,0);
+});

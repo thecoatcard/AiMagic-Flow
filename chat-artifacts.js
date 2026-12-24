@@ -1131,6 +1131,13 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     // Preserve the validated deck scene with its card, not model markup.
     const previewPlan=format==='pptx'?{...plan,slides:plan.slides.map(({notes,...slide})=>slide)}:undefined;
     const actualPages=format==='pdf'&&Array.isArray(targetPages)?countRenderedPdfPages(bytes):null;
+    if(format==='pdf'&&targetPages!==undefined){
+      if(!Array.isArray(targetPages)||targetPages.length!==2||
+        !targetPages.every(n=>Number.isInteger(n)&&n>=1&&n<=40)||targetPages[0]>targetPages[1]||actualPages===null)
+        throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Could not verify rendered PDF page count before saving.');
+      if(actualPages<targetPages[0]||actualPages>targetPages[1])
+        throw Object.assign(artifactError('FLOW_ARTIFACT_PAGE_TARGET','Rendered PDF is outside the requested page range.'),{actualPages,targetPages});
+    }
     const styleMeta={
       ...(themedFormat(format)&&isTheme(plan.theme)&&{theme:plan.theme}),
       ...(format==='pdf'&&isPaper(plan.paper)&&plan.paper!=='white'&&{paper:plan.paper}),
@@ -1706,7 +1713,9 @@ async function generateLongArtifact(options,spec){
   let outline,usage=null,usageKnown=true;
   const addUsage=value=>{if(!value)usageKnown=false;else usage=usage?combinedArtifactUsage(usage,value):value;};
   const key=options.currentScope?.()===options.resumeScope?checkpointKey(options):null;
-  const scopeRunId=typeof options.runId==='string'&&options.runId.trim()&&options.runId.trim().length<=128?options.runId.trim():(key?'doc:'+key.slice(0,16):null);
+  // Preserve the Test15 on-disk identity for ordinary exact retries, including
+  // uncertain publication markers; a shorter derived ID would hide them.
+  const scopeRunId=typeof options.runId==='string'&&options.runId.trim()&&options.runId.trim().length<=128?options.runId.trim():key;
   const durableCheckpoint=(options.checkpointStore&&key)?createScopedCheckpointStore(options.checkpointStore,{accountKey:String(options.resumeScope||''),promptHash:key,runId:scopeRunId,version:1,ttlMs:LONG_CHECKPOINT_TTL,strictRead:true}):null;
   const memory=takeLongCheckpoint(key);
   let saved=memory;
@@ -1896,11 +1905,29 @@ async function generateLongArtifact(options,spec){
   // Pre-publish PDF page-range gate: render & measure before persisting to vault.
   // On miss, attempt at most 1 bounded repair pass retaining validated sections.
   let precheck=null;
-  if(format==='pdf'&&options.acceptOutOfRange!==true&&!options.skipPageTargetCheck){
+  const enforcePageTarget=format==='pdf'&&options.acceptOutOfRange!==true&&!options.skipPageTargetCheck;
+  if(enforcePageTarget){
     const {renderPdfWithMeta}=require('./chat-pdf-renderer');
-    const measurePlan=plan=>renderPdfWithMeta(paper?{...plan,paper}:plan,{maxBytes:MAX_FILE_BYTES,targetPages:[spec.min,spec.max],paper});
-    try{precheck=await stage('Verify PDF page target before saving',()=>measurePlan(parsed));}
-    catch(error){if(error?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE')throw error;}
+    const measurePlan=async plan=>{
+      const measured=await renderPdfWithMeta(paper?{...plan,paper}:plan,{maxBytes:MAX_FILE_BYTES,targetPages:[spec.min,spec.max],paper});
+      verifyMagic(measured?.bytes,'pdf');
+      const actual=countRenderedPdfPages(measured.bytes),targetMet=actual!==null&&actual>=spec.min&&actual<=spec.max;
+      if(actual===null||actual!==measured.pages||measured.targetMet!==targetMet)
+        throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Could not verify rendered PDF page count before saving.');
+      return measured;
+    };
+    try{precheck=await stage('Verify PDF page target before saving',()=>measurePlan(parsed));
+      if(!precheck)throw artifactError('FLOW_ARTIFACT_RENDER_FAILED','Could not verify rendered PDF page count before saving.');
+    }catch(error){
+      if(signal?.aborted||!scopeCurrent())return null;
+      if(key){
+        const state=snapshot();
+        const saved=durableCheckpoint?await persistDurable():saveLongCheckpoint(key,state,state.expires);
+        if(!saved)throw checkpointStorageError();
+      }
+      if(error?.code==='FLOW_ARTIFACT_FONT_UNAVAILABLE')throw error;
+      throw documentRecoveryError('render',key?completed:0,artifactError('FLOW_ARTIFACT_RENDER_FAILED','PDF page verification failed before saving.'));
+    }
     if(precheck&&precheck.targetMet===false&&!signal?.aborted&&scopeCurrent()){
       const tooShort=precheck.pages<spec.min;
       const ranked=cleanedSections.map((sec,idx)=>({idx,words:sectionWordCount([sec])}))
@@ -1944,10 +1971,9 @@ async function generateLongArtifact(options,spec){
       if(precheck&&precheck.targetMet===false){
         if(key){
           const state=snapshot();
-          if(durableCheckpoint)await persistDurable();
-          else saveLongCheckpoint(key,state,state.expires);
+          if(!(durableCheckpoint?await persistDurable():saveLongCheckpoint(key,state,state.expires)))throw checkpointStorageError();
         }
-        const err=documentRecoveryError('page-target',completed,artifactError('FLOW_ARTIFACT_PAGE_TARGET','Generated PDF was '+precheck.pages+' pages, outside requested '+spec.min+'–'+spec.max+' pages.'));
+        const err=documentRecoveryError('page-target',key?completed:0,artifactError('FLOW_ARTIFACT_PAGE_TARGET','Generated PDF was '+precheck.pages+' pages, outside requested '+spec.min+'–'+spec.max+' pages.'));
         err.actualPages=precheck.pages;err.targetPages=[spec.min,spec.max];
         throw err;
       }
@@ -1971,12 +1997,14 @@ async function generateLongArtifact(options,spec){
   }
   if(signal?.aborted||!scopeCurrent())return null;
   let card;
-  try{card=await stage('Render complete long document',()=>store.create(raw,format,{signal,...(publication&&{publication}),...(format==='pdf'&&{targetPages:[spec.min,spec.max],style:requestedStyle,...(paper&&{paper})})}));}
+  try{card=await stage('Render complete long document',()=>store.create(raw,format,{signal,...(publication&&{publication}),...(format==='pdf'&&{...(enforcePageTarget&&{targetPages:[spec.min,spec.max]}),style:requestedStyle,...(paper&&{paper})})}));}
   catch(error){
-    if(error?.code==='FLOW_ARTIFACT_RENDER_FAILED'&&scopeCurrent()&&!signal?.aborted&&key){
-      const state=snapshot();
-      const safe=durableCheckpoint?await persistDurable():saveLongCheckpoint(key,state,state.expires);
-      if(safe){publicationMarked=false;throw documentRecoveryError('render',completed,error);}
+    if(['FLOW_ARTIFACT_RENDER_FAILED','FLOW_ARTIFACT_PAGE_TARGET'].includes(error?.code)&&scopeCurrent()&&!signal?.aborted){
+      if(key){
+        const state=snapshot();
+        const safe=durableCheckpoint?await persistDurable():saveLongCheckpoint(key,state,state.expires);
+        if(safe){publicationMarked=false;throw documentRecoveryError(error.code==='FLOW_ARTIFACT_PAGE_TARGET'?'page-target':'render',completed,error);}
+      }else throw documentRecoveryError(error.code==='FLOW_ARTIFACT_PAGE_TARGET'?'page-target':'render',0,error);
     }
     if(publicationMarked)throw documentRecoveryError('publication-unconfirmed',completed,error);
     throw error;
