@@ -1657,6 +1657,15 @@ function clearDeferredChatVisuals() {
 }
 
 function enhanceRenderedContent(container, engine, streaming) {
+  // Markdown may resume an ordered list at 76, 100, or a much larger start.
+  // Reserve space for the largest native marker before overflow clipping, in
+  // both streaming and final paints. A local numeric value cannot carry CSS.
+  for (const list of container.querySelectorAll('ol')) {
+    const start = list.start;
+    const end = start + (list.reversed ? -1 : 1) * Math.max(0, list.children.length - 1);
+    const digits = Math.max(String(start).length, String(end).length);
+    list.style.setProperty('--flow-list-marker-ch', `${digits + 2}ch`);
+  }
   if (!mathStyle && container.querySelector('.katex')) {
     mathStyle = document.createElement('link');
     mathStyle.rel = 'stylesheet';

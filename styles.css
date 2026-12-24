@@ -998,8 +998,15 @@ nav .sidebar-chat-delete {
 .aiMagic-chat-message-content h5,
 .aiMagic-chat-message-content h6 { font-size: 1em; }
 .aiMagic-chat-message-content ul,
-.aiMagic-chat-message-content ol { margin: 8px 0 12px; padding-left: 22px; }
-.aiMagic-chat-message-content li { padding-left: 2px; margin: 4px 0; }
+.aiMagic-chat-message-content ol { margin: 8px 0 12px; padding-inline-start: 22px; }
+/* Native outside markers need room before the clipping edge. The renderer
+   sizes the logical gutter from each list's actual starting/ending numbers. */
+.aiMagic-chat-message-content ol {
+  padding-inline-start: max(22px, calc(var(--flow-list-marker-ch, 4ch) + .5em));
+  list-style-position: outside;
+}
+.aiMagic-chat-message-content ol > li::marker { font-variant-numeric: tabular-nums; }
+.aiMagic-chat-message-content li { padding-inline-start: 2px; margin: 4px 0; }
 .aiMagic-chat-message-content li > ul,
 .aiMagic-chat-message-content li > ol { margin: 4px 0; }
 .aiMagic-chat-message-content li input[type="checkbox"] { margin: 0 6px 0 0; accent-color: var(--brand); }
