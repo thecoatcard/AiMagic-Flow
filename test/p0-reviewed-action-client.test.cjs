@@ -7,7 +7,7 @@ const BASE='/v2/composio/actions',ORIGIN='https://approved-review.example.invali
 const ACCOUNT='a'.repeat(24),SEND='GMAIL_SEND_EMAIL',DRAFT='GMAIL_CREATE_EMAIL_DRAFT';
 const args={recipient_email:'fixture@example.invalid',subject:'Synthetic',body:'Fixture only'};
 const schema={type:'object',properties:{recipient_email:{type:'string'},subject:{type:'string'},body:{type:'string'}},required:['recipient_email','subject','body']};
-function fixture({origin=ORIGIN,reviewUrl,executeError=false,terminal='SUCCEEDED',approve=true,wrongStatus=false}={}){
+function fixture({origin=ORIGIN,reviewUrl,executeError=false,terminal='SUCCEEDED',approve=true,wrongStatus=false,delayedOpen}={}){
   let clock=Date.now(),lease=newLease(),current=true,opened=0,executeCount=0,actionId,expiry,state='PROPOSED',reason;
   const calls=[],keys=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),challenge=randomBytes(32);
   function newLease(){return {issuer:'https://gateway.example.invalid',accountId:ACCOUNT,installationId:randomUUID(),epoch:1,signal:new AbortController().signal};}
@@ -15,7 +15,7 @@ function fixture({origin=ORIGIN,reviewUrl,executeError=false,terminal='SUCCEEDED
   const independentReview=proof=>{if(verify('sha256',challenge,keys.publicKey,proof))state='APPROVED';};
   const request=async(path,opts={})=>{
     calls.push({path,...opts});
-    assert.equal(opts.noAuthRetry,true);
+    assert.equal(opts.noAuthRetry,true);assert.equal(opts.ownerLease,lease);
     if(path===BASE+'/prepare'){
       actionId=randomUUID();expiry=new Date(clock+5*60_000).toISOString();
       assert.deepEqual(Object.keys(opts.body).sort(),['arguments','clientActionId','tool']);
@@ -32,7 +32,7 @@ function fixture({origin=ORIGIN,reviewUrl,executeError=false,terminal='SUCCEEDED
     throw Error('Unexpected reviewed action path');
   };
   const client=createReviewedActionClient({request,getOwnerLease:()=>lease,isOwnerCurrent:l=>current&&l===lease,trustedReviewOrigin:origin,
-    openReview:async url=>{opened++;assert.equal(url,ORIGIN+BASE+'/review/'+actionId);if(approve)independentReview(approvalSignature());},
+    openReview:async (url,ownerLease,canOpen)=>{assert.equal(ownerLease,lease);if(delayedOpen)await delayedOpen();if(!canOpen())return false;opened++;assert.equal(url,ORIGIN+BASE+'/review/'+actionId);if(approve)independentReview(approvalSignature());},
     now:()=>clock,pollIntervalMs:1,maxPolls:3,sleep:async()=>{clock+=1;}});
   const reserve=(tool=SEND,account=ACCOUNT,guard=()=>true,signal)=>client.reserve({tool,args,account,guard,signal});
   const begin=ticket=>client.begin(ticket,{decision:'approved'});
@@ -70,6 +70,15 @@ for(const bad of [
 test('same-account new installation invalidates old launch and old approved ticket',async()=>{
   const first=fixture(),old=first.reserve();first.switchSameAccount();assert.equal((await first.begin(old)).status,'not_run');assert.equal(first.calls.length,0);
   const f=fixture(),review=await f.begin(f.reserve());f.switchSameAccount();assert.equal((await f.client.execute(review.ticket)).status,'not_run');assert.equal(f.executeCount,0);assert.equal(f.calls.filter(c=>c.path.endsWith('/cancel')).length,0);
+});
+test('delayed native browser launch rechecks same workflow guard before opening',async()=>{
+  let release,entered,current=true;
+  const started=new Promise(resolve=>entered=resolve);
+  const f=fixture({delayedOpen:()=>{entered();return new Promise(resolve=>release=resolve);}});
+  const launch=f.reserve(SEND,ACCOUNT,()=>current);
+  const pending=f.begin(launch);await started;current=false;release();
+  assert.equal((await pending).status,'not_run');assert.equal(f.opened,0);assert.equal(f.executeCount,0);
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/cancel')).length,1);
 });
 test('no separate browser approval or wrong action status never executes',async()=>{
   for(const f of [fixture({approve:false}),fixture({wrongStatus:true})]){

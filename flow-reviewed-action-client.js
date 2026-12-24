@@ -62,7 +62,7 @@ function createReviewedActionClient({request,getOwnerLease,isOwnerCurrent,truste
     // Best-effort cancel only while the original verified owner/installation
     // is still current. Never reuse newly active credentials after a switch.
     try{if(isOwnerCurrent(entry.lease)===true&&!entry.lease.signal?.aborted)
-      await request(ROUTE+'/'+entry.actionId+'/cancel',{method:'POST',signal:transportSignal(entry.lease,null,4000),noAuthRetry:true});}
+      await request(ROUTE+'/'+entry.actionId+'/cancel',{method:'POST',signal:transportSignal(entry.lease,null,4000),ownerLease:entry.lease,noAuthRetry:true});}
     catch{}
   }
   function reserve({tool,args,account,guard,signal}={}){
@@ -84,7 +84,7 @@ function createReviewedActionClient({request,getOwnerLease,isOwnerCurrent,truste
     let entry=null;
     try{
       const response=await request(ROUTE+'/prepare',{method:'POST',body:{clientActionId:randomUUID(),tool,arguments:args},
-        signal:transportSignal(lease,signal),noAuthRetry:true});
+        signal:transportSignal(lease,signal),ownerLease:lease,noAuthRetry:true});
       const actionId=response?.actionId,expiresAt=deadline(response?.expiresAt,now());
       if(!UUID.test(actionId??'')||!expiresAt||response.state!=='PROPOSED')return unavailable();
       entry={lease,account:String(account),guard,signal,actionId,expiresAt,consumed:false,cancelled:false};
@@ -92,12 +92,14 @@ function createReviewedActionClient({request,getOwnerLease,isOwnerCurrent,truste
       if(!reviewUrlValid(response.reviewUrl,origin,actionId)){await cancelEntry(entry);return unavailable();}
       // The local card authorizes opening the independent review UI, never
       // the mutation itself. The official browser UI shows canonical effects.
-      const opened=await openReview(response.reviewUrl,lease);
+      const canOpen=()=>current(lease,account,guard,signal)&&now()<entry.expiresAt&&!entry.cancelled;
+      if(!canOpen()){await cancelEntry(entry);return cancelled();}
+      const opened=await openReview(response.reviewUrl,lease,canOpen);
       if(opened===false){await cancelEntry(entry);return cancelled();}
       for(let i=0;i<maxPolls;i++){
         if(!current(lease,account,guard,signal)){await cancelEntry(entry);return cancelled();}
         if(now()>=expiresAt){await cancelEntry(entry);return expired();}
-        const status=await request(ROUTE+'/'+actionId+'/status',{signal:transportSignal(lease,signal),noAuthRetry:true});
+        const status=await request(ROUTE+'/'+actionId+'/status',{signal:transportSignal(lease,signal),ownerLease:lease,noAuthRetry:true});
         if(!current(lease,account,guard,signal)){await cancelEntry(entry);return cancelled();}
         if(!statusMatches(status,entry)){await cancelEntry(entry);return unavailable();}
         if(status.state==='APPROVED'){
@@ -120,7 +122,7 @@ function createReviewedActionClient({request,getOwnerLease,isOwnerCurrent,truste
     if(now()>=expiresAt){await cancelEntry(entry);return expired();}
     entry.consumed=true; // One attempt, no automatic replay even after an HTTP error.
     try{
-      const response=await request(ROUTE+'/'+actionId+'/execute',{method:'POST',signal:transportSignal(lease,signal,60_000),noAuthRetry:true});
+      const response=await request(ROUTE+'/'+actionId+'/execute',{method:'POST',signal:transportSignal(lease,signal,60_000),ownerLease:lease,noAuthRetry:true});
       if(!current(lease,account,guard,signal))return unknown();
       const final=responseOutcome(response,entry);if(final)return final;
     }catch{}
@@ -128,7 +130,7 @@ function createReviewedActionClient({request,getOwnerLease,isOwnerCurrent,truste
     // non-dispatch. A fresh exact server ledger status may reconcile it; never
     // reissue the execution call. No status read under a replacement identity.
     if(current(lease,account,guard,signal)){
-      try{const state=await request(ROUTE+'/'+actionId+'/status',{signal:transportSignal(lease,signal),noAuthRetry:true});
+      try{const state=await request(ROUTE+'/'+actionId+'/status',{signal:transportSignal(lease,signal),ownerLease:lease,noAuthRetry:true});
         if(current(lease,account,guard,signal)){const final=responseOutcome(state,entry);if(final)return final;}}
       catch{}
     }

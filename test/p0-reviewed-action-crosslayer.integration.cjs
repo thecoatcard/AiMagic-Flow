@@ -71,11 +71,12 @@ test('desktop reviewed action client against actual backend Fastify/Mongo protoc
       return new Response(result.body,{status:result.statusCode,headers:result.headers});
     };
     const transport=(apiPath,opts={})=>{
-      assert.equal(opts.noAuthRetry,true);
+      assert.equal(opts.noAuthRetry,true);assert.equal(opts.ownerLease,lease);
       return requestFlowApi({gatewayUrl:gateway,accessToken:signedToken,path:apiPath,method:opts.method,body:opts.body,signal:opts.signal,fetchImpl});
     };
     const reviewClient=createReviewedActionClient({request:transport,getOwnerLease:()=>lease,isOwnerCurrent:x=>x===lease,trustedReviewOrigin:origin,
-      openReview:async url=>{
+      openReview:async (url,ownerLease,canOpen)=>{
+        assert.equal(ownerLease,lease);assert.equal(canOpen(),true);
         const pathname=new URL(url).pathname,headers={host:rpId,'x-forwarded-proto':'https',cookie:'review=synthetic-independent'};
         const review=await app.inject({url:pathname,headers});assert.equal(review.statusCode,200);assert.match(review.body,/crosslayer-mailbox@example.invalid/);
         const challenge=review.body.match(/data-challenge="([A-Za-z0-9_-]+)"/)?.[1];assert.ok(challenge);
