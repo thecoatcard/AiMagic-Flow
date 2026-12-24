@@ -259,6 +259,8 @@ if(!process.versions.electron){
     authoredFlow.replace('<g transform="translate(28, 56)">','<g transform="scale(4)"><g transform="scale(4)">').replace('</g>','</g></g>'),
     // Excessive marker-mid amplification on a huge polyline (40 vertices > 32).
     authoredFlow.replace('</svg>',`<polyline points="${hugeMidPts}" fill="none" stroke="#000" marker-mid="url(#arrow)"/></svg>`),
+    // Implicit-lineto <path> with 40 vertices (> 32) using only M and L commands.
+    authoredFlow.replace('</svg>',`<path d="M0 0 L ${hugeMidPts}" fill="none" stroke="#000" marker-mid="url(#arrow)"/></svg>`),
   ];
   await render(badAuthored.map(c=>fence('flow-svg',c)).join('\n\n'));
   assert.equal(await run("document.querySelectorAll('#out .flow-diagram-card').length"),0,'unsafe marker/transform rejected');

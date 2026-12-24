@@ -79,11 +79,20 @@ function transformScale(s){
   }
   return {x,y};
 }
+const PATH_ARITY={m:2,l:2,t:2,h:1,v:1,s:4,q:4,c:6,a:7,z:0};
 function markerMidVertexCount(node){
   const tag=node.localName;
   if(tag==='path'){
     const d=node.getAttribute('d')||'';
-    return (d.match(/[MmLlHhVvCcSsQqTtAaZz]/g)||[]).length;
+    let count=0;
+    for(const seg of d.matchAll(/([MmLlHhVvCcSsQqTtAaZz])([^MmLlHhVvCcSsQqTtAaZz]*)/g)){
+      const arity=PATH_ARITY[seg[1].toLowerCase()];
+      if(!arity)continue;
+      const nums=seg[2].match(NUM_IN)||[];
+      if(!nums.length)continue;
+      count+=Math.ceil(nums.length/arity);
+    }
+    return count;
   }
   if(tag==='polyline'||tag==='polygon'){
     const pts=node.getAttribute('points')||'';
