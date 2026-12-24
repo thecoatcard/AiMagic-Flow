@@ -51,8 +51,10 @@ test('missing capabilities are honestly disclosed when the provider returns only
  const fallback=structuredClone(plan);delete fallback.sheets[0].conditionalFormats;delete fallback.sheets[1].formulas;delete fallback.sheets[1].charts;
  fallback.sheets[1].rows=[['Done',4],['In progress',4],['Pending',4],['Total',12],['Completion rate',1/3]];
  const p=a.parsePlan(a.annotateArtifactLimitations(JSON.stringify(fallback),'xlsx',excelPrompt),'xlsx');
- assert.deepEqual(p.sheets.at(-1).rows.map(r=>r[0]),['Live Excel formulas','Embedded native chart','Native conditional formatting']);
+ assert.equal(p.sheets.length,2);
+ assert.deepEqual(p.sheets.at(-1).supplements[0].rows.map(r=>r[0]),['Live Excel formulas','Embedded native chart','Native conditional formatting']);
  const book=new XLSX.Workbook();await book.xlsx.load(await a.renderBuffer(p,'xlsx'));
+ assert.equal(book.worksheets.length,2);assert.equal(book.getWorksheet('Dashboard').getCell('D1').value,'Export limitations');
  assert.equal(book.getWorksheet('Dashboard').getCell('B2').value,4);
  assert.equal(book.getWorksheet('Dashboard').getCell('B2').formula,undefined);
 });

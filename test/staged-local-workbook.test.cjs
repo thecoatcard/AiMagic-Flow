@@ -27,16 +27,22 @@ function gatewayFixture(payload,check){
   return{ok:true,status:200,body:stream};
  }});
 }
-async function verifyNative(store,result){
+async function verifyNative(store,result,exact=false){
  const {bytes}=await store.read(result.card.id),book=new ExcelJS.Workbook();await book.xlsx.load(bytes);
  assert.ok(book.getWorksheet('Inputs'));const comparison=book.getWorksheet('Comparison');
  assert.equal(comparison.getCell('B6').value,164.10);assert.equal(comparison.getCell('C6').value,309.60);
  assert.equal(comparison.getCell('B7').value,1969.20);assert.equal(comparison.getCell('C7').value,3715.20);
  assert.equal(comparison.getCell('C8').value,88.67);
  assert.equal(comparison.getCell('C6').formula,undefined,'literal values are not live formulas');
- const disclosure=book.getWorksheet('Export limitations');
- assert.match(disclosure.getCell('B2').value,/static numeric cells/);
- assert.match(disclosure.getCell('B3').value,/no embedded Excel chart/);
+ if(exact){
+  assert.equal(book.worksheets.length,2);assert.equal(comparison.getCell('E1').value,'Retrieved sources');assert.equal(comparison.getCell('E6').value,'Export limitations');
+  assert.match(comparison.getCell('F8').value,/static numeric cells/);
+  assert.match(comparison.getCell('F9').value,/no embedded Excel chart/);
+ }else{
+  const disclosure=book.getWorksheet('Export limitations');
+  assert.match(disclosure.getCell('B2').value,/static numeric cells/);
+  assert.match(disclosure.getCell('B3').value,/no embedded Excel chart/);
+ }
  const zip=await JSZip.loadAsync(bytes);assert.ok(!Object.keys(zip.files).some(x=>/^xl\/charts\//.test(x)));
 }
 test('exact staged calculation preserves original hypothetical inputs, creates real native XLSX and discloses unsupported formulas/chart',async()=>{
@@ -58,7 +64,7 @@ test('no-search prior-answer workbook receives only the real calculations and re
   const request=JSON.parse(body.input.text);assert.equal(request.sourceData.length,1);assert.equal(request.sourceData[0].text,priorText);
   assert.doesNotMatch(JSON.stringify(request.sourceData),/1500|2200/);assert.deepEqual(body.input.history||[],[]);
  })});
- await verifyNative(store,result);
+ await verifyNative(store,result,true);
  const bad=structuredClone(grounded);bad.sheets[1].rows[4]=['Monthly total',1500,2200];
  assert.throws(()=>a.validateExactHistoryWorkbook(JSON.stringify(bad),second,evidence),{code:'FLOW_ARTIFACT_EVIDENCE_INVALID'});
 });

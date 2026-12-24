@@ -40,14 +40,18 @@ function drawingAnchor(chart,id,idx){
  '<xdr:ext cx="6750000" cy="4250000"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="'+id+'" name="Flow Chart '+id+'"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="'+C+'"><c:chart xmlns:c="'+C+'" xmlns:r="'+R+'" r:id="rId'+id+'"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>';
 }
 const relationship=(id,type,target)=>'<Relationship Id="'+id+'" Type="'+R+'/'+type+'" Target="'+target+'"/>';
-const overrides=(path,type)=>'<Override PartName="/'+path+'" ContentType="application/vnd.openxmlformats-officedocument.drawingml.'+type+'+xml"/>';
+// OPC assigns different fixed media types to the spreadsheet drawing and
+// chart parts. They do not share the same drawingml prefix. Excel validates
+// this even when an XML reader can follow a relationship and parse the chart.
+const PART_TYPES=Object.freeze({drawing:'application/vnd.openxmlformats-officedocument.drawing+xml',chart:'application/vnd.openxmlformats-officedocument.drawingml.chart+xml'});
+const overrides=(path,type)=>'<Override PartName="/'+path+'" ContentType="'+PART_TYPES[type]+'"/>';
 async function attachNativeCharts(buffer,charts){
  if(!charts.length)return buffer;
  const zip=await JSZip.loadAsync(buffer),grouped=new Map();
  if(charts.length>6)throw Error('Too many workbook charts.');
  for(let i=0;i<charts.length;i++){const chart=charts[i],list=grouped.get(chart.sheetIndex)||[];list.push({chart,id:i+1});grouped.set(chart.sheetIndex,list);}
  let types=await zip.file('[Content_Types].xml')?.async('string');
- if(!types||!types.endsWith('</Types>')||/drawingml\.(?:chart|drawing)\+xml/.test(types))throw Error('Unexpected workbook chart container.');
+ if(!types||!types.endsWith('</Types>')||/application\/vnd\.openxmlformats-officedocument\.drawing(?:ml\.(?:chart|drawing))?\+xml/.test(types))throw Error('Unexpected workbook chart container.');
  let additions='';
  for(const [index,items] of grouped){
   const worksheet='xl/worksheets/sheet'+index+'.xml',sheetRels='xl/worksheets/_rels/sheet'+index+'.xml.rels';
