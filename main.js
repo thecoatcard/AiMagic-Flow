@@ -2279,7 +2279,24 @@ app.whenReady().then(() => {
     catch(error){return {ok:false,error:'Protected history is unavailable or changed. Existing data was preserved.',code:error?.code==='FLOW_HISTORY_CONFLICT'?'conflict':'unavailable'};}
   };
   ipcMain.handle('history:chat-list',(e,options,revision)=>historyCall(e,revision,lease=>historyStore.list(lease,options)));
-  ipcMain.handle('history:chat-page',(e,id,options,revision)=>historyCall(e,revision,lease=>historyStore.page(lease,id,options)));
+  ipcMain.handle('history:chat-page',(e,id,options,revision)=>historyCall(e,revision,lease=>{
+    const page=historyStore.page(lease,id,options);if(!page)return page;
+    // Read-only overlay, never a renderer-authoritative conversation mutation.
+    const messages=page.messages.map(message=>{
+      if(message.role!=='user'||message.run?.state!=='running'||!message.run.assistantMessageId)return message;
+      const partial=protectedHostWorkflow.readPartial({lease,chatId:id,runId:message.run.id,userMessageId:message.id,assistantMessageId:message.run.assistantMessageId});
+      return partial?{...message,run:{...message.run,partialPreview:partial.text,partialTruncated:partial.truncated}}:message;
+    });
+    const request=options?.terminal;let terminal;
+    if(request&&typeof request==='object'){
+      const user=historyStore.input(lease,id,request.userMessageId,request.runId,request.assistantMessageId);
+      if(user?.run?.state&&user.run.state!=='running'){
+        const [assistant]=historyStore.select({ownerLease:lease,conversationId:id,sourceIds:[request.assistantMessageId],limit:1});
+        if(assistant?.role==='model'&&assistant.messageId===request.assistantMessageId)terminal={id:assistant.messageId,userMessageId:user.id,runId:user.run.id,state:user.run.state,text:assistant.text};
+      }
+    }
+    return {...page,messages,...(terminal&&{terminal})};
+  }));
   ipcMain.handle('history:chat-prepare',(e,request,revision)=>historyCall(e,revision,lease=>preparedChat.prepare(lease,request)));
   ipcMain.handle('history:chat-recover',async(e,request,revision)=>{
     if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(revision)||hasActiveRun({generation:sessionGuard.current()})||!request||typeof request!=='object')return {ok:false};

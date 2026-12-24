@@ -9,6 +9,7 @@ const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const unavailable=()=>Object.assign(Error('Protected request could not be verified. No new request was started.'),{code:'WORKFLOW_UNVERIFIED'});
 const isTerminal=channel=>channel==='chat:done'||channel==='chat:error';
 const inputDigest=(row,preparedDigest)=>digest({text:row.text,attachmentCount:row.attachmentCount??0,attachments:row.attachments??[],visualRepair:row.visualRepair===true,...(preparedDigest&&{preparedDigest})});
+const PARTIAL_BYTES=12*1024;
 const UNKNOWN={message:'The request outcome or saved result could not be verified. No new work was started automatically.',retrySafe:false};
 function recoverableFrames(record,status){
  const frames=record?.frames,proof=status?.output_proof;
@@ -20,8 +21,33 @@ function recoverableFrames(record,status){
 }
 const localReceipt=(runId,step,value)=>({kind:'verification',id:runId+'-'+step.id,digest:digest({step:step.id,output:digest(value)}),bytes:0});
 const isLocalVerify=step=>step.kind==='local_verify'&&['verify-terminal','verify-artifacts'].includes(step.id);
+function boundedPrefix(before,chunk){
+ if(typeof chunk!=='string'||!chunk)return {text:before.text,truncated:before.truncated};
+ if(before.truncated)return before;
+ let text=before.text,left=PARTIAL_BYTES-Buffer.byteLength(text,'utf8');
+ for(const char of chunk){const size=Buffer.byteLength(char,'utf8');if(size>left)return {text,truncated:true};text+=char;left-=size;}
+ return {text,truncated:false};
+}
+const sourceRef=r=>({sourceKind:r.sourceKind,sourceId:r.sourceId,conversationId:r.conversationId,messageId:r.messageId,ownerAccountId:r.ownerAccountId,sourceRevision:r.sourceRevision,consentRevision:r.consentRevision,deleteEpoch:r.deleteEpoch,role:r.role});
+const verifiedSources=s=>Array.isArray(s)&&s.some(item=>{try{const url=new URL(item?.url);return ['https:','http:'].includes(url.protocol)&&!url.username&&!url.password;}catch{return false;}});
 const abortError=()=>Object.assign(Error('Protected request scope changed.'),{name:'AbortError'});
 function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifact,verifyArtifactCurrent=()=>false,runRuntime,stream,lookupStatus,recoverText,requirePrepared=false}){
+ function readPartial({lease,chatId,runId,userMessageId,assistantMessageId}){
+  try{
+   session.requireCurrent(lease);
+   const row=historyStore.input(lease,chatId,userMessageId,runId,assistantMessageId);
+   if(!row||row.run?.state!=='running'||historyStore.isTombstoned(lease,runId,chatId))return null;
+   const vault=privateWorkflows.bind(lease),saved=privateWorkflows.workflowStore.load(lease,runId)?.value,prepared=vault.get('workflow-output',runId+'-input');
+   if(requirePrepared&&(!prepared||prepared.runId!==runId||prepared.chatId!==chatId||prepared.userMessageId!==userMessageId||prepared.assistantMessageId!==assistantMessageId||prepared.installationId!==lease.installationId||prepared.promptDigest!==digest(row.text)))return null;
+   if(prepared){const {bindingDigest,...meta}=prepared;if(digest(meta)!==bindingDigest)return null;}
+   const requestDigest=inputDigest(row,prepared?.bindingDigest);
+   if(!saved||saved.chatId!==chatId||saved.userMessageId!==userMessageId||saved.assistantMessageId!==assistantMessageId||saved.owner?.issuer!==lease.issuer||saved.owner?.accountId!==lease.accountId||saved.owner?.installationId!==lease.installationId||saved.requestDigest!==requestDigest||!saved.steps?.['host-request']?.attempt)return null;
+   const part=vault.get('workflow-output',runId+'-partial');
+   if(!part||part.version!==1||part.runId!==runId||part.chatId!==chatId||part.userMessageId!==userMessageId||part.assistantMessageId!==assistantMessageId||part.installationId!==lease.installationId||part.requestDigest!==requestDigest||part.contextDigest!==(saved.contextRef?.digest??null)||typeof part.text!=='string'||!part.text||Buffer.byteLength(part.text)>PARTIAL_BYTES||typeof part.truncated!=='boolean'||part.textDigest!==digest(part.text)||!Array.isArray(part.refs)||part.refs.length>20||Boolean(saved.contextRef)!==Boolean(part.refs.length))return null;
+   if(!historyStore.validate({ownerLease:lease,refs:part.refs})||!session.isCurrent(lease)||historyStore.isTombstoned(lease,runId,chatId))return null;
+   return {text:part.text,truncated:part.truncated};
+  }catch{return null;}
+ }
  function artifactsCurrent(lease,value){
   try{return session.isCurrent(lease)&&Array.isArray(value?.fileIds)&&Array.isArray(value.artifactProofs)&&value.fileIds.length===value.artifactProofs.length&&value.fileIds.every((id,index)=>value.artifactProofs[index]?.id===id&&verifyArtifactCurrent(lease,id,value.artifactProofs[index])===true);}catch{return false;}
  }
@@ -56,13 +82,20 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
   const contextInput={ownerLease:lease,runId,contextRef:selectedContextRef,signal};
   let current=scopeGuard;
   let terminal=null, fileIds=[],sources,quote,artifactRecovery;
-  let chunks='',attemptRecord=null,routeProof=false,streamCount=0;
+  let partial={text:'',truncated:false},attemptRecord=null,routeProof=false,streamCount=0;
+  const partialKey=runId+'-partial',refs=recent.map(sourceRef);
   const kind=pureModel&&!contextRef&&!recent.length?'model':'host_workflow';
   const outputKey=runId+'-terminal';
   function terminalPayload(){
    if(!terminal)return null;
-   const text=terminal.channel==='chat:done'?(typeof terminal.value==='string'?terminal.value:''):(typeof terminal.value==='string'?terminal.value:terminal.value?.message||UNKNOWN.message);
-   return {version:1,runId,userMessageId,assistantMessageId,installationId:lease.installationId,terminalState:terminal.channel==='chat:done'?(terminal.value===null?'stopped':'completed'):'unknown',text,fileIds,...(sources&&{sources}),...(quote&&{quote}),...(artifactRecovery&&{artifactRecovery})};
+   let text=terminal.channel==='chat:done'?(typeof terminal.value==='string'?terminal.value:''):(typeof terminal.value==='string'?terminal.value:terminal.value?.message||UNKNOWN.message);
+   let terminalState=terminal.channel==='chat:done'?(terminal.value===null?'stopped':'completed'):'unknown';
+   if(terminalState==='completed'&&!text.trim()){
+    if(fileIds.length)text='Downloadable file is ready.';
+    else if(verifiedSources(sources))text='Retrieved sources.';
+    else terminalState='unknown';
+   }
+   return {version:1,runId,userMessageId,assistantMessageId,installationId:lease.installationId,terminalState,text,fileIds,...(sources&&{sources}),...(quote&&{quote}),...(artifactRecovery&&{artifactRecovery})};
   }
   const readOutput=()=>vault.get('workflow-output',outputKey);
   const receiptFor=value=>({kind:kind==='model'?'model':'verification',id:runId,digest:digest(value),bytes:Buffer.byteLength(JSON.stringify(value))});
@@ -112,7 +145,17 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
     const observe=(channel,value)=>{
      if(!current()||terminal)return;
      if(isTerminal(channel)){terminal={channel,value};return;}
-     if(channel==='chat:chunk')chunks=(chunks+String(value)).slice(0,60000);
+     if(channel==='chat:chunk'){
+      if(typeof value!=='string'||!value)return;
+      const next=boundedPrefix(partial,value);
+      if(next.text!==partial.text||next.truncated!==partial.truncated){
+       // Persist the exact prefix before showing the newly received chunk.
+       // After the fixed bound, retain a truthful truncation marker.
+       if(!current())throw abortError();
+       vault.put('workflow-output',partialKey,{version:1,runId,chatId,userMessageId,assistantMessageId,installationId:lease.installationId,requestDigest:requestHash,contextDigest:contextRef?.digest??null,refs,text:next.text,textDigest:digest(next.text),truncated:next.truncated});
+       partial=next;
+      }
+     }
      if(channel==='chat:file'){if(!value?.id)throw unavailable();if(!fileIds.includes(value.id))fileIds.push(value.id);return;}
      if(channel==='chat:sources'){sources=value;return;}
      if(channel==='chat:quote'){quote=value;return;}
@@ -153,17 +196,23 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
    const cards=[];if(result){for(const [index,id] of result.fileIds.entries()){const verified=await verifyArtifact(lease,id,result.artifactProofs?.[index]);if(!verified?.card||!result.artifactProofs?.[index]){result=null;break;}cards.push(verified.card);}}
    if(result&&(!scopeGuard()||selectedContextRef&&!scoped.isCurrent(contextInput)||!artifactsCurrent(lease,result)))result=null;
    if(!inputCurrent())return;
+   let incomplete=null;
    if(!result){
     const stopped=state.state==='cancelled';
-    result={terminalState:stopped?'stopped':'unknown',text:stopped?'':UNKNOWN.message,fileIds:[]};
+    incomplete=readPartial({lease,chatId,runId,userMessageId,assistantMessageId});
+    const status=stopped?'Stopped.':UNKNOWN.message;
+    const label=incomplete?.truncated?'Partial response, saved prefix only; the rest was not retained.':'Partial response, not confirmed complete.';
+    const text=incomplete?incomplete.text+'\n\n'+label+'\n'+status:status;
+    result={terminalState:stopped?'stopped':'unknown',text,fileIds:[]};
    }
+   if(!inputCurrent())return;
    historyStore.projectTerminal(lease,{chatId,runId,userMessageId,assistantMessageId,seq:state.seq,...result});
    if(!session.isCurrent(lease)||historyStore.isTombstoned(lease,runId,chatId))return;
    if(result.terminalState==='completed'){
     for(const card of cards)emit('chat:file',card);
     if(result.sources)emit('chat:sources',result.sources);if(result.quote)emit('chat:quote',result.quote);if(result.artifactRecovery)emit('chat:artifact-recovery',result.artifactRecovery);
     emit('chat:done',result.text);
-   }else if(result.terminalState==='stopped')emit('chat:done',null);else emit('chat:error',UNKNOWN);
+   }else if(result.terminalState==='stopped')emit('chat:done',null);else emit('chat:error',{...UNKNOWN,terminalText:result.text,partialText:incomplete?.text??'',partialTruncated:incomplete?.truncated===true});
   }finally{scoped.clear();}
  }
  async function resume({lease,chatId,runId,userMessageId,assistantMessageId,signal}){
@@ -202,7 +251,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
     try{
      const status=await lookupStatus({signal,idempotencyKey:attempt.key,payloadDigest:attempt.payloadDigest,requestId:attempt.requestId,isCurrent:current});
      const recovered=recoverText({requestId:attempt.requestId,status,frames:recoverableFrames(local,status)});
-     if(!current()||!recovered||Buffer.byteLength(recovered.text)>56*1024)return {status:'unknown'};
+     if(!current()||!recovered||!recovered.text.trim()||Buffer.byteLength(recovered.text)>56*1024)return {status:'unknown'};
      const value={version:1,runId,userMessageId,assistantMessageId,installationId:lease.installationId,terminalState:'completed',text:recovered.text,fileIds:[],artifactProofs:[]};
      vault.put('workflow-output',key,value);
      return {status:'verified_receipt',receipt:{kind:step.kind==='model'?'model':'verification',id:runId,digest:digest(value),bytes:Buffer.byteLength(JSON.stringify(value))}};
@@ -216,6 +265,6 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
    return session.isCurrent(lease)&&!historyStore.isTombstoned(lease,runId,chatId)?{state:'completed'}:{state:'unavailable'};
   }catch{return {state:'unavailable'};}
  }
- run.resume=resume;return Object.freeze(run);
+ run.resume=resume;run.readPartial=readPartial;return Object.freeze(run);
 }
 module.exports={createHostWorkflow};

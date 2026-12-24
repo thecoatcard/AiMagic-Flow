@@ -780,10 +780,17 @@ async function savePendingHistory(run) {
 }
 async function refreshMainProjection(run){
  const conversation=conversations.find(c=>c.id===run.id),owner=run.owner,revision=acctSession?.privateStorageRevision;if(!conversation||!historyCurrent(owner,revision))return false;
- try{const result=await window.api.historyPage(revision,run.id,{offset:0,limit:1});if(!historyCurrent(owner,revision)||!result?.ok||!result.value)throw Error('Projection unavailable.');
+ try{
+ const exact=run.entry?.id&&run.entry?.run?.id&&run.assistantMessageId?{userMessageId:run.entry.id,runId:run.entry.run.id,assistantMessageId:run.assistantMessageId}:null;
+ const result=await window.api.historyPage(revision,run.id,{offset:0,limit:1,...(exact&&{terminal:exact})});if(!historyCurrent(owner,revision)||!result?.ok||!result.value)throw Error('Projection unavailable.');
  const writer=historyWriter(conversation);writer.revision=result.value.revision;conversation.revision=writer.revision;conversation.updatedAt=result.value.updatedAt;
- // Main owns terminal bytes and stable IDs. Transient render cache is not a
- // durable source and cannot change the committed projection.
+ // Main owns terminal bytes and stable IDs. Refresh the exact confirmed
+ // text/state rather than replacing it with a transient streaming buffer.
+ const terminal=result.value.terminal;
+ if(exact&&terminal?.id===exact.assistantMessageId&&terminal.userMessageId===exact.userMessageId&&terminal.runId===exact.runId&&typeof terminal.text==='string'){
+   const assistant=run.history.find(row=>row.id===exact.assistantMessageId);if(assistant)assistant.text=terminal.text;
+   run.entry.run.state=terminal.state;delete run.entry.run.partialPreview;delete run.entry.run.partialTruncated;
+ }
  conversation.messages=run.history.slice();return true;
  }catch{reportHistoryError('Protected run history could not be confirmed.');return false;}
 }
@@ -1553,7 +1560,7 @@ function appendRunMetadata(bubble,message,reopened=true) {
   }
   if(state==='interrupted'&&typeof message.run.partialPreview==='string'&&message.run.partialPreview){
     const d=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');
-    summary.textContent='Partial reply before interruption';pre.textContent=message.run.partialPreview.slice(0,12000);d.append(summary,pre);bubble.append(d);
+    summary.textContent=message.run.partialTruncated?'Partial reply before interruption (saved prefix only)':'Partial reply before interruption';pre.textContent=message.run.partialPreview;d.append(summary,pre);bubble.append(d);
   }
 }
 async function openConversation(id) {
@@ -1816,6 +1823,8 @@ async function chatStreamDone(fullText) {
   }
   run.history.push({id:run.assistantMessageId||newHistoryId(),role:'model',text:resultText,...(artifactRecovery?{artifactRecovery}:{}),...(completedFiles.length?{fileIds:completedFiles.map(f=>f.id)}:{}),sources:chatStreamSources,quote:chatStreamQuote,...(activity?{activity}:{})});
   await refreshMainProjection(run);
+  if(pendingChat!==run||run.owner!==historyOwner)return;
+  if(visible&&chatStreamEl&&!completed){const saved=run.history.at(-1)?.text;if(saved&&saved!==resultText)paintChatMarkdown(chatStreamEl,saved);}
   if(completed)queueConversationTitle(conversations.find(c=>c.id===run.id));
   deletePendingRun(run.id);chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
   setStreamingState(pendingChats.size>0);renderChatHistory();
@@ -1834,17 +1843,19 @@ async function chatStreamError(value) {
   if(run.entry.visualRepair)settleVisualRegeneration(run,'failed');
   // Keep the original prompt and a truthful terminal state, even when the user
   // has left the conversation. Never restore a retry into another chat.
-  const resultText=chatStreamBuffer?chatStreamBuffer+'\n\n'+message:message;
+  const partialText=typeof value?.partialText==='string'?value.partialText:chatStreamBuffer;
+  const resultText=typeof value?.terminalText==='string'?value.terminalText:partialText?partialText+'\n\n'+message:message;
   run.history.push({id:run.assistantMessageId||newHistoryId(),role:'model',text:resultText,...(activity?{activity}:{})});
   await refreshMainProjection(run);
+  if(pendingChat!==run||run.owner!==historyOwner)return;
   const inputEl=$('aiMagic-chat-input');
   if(visible&&retrySafe&&inputEl&&chatLastPrompt&&!inputEl.value.trim()){
     inputEl.value=resumeSafe&&!chatLastHadFiles?'Continue':chatLastPrompt;resizeChatInput();
     message=resumeSafe&&!chatLastHadFiles?`${message} Press Enter to continue the partial answer.`:chatLastHadFiles?`${message} Reattach your files before retrying.`:`${message} Your message is back in the box, press Enter to try again.`;
   }
   if(visible&&chatStreamEl){
-    paintChatMarkdown(chatStreamEl,chatStreamBuffer);
-    const error=document.createElement('div');error.className='aiMagic-error';error.textContent=message;chatStreamEl.append(error);
+    paintChatMarkdown(chatStreamEl,partialText);
+    const error=document.createElement('div');error.className='aiMagic-error';error.textContent=(partialText?(value?.partialTruncated?'Partial response saved, prefix only. ':'Partial response, not confirmed complete. '):'')+message;chatStreamEl.append(error);
     appendChatQuote(chatStreamEl,chatStreamQuote);appendChatSources(chatStreamEl,chatStreamSources);
   }
   deletePendingRun(run.id);chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];

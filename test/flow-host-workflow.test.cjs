@@ -133,3 +133,65 @@ test('same-owner first native receipt invalidated during final second receipt ve
  await run(f.args);assert.equal(raceObserved,true);assert.equal(f.events.at(-1)[0],'chat:error');assert.ok(!f.events.some(([channel])=>channel==='chat:file'));assert.equal(f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).fileIds,undefined);
  assert.equal(f.historyStore.input(f.lease,f.args.chatId,f.args.userMessageId,f.args.runId,f.args.assistantMessageId).run.state,'unknown');
 });
+test('interrupted host output preserves actual received partial bytes durably and never claims completed',async t=>{
+ const f=fixture(t);const run=f.make(async(_req,host)=>{host.emit('chat:chunk','First partial');host.emit('chat:chunk',' segment');host.emit('chat:error',{message:'Provider disconnected',retrySafe:false});});
+ await run(f.args);
+ const terminal=f.historyStore.read(f.lease,f.args.chatId).messages.at(-1);
+ assert.match(terminal.text,/First partial segment/);assert.match(terminal.text,/partial/i);
+ assert.equal(f.historyStore.input(f.lease,f.args.chatId,f.args.userMessageId,f.args.runId,f.args.assistantMessageId).run.state,'unknown');
+ assert.equal(f.privateWorkflows.bind(f.lease).get('workflow-output',f.args.runId+'-partial')?.text,'First partial segment');
+});
+test('empty done is not a completed receipt, artifact/source-only completion has authoritative fallback',async t=>{
+ const f=fixture(t);await f.make(async(_req,host)=>host.emit('chat:done',''))(f.args);
+ assert.equal(f.historyStore.input(f.lease,f.args.chatId,f.args.userMessageId,f.args.runId,f.args.assistantMessageId).run.state,'unknown');
+ const source=fixture(t);await source.make(async(_req,host)=>{host.emit('chat:sources',[{title:'Source',url:'https://fixture.invalid/article'}]);host.emit('chat:done','');})(source.args);
+ assert.equal(source.historyStore.read(source.lease,source.args.chatId).messages.at(-1).text,'Retrieved sources.');
+ const file=fixture(t),id=randomUUID(),proof={id,sha256:'a'.repeat(64),planDigest:'b'.repeat(64),manifestDigest:'c'.repeat(64)};
+ await file.make(async(_req,host)=>{host.emit('chat:file',{id});host.emit('chat:done','');},{verifyArtifact:async()=>({card:{id},proof}),verifyArtifactCurrent:(_lease,actual,p)=>actual===id&&JSON.stringify(p)===JSON.stringify(proof)})(file.args);
+ assert.equal(file.historyStore.read(file.lease,file.args.chatId).messages.at(-1).text,'Downloadable file is ready.');
+});
+test('Stop retains bounded original received prefix without committing a completed answer or revealing late chunks',async t=>{
+ const f=fixture(t),entered=delay(),release=delay();
+ const content='é'.repeat(6500);
+ const run=f.make(async(_req,host)=>{host.emit('chat:chunk',content);entered.resolve();await release.promise;host.emit('chat:chunk','LATE');host.emit('chat:done','NOT CONFIRMED');});
+ const task=run(f.args);await entered.promise;f.controller.abort();release.resolve();await task;
+ const row=f.historyStore.read(f.lease,f.args.chatId).messages.at(-1),part=f.privateWorkflows.bind(f.lease).get('workflow-output',f.args.runId+'-partial');
+ assert.equal(part.text,'é'.repeat(6144));assert.equal(part.truncated,true);assert.equal(Buffer.byteLength(part.text),12288);assert.match(row.text,/saved prefix only/);assert.ok(!row.text.includes('LATE'));assert.ok(!row.text.includes('NOT CONFIRMED'));
+ assert.notEqual(f.historyStore.input(f.lease,f.args.chatId,f.args.userMessageId,f.args.runId,f.args.assistantMessageId).run.state,'completed');
+});
+test('reopen restores exact original partial under new verified same-account epoch, refuses foreign owner, deleted history or corrupt prefix',async t=>{
+ const f=fixture(t);const proxy={...f.historyStore,projectTerminal:()=>{throw Error('simulated crash before projection');}};
+ const run=f.make(async(_req,host)=>{host.emit('chat:chunk','Saved after actual receipt');host.emit('chat:error',{message:'interrupted'});},{historyStore:proxy});
+ await assert.rejects(run(f.args));assert.deepEqual(run.readPartial(f.args),{text:'Saved after actual receipt',truncated:false});
+ const b=f.switch('account-B');assert.equal(run.readPartial({...f.args,lease:b}),null);
+ const a=f.switch('account-A');assert.deepEqual(run.readPartial({...f.args,lease:a}),{text:'Saved after actual receipt',truncated:false});
+ const vault=f.privateWorkflows.bind(a),key=f.args.runId+'-partial',record=vault.get('workflow-output',key);vault.put('workflow-output',key,{...record,text:'Corrupt replacement'});
+ assert.equal(run.readPartial({...f.args,lease:a}),null);vault.put('workflow-output',key,record);
+ f.historyStore.commit(a,{chatId:f.args.chatId,opId:randomUUID(),expectedRevision:1,delete:true});
+ assert.equal(run.readPartial({...f.args,lease:a}),null);
+});
+test('context-derived partial is available only while the original source revisions remain current',async t=>{
+ const priorId=randomUUID(),priorRunId=randomUUID(),f=fixture(t,{prompt:'continue',prior:[{id:priorId,role:'user',text:'prior source',run:{id:priorRunId,state:'running',seq:1}}]});
+ const proxy={...f.historyStore,projectTerminal:()=>{throw Error('simulated crash');}};
+ const run=f.make(async(_req,host)=>{host.emit('chat:chunk','Context-derived prefix');host.emit('chat:error',{message:'interrupted'});},{historyStore:proxy});
+ await assert.rejects(run(f.args));assert.deepEqual(run.readPartial(f.args),{text:'Context-derived prefix',truncated:false});
+ f.historyStore.commit(f.lease,{chatId:f.args.chatId,opId:randomUUID(),expectedRevision:1,messages:[{id:priorId,role:'user',text:'prior source',run:{id:priorRunId,state:'completed',seq:2}}]});
+ assert.equal(run.readPartial(f.args),null);
+});
+test('actual main history page exposes protected running partial read-only and exact terminal text, never commits renderer partial',async t=>{
+ const f=fixture(t);const proxy={...f.historyStore,projectTerminal:()=>{throw Error('simulated crash');}};
+ const run=f.make(async(_req,host)=>{host.emit('chat:chunk','Main-only saved prefix');host.emit('chat:error',{message:'interrupted'});},{historyStore:proxy});
+ await assert.rejects(run(f.args));
+ const vm=require('node:vm'),main=fs.readFileSync(require.resolve('../main.js'),'utf8'),handlers={},trusted={};
+ const source=main.slice(main.indexOf('  const historyCall='),main.indexOf('  const privateArtifactCall='));
+ vm.runInNewContext(source,{ipcMain:{handle:(name,fn)=>handlers[name]=fn},fromMainWindow:e=>e===trusted,engineOwnerSession:f.session,historyStore:f.historyStore,protectedHostWorkflow:run,activeRuns:new Map(),sessionGuard:{current:()=>1},abortRun:()=>{}});
+ const page=handlers['history:chat-page'](trusted,f.args.chatId,{offset:0,limit:10},f.lease.epoch);
+ assert.equal(page.ok,true);assert.equal(page.value.messages[0].run.partialPreview,'Main-only saved prefix');
+ assert.equal(f.historyStore.read(f.lease,f.args.chatId).messages[0].run.partialPreview,undefined);
+ assert.equal(handlers['history:chat-page'](trusted,f.args.chatId,{},f.lease.epoch+1).ok,false);
+ const forbidden=handlers['history:chat-commit'](trusted,{chatId:f.args.chatId,opId:randomUUID(),expectedRevision:1,messages:[{...page.value.messages[0],run:{...page.value.messages[0].run,partialPreview:'forged'}}]},f.lease.epoch);
+ assert.equal(forbidden.ok,false);
+ f.historyStore.projectTerminal(f.lease,{chatId:f.args.chatId,runId:f.args.runId,userMessageId:f.args.userMessageId,assistantMessageId:f.args.assistantMessageId,seq:99,terminalState:'unknown',text:'Main-only saved prefix\n\nPartial response, not confirmed complete.'});
+ const final=handlers['history:chat-page'](trusted,f.args.chatId,{offset:0,limit:1,terminal:{userMessageId:f.args.userMessageId,runId:f.args.runId,assistantMessageId:f.args.assistantMessageId}},f.lease.epoch);
+ assert.equal(final.value.terminal.state,'unknown');assert.equal(final.value.terminal.text,'Main-only saved prefix\n\nPartial response, not confirmed complete.');
+});
