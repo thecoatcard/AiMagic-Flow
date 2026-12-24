@@ -21,14 +21,13 @@ function setup(over = {}) {
       const slugs = query.get('slugs')?.split(',');
       return { items: catalog.filter((i) => (!search || i.slug.includes(search)) && (!slugs || slugs.includes(i.slug))), cursor: search || slugs ? null : 'next' };
     }
-    if (path === '/v1/composio/connect') return { redirectUrl: 'https://connect.example/auth?x=1' };
-    if (path === '/v1/composio/disconnect-confirmed') return { outcome: 'removed-confirmed-connection' };
     return {};
   };
   const apps = createFlowApps({
     request,
     getAccountKey: () => account,
     ...(over.now && { now: over.now }),
+    ...(over.connectionAttempts&&{connectionAttempts:over.connectionAttempts}),
     store: { read: (k) => disk[k] || [], write: (k, v) => { disk[k] = v; } },
   });
   return { apps, calls, disk, setAccount: (a) => { account = a; } };
@@ -40,7 +39,8 @@ test('slug and url validation', () => {
   assert.equal(safeConnectUrl('http://a.com'), '');
   assert.equal(safeConnectUrl('https://u:p@a.com'), '');
   assert.equal(safeConnectUrl('javascript:alert(1)'), '');
-  assert.ok(safeConnectUrl('https://a.com/x'));
+  assert.equal(safeConnectUrl('https://a.com/x'),'');
+  assert.ok(safeConnectUrl('https://connect.composio.dev/link/fixture'));
 });
 
 test('featured resolves only providers that exist', async () => {
@@ -66,12 +66,13 @@ test('parallel identical catalog requests are coalesced and preserve opaque curs
   assert.equal(new URL('http://x'+calls[0].path).searchParams.get('cursor'),cursor);
 });
 
-test('connect returns https url only', async () => {
-  const { apps } = setup();
-  assert.deepEqual(await apps.connect('gmail'), { url: 'https://connect.example/auth?x=1' });
-  const bad = setup({ request: async () => ({ redirectUrl: 'file:///c:/x' }) });
-  await assert.rejects(bad.apps.connect('gmail'));
+test('absent exact attempt capability fails closed, no legacy link or URL',async()=>{
+  const {apps,calls}=setup();
+  await assert.rejects(apps.connect('gmail'),{code:'COMPOSIO_CONNECTION_VERIFIER_REQUIRED'});
   await assert.rejects(apps.connect('Bad Slug!'));
+  assert.equal(calls.length,0);
+  const row=(await apps.page()).items.find(i=>i.slug==='gmail');
+  assert.equal(row.connectReady,false);
 });
 
 test('local disable does not call the server and is per account', async () => {
@@ -107,23 +108,14 @@ test('signed out blocks everything', async () => {
   assert.equal(apps.isDisabled('gmail'), false);
 });
 
-test('disconnect sends the exact catalog marker and verifies the outcome', async () => {
-  const { apps, calls } = setup();
-  const item = (await apps.page()).items.find(i => i.slug === 'gmail');
-  assert.equal(item.connectionLabel, '123456');
-  assert.equal(item.disconnectMarker, 'a'.repeat(64));
-  await apps.disconnect(item.slug, item.disconnectMarker);
-  assert.equal(calls.at(-1).path, '/v1/composio/disconnect-confirmed');
-  assert.deepEqual(calls.at(-1).body, { toolkit: 'gmail', disconnectMarker: 'a'.repeat(64) });
-});
-test('missing or stale disconnect marker never falls back to slug-only deletion', async () => {
-  const { apps, calls } = setup();
-  await assert.rejects(apps.disconnect('gmail'), /refresh/i);
-  await assert.rejects(apps.disconnect('gmail', 'invalid'), /refresh/i);
-  assert.equal(calls.length, 0);
-  const stale = setup({ request: async () => { throw Error('review required'); } });
-  await assert.rejects(stale.apps.disconnect('gmail','b'.repeat(64)), /review required/);
-  assert.deepEqual(stale.calls.map(c => c.path), ['/v1/composio/disconnect-confirmed']);
+test('marker-only disconnect unavailable even for a previously displayed exact account',async()=>{
+  const {apps,calls}=setup();
+  const item=(await apps.page()).items.find(i=>i.slug==='gmail');
+  assert.equal(item.connectionLabel,'123456');
+  assert.equal(item.disconnectMarker,null);
+  for(const marker of [undefined,'invalid','a'.repeat(64)])
+    await assert.rejects(apps.disconnect(item.slug,marker),{code:'COMPOSIO_APPROVAL_PROTOCOL_REQUIRED'});
+  assert.equal(calls.length,1); // catalogue only, never delete
 });
 
 test('temporary featured failures are not cached as missing apps', async () => {
@@ -183,16 +175,22 @@ test('featured cache is short-lived and isolated from returned object mutations'
   assert.equal(calls.length,3);
 });
 
-test('catalogue requests begun before connection mutation cannot overwrite current state',async()=>{
+test('catalogue requests begun before exact connection attempt cannot overwrite current state',async()=>{
   let resolveOld;
+  const now=Date.parse('2026-12-24T00:00:00Z'),scope={issuer:'https://aimagic.example.invalid',accountId:'a'.repeat(24),installationId:'fixture-install',epoch:1,verified:true};
+  let rows=[];const attemptId=require('node:crypto').randomUUID(),calls=[];
   const {apps}=setup({request:async(path)=>{
-    if(path.startsWith('/v1/composio/toolkits')) return new Promise(resolve=>{resolveOld=resolve;});
-    if(path==='/v1/composio/disconnect-confirmed')return {outcome:'removed-confirmed-connection'};
+    if(path.startsWith('/v1/composio/toolkits'))return new Promise(resolve=>{resolveOld=resolve;});
     throw Error('unexpected request');
-  }});
-  const old=apps.page();
-  await Promise.resolve();
-  await apps.disconnect('gmail','a'.repeat(64));
+  },connectionAttempts:{getScope:()=>scope,now:()=>now,
+    journal:{read:()=>structuredClone(rows),write:(_s,v)=>{rows=structuredClone(v)}},
+    requestForScope:async(_s,path,opts)=>{calls.push(path);return {state:'callback_ready',attemptId,expiresAt:new Date(now+600000).toISOString(),redirectUrl:'https://connect.composio.dev/link/fixture'};},
+    openTrustedUrl:async()=>true}});
+  const old=apps.page();await Promise.resolve();
+  const started=await apps.connect('gmail');
+  assert.equal(started.state,'awaiting_authorization');
+  assert.equal(calls[0],'/v1/composio/connect-attempt');
+  assert.ok(!JSON.stringify(started).includes(attemptId));
   resolveOld({items:[{slug:'gmail',connected:true}]});
   await assert.rejects(old,/catalogue changed/i);
 });

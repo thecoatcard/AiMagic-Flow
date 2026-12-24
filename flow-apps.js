@@ -5,24 +5,16 @@
 
 const FEATURED = ['gmail', 'googlecalendar', 'googledrive', 'slack', 'github', 'notion'];
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const MARKER = /^[a-f0-9]{64}$/;
+const {createFlowAppConnectAttempts,safeConnectUrl}=require('./flow-app-connect-attempt');
 
 const cleanSlug = (value) => {
   const slug = typeof value === 'string' ? value.trim().toLowerCase() : '';
   return SLUG.test(slug) ? slug : '';
 };
 
-const safeConnectUrl = (value) => {
-  try {
-    const url = new URL(String(value));
-    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
-  } catch {
-    return '';
-  }
-};
-
 const FEATURED_TTL_MS = 15_000;
-function createFlowApps({ request, getAccountKey, store, now = Date.now }) {
+function createFlowApps({ request, getAccountKey, store, now = Date.now, connectionAttempts }) {
+  const attempts=createFlowAppConnectAttempts(connectionAttempts??{});
   // Switching accounts must never show the previous account's data.
   let cacheKey = '';
   let featuredCache = null;
@@ -36,6 +28,7 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now }) {
     if (key !== cacheKey) {
       cacheKey = key;
       accountEpoch++;
+      attempts.clear();
       invalidateCatalogue();
     }
     return key;
@@ -55,7 +48,9 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now }) {
       connectionState: ['connected','disconnected','pending','unknown','no-auth'].includes(item.connectionState) ? item.connectionState : item.connected ? 'connected' : 'disconnected',
       noAuth: !!item.isNoAuth,
       disabled: disabled.has(slug),
-      disconnectMarker: item.connected === true && MARKER.test(item.disconnectMarker || '') ? item.disconnectMarker : null,
+      // Legacy marker-only deletion is unavailable under independent review.
+      disconnectMarker:null,
+      connectReady:attempts.isReady(),
       connectionLabel: item.connected === true && typeof item.accountId === 'string' && /^[a-zA-Z0-9_-]{6,128}$/.test(item.accountId) ? item.accountId.slice(-6) : null,
     };
   };
@@ -114,38 +109,43 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now }) {
     }
   }
 
+  // Only the main-process exact attempt broker may launch OAuth. The legacy
+  // main caller does not receive a URL or a truthy handle when this capability
+  // is absent. The shared IPC/renderer adapter must use the typed result.
   async function connect(slugInput) {
-    const slug = cleanSlug(slugInput);
-    if (!slug) throw new Error('Invalid app.');
-    const owner = syncAccount();
-    if (!owner) throw new Error('Sign in to AiMagic to use connected apps.');
-    const generation = accountEpoch;
+    const slug=cleanSlug(slugInput);
+    if(!slug)throw new Error('Invalid app.');
+    const owner=syncAccount();
+    if(!owner)throw new Error('Sign in to AiMagic to use connected apps.');
+    if(!attempts.isReady())throw Object.assign(new Error('Verified connected-app authorization is not available.'),{code:'COMPOSIO_CONNECTION_VERIFIER_REQUIRED'});
+    const generation=accountEpoch;
     invalidateCatalogue();
-    let res;
-    try { res = await request('/v1/composio/connect', { method: 'POST', body: { toolkit: slug } }); }
-    finally { if (owner === syncAccount() && generation === accountEpoch) invalidateCatalogue(); }
-    if (owner !== syncAccount() || generation !== accountEpoch) throw new Error('The account changed. Refresh apps.');
-    const url = safeConnectUrl(res?.redirectUrl);
-    if (!url) throw new Error('Could not start authorization for this app.');
-    return { url };
+    try{
+      const result=await attempts.connect(slug);
+      if(owner!==syncAccount()||generation!==accountEpoch||result.state==='account_changed')throw new Error('The account changed. Refresh apps.');
+      return result;
+    }finally{if(owner===syncAccount()&&generation===accountEpoch)invalidateCatalogue();}
   }
-
-  // Disconnect removes the connected account on the server for this AiMagic user, so CoatCard is affected too.
-  // The caller must have shown the account-wide warning before calling this.
-  async function disconnect(slugInput, marker) {
-    const slug = cleanSlug(slugInput);
-    if (!slug) throw new Error('Invalid app.');
-    const owner = syncAccount();
-    if (!owner) throw new Error('Sign in to AiMagic to use connected apps.');
-    if (typeof marker !== 'string' || !MARKER.test(marker)) throw new Error('Refresh apps and review this connection before disconnecting.');
-    const generation = accountEpoch;
-    invalidateCatalogue();
-    let res;
-    try { res = await request('/v1/composio/disconnect-confirmed', { method: 'POST', body: { toolkit: slug, disconnectMarker: marker } }); }
-    finally { if (owner === syncAccount() && generation === accountEpoch) invalidateCatalogue(); }
-    if (owner !== syncAccount() || generation !== accountEpoch) throw new Error('The account changed. Refresh apps.');
-    if (!['removed-confirmed-connection', 'already-disconnected'].includes(res?.outcome)) throw new Error('Could not confirm disconnection. Refresh apps.');
-    return { disconnected: true };
+  async function connectionStatus(handle){
+    const owner=syncAccount(),generation=accountEpoch;
+    const result=await attempts.status(handle);
+    if(owner!==syncAccount()||generation!==accountEpoch)return {state:'account_changed',message:'The account changed. Refresh apps.'};
+    if(['verified_active','already_connected','closed_verified'].includes(result.state))invalidateCatalogue();
+    return result;
+  }
+  function connectionAttempt(slugInput){syncAccount();const slug=cleanSlug(slugInput);return slug?attempts.current(slug):null;}
+  function cancelConnection(handle){syncAccount();return attempts.cancel(handle);}
+  async function resumeConnection(handle){
+    const owner=syncAccount(),generation=accountEpoch;
+    const result=await attempts.resume(handle);
+    if(owner!==syncAccount()||generation!==accountEpoch)return {state:'account_changed',message:'The account changed. Refresh apps.'};
+    if(['verified_active','already_connected','closed_verified'].includes(result.state))invalidateCatalogue();
+    return result;
+  }
+  // A displayed target marker is not independent human approval. Never call
+  // the old disconnect route; a separately reviewed launcher must own it.
+  async function disconnect(){
+    throw Object.assign(new Error('Disconnect requires independently verified connected-action approval.'),{code:'COMPOSIO_APPROVAL_PROTOCOL_REQUIRED'});
   }
 
   // Local only. Leaves the server connection (and CoatCard) untouched.
@@ -169,12 +169,13 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now }) {
   function clear() {
     cacheKey = '';
     accountEpoch++;
+    attempts.clear();
     invalidateCatalogue();
   }
 
   // One fresh preference read for a batch of synchronous discovery checks.
   // Mutating actions continue to recheck isDisabled before execution.
-  return { page, featured, connect, disconnect, setDisabled, isDisabled, disabledSnapshot: disabledSet, clear };
+  return { page,featured,connect,connectionStatus,connectionAttempt,cancelConnection,resumeConnection,disconnect,setDisabled,isDisabled,disabledSnapshot:disabledSet,clear };
 }
 
 module.exports = { FEATURED, cleanSlug, safeConnectUrl, createFlowApps };
