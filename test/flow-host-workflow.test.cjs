@@ -109,7 +109,7 @@ test('original run recovers missing local native verification only, preserving v
   return original.compareAndSet(lease,id,revision,value);
  }}};
  const verifyArtifact=async(_lease,id,expected)=>{assert.equal(id,artifactId);localReads++;if(expected)assert.deepEqual(expected,proof);return {card:{id},proof};};
- const run=f.make(async(_req,host)=>{runtimeCalls++;host.emit('chat:file',{id:artifactId});host.emit('chat:done','Generated file');},{privateWorkflows:wrapped,verifyArtifact});
+ const run=f.make(async(_req,host)=>{runtimeCalls++;host.emit('chat:file',{id:artifactId});host.emit('chat:done','Generated file');},{privateWorkflows:wrapped,verifyArtifact,verifyArtifactCurrent:(_lease,id,expected)=>id===artifactId&&JSON.stringify(expected)===JSON.stringify(proof)});
  await assert.rejects(run(f.args));const before=original.load(f.lease,f.args.runId).value;assert.equal(before.steps['host-request'].state,'validated');assert.equal(before.steps['verify-terminal'].state,'validated');assert.equal(before.steps['verify-artifacts'].state,'dispatching');
  const readBefore=localReads;assert.equal((await run.resume(f.args)).state,'completed');
  const after=original.load(f.lease,f.args.runId).value;assert.equal(after.steps['verify-terminal'].attempt.id,before.steps['verify-terminal'].attempt.id);assert.equal(after.steps['host-request'].attempt.id,before.steps['host-request'].attempt.id);assert.equal(runtimeCalls,1);assert.ok(localReads>readBefore);assert.equal(after.steps['verify-artifacts'].state,'validated');
@@ -121,4 +121,15 @@ test('restart cannot recover a previous contextual response after context proof 
  const run=f.make(async(_req,host)=>host.emit('chat:done','Context-derived result'),{historyStore:proxy});
  await assert.rejects(run(f.args));assert.ok(f.privateWorkflows.workflowStore.load(f.lease,f.args.runId).value.contextRef);
  assert.equal((await run.resume(f.args)).state,'unavailable');
+});
+test('same-owner first native receipt invalidated during final second receipt verification cannot project success or emit cards',async t=>{
+ const f=fixture(t),ids=[randomUUID(),randomUUID()],proofs=new Map(ids.map((id,i)=>[id,{id,sha256:String(i).repeat(64),planDigest:'b'.repeat(64),manifestDigest:'c'.repeat(64)}]));
+ let firstCurrent=true,raceObserved=false;
+ const run=f.make(async(_req,host)=>{for(const id of ids)host.emit('chat:file',{id});host.emit('chat:done','Both files created');},{
+  verifyArtifact:async(_lease,id,expected)=>{const proof=proofs.get(id);if(expected)assert.deepEqual(expected,proof);
+   if(id===ids[1]&&f.privateWorkflows.workflowStore.load(f.lease,f.args.runId)?.value.state==='completed'){firstCurrent=false;raceObserved=true;}return {card:{id},proof};},
+  verifyArtifactCurrent:(_lease,id,proof)=>JSON.stringify(proof)===JSON.stringify(proofs.get(id))&&(id!==ids[0]||firstCurrent),
+ });
+ await run(f.args);assert.equal(raceObserved,true);assert.equal(f.events.at(-1)[0],'chat:error');assert.ok(!f.events.some(([channel])=>channel==='chat:file'));assert.equal(f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).fileIds,undefined);
+ assert.equal(f.historyStore.input(f.lease,f.args.chatId,f.args.userMessageId,f.args.runId,f.args.assistantMessageId).run.state,'unknown');
 });

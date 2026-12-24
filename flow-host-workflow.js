@@ -21,7 +21,10 @@ function recoverableFrames(record,status){
 const localReceipt=(runId,step,value)=>({kind:'verification',id:runId+'-'+step.id,digest:digest({step:step.id,output:digest(value)}),bytes:0});
 const isLocalVerify=step=>step.kind==='local_verify'&&['verify-terminal','verify-artifacts'].includes(step.id);
 const abortError=()=>Object.assign(Error('Protected request scope changed.'),{name:'AbortError'});
-function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifact,runRuntime,stream,lookupStatus,recoverText,requirePrepared=false}){
+function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifact,verifyArtifactCurrent=()=>false,runRuntime,stream,lookupStatus,recoverText,requirePrepared=false}){
+ function artifactsCurrent(lease,value){
+  try{return session.isCurrent(lease)&&Array.isArray(value?.fileIds)&&Array.isArray(value.artifactProofs)&&value.fileIds.length===value.artifactProofs.length&&value.fileIds.every((id,index)=>value.artifactProofs[index]?.id===id&&verifyArtifactCurrent(lease,id,value.artifactProofs[index])===true);}catch{return false;}
+ }
  async function run({lease,chatId,runId,userMessageId,assistantMessageId,request,prompt,signal,emit,pureModel=false,voice,abort,preparedDigest}){
   session.requireCurrent(lease);
   if(!uuid.test(chatId)||!uuid.test(runId)||!uuid.test(assistantMessageId)||userMessageId===assistantMessageId)throw unavailable();
@@ -148,7 +151,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
    if(!inputCurrent())return;
    let result=state.state==='completed'?readOutput():null;
    const cards=[];if(result){for(const [index,id] of result.fileIds.entries()){const verified=await verifyArtifact(lease,id,result.artifactProofs?.[index]);if(!verified?.card||!result.artifactProofs?.[index]){result=null;break;}cards.push(verified.card);}}
-   if(result&&(!scopeGuard()||selectedContextRef&&!scoped.isCurrent(contextInput)))result=null;
+   if(result&&(!scopeGuard()||selectedContextRef&&!scoped.isCurrent(contextInput)||!artifactsCurrent(lease,result)))result=null;
    if(!inputCurrent())return;
    if(!result){
     const stopped=state.state==='cancelled';
@@ -208,7 +211,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
   try{
    const outcome=await coordinator.resume({lease,runId,requestDigest:saved.requestDigest,signal});
    if(outcome.state!=='completed'||!current())return {state:'unavailable'};
-   const value=read();if(!value||!current()||!await verifyLocalResume({id:'verify-artifacts'},value))return {state:'unavailable'};
+   const value=read();if(!value||!current()||!await verifyLocalResume({id:'verify-artifacts'},value)||!artifactsCurrent(lease,value)||!current())return {state:'unavailable'};
    historyStore.projectTerminal(lease,{chatId,runId,userMessageId,assistantMessageId,seq:outcome.seq,...value});
    return session.isCurrent(lease)&&!historyStore.isTombstoned(lease,runId,chatId)?{state:'completed'}:{state:'unavailable'};
   }catch{return {state:'unavailable'};}

@@ -147,7 +147,8 @@ function createArtifactOpener({store,getWindow,getGeneration,root,openPath,captu
     const artifact=await store.read(id);
     if(!artifact||!current()||artifact.card.id!==id||artifact.card.name!==card.name||artifact.card.format!==card.format)return {ok:false,cancelled:true};
     verifyMagic(artifact.bytes,card.format);
-    if(artifact.validation?.sha256!==crypto.createHash('sha256').update(artifact.bytes).digest('hex')||!store.receipt?.(id,{sha256:artifact.validation?.sha256,planDigest:artifact.planDigest,requirementsDigest:artifact.requirementsDigest,manifestDigest:artifact.manifestDigest}))return {ok:false,error:'Stored artifact verification failed.'};
+    const proof={sha256:artifact.validation?.sha256,planDigest:artifact.planDigest,requirementsDigest:artifact.requirementsDigest,manifestDigest:artifact.manifestDigest};
+    if(artifact.validation?.sha256!==crypto.createHash('sha256').update(artifact.bytes).digest('hex')||!store.receipt?.(id,proof))return {ok:false,error:'Stored artifact verification failed.'};
     await ensureRoot();
     const dirName='open-'+crypto.randomUUID(),dir=path.join(managedRoot,dirName),target=path.join(dir,card.name);
     await fs.mkdir(dir,{mode:0o700});const ds=await verifyDirectory(dir);
@@ -166,6 +167,8 @@ function createArtifactOpener({store,getWindow,getGeneration,root,openPath,captu
     // The shell invocation is the tracked native effect, scoped to the
     // trusted click and captured owner before entry. No renderer path is used.
     schedule();
+    // Revalidate the exact durable owner receipt after all staged filesystem awaits.
+    if(!current()||!validEvent(event,win)||!store.receipt?.(id,proof))return {ok:false,cancelled:true};
     const result=await openPath(target);
     if(result!=='')return {ok:false,error:'Could not open this file in a default app. Use Download or choose a default app in Windows Settings.'};
     handedOff=true;

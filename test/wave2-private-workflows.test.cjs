@@ -31,19 +31,19 @@ test('strict per-run CAS and corruption never downgraded to absent, owner may no
 
 test('actual main artifact IPC checks trusted frame and exact owner revision before opening, previewing or deletion',async()=>{
  const vm=require('node:vm'),main=fs.readFileSync(require.resolve('../main.js'),'utf8');
- const source=main.slice(main.indexOf('async function verifyArtifactReceipt('),main.indexOf('const skills = createSkills('))+main.slice(main.indexOf('  const privateArtifactCall='),main.indexOf("  ipcMain.handle('skills:list'"));
+ const source=main.slice(main.indexOf('function artifactReceiptCurrent('),main.indexOf('const skills = createSkills('))+main.slice(main.indexOf('  const privateArtifactCall='),main.indexOf("  ipcMain.handle('skills:list'"));
  let identity={issuer:'https://fixture.example',accountId:'A',installationId:'i-A'};
  const session=createOwnerSession({identity:()=>identity}),a=session.sync(),trusted={},handlers={},calls=[];
  const bytes=Buffer.from('fixture'),sha256=require('node:crypto').createHash('sha256').update(bytes).digest('hex'),planDigest='a'.repeat(64),manifestDigest='b'.repeat(64);
- const card=id=>({id,name:'fixture.pdf',format:'pdf'});
+ const card=id=>({id,name:'fixture.pdf',format:'pdf'});let corrupt=false,corruptAtPublish=false;
  const store={card:id=>{calls.push(['card',id]);return card(id);},preview:id=>calls.push(['preview',id]),remove:id=>{calls.push(['remove',id]);return true;},
   bundleProof:id=>{calls.push(['proof',id]);return {id,sha256,planDigest,manifestDigest};},
-  receipt:(id,expected)=>{calls.push(['receipt',id]);return expected.sha256===sha256&&expected.planDigest===planDigest&&expected.manifestDigest===manifestDigest?{artifactId:id,sha256,planDigest,manifestDigest,bytes:bytes.length}:null;},
+  receipt:(id,expected)=>{calls.push(['receipt',id]);return !corrupt&&expected.sha256===sha256&&expected.planDigest===planDigest&&expected.manifestDigest===manifestDigest?{artifactId:id,sha256,planDigest,manifestDigest,bytes:bytes.length}:null;},
   read:async id=>{calls.push(['read',id]);return {card:card(id),bytes,validation:{sha256},planDigest,manifestDigest};}};
  let resolveDialog;
  vm.runInNewContext(source,{require,ipcMain:{handle:(name,fn)=>handlers[name]=fn},fromMainWindow:e=>e===trusted,engineOwnerSession:session,
   privateWorkflows:{withLease:(_lease,fn)=>fn()},artifactStoreFor:()=>store,artifactOpener:{revoke:id=>calls.push(['revoke',id]),handle:async(_e,id)=>calls.push(['open',id])},
-  win:{isVisible:()=>true,isFocused:()=>true},path,app:{getPath:()=>os.tmpdir()},dialog:{showSaveDialog:()=>new Promise(r=>{resolveDialog=r;})},engineOwnerStore:{exportOwned:async()=>calls.push(['export'])}});
+  win:{isVisible:()=>true,isFocused:()=>true},path,app:{getPath:()=>os.tmpdir()},dialog:{showSaveDialog:()=>new Promise(r=>{resolveDialog=r;})},engineOwnerStore:{exportOwned:async(_lease,_target,_bytes,{canPublish})=>{if(corruptAtPublish)corrupt=true;calls.push(['publish-guard']);if(!canPublish())throw Error('stale native receipt');calls.push(['export']);}}});
  assert.equal(handlers['chat:file-info'](trusted,'fixture',null),null);assert.equal(handlers['chat:preview-slide']({},'fixture',0,a.epoch),null);
  assert.equal(handlers['chat:delete-file'](trusted,'fixture',undefined),false);assert.deepEqual(calls,[]);
  const saving=handlers['chat:download-file'](trusted,'fixture',a.epoch);while(!resolveDialog)await new Promise(resolve=>setImmediate(resolve));const preflight=[['proof','fixture'],['receipt','fixture'],['read','fixture'],['receipt','fixture']];assert.deepEqual(calls,preflight);
@@ -51,6 +51,9 @@ test('actual main artifact IPC checks trusted frame and exact owner revision bef
  const result=await saving;assert.equal(result.cancelled,true);assert.deepEqual(calls,preflight);
  assert.equal(handlers['chat:file-info'](trusted,'fixture',a.epoch),null);
  await handlers['chat:open-file'](trusted,'fixture',b.epoch);assert.deepEqual(calls.at(-1),['open','fixture']);
+ resolveDialog=null;corruptAtPublish=true;const race=handlers['chat:download-file'](trusted,'fixture',b.epoch);while(!resolveDialog)await new Promise(resolve=>setImmediate(resolve));
+ resolveDialog({canceled:false,filePath:path.join(os.tmpdir(),'never-written.pdf')});
+ const blocked=await race;assert.equal(blocked.ok,false);assert.ok(calls.some(row=>row[0]==='publish-guard'));assert.ok(!calls.some(row=>row[0]==='export'));
 });
 test('async-local task adapter retains original exact lease across owner transition',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'flow-w2-local-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

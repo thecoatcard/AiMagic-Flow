@@ -462,6 +462,13 @@ const artifactOpener = createArtifactOpener({store:generatedFiles,getWindow:()=>
   getJournal:lease=>{const vault=privateWorkflows.bind(lease);return {get:()=>vault.get('artifact-open-journal','open-copies-v1'),put:entries=>vault.put('artifact-open-journal','open-copies-v1',entries)};},
   effect:(lease,current,work)=>engineOwnerSession.effect(()=>engineOwnerSession.isCurrent(lease)&&current(),work),
   root:path.join(app.getPath('userData'),'artifact-open-cache-v2'),openPath:file=>shell.openPath(file)});
+function artifactReceiptCurrent(lease,id,proof){
+  try{
+    if(!engineOwnerSession.isCurrent(lease)||!proof||proof.id!==id||!proof.sha256||!proof.planDigest||!proof.manifestDigest)return false;
+    const receipt=artifactStoreFor(lease).receipt(id,{sha256:proof.sha256,planDigest:proof.planDigest,requirementsDigest:proof.requirementsDigest,manifestDigest:proof.manifestDigest});
+    return !!receipt&&engineOwnerSession.isCurrent(lease);
+  }catch{return false;}
+}
 async function verifyArtifactReceipt(lease,id,expected){
   try{
     const store=artifactStoreFor(lease),proof=expected||store.bundleProof(id);
@@ -1355,7 +1362,7 @@ const preparedChat=require('./flow-prepared-chat').createPreparedChat({session:e
 const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
   requirePrepared:true,
   session:engineOwnerSession,historyStore,privateWorkflows,
-  verifyArtifact:verifyArtifactReceipt,
+  verifyArtifact:verifyArtifactReceipt,verifyArtifactCurrent:artifactReceiptCurrent,
   runRuntime:(req,host)=>{if(req.artifactResumeOnly===true){host.emit('chat:done','This older document checkpoint cannot be verified as the original protected run. No new model request or file write was started.');return;}if(host.voice&&require('./flow-schedule-intent').scheduleIntent(req.prompt)){const hint=require('./flow-schedule-intent').validateScheduleHint(req.prompt);if(!hint.ambiguousClock)host.emit('chat:task-preview',require('./flow-schedule-intent').scheduleText(req.prompt));host.emit('chat:done',hint.ambiguousClock?hint.reason:'Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');return;}return startChatRuntime(req,null,host.voice,{...host,controller:{signal:host.signal,abort:host.abort}});},
   stream:streamFlowChat,lookupStatus:params=>fetchFlowRecoveryStatus({...requireSignedInGatewayAuth(),...params}),recoverText:recoverFlowText,
 });
@@ -2309,7 +2316,7 @@ app.whenReady().then(() => {
       if(result.canceled||!engineOwnerSession.isCurrent(lease))return {ok:false,cancelled:true};
       const target=result.filePath;if(typeof target!=='string'||!path.isAbsolute(target)||path.extname(target).toLowerCase()!=='.'+card.format)return {ok:false,error:'Choose a filename with the original file extension.'};
       const artifact=await verifyArtifactReceipt(lease,id,initial.proof);if(!artifact||!engineOwnerSession.isCurrent(lease))return {ok:false,cancelled:true};
-      await engineOwnerStore.exportOwned(lease,target,artifact.bytes,{noReplace:true});
+      await engineOwnerStore.exportOwned(lease,target,artifact.bytes,{noReplace:true,canPublish:()=>artifactReceiptCurrent(lease,id,initial.proof)});
       return engineOwnerSession.isCurrent(lease)?{ok:true}:{ok:false,cancelled:true};
     }catch(error){return {ok:false,error:'Could not save the generated file. Choose a new filename and try again.'};}
     finally{artifactDownloadBusy=false;}

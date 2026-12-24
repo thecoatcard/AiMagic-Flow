@@ -128,3 +128,10 @@ test('cached card cannot open if the durable artifact record has vanished',async
  assert.equal(result.ok,false);assert.equal(h.opened.length,0);
  assert.deepEqual(await fs.readdir(h.managed),[]);
 });
+test('same-owner durable artifact deletion while native Open stages bytes prevents shell handoff and cleans own managed copy',async t=>{
+ const h=await fixture(t);let launched=false,invalidated=false;
+ const opener=createArtifactOpener({...h.ownerOptions,store:h.store,getWindow:()=>h.win,getGeneration:()=>1,root:h.managed,now:()=>1000,
+  getJournal:lease=>{const adapter=h.ownerOptions.getJournal(lease);return {get:adapter.get,put:entries=>{adapter.put(entries);if(!invalidated&&entries.some(entry=>entry.state==='staged')){invalidated=true;h.artifacts.delete('alice:'+h.card.id);}}};},
+  openPath:async()=>{launched=true;return '';}});
+ const result=await opener.handle(h.event,h.card.id);assert.equal(invalidated,true);assert.equal(launched,false);assert.equal(result.ok,false);assert.equal(await opener.sweep(),0);assert.deepEqual(await fs.readdir(h.managed),[]);
+});
