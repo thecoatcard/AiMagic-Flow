@@ -63,7 +63,7 @@ function fixture(t,{roots=3,invalidPlan=false,unknown=false,foreignPrepare=false
  });
  const plans=new Map(),permits=new Map(),calls=[],barrier=delay(),release=delay(),controller=new AbortController(),events=[];let active=0,max=0,joined=0;
  const authority={
-  authorize:async input=>{assert.equal(input.requestDigest,requestDigest);return decisionMode==='approved'?{kind:'approved',grants:scopes}:decisionMode==='not_applicable'?{kind:'not_applicable'}:null;},
+  authorize:async input=>{assert.equal(input.requestDigest,requestDigest);if(decisionMode==='throw')throw Error('selected authority unavailable');return decisionMode==='approved'?{kind:'approved',grants:scopes}:decisionMode==='not_applicable'?{kind:'not_applicable'}:null;},
   plan:async params=>{assert.deepEqual(params.tools,[]);assert.deepEqual(params.history,[]);const steps=params.grantRefs.map((r,i)=>({id:'step-'+i,kind:'connected_read',dependsOn:[],...r}));if(invalidPlan)steps[0].kind='write';const graph={v:1,steps:[...steps,{id:'join',kind:'model_join',dependsOn:steps.map(s=>s.id),grantRef:null,selectorRef:null}],outputId:'join'};return {...await resultFromSse(params,JSON.stringify(graph)),...modelPollution};},
   bindPlan:async x=>{plans.set(x.stepId,x);},
   prepare:async tuple=>{
@@ -110,7 +110,7 @@ test('stale owner or Stop drains actual admitted siblings, queues no third and p
  }
 });
 test('only explicit trusted not_applicable may fall through; missing selected authority is terminal and no legacy request',async t=>{
- const denied=fixture(t,{decisionMode:'denied'});assert.equal((await denied.run(denied.args)).state,'unavailable');assert.equal(denied.legacy(),0);assert.equal(denied.calls.length,0);assert.equal(denied.events.at(-1)[0],'chat:error');
+ for(const decisionMode of ['denied','throw']){const denied=fixture(t,{decisionMode});assert.equal((await denied.run(denied.args)).state,'unavailable');assert.equal(denied.legacy(),0);assert.equal(denied.calls.length,0);assert.equal(denied.events.at(-1)[0],'chat:error');}
  const ordinary=fixture(t,{decisionMode:'not_applicable'});await ordinary.run(ordinary.args);assert.equal(ordinary.legacy(),1);assert.equal(ordinary.calls.length,0);assert.equal(ordinary.events.at(-1)[0],'chat:done');
 });
 test('same-owner evidence removed after coordinator completion but before terminal projection denies success',async t=>{

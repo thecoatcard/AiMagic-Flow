@@ -77,7 +77,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
   // selection is terminal, never legacy tools or public-search fallback.
   if(typeof connectedWorkflow==='function'&&requirePrepared&&preparedDigest&&!voice&&!recent.length&&
      !request.attachments&&!request.imageData&&!request.visualRepair&&!request.artifactResumeOnly&&alive()){
-   const result=await connectedWorkflow({lease,chatId,runId,userMessageId,assistantMessageId,prompt:row.text,preparedDigest,signal,guard:inputCurrent});
+   let result;try{result=await connectedWorkflow({lease,chatId,runId,userMessageId,assistantMessageId,prompt:row.text,preparedDigest,signal,guard:inputCurrent});}catch{result={state:'unavailable',seq:1};}
    if(result!==null){
     if(!inputCurrent())return {state:'unavailable'};
     const completed=result?.state==='completed'&&typeof result.text==='string'&&!!result.text.trim()&&!signal?.aborted&&typeof result.verifyFinal==='function'&&result.verifyFinal()===true;
