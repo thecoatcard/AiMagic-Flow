@@ -3,10 +3,12 @@ const {createHash}=require('node:crypto');
 const {normalizedIdentity}=require('./flow-owner-session');
 const {createReviewedActionClient}=require('./flow-reviewed-action-client');
 const {safeConnectUrl}=require('./flow-app-connect-attempt');
+const {STAGING_CAPABILITY_PATH,createStagingCapabilityGate}=require('./flow-connected-staging-policy');
 
 // There is no release-configured callback verifier or independent review
 // origin yet. Only host/test construction can supply a trusted capability;
 // neither renderer preferences, model text, nor server links enable it.
+// Compatibility status sentinel only, never accepted as enabling input.
 const DEFAULT_CONNECTED_CAPABILITIES=Object.freeze({connectionAttempts:false,reviewOrigin:null});
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ACCOUNT=/^[a-f0-9]{24}$/;
@@ -51,9 +53,7 @@ function validRows(lease,rows){
     new Set(rows.map(r=>r.handle)).size===rows.length&&new Set(rows.map(r=>r.toolkit)).size===rows.length;
 }
 
-function createPrivateConnectedHost({session,storage,getAuth,isAppsAvailable=()=>false,sendApi,openExternal,capabilities=DEFAULT_CONNECTED_CAPABILITIES,fetchImpl=globalThis.fetch}){
-  const allowedConnect=capabilities?.connectionAttempts===true;
-  const reviewOrigin=capabilities?.reviewOrigin??undefined;
+function createPrivateConnectedHost({session,storage,getAuth,isAppsAvailable=()=>false,sendApi,openExternal,stagingPin=null,fetchImpl=globalThis.fetch,now=Date.now}){
   function authFor(lease){
     if(!lease||!ACCOUNT.test(lease.accountId??'')||!session.isCurrent(lease)||lease.signal?.aborted)throw fail();
     const auth=getAuth();
@@ -65,31 +65,38 @@ function createPrivateConnectedHost({session,storage,getAuth,isAppsAvailable=()=
   const isCurrent=lease=>{try{authFor(lease);return true;}catch{return false;}};
   const enabledLease=()=>{const lease=session.capture();return isAppsAvailable()&&isCurrent(lease)?lease:null;};
   const accountKey=()=>{const lease=session.capture();return isCurrent(lease)?JSON.stringify([lease.issuer,lease.accountId,lease.installationId]):'';};
-  function routeAllowed(apiPath,verb,body){
-    if(typeof apiPath!=='string'||apiPath.length>4096||!apiPath.startsWith('/')||apiPath.includes('\\')||apiPath.includes('#'))return false;
+  const stage=createStagingCapabilityGate({stagingPin,ownerCurrent:isCurrent,enabled:()=>isAppsAvailable()===true,now,
+    requestCapability:(lease,signal)=>transport(STAGING_CAPABILITY_PATH,{lease,verb:'GET',signal:AbortSignal.any([signal,AbortSignal.timeout(5000)].filter(Boolean)),noAuthRetry:true,privileged:true})});
+  function routeKind(apiPath,verb,body){
+    if(typeof apiPath!=='string'||apiPath.length>4096||!apiPath.startsWith('/')||apiPath.includes('\\')||apiPath.includes('#'))return null;
     const pathname=apiPath.split('?')[0];
-    if(verb==='GET'&&/^\/v1\/composio\/(?:toolkits|toolkit-status|search|tool-meta|tool-schema|github-repository-summary)$/.test(pathname))return true;
-    // The tool layer exposes this legacy endpoint only after its verified-read
-    // branch; the backend independently rejects every mutation at the route.
-    if(verb==='POST'&&apiPath==='/v1/composio/execute')return legacyReadEnvelope(body);
-    if(allowedConnect&&pathname==='/v1/composio/connect-attempt'&&(verb==='GET'||verb==='POST'&&apiPath===pathname))return true;
-    if(reviewOrigin&&apiPath===pathname){
-      if(verb==='POST'&&pathname==='/v2/composio/actions/prepare')return true;
-      const match=pathname.match(/^\/v2\/composio\/actions\/([^/]+)\/(status|cancel|execute)$/);
-      if(match&&UUID.test(match[1])&&(match[2]==='status'?verb==='GET':verb==='POST'))return true;
+    if(verb==='GET'&&/^\/v1\/composio\/(?:toolkits|toolkit-status|search|tool-meta|tool-schema|github-repository-summary)$/.test(pathname))return 'read';
+    if(verb==='POST'&&apiPath==='/v1/composio/execute')return legacyReadEnvelope(body)?'read':null;
+    // The capability discovery endpoint itself is internal-only, never a tool.
+    if(pathname==='/v1/composio/connect-attempt'){
+      if(verb==='POST'&&apiPath===pathname&&plain(body)&&Object.keys(body).length===2&&TOOLKIT.test(body.toolkit??'')&&UUID.test(body.clientRequestId??''))return 'connectionAttempts';
+      if(verb==='GET'&&body===undefined&&apiPath!==pathname){
+        const query=new URLSearchParams(apiPath.slice(pathname.length+1));
+        if([...query.keys()].length===2&&query.getAll('toolkit').length===1&&query.getAll('attemptId').length===1&&
+          TOOLKIT.test(query.get('toolkit')??'')&&UUID.test(query.get('attemptId')??''))return 'connectionAttempts';
+      }
+      return null;
     }
-    return false;
+    if(apiPath===pathname){
+      if(verb==='POST'&&pathname==='/v2/composio/actions/prepare'&&plain(body)&&Object.keys(body).length===3&&
+        UUID.test(body.clientActionId??'')&&['GMAIL_CREATE_EMAIL_DRAFT','GMAIL_SEND_EMAIL'].includes(body.tool)&&plain(body.arguments))return 'reviewedActions';
+      const match=pathname.match(/^\/v2\/composio\/actions\/([^/]+)\/(status|cancel|execute)$/);
+      if(match&&UUID.test(match[1])&&body===undefined&&(match[2]==='status'?verb==='GET':verb==='POST'))return 'reviewedActions';
+    }
+    return null;
   }
-  async function request(apiPath,{method='GET',body,signal,noAuthRetry=false,ownerLease}={}){
-    const lease=ownerLease??session.capture(),verb=String(method).toUpperCase();
-    if(!routeAllowed(apiPath,verb,body))throw fail();
-    const privileged=!/^\/v1\/composio\/(?:toolkits)(?:\?|$)/.test(apiPath);
-    const current=()=>isCurrent(lease)&&(!privileged||isAppsAvailable())&&!signal?.aborted;
+  async function transport(apiPath,{lease,verb,body,signal,noAuthRetry=false,privileged=true,capabilityKind}){
+    const current=()=>isCurrent(lease)&&(!privileged||isAppsAvailable())&&!signal?.aborted&&(!capabilityKind||stage.current(lease,capabilityKind));
     if(!current())throw fail();
     const auth=authFor(lease);
     const requestSignal=AbortSignal.any([lease.signal,signal,AbortSignal.timeout(65_000)].filter(Boolean));
     const scopedFetch=(url,init)=>{
-      if(!current()||requestSignal.aborted||new URL(url).origin!==new URL(lease.issuer).origin)throw fail();
+      if(!current()||requestSignal.aborted||new URL(url).href!==new URL(lease.issuer+apiPath).href)throw fail();
       return fetchImpl(url,{...init,signal:requestSignal,redirect:'error'});
     };
     const refresh=verb==='GET'&&!noAuthRetry?async()=>{
@@ -101,27 +108,54 @@ function createPrivateConnectedHost({session,storage,getAuth,isAppsAvailable=()=
     if(!current()||requestSignal.aborted)throw fail();
     return result;
   }
-  function trackedOpen(lease,url,canOpen,authorizeUrl){
-    const permitted=()=>isAppsAvailable()&&isCurrent(lease)&&typeof canOpen==='function'&&canOpen()===true&&authorizeUrl(url);
-    if(!permitted())return Promise.resolve(false);
-    return session.effect(permitted,async()=>{
-      if(!permitted())return false;
+  async function boundRequest(apiPath,{method='GET',body,signal,noAuthRetry=false,ownerLease}={},capabilityScope=null){
+    const lease=ownerLease??session.capture(),verb=String(method).toUpperCase();
+    const kind=routeKind(apiPath,verb,body);
+    if(!kind||(kind!=='read'&&capabilityScope!==kind)||(kind==='read'&&capabilityScope!==null))throw fail();
+    const privileged=!/^\/v1\/composio\/(?:toolkits)(?:\?|$)/.test(apiPath);
+    if(kind!=='read'){
+      // Revalidate the exact bound capability before every mutation/launch
+      // preparation. Status polls may use a <=30s same-lease receipt.
+      if(!await stage.refresh(lease,kind,signal,{force:verb==='POST'})||!stage.current(lease,kind))throw fail();
+      noAuthRetry=true;
+    }
+    return transport(apiPath,{lease,verb,body,signal,noAuthRetry,privileged,capabilityKind:kind==='read'?null:kind});
+  }
+  // Generic connected-tool transport remains read-only even in an explicitly
+  // pinned stage. Only the two protected internal clients reach their route family.
+  const request=(apiPath,options)=>boundRequest(apiPath,options,null);
+  async function trackedOpen(lease,url,canOpen,kind,authorizeUrl){
+    const allowed=()=>isAppsAvailable()&&isCurrent(lease)&&typeof canOpen==='function'&&canOpen()===true&&authorizeUrl(url);
+    if(!allowed())return false;
+    return session.effect(allowed,async()=>{
+      if(!allowed()||!await stage.refresh(lease,kind,null,{force:true})||!allowed()||!stage.current(lease,kind))return false;
+      // The browser receives only the exact independent review/provider URL,
+      // never the native bearer, identity or user-supplied URL.
       await openExternal(url);
       return true;
     });
   }
+  const stagedLease=()=>{const lease=enabledLease();return stage.eligible(lease)?lease:null;};
   const connectionAttempts={
-    getScope:()=>{const lease=allowedConnect?enabledLease():null;return lease?{...lease,verified:true,lease}:null;},
-    requestForScope:(scope,path,options)=>request(path,{...options,ownerLease:scope.lease,noAuthRetry:true}),
+    getScope:()=>{const lease=stagedLease();return lease?{...lease,verified:true,lease}:null;},
+    isCapabilityReady:scope=>stage.current(scope?.lease,'connectionAttempts'),
+    refreshCapability:()=>stage.refresh(stagedLease(),'connectionAttempts',null,{force:true}),
+    requestForScope:(scope,path,options)=>{if(!isCurrent(scope?.lease)||scope.binding!==bindingFor(scope.lease))throw fail();return boundRequest(path,{...options,ownerLease:scope.lease,noAuthRetry:true},'connectionAttempts');},
     journal:{
       read(scope){if(!isCurrent(scope.lease)||scope.binding!==bindingFor(scope.lease))throw fail();return storage.bind(scope.lease,'connect-attempt-journal',rows=>validRows(scope.lease,rows)).get()??[];},
       write(scope,rows){if(!isCurrent(scope.lease)||scope.binding!==bindingFor(scope.lease))throw fail();return storage.bind(scope.lease,'connect-attempt-journal',value=>validRows(scope.lease,value)).put(rows);},
     },
-    openTrustedUrl:(scope,url,canOpen)=>trackedOpen(scope.lease,url,canOpen,value=>safeConnectUrl(value)===value),
+    openTrustedUrl:(scope,url,canOpen)=>trackedOpen(scope.lease,url,canOpen,'connectionAttempts',value=>{try{return safeConnectUrl(value)===value&&!new URL(value).search;}catch{return false;}}),
   };
-  const reviewClient=createReviewedActionClient({request,getOwnerLease:enabledLease,isOwnerCurrent:isCurrent,trustedReviewOrigin:reviewOrigin,
-    openReview:(url,lease,canOpen)=>trackedOpen(lease,url,canOpen,value=>{try{const u=new URL(value);return !!reviewOrigin&&u.origin===reviewOrigin&&!u.username&&!u.password&&!u.hash&&!u.search&&/^\/v2\/composio\/actions\/review\/[0-9a-f-]{36}$/i.test(u.pathname);}catch{return false;}}),
+  const reviewLease=()=>{const lease=stagedLease();return stage.current(lease,'reviewedActions')?lease:null;};
+  const client=createReviewedActionClient({request:(path,options)=>boundRequest(path,options,'reviewedActions'),getOwnerLease:reviewLease,isOwnerCurrent:isCurrent,trustedReviewOrigin:stage.pin?.reviewOrigin,
+    openReview:(url,lease,canOpen)=>trackedOpen(lease,url,canOpen,'reviewedActions',value=>{try{const u=new URL(value);return !!stage.pin&&u.origin===stage.pin.reviewOrigin&&!u.username&&!u.password&&!u.hash&&!u.search&&u.pathname.startsWith('/v2/composio/actions/review/')&&UUID.test(u.pathname.slice('/v2/composio/actions/review/'.length));}catch{return false;}}),
   });
+  const reviewClient=Object.freeze({...client,prepareCapability:async({account,guard,signal}={})=>{
+    const lease=stagedLease();
+    const current=()=>lease?.accountId===String(account)&&!signal?.aborted&&guard?.()===true&&isCurrent(lease);
+    return current()&&await stage.refresh(lease,'reviewedActions',signal,{force:true})&&current()&&stage.current(lease,'reviewedActions');
+  }});
   return Object.freeze({request,accountKey,connectedAccount:()=>{const lease=session.capture();return isCurrent(lease)?lease.accountId:'';},connectionAttempts,reviewClient});
 }
 module.exports={createPrivateConnectedHost,DEFAULT_CONNECTED_CAPABILITIES};

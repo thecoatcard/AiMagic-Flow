@@ -1095,7 +1095,12 @@ function createComposioTools({
         proof.forceManual=true;proof.canTrust=false;
         proof.title='Open secure connected-app review';
         proof.details.reviewReason='This card only opens the independent secure review. Confirm the exact action and account in that browser page; routine write consent cannot authorize it.';
-        try{reviewLaunch=reviewClient.reserve({tool,args:exactArgs,account,guard:()=>ownerStillValid()&&isUserRequestCurrent(),signal});}catch{}
+        const reviewGuard=()=>ownerStillValid()&&isUserRequestCurrent();
+        try{
+          if(typeof reviewClient.prepareCapability==='function'&&await reviewClient.prepareCapability({account,guard:reviewGuard,signal})!==true)
+            return finish(notRun('review_protocol_unavailable','Independent connected-app approval is unavailable for this action. Nothing was changed.'),'review_protocol_unavailable',toolkit);
+          if(reviewGuard())reviewLaunch=reviewClient.reserve({tool,args:exactArgs,account,guard:reviewGuard,signal});
+        }catch{}
         if(!reviewLaunch)return finish(notRun('review_protocol_unavailable','Independent connected-app approval is unavailable for this action. Nothing was changed.'),'review_protocol_unavailable',toolkit);
       }
       const decision = await requestApproval(proof);

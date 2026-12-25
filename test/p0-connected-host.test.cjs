@@ -6,7 +6,8 @@ const {createOwnerStore}=require('../flow-owner-store');
 const {createPrivateConnectedHost,DEFAULT_CONNECTED_CAPABILITIES}=require('../flow-private-connected-host');
 const {createFlowApps}=require('../flow-apps');
 const ACCOUNT='abcdefabcdefabcdefabcdef',SECOND='fedcbafedcbafedcbafedcba',ISSUER='https://backend.example.invalid';
-const REVIEW='https://review.example.invalid',URL='https://connect.composio.dev/link/fixture_link';
+const REVIEW=ISSUER,URL='https://connect.composio.dev/link/fixture_link',CAP='/v1/composio/staging-capabilities';
+const PIN=Object.freeze({stageId:'p0-stage1',issuer:ISSUER,reviewOrigin:ISSUER,rpId:'backend.example.invalid'});
 function setup(t,{capabilities=DEFAULT_CONNECTED_CAPABILITIES,handler,opener}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'flow-p0-host-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   let identity={issuer:ISSUER,accountId:ACCOUNT,installationId:'fixture_install_1'},enabled=true;
@@ -14,13 +15,14 @@ function setup(t,{capabilities=DEFAULT_CONNECTED_CAPABILITIES,handler,opener}={}
   let refreshes=0;
   const session=createOwnerSession({identity:()=>identity});session.sync();
   const crypto={isEncryptionAvailable:()=>true,encryptString:v=>Buffer.from(v).reverse(),decryptString:v=>Buffer.from(v).reverse().toString()};
-  const storage=createOwnerStore({root,session,crypto}),calls=[],opened=[];
-  const sendApi=async args=>{calls.push(args);return handler?handler(args):{items:[]};};
+  const storage=createOwnerStore({root,session,crypto}),calls=[],capCalls=[],opened=[];
+  const stage=capabilities.connectionAttempts||capabilities.reviewOrigin===REVIEW;
+  const sendApi=async args=>{if(args.path===CAP){capCalls.push(args);return {version:1,...PIN,accountId:identity.accountId,installationId:identity.installationId,product:'flow',connectionAttempts:capabilities.connectionAttempts===true,reviewedActions:capabilities.reviewOrigin===REVIEW};}calls.push(args);return handler?handler(args):{items:[]};};
   const host=createPrivateConnectedHost({session,storage,getAuth:()=>auth,isAppsAvailable:()=>enabled,
-    capabilities,sendApi,openExternal:async url=>{opened.push(url);return opener?.(url);},fetchImpl:async()=>({ok:true})});
+    stagingPin:stage?PIN:null,sendApi,openExternal:async url=>{opened.push(url);return opener?.(url);},fetchImpl:async()=>({ok:true})});
   const apps=createFlowApps({request:host.request,getAccountKey:host.accountKey,store:{read:()=>[],write(){}},connectionAttempts:host.connectionAttempts});
   const switchTo=(accountId=SECOND,installationId='fixture_install_2')=>{session.revoke();identity={issuer:ISSUER,accountId,installationId};auth={...auth,user:{accountId},installationId,accessToken:'synthetic-other-token'};session.sync();};
-  return {session,storage,host,apps,calls,opened,switchTo,refreshes:()=>refreshes,setEnabled:v=>enabled=v,setAuthPatch:p=>auth={...auth,...p}};
+  return {session,storage,host,apps,calls,capCalls,opened,switchTo,refreshes:()=>refreshes,setEnabled:v=>enabled=v,setAuthPatch:p=>auth={...auth,...p}};
 }
 test('default host keeps verified read catalogue, but old OAuth/mutation and independent review capability are disabled',async t=>{
  const h=setup(t);
@@ -88,7 +90,7 @@ test('explicit test review runs only guarded exact current lease; no old mutatio
   if(args.path.endsWith('/execute'))return {state:'SUCCEEDED',reason:'verified_completed',actionId,expiresAt};
   throw Error('unexpected');
  }});
- const client=h.host.reviewClient,launch=client.reserve({tool:'GMAIL_SEND_EMAIL',args:{recipient_email:'fixture@example.invalid',body:'synthetic'},account:ACCOUNT,guard:()=>true});
+ const client=h.host.reviewClient;assert.equal(await client.prepareCapability({account:ACCOUNT,guard:()=>true}),true);const launch=client.reserve({tool:'GMAIL_SEND_EMAIL',args:{recipient_email:'fixture@example.invalid',body:'synthetic'},account:ACCOUNT,guard:()=>true});
  const review=await client.begin(launch,{decision:'approved'});assert.equal(review.status,'reviewed');assert.deepEqual(h.opened,[reviewURL]);
  const final=await client.execute(review.ticket);assert.equal(final.status,'done');
  assert.equal((await client.execute(review.ticket)).status,'not_run');
@@ -108,6 +110,7 @@ test('tracked secure review rechecks the original workflow before shell invocati
  const h=setup(t,{capabilities:{connectionAttempts:false,reviewOrigin:REVIEW},handler:args=>args.path.endsWith('/prepare')?{state:'PROPOSED',actionId,expiresAt,reviewUrl:reviewURL}:{state:'CANCELLED',actionId,expiresAt}});
  let current=true,release,entered;const waiting=new Promise(r=>release=r),started=new Promise(r=>entered=r),original=h.session.effect;
  h.session.effect=(predicate,work)=>original(predicate,async()=>{entered();await waiting;return work();});
+ assert.equal(await h.host.reviewClient.prepareCapability({account:ACCOUNT,guard:()=>current}),true);
  const launch=h.host.reviewClient.reserve({tool:'GMAIL_SEND_EMAIL',account:ACCOUNT,args:{},guard:()=>current});
  const running=h.host.reviewClient.begin(launch,{decision:'approved'});await started;current=false;release();
  const result=await running;assert.equal(result.status,'not_run');assert.deepEqual(h.opened,[]);
@@ -123,4 +126,6 @@ test('shared host is the actual main/preload route, static default absent and re
  assert.match(preload,/appsConnectionStatus: \(handle,ownerRevision\)=>ipcRenderer\.invoke\('apps:connection-status',\{handle,ownerRevision\}\)/);
  assert.match(ui,/appsConnectionStatus\(handle,revision\)/);assert.doesNotMatch(ui,/appsList\(\{ search: slug/);
  assert.match(host,/DEFAULT_CONNECTED_CAPABILITIES=Object\.freeze\(\{connectionAttempts:false,reviewOrigin:null\}\)/);
+ assert.match(main,/stagingPin:require\('\.\/flow-connected-staging-policy'\)\.TRUSTED_CONNECTED_STAGING_PIN/);
+ assert.match(read('flow-connected-staging-policy.js'),/const TRUSTED_CONNECTED_STAGING_PIN=null/);
 });

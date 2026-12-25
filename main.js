@@ -387,6 +387,7 @@ function saveTheme(mode) {
 
 const connectedHost = require('./flow-private-connected-host').createPrivateConnectedHost({
   session:engineOwnerSession,storage:engineOwnerStore,
+  stagingPin:require('./flow-connected-staging-policy').TRUSTED_CONNECTED_STAGING_PIN,
   getAuth:requireSignedInGatewayAuth,isAppsAvailable:()=>hasGatewayAuth()&&flowGates.isOn('apps'),
   sendApi:requestFlowApi,openExternal:url=>shell.openExternal(url),
 });

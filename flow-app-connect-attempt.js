@@ -85,7 +85,7 @@ function viewRecord(record,now){
  * trusted native external-browser opener. No renderer/model supplies a URL,
  * provider attempt ID, owner, installation, token or callback nonce.
  */
-function createFlowAppConnectAttempts({getScope,requestForScope,journal,openTrustedUrl,now=Date.now}={}){
+function createFlowAppConnectAttempts({getScope,requestForScope,journal,openTrustedUrl,isCapabilityReady,now=Date.now}={}){
   let generation=0;
   const pending=new Map(),polling=new Map();
   const configured=typeof getScope==='function'&&typeof requestForScope==='function'&&
@@ -132,7 +132,7 @@ function createFlowAppConnectAttempts({getScope,requestForScope,journal,openTrus
   }
   function connect(toolkit){
     const scope=capture(),gen=generation;
-    if(!scope)return Promise.resolve(publicResult('unavailable'));
+    if(!scope||typeof isCapabilityReady==='function'&&isCapabilityReady(scope)!==true)return Promise.resolve(publicResult('unavailable'));
     if(!TOOLKIT.test(toolkit??''))return Promise.resolve(publicResult('not_found'));
     const key=JSON.stringify([scope.binding,scope.epoch,toolkit,gen]);
     if(pending.has(key))return pending.get(key);
@@ -249,7 +249,7 @@ function createFlowAppConnectAttempts({getScope,requestForScope,journal,openTrus
     return status(handle);
   }
   function clear(){generation++;pending.clear();polling.clear();} // durable records survive sign-out/restart
-  return Object.freeze({connect,status,cancel,resume,current,clear,isReady:()=>!!capture()});
+  return Object.freeze({connect,status,cancel,resume,current,clear,isReady:()=>{const scope=capture();return !!scope&&(typeof isCapabilityReady!=='function'||isCapabilityReady(scope)===true);}});
 }
 
 module.exports={createFlowAppConnectAttempts,safeConnectUrl};

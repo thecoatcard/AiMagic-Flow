@@ -82,6 +82,8 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
     const res = await pending;
     if (key !== syncAccount()) throw new Error('The account changed. Refresh apps.');
     if (generation !== catalogueEpoch) throw new Error('The account or app catalogue changed. Refresh apps.');
+    if(typeof connectionAttempts?.refreshCapability==='function')await connectionAttempts.refreshCapability();
+    if(key!==syncAccount()||generation!==catalogueEpoch)throw new Error('The account or app catalogue changed. Refresh apps.');
     const disabled = disabledSet();
     return {
       items: (Array.isArray(res?.items) ? res.items : []).filter((i) => cleanSlug(i?.slug)).map((i) => shape(i, disabled)),
@@ -95,7 +97,7 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
     const age = featuredCache ? now() - featuredCache.at : -1;
     if (featuredCache && !refresh && age >= 0 && age < FEATURED_TTL_MS) {
       const disabled = disabledSet();
-      return featuredCache.items.map((i) => ({ ...i, disabled: disabled.has(i.slug) }));
+      return featuredCache.items.map((i) => ({ ...i, connectReady:attempts.isReady(), disabled: disabled.has(i.slug) }));
     }
     const key = syncAccount();
     const generation = catalogueEpoch;
@@ -119,6 +121,9 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
     if(!slug)throw new Error('Invalid app.');
     const owner=syncAccount();
     if(!owner)throw new Error('Sign in to AiMagic to use connected apps.');
+    const before=accountEpoch;
+    if(typeof connectionAttempts?.refreshCapability==='function')await connectionAttempts.refreshCapability();
+    if(owner!==syncAccount()||before!==accountEpoch)throw new Error('The account changed. Refresh apps.');
     if(!attempts.isReady())throw Object.assign(new Error('Verified connected-app authorization is not available.'),{code:'COMPOSIO_CONNECTION_VERIFIER_REQUIRED'});
     const generation=accountEpoch;
     invalidateCatalogue();
