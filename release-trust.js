@@ -1,0 +1,20 @@
+'use strict';
+// Pure local verification. No trust root or updater activation is shipped.
+const crypto=require('node:crypto');
+const {types}=require('node:util');
+const fail=()=>{throw new Error('Invalid release proof');};
+const hex=(x,n)=>typeof x==='string'&&x.length===n&&/^[a-f0-9]+$/.test(x);
+const exact=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function canonical(value){let count=0;function copy(x,depth){if(++count>100000||depth>14||types.isProxy(x))fail();if(x===null||typeof x==='boolean')return x;if(typeof x==='number'){if(!Number.isSafeInteger(x)||x<0||Object.is(x,-0))fail();return x;}if(typeof x==='string'){if(!x.isWellFormed()||x.length>65536)fail();return x;}if(!Array.isArray(x)||Object.getPrototypeOf(x)!==Array.prototype||x.length>100000)fail();const keys=Reflect.ownKeys(x);if(keys.length!==x.length+1)fail();const out=[];for(let i=0;i<x.length;i++){const d=Object.getOwnPropertyDescriptor(x,String(i));if(!d||!d.enumerable||!Object.hasOwn(d,'value'))fail();out.push(copy(d.value,depth+1));}return out;}const result=copy(value,0);if(Buffer.byteLength(JSON.stringify(result))>65536)fail();return result;}
+const releaseBytes=m=>Buffer.concat([Buffer.from('aimagic-release/v1/promotion\0','ascii'),Buffer.from(JSON.stringify(canonical(m)),'utf8')]);
+const filename=s=>typeof s==='string'&&s.length<=128&&/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(s)&&!s.includes('..')&&!s.endsWith('.')&&!/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(s);
+const ident=s=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(s)&&!s.includes('..');
+function valid(m){if(!Array.isArray(m)||m.length!==30||m[0]!==1||!Number.isSafeInteger(m[1])||m[1]<=m[2]||!Number.isSafeInteger(m[2])||m[2]<0||typeof m[3]!=='string'||! /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(m[3])||m[4]!=='qa-local'||m[5]!=='fixture-local'||m[7]!=='flow'||![6,8,9].every(i=>ident(m[i])))return false;
+ if(typeof m[10]!=='string'||!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(m[10])||Number(m[10].split(':').at(-1))>65535)return false;
+ if(!hex(m[11],40)||!hex(m[12],40)||!m.slice(13,21).every(x=>hex(x,64))||typeof m[21]!=='string'||!/^sha256:[a-f0-9]{64}$/.test(m[21])||!hex(m[22],64)||!hex(m[23],64))return false;
+ const f=m[24];if(!Array.isArray(f)||f.length!==3||!f.every((x,i)=>Array.isArray(x)&&x.length===5&&x[0]===['installer','blockmap','feed'][i]&&filename(x[1])&&Number.isSafeInteger(x[2])&&x[2]>0&&hex(x[3],64)&&hex(x[4],128))||new Set(f.map(x=>x[1].toLowerCase())).size!==3||!f[0][1].endsWith('.exe')||f[1][1]!==f[0][1]+'.blockmap'||f[2][1]!=='latest.yml')return false;
+ return exact(m[25],['unsigned-test-only',null,null,null])&&Number.isSafeInteger(m[26])&&m[26]>=1&&m[26]<=1000&&(m[27]===null||(Number.isSafeInteger(m[27])&&m[27]>0&&m[27]<m[1]))&&Number.isSafeInteger(m[28])&&Number.isSafeInteger(m[29])&&m[29]>m[28]&&m[29]-m[28]<=86400000;}
+function verifyPromotion(envelope,policy){try{if(!policy)return null;const e=canonical(envelope);if(!Array.isArray(e)||e.length!==3)return null;const [m,k,s]=e;if(!valid(m)||!hex(k,64)||k!==policy.keyId||policy.publicKey?.asymmetricKeyType!=='ed25519'||policy.publicKey.type!=='public'||typeof s!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(s))return null;const sig=Buffer.from(s,'base64url');if(sig.length!==64||sig.toString('base64url')!==s||crypto.createHash('sha256').update(policy.publicKey.export({type:'spki',format:'der'})).digest('hex')!==k)return null;const now=policy.now();if(!Number.isSafeInteger(now)||now<m[28]||now>=m[29]||m[2]!==policy.previousEpoch||m[26]!==policy.minimumProtocol||!exact(m.slice(3,11),canonical(policy.descriptor))||!exact(m.slice(11,25),canonical(policy.expectedSubject))||m[27]!==null||!crypto.verify(null,releaseBytes(m),policy.publicKey,sig))return null;
+ // This proof is not an install/production authorization. Rollback not admitted here.
+ return Object.freeze({kind:'fixture-proof',epoch:m[1],version:m[3],channel:m[4],environment:m[5]});}catch{return null;}}
+module.exports={canonical,releaseBytes,verifyPromotion};
