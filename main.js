@@ -1,4 +1,6 @@
 const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme, dialog, Notification } = require('electron');
+// Fail before any application profile, store or single-instance identity is opened.
+if (!require('./release-startup').allowInstalledStartup(app)) { app.exit(1); process.exit(1); }
 const { spawn } = require('child_process');
 const { createChatAssetDownload } = require('./chat-asset-download');
 const {artifactConcurrencyFromCapabilities}=require('./artifact-worker-wave');
