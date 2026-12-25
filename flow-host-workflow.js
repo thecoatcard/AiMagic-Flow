@@ -33,7 +33,7 @@ function boundedPrefix(before,chunk){
 const sourceRef=r=>({sourceKind:r.sourceKind,sourceId:r.sourceId,conversationId:r.conversationId,messageId:r.messageId,ownerAccountId:r.ownerAccountId,sourceRevision:r.sourceRevision,consentRevision:r.consentRevision,deleteEpoch:r.deleteEpoch,role:r.role});
 const verifiedSources=s=>Array.isArray(s)&&s.some(item=>{try{const url=new URL(item?.url);return ['https:','http:'].includes(url.protocol)&&!url.username&&!url.password;}catch{return false;}});
 const abortError=()=>Object.assign(Error('Protected request scope changed.'),{name:'AbortError'});
-function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifact,verifyArtifactCurrent=()=>false,verifySchedulePreview=()=>false,artifactResumeHost=null,runRuntime,stream,lookupStatus,recoverText,requirePrepared=false,getPublicModelAuth,publicReadOptions,publicModelCapacity,recordPublicModelUsage,startPublicRun=()=>()=>{}}){
+function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifact,verifyArtifactCurrent=()=>false,verifySchedulePreview=()=>false,artifactResumeHost=null,runRuntime,stream,lookupStatus,recoverText,requirePrepared=false,getPublicModelAuth,publicReadOptions,publicModelCapacity,recordPublicModelUsage,startPublicRun=()=>()=>{},connectedWorkflow=null}){
  const publicWorkflow=typeof getPublicModelAuth==='function'?createPublicWorkflow({session,historyStore,privateWorkflows,stream,lookupStatus,recoverText,getModelAuth:getPublicModelAuth,readOptions:publicReadOptions,modelCapacity:publicModelCapacity,recordModelUsage:recordPublicModelUsage}):null;
  function readPartial({lease,chatId,runId,userMessageId,assistantMessageId}){
   try{
@@ -72,6 +72,21 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
   const recent=selectedRows.slice(0,position);
   // Only the explicit, current first-turn public/text route is eligible.
   // Private history, media, artifacts and voice keep their established paths.
+  // G2 B1 has no shipped authority or route. A trusted local fixture may
+  // explicitly select it for a first-turn prepared request only; denial after
+  // selection is terminal, never legacy tools or public-search fallback.
+  if(typeof connectedWorkflow==='function'&&requirePrepared&&preparedDigest&&!voice&&!recent.length&&
+     !request.attachments&&!request.imageData&&!request.visualRepair&&!request.artifactResumeOnly&&alive()){
+   const result=await connectedWorkflow({lease,chatId,runId,userMessageId,assistantMessageId,prompt:row.text,preparedDigest,signal,guard:inputCurrent});
+   if(result!==null){
+    if(!inputCurrent())return {state:'unavailable'};
+    const completed=result?.state==='completed'&&typeof result.text==='string'&&!!result.text.trim()&&!signal?.aborted;
+    const text=completed?result.text:'The approved connected reads or synthesis could not be fully verified. No additional read or model request was started automatically.';
+    historyStore.projectTerminal(lease,{chatId,runId,userMessageId,assistantMessageId,seq:Number.isSafeInteger(result?.seq)&&result.seq>0?result.seq:1,terminalState:completed?'completed':signal?.aborted?'stopped':'unknown',text});
+    if(session.isCurrent(lease)&&!historyStore.isTombstoned(lease,runId,chatId))emit(completed?'chat:done':'chat:error',completed?text:{message:text,retrySafe:false});
+    return {state:completed?'completed':'unavailable'};
+   }
+  }
   const publicPlan=!signal?.aborted&&publicWorkflow&&(!voice||voice.publicScope===true&&voice.active?.()===true)&&!recent.length&&!request.attachments&&!request.imageData&&!request.visualRepair&&!request.artifactResumeOnly?planPublicWorkflow(row.text):null;
   if(publicPlan){const release=startPublicRun({lease,chatId,runId,request,signal,abort,voice});if(typeof release!=='function')throw unavailable();try{return await publicWorkflow({lease,chatId,runId,userMessageId,assistantMessageId,requestDigest:requestHash,plan:publicPlan,signal,emit,guard:inputCurrent});}finally{release();}}
   const scoped=createScopedContext({session,adapters:{conversation_message:{
