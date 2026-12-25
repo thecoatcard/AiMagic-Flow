@@ -2097,7 +2097,7 @@ app.whenReady().then(() => {
     BrowserWindow, ipcMain, screen,
     getOwnerLease:()=>engineOwnerSession.capture(),isOwnerCurrent:lease=>engineOwnerSession.isCurrent(lease),
     copyOwnedText:(text,lease)=>flowEngine?.copyOwnedText(text,lease)??false,
-    onDraftHandoff:(lease,request)=>draftHandoffHost?.issueQuick(lease,request)===true,
+    onDraftHandoff:(lease,request)=>draftHandoffHost?.issueQuick(lease,request)??false,
     anchor: () => flowEngine?.getQuickAskAnchor(), theme: loadSavedTheme,
     state: () => quickAsk?.getState(),
     decide: (id, decision, trust, chatId) => flowApprovals.resolveFromUser(id, decision, { chatId, trust }),

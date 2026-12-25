@@ -2,7 +2,8 @@
 // Main-only native destination fence around the one-use RAM broker. It never
 // queues a draft to a not-ready renderer, or sends text to a source window.
 function createDraftHandoffHost({session,getWindow,isReady,showWindow,quickSource,voiceSource,globalIdle,voiceMayEnd,createBroker=require('./flow-chat-draft-handoff').createDraftHandoffBroker}){
- let navigation=1,target=null;
+ let navigation=1,target=null,pendingResult=null;
+ function settle(ok){const pending=pendingResult;pendingResult=null;if(pending){clearTimeout(pending.timer);pending.resolve(ok===true);}}
  const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
  const sourceFor=mode=>mode==='continue'?quickSource():['reselect','end-and-continue'].includes(mode)?voiceSource():null;
  const capture=()=>{
@@ -34,14 +35,19 @@ function createDraftHandoffHost({session,getWindow,isReady,showWindow,quickSourc
    dest.contents.send('draft-handoff:draft',packet);return true;
   },
  });
- function revoke(reason){target=null;navigation++;broker.revoke(reason);}
+ function revoke(reason){target=null;navigation++;broker.revoke(reason);settle(false);}
  function issueQuick(lease,request){
-  if(!idle(lease)||!exact(request,['v','sourceRef','sourceRevision','mode'])||request.v!==1||request.mode!=='continue')return false;
-  return broker.issue(lease,{sourceRef:request.sourceRef,sourceRevision:request.sourceRevision,mode:request.mode})===true;
+  if(pendingResult||!idle(lease)||!exact(request,['v','sourceRef','sourceRevision','mode'])||request.v!==1||request.mode!=='continue')return false;
+  // Keep the trusted source capture alive through the asynchronous target
+  // readiness handshake. A boolean issue ACK alone is not delivery proof.
+  return new Promise(resolve=>{
+   const timer=setTimeout(()=>revoke('target-timeout'),30000);timer.unref?.();pendingResult={resolve,timer};
+   try{if(broker.issue(lease,{sourceRef:request.sourceRef,sourceRevision:request.sourceRevision,mode:request.mode})!==true)revoke('issue-denied');}catch{revoke('issue-failed');}
+  });
  }
  async function issueVoice(event,request,revision){
   const origin=capture(),lease=session.capture();
-  if(!owns(event,origin)||!session.isCurrent(lease)||revision!==lease.epoch||!exact(request,['v','sourceRef','sourceRevision','mode'])||request.v!==1||request.mode!=='reselect'||voiceMayEnd()!==true)return false;
+  if(pendingResult||!owns(event,origin)||!session.isCurrent(lease)||revision!==lease.epoch||!exact(request,['v','sourceRef','sourceRevision','mode'])||request.v!==1||request.mode!=='reselect'||voiceMayEnd()!==true)return false;
   const service=voiceSource(),source=service?.readChatDraft?.(lease,request);
   if(!source||source.disposition!=='blank_reselect'||source.needsReselect!==true||source.text!==''||service.isChatDraftCurrent(lease,source.sourceIdentity,request.mode,'source')!==true)return false;
   try{
@@ -51,8 +57,9 @@ function createDraftHandoffHost({session,getWindow,isReady,showWindow,quickSourc
  }
  function accept(event,packet,revision){
   const lease=session.capture();
-  if(!owns(event,target)||!idle(lease)||revision!==lease.epoch||packet?.ownerRevision!==revision)return false;
-  try{return broker.acceptTarget(lease,packet)===true;}finally{target=null;}
+  if(!owns(event,target))return false;
+  if(!idle(lease)||revision!==lease.epoch||packet?.ownerRevision!==revision){revoke('target-changed');return false;}
+  let ok=false;try{ok=broker.acceptTarget(lease,packet)===true;return ok;}finally{target=null;settle(ok);}
  }
  return Object.freeze({issueQuick,issueVoice,accept,revoke});
 }
