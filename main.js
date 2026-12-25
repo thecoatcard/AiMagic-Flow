@@ -187,6 +187,8 @@ const engineOwnerSession = createOwnerSession({
   identity:()=>hasGatewayAuth()&&isSecureStorageAvailable()&&verifiedEngineIdentity&&verifiedEngineIdentity.issuer===gatewayAuth.baseUrl&&verifiedEngineIdentity.accountId===gatewayAuth.user?.accountId&&verifiedEngineIdentity.installationId===gatewayAuth.installationId?verifiedEngineIdentity:null,
 });
 const protectedRuns=require('./flow-run-registry').createRunRegistry({session:engineOwnerSession,max:MAX_CONCURRENT_CHATS});
+const {createTraceRing,createRunTrace}=require('./flow-trace');
+const localRunTrace=createTraceRing({session:engineOwnerSession});
 const engineOwnerStore = require('./flow-owner-store').createOwnerStore({
   root:path.join(app.getPath('userData'),'private-engine-v1'),session:engineOwnerSession,crypto:safeStorage,
 });
@@ -1380,9 +1382,14 @@ async function startChat(req,quick=null,voice=null,bindingDigest=null){
   if(quick){if(protectedRuns.entries().length){quick.emit('chat:error','Finish the active chat first.');return;}return startChatRuntime(req,quick,voice);}
   const lease=voice?.lease??engineOwnerSession.capture(),controller=voice?.controller||new AbortController();
   const exact={ownerRevision:lease?.epoch,chatId:req.conversationId,runId:req.historyRunId,requestId:req.requestId,userMessageId:req.historyUserMessageId,assistantMessageId:req.historyAssistantMessageId};
-  let reservation;
+  let reservation,workflowSpan;
   const reject=message=>{if(!engineOwnerSession.isCurrent(lease))return;if(voice)return;sendWindowMessage('chat:rejected',{...exact,message});};
   const emit=(channel,value)=>{if(!reservation||!engineOwnerSession.isCurrent(lease)||historyStore.isTombstoned(lease,req.historyRunId,req.conversationId))return;
+    if(channel==='chat:done'||channel==='chat:error'){
+      let state;try{state=historyStore.terminal(lease,exact)?.state;}catch{};
+      const outcome=state==='completed'?'succeeded':state==='stopped'?'cancelled':state==='failed'?'failed':'unknown';
+      workflowSpan?.finish(outcome,outcome==='unknown'?'outcome_unknown':undefined);
+    }
     if(voice){const terminal=channel==='chat:done'||channel==='chat:error';if(voice.active()||terminal&&voice.deliver?.()===true)voice.emit(channel,value);}
     else{const packet=protectedRuns.packet(reservation,channel,value);if(packet)sendWindowMessage(channel,packet);}
   };
@@ -1393,9 +1400,12 @@ async function startChat(req,quick=null,voice=null,bindingDigest=null){
     reservation=protectedRuns.reserve({lease,chatId:exact.chatId,runId:exact.runId,requestId:exact.requestId,userMessageId:exact.userMessageId,assistantMessageId:exact.assistantMessageId,controller,source:voice?'voice':req.visualRepair?'repair':'chat',admissionClass:'exclusive',settleOnly:voice&&controller.signal.aborted===true});
     if(!reservation){reject('Another request is still working. No request was started.');return;}
     reservation.owner=lease.accountId;reservation.generation=sessionGuard.current();reservation.conversationId=exact.chatId;
+    const trace=createRunTrace({runRef:exact.runId,attemptRef:exact.requestId,isCurrent:()=>engineOwnerSession.isCurrent(lease),emit:event=>localRunTrace.append(lease,event)});
+    const admit=trace.begin({component:'main',stage:'admission'});admit.finish('succeeded');
+    workflowSpan=trace.begin({component:'workflow',stage:'terminal',parentSpanId:admit.spanId});
     await protectedHostWorkflow({lease,chatId:req.conversationId,runId:req.historyRunId,userMessageId:req.historyUserMessageId,assistantMessageId:req.historyAssistantMessageId,request:req,prompt:row.text,signal:controller.signal,emit,preparedDigest:bindingDigest,pureModel:!req.imageData&&!req.attachments&&!req.visualRepair&&isBareChatGreeting({text:row.text}),voice,abort:()=>controller.abort()});
   }catch{if(reservation)emit('chat:error',{message:'Protected request or its result could not be verified. No automatic retry was attempted.',retrySafe:false});else reject('Protected request could not be verified. No request was started.');}
-  finally{if(reservation)protectedRuns.release(reservation);}
+  finally{workflowSpan?.finish('unknown','outcome_unknown');if(reservation)protectedRuns.release(reservation);}
 }
 async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId, visualRepair, artifactResumeOnly }, quick = null, voice = null, host = null) {
   chatTitleGenerator.cancel();

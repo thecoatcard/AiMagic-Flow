@@ -25,7 +25,8 @@ test('actual main protected host reserves before async workflow, exact stop drai
  const main=fs.readFileSync(require.resolve('../main.js'),'utf8');
  const src=main.slice(main.indexOf('async function startChat(req,quick='),main.indexOf('async function startChatRuntime('));
  assert.ok(src.includes('protectedRuns.reserve'));
- const sandbox={AbortController,engineOwnerSession:f.session,protectedRuns:f.registry,historyStore:{input:()=>({text:'hello'}),isTombstoned:()=>false},quickAsk:null,liveVoiceService:null,sessionGuard:{current:()=>5},sendWindowMessage:(ch,data)=>msgs.push([ch,data]),isBareChatGreeting:()=>true,protectedHostWorkflow:ctx=>{calls.push(ctx);return new Promise(resolve=>pending.push(resolve));}};
+ const {createTraceRing,createRunTrace}=require('../flow-trace'),localRunTrace=createTraceRing({session:f.session});
+ const sandbox={AbortController,createRunTrace,localRunTrace,engineOwnerSession:f.session,protectedRuns:f.registry,historyStore:{input:()=>({text:'hello'}),isTombstoned:()=>false},quickAsk:null,liveVoiceService:null,sessionGuard:{current:()=>5},sendWindowMessage:(ch,data)=>msgs.push([ch,data]),isBareChatGreeting:()=>true,protectedHostWorkflow:ctx=>{calls.push(ctx);return new Promise(resolve=>pending.push(resolve));}};
  vm.runInNewContext(src+'\nthis.start=startChat;',sandbox);
  const request=()=>{const a=f.req('exclusive');return {conversationId:a.chatId,historyRunId:a.runId,requestId:a.requestId,historyUserMessageId:a.userMessageId,historyAssistantMessageId:a.assistantMessageId,prompt:'hello'};};
  const a=request(),running=sandbox.start(a,null,null,'bound');assert.equal(calls.length,1);const entry=f.registry.get(a.requestId);assert.ok(entry);
