@@ -1373,7 +1373,28 @@ const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
     if(result?.ok&&scheduledTasks.verifyPreview(lease,result.preview)===true){host.emit('chat:task-preview',result.preview);host.emit('chat:done','Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');}
     else host.emit('chat:done',(typeof result?.error==='string'&&result.error.length<=300?result.error:'A schedule could not be verified. Check the supported scope and time.')+' Nothing was scheduled.');
     return;
-  }return startChatRuntime(req,null,host.voice,{...host,controller:{signal:host.signal,abort:host.abort}});},
+  }
+  // G4 opened packet authority is explicitly injected by an isolated trusted
+  // host fixture. Production has no such factory/publisher policy.
+  if(typeof host.openedResearchFactory==='function'){
+    const route=files.routeFiles(req.prompt);
+    if(route?.source==='web'&&Array.isArray(route.formats)&&route.formats.length){
+      const lease=host.lease,current=()=>host.guard()&&!host.signal?.aborted&&engineOwnerSession.isCurrent(lease);
+      let selection;
+      try{if(current())selection=await host.openedResearchFactory({lease,runId:host.runId,queryDigest:host.requestDigest,prompt:req.prompt,formats:route.formats.slice(),isCurrent:current});}catch{}
+      if(!current())return;
+      if(selection?.kind!=='not_applicable'){
+        const result=selection?.kind==='approved'?await require('./flow-opened-research-bundle').runOpenedResearchBundle({session:selection.session,search:selection.search,formats:route.formats,prompt:req.prompt,store:artifactStoreFor(lease),signal:host.signal,guard:current}):null;
+        if(!current())return;
+        if(result?.verifyFinal?.()===true&&(result.status==='complete'||result.status==='partial')){
+          for(const card of result.cards)host.emit('chat:file',card);
+          host.emit('chat:done',result.message);
+        }else host.emit('chat:done','The verified source packet or requested files could not be fully confirmed. No complete bundle was published.');
+        return;
+      }
+    }
+  }
+  return startChatRuntime(req,null,host.voice,{...host,controller:{signal:host.signal,abort:host.abort}});},
   stream:streamFlowChat,lookupStatus:params=>fetchFlowRecoveryStatus({...requireSignedInGatewayAuth(),...params}),recoverText:recoverFlowText,
   getPublicModelAuth:lease=>{engineOwnerSession.requireCurrent(lease);return requireSignedInGatewayAuth();},
   recordPublicModelUsage:(usage,lease)=>{if(engineOwnerSession.isCurrent(lease)){const normalized=normalizeUsage(usage);if(normalized)flowEngine.recordUsage(normalized,lease);}},
