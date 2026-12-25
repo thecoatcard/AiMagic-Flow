@@ -3,6 +3,14 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
 const files=require('../chat-artifacts');
+const {streamFlowChat}=require('../gateway-client');
+async function complete(params,raw){
+  const id=randomUUID(),frame=(seq,event,body)=>'id: '+seq+'\nevent: '+event+'\ndata: '+JSON.stringify({event_id:seq,request_id:id,...body})+'\n\n';
+  return streamFlowChat({...params,gatewayUrl:'https://fixture.invalid',accessToken:'fixture-only',fetchImpl:async(_url,request)=>{
+    assert.equal(request.headers['Idempotency-Key'],params.idempotencyKey);const payload=JSON.parse(request.body);assert.equal(payload.model,'text_fast');assert.deepEqual(payload.tools,[]);assert.equal(payload.input.history,undefined);assert.equal(payload.input.toolProfile,undefined);assert.equal(payload.input.files,undefined);assert.equal(payload.input.images,undefined);
+    return new Response([frame(1,'started',{}),frame(2,'delta',{text:raw}),frame(3,'completed',{state:'SUCCEEDED'})].join(''),{headers:{'content-type':'text/event-stream','x-request-id':id}});
+  }});
+}
 const prompt='Create a downloadable 8-10 page PDF covering weather basics, climate models, coastal risks and adaptation planning.';
 const digest='a'.repeat(64);
 function fixture(){
@@ -38,7 +46,7 @@ function fixture(){
       const section=sections.at(-1);section.blocks=section.paragraphs.map(text=>({kind:'prose',text}));delete section.paragraphs;
       section.blocks.push({kind:'table',headers:['Observation','Use'],rows:[['Daily average','Compare sustained conditions'],['Peak value','Identify a short event']]},{kind:'code',language:'Python',text:'values = [12, 18, 21]\nprint(sum(values) / len(values))'});
     }
-    return {text:JSON.stringify({filename:'Weather.pdf',title:'Weather and climate',theme:'forest',sections})};
+    return complete(params,JSON.stringify({filename:'Weather.pdf',title:'Weather and climate',theme:'forest',sections}));
   }
   const opts={format:'pdf',prompt,guidance:'Design readable study notes.',artifactConcurrency:1,stream:async params=>response(params),store,protectedResume};
   return{original,disk,opts,store,setAllow:v=>allow=v,setCurrent:v=>current=v,get admitted(){return admitted;},get pause(){return pause;}};
@@ -135,10 +143,10 @@ test('protected 100-slide native deck resumes only missing groups and provides e
  const auth={...f.opts.protectedResume,admitBeforeDispatch:async()=>++preflight===3?owns:true};
  const opts={...f.opts,format:'pptx',prompt:'Create exactly 100 slides in an editable PowerPoint on environmental analysis with meaningful examples and a forest theme.',protectedResume:auth,stream:async params=>{
    admitted++;assert.equal(params.continuationRetry,false);const task=JSON.parse(params.text.split('\n')[0]);
-   if(task.groups)return{text:JSON.stringify({title:'Environmental analysis',parts:headings.map(heading=>({heading,detail:'Practical interpretation and method.'}))})};
+   if(task.groups)return complete(params,JSON.stringify({title:'Environmental analysis',parts:headings.map(heading=>({heading,detail:'Practical interpretation and method.'}))}));
    assert.ok(!seen.has(task.taskId));seen.add(task.taskId);
    const [start,end]=task.slideRange;
-   return{text:JSON.stringify({filename:'Environmental.pptx',title:'Environmental analysis',theme:'forest',slides:Array.from({length:end-start+1},(_,i)=>({title:`${task.group}: ${i+1}`,body:`${task.group}. ${examples[i]}`,notes:`Example technique: ${examples[(i+1)%examples.length]}`}))})};
+   return complete(params,JSON.stringify({filename:'Environmental.pptx',title:'Environmental analysis',theme:'forest',slides:Array.from({length:end-start+1},(_,i)=>({title:`${task.group}: ${i+1}`,body:`${task.group}. ${examples[i]}`,notes:`Example technique: ${examples[(i+1)%examples.length]}`}))}));
  }};
  const pause=await files.generateArtifact(opts);assert.equal(pause.pausedSafe.groups.filter(g=>g.state==='validated').length,1);assert.equal(admitted,2);owns=true;
  const result=await files.resumeProtectedArtifact({...opts,protectedResume:{...auth,descriptor:pause.pausedSafe}});
@@ -183,4 +191,38 @@ test('missing demanded native diagram fails before reserving or rendering a file
  const store={...f.opts.store,create:async(...args)=>{saves++;return f.opts.store.create(...args);}};
  await assert.rejects(files.generateArtifact({...f.opts,store,prompt:prompt+' Include a native diagram.'}),e=>e.protectedArtifactBlocked===true&&e.documentReason==='contentQuality'&&!e.publicationPending);
  assert.equal(saves,0);assert.equal([...f.disk.values()][0].value.publication,null);
+});
+
+test('actual tool-free gateway attempt UUID and digest are durable before its first HTTP admission; no key reuse',async()=>{
+ const f=fixture(),stream=f.opts.stream,keys=[];
+ const result=await files.generateArtifact({...f.opts,stream:async params=>{
+   const intent=[...f.disk.values()][0].value;
+   assert.match(params.idempotencyKey,/^[a-f0-9-]{36}$/);assert.equal(intent.state,'resuming');assert.equal(intent.dispatchState,'intent');assert.equal(intent.attempt.attemptId,params.idempotencyKey);assert.equal(intent.attempt.idempotencyKey,params.idempotencyKey);
+   assert.equal(intent.attempt.payloadDigest,require('node:crypto').createHash('sha256').update(JSON.stringify([params.text,params.systemInstruction,params.model])).digest('hex'));
+   assert.equal(params.model,'text_fast');assert.deepEqual(params.tools,[]);assert.deepEqual(params.history,[]);assert.equal(params.toolProfile,undefined);assert.equal(params.continuationRetry,false);assert.equal(params.noAmbiguousRetry,true);assert.equal(params.freshRetry,false);
+   assert.ok(!keys.includes(params.idempotencyKey));keys.push(params.idempotencyKey);return stream(params);
+ }});
+ assert.equal(keys.length,2);assert.ok(result.card.id);
+});
+
+test('a superficially complete model response with missing or mismatched trusted completion cannot validate or pause',async()=>{
+ for(const mode of ['missing','wrong-key','wrong-request','tool']){
+  const f=fixture(),stream=f.opts.stream;let calls=0;
+  await assert.rejects(files.generateArtifact({...f.opts,stream:async p=>{calls++;const out=await stream(p);
+    if(mode==='missing')delete out.verifiedCompletion;
+    if(mode==='wrong-key')out.verifiedCompletion={...out.verifiedCompletion,idempotencyKey:randomUUID()};
+    if(mode==='wrong-request')out.requestId=randomUUID();
+    if(mode==='tool')out.toolCalls=[{name:'unexpected'}];
+    return out;
+  }}));
+  assert.equal(calls,1);assert.equal(f.pause,null);const r=[...f.disk.values()][0].value;assert.equal(r.state,'blocked');assert.equal(r.groups.filter(x=>x.state==='validated').length,0);
+ }
+});
+
+test('validated original group receipt must bind the admitted UUID, output digest and exact assignment',async()=>{
+ const f=fixture();f.setAllow(false);await files.generateArtifact(f.opts);
+ const d=f.pause,rec=f.disk.get(d.checkpointKey),group=d.groups[0],receipt=rec.value.receipts[group.groupId];
+ assert.match(group.receiptRef,/^[a-f0-9]{64}$/);assert.equal(receipt.attemptId,receipt.idempotencyKey);assert.equal(receipt.groupId,group.groupId);assert.match(receipt.outputDigest,/^[a-f0-9]{64}$/);assert.match(receipt.requestId,/^[a-f0-9-]{36}$/);
+ assert.ok(await files.inspectProtectedArtifactResume({...f.opts,...f.opts.protectedResume,descriptor:d}));
+ receipt.requestId=randomUUID();assert.equal(await files.inspectProtectedArtifactResume({...f.opts,...f.opts.protectedResume,descriptor:d}),null);assert.equal(f.admitted,1);
 });

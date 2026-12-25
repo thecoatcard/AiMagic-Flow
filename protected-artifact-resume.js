@@ -1,7 +1,7 @@
 'use strict';
 // G1 protected original-run resume. All dependencies are main-owned. The
 // separate v1 envelope never reads a legacy checkpoint or provider status.
-const {createHash}=require('node:crypto');
+const {createHash,randomUUID}=require('node:crypto');
 const DIGEST=/^[a-f0-9]{64}$/;
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -17,6 +17,9 @@ const positive=x=>Number.isSafeInteger(x)&&x>0;
 const stateOf=(value,format)=>format==='pdf'?value?.completed?.state:value?.value;
 const isPublication=s=>s?.kind==='document-publication'||s?.kind==='long-pptx-publication';
 const dataOf=(s,f)=>f==='pdf'?s?.sections:s?.slides;
+function validCompletionReceipt(attempt,group){
+  return attempt&&UUID.test(attempt.attemptId||'')&&attempt.attemptId===attempt.idempotencyKey&&UUID.test(attempt.requestId||'')&&DIGEST.test(attempt.payloadDigest||'')&&DIGEST.test(attempt.outputDigest||'')&&Number.isSafeInteger(attempt.eventCount)&&attempt.eventCount>=2&&attempt.state==='SUCCEEDED'&&(!group||attempt.ordinal===group.ordinal&&attempt.groupId===group.groupId);
+}
 function originalBinding(original,{format,prompt,guidance,requirements}){
   const {owner,chatId,runId,userMessageId,assistantMessageId,preparedBindingDigest}=original||{};
   assert(owner&&typeof owner.issuer==='string'&&owner.issuer.length>0&&owner.issuer.length<=512&&typeof owner.accountId==='string'&&owner.accountId.length>0&&owner.accountId.length<=256&&typeof owner.installationId==='string'&&owner.installationId.length>0&&owner.installationId.length<=256);
@@ -33,8 +36,8 @@ function checkRecord(rec,binding,key,validateCheckpoint,now=Date.now()){
   if(r.state==='paused_safe'){
     const s=stateOf(r.checkpoint,binding.format),next=r.groups[s?.completed];
     assert(DIGEST.test(r.planDigest||'')&&r.checkpointDigest===hash(r.checkpoint)&&s?.completed>0&&s.queue?.length>0&&!s.paused&&!s.wave?.length&&s.resumes===r.resumesUsed&&validateCheckpoint(r.checkpoint)&&r.groups.length===s.completed+s.queue.length&&r.groups.every((g,i)=>g.ordinal===i&&g.groupId===g.assignmentDigest&&DIGEST.test(g.assignmentDigest||''))&&r.groups.slice(0,s.completed).every((g,i)=>g.ordinal===i&&g.state==='validated'&&DIGEST.test(g.validatedDigest||'')&&DIGEST.test(g.assignmentDigest||''))&&next?.state==='never_admitted'&&next.admissionProof==='host_adapter_not_invoked'&&next.assignmentDigest===hash(s.queue[0])&&r.resumesUsed<2&&r.remainingBudget>0&&r.publication===null&&r.dispatchState==='ready');
-    const data=dataOf(s,binding.format);let offset=0;
-    for(const group of r.groups.slice(0,s.completed)){assert(positive(group.items)&&offset+group.items<=data.length&&group.validatedDigest===hash(data.slice(offset,offset+group.items)));offset+=group.items;}
+    const data=dataOf(s,binding.format);let offset=0;const attemptIds=new Set(),requestIds=new Set();
+    for(const group of r.groups.slice(0,s.completed)){const receipt=r.receipts?.[group.groupId];assert(validCompletionReceipt(receipt,group)&&group.receiptRef===hash(receipt)&&!attemptIds.has(receipt.attemptId)&&!requestIds.has(receipt.requestId));attemptIds.add(receipt.attemptId);requestIds.add(receipt.requestId);assert(positive(group.items)&&offset+group.items<=data.length&&group.validatedDigest===hash(data.slice(offset,offset+group.items)));offset+=group.items;}
     assert(offset===data.length&&r.planDigest===hash(r.groups.map(g=>g.assignmentDigest))&&s.queue.every((part,i)=>hash(part)===r.groups[s.completed+i].assignmentDigest));
   }
   return r;
@@ -67,7 +70,7 @@ async function execute(options,config,generate){
     // Resume budget is consumed by the new durable CAS before any dispatch.
   }else{
     assert(rec===null);
-    r={binding,checkpointKey:key,checkpoint:null,checkpointDigest:null,planDigest:null,groups:[],publication:null,state:'resuming',generation:1,resumesUsed:0,remainingBudget:42,expiresAt:Date.now()+(binding.format==='pdf'?15:120)*60000,dispatchState:'ready'};
+    r={binding,checkpointKey:key,checkpoint:null,checkpointDigest:null,planDigest:null,groups:[],receipts:{},publication:null,state:'resuming',generation:1,resumesUsed:0,remainingBudget:42,expiresAt:Date.now()+(binding.format==='pdf'?15:120)*60000,dispatchState:'ready'};
   }
   async function commit(next){
     assert(alive());
@@ -90,7 +93,7 @@ async function execute(options,config,generate){
       if(s?.paused?.kind==='unknown'&&Array.isArray(s.queue)&&!s.wave?.length){
         // Existing planner records the next task before invoking its adapter.
         // Retain its assignment, but never regard this old marker as proof.
-        if(!r.planDigest){const groups=s.queue.map((part,i)=>({groupId:hash(part),ordinal:i,assignmentDigest:hash(part),state:'planned'}));assert(s.completed===0&&groups.length>0&&groups.length<=40);await commit({...r,groups,planDigest:hash(groups.map(g=>g.assignmentDigest)),dispatchState:r.dispatchState==='observed'?'ready':r.dispatchState});}
+        if(!r.planDigest){const groups=s.queue.map((part,i)=>({groupId:hash(part),ordinal:i,assignmentDigest:hash(part),state:'planned'}));assert(s.completed===0&&groups.length>0&&groups.length<=40);await commit({...r,groups,planDigest:hash(groups.map(g=>g.assignmentDigest)),dispatchState:r.dispatchState==='observed'?'ready':r.dispatchState,...(r.dispatchState==='observed'&&validCompletionReceipt(r.attempt)&&r.attempt.groupId===null?{outlineReceipt:r.attempt}:{})});}
         working=structuredClone(value);return;
       }
       if(!s?.paused&&!s?.wave?.length&&Array.isArray(s?.queue)&&Number.isSafeInteger(s.completed)&&s.completed>=0){
@@ -99,8 +102,8 @@ async function execute(options,config,generate){
         assert(r.dispatchState==='observed'&&s.completed===oldCount+1&&validateCheckpoint(value)&&before?.queue?.length&&hash(before.queue[0])===r.groups[oldCount]?.assignmentDigest);
         const data=dataOf(s,binding.format),prior=previous?dataOf(previous,binding.format):[],fresh=data.slice(prior.length);
         assert(fresh.length>0&&same(data.slice(0,prior.length),prior)&&r.groups.length===s.completed+s.queue.length&&s.queue.every((part,i)=>hash(part)===r.groups[s.completed+i].assignmentDigest));
-        const groups=structuredClone(r.groups);groups[oldCount]={...groups[oldCount],state:'validated',validatedDigest:hash(fresh),items:fresh.length};delete groups[oldCount].admissionProof;
-        await commit({...r,groups,checkpoint:structuredClone(value),checkpointDigest:hash(value),dispatchState:'ready'});
+        const groups=structuredClone(r.groups);const receipt=r.attempt;assert(validCompletionReceipt(receipt,groups[oldCount])&&!Object.values(r.receipts||{}).some(prev=>prev.attemptId===receipt.attemptId||prev.requestId===receipt.requestId));groups[oldCount]={...groups[oldCount],state:'validated',validatedDigest:hash(fresh),items:fresh.length,receiptRef:hash(receipt)};delete groups[oldCount].admissionProof;
+        await commit({...r,groups,receipts:{...r.receipts,[receipt.groupId]:receipt},checkpoint:structuredClone(value),checkpointDigest:hash(value),dispatchState:'ready'});
       }
       working=structuredClone(value);
     },
@@ -122,14 +125,23 @@ async function execute(options,config,generate){
       }
       throw error();
     }
-    await commit({...r,remainingBudget:r.remainingBudget-1,dispatchState:'intent',attempt:{ordinal,groupId:r.groups[ordinal]?.groupId||null,payloadDigest:hash([params.text,params.systemInstruction,params.model])}});
+    const {CHAT_LIMITS}=require('./gateway-client');
+    assert(params.model==='text_fast'&&params.responseFormat==='json'&&params.temperature===0.2&&Array.isArray(params.tools)&&params.tools.length===0&&Array.isArray(params.history)&&params.history.length===0&&!params.toolProfile&&!params.functionDeclarations&&!params.images&&!params.files&&!params.web&&!params.idempotencyKey&&typeof params.text==='string'&&Buffer.byteLength(params.text,'utf8')<=CHAT_LIMITS.text&&typeof params.systemInstruction==='string'&&Buffer.byteLength(params.systemInstruction,'utf8')<=CHAT_LIMITS.systemInstruction);
+    const attemptId=randomUUID();
+    const attempt={attemptId,idempotencyKey:attemptId,ordinal,groupId:r.groups[ordinal]?.groupId||null,payloadDigest:hash([params.text,params.systemInstruction,params.model])};
+    assert(!Object.values(r.receipts||{}).some(prev=>prev.attemptId===attemptId));
+    await commit({...r,remainingBudget:r.remainingBudget-1,dispatchState:'intent',attempt});
     // An intent persisted before this effect cannot be replayed after a crash.
     assert(alive());
     let out;
-    try{out=await options.stream({...params,continuationRetry:false});}catch(e){everBlocked=true;try{await commit({...r,state:'blocked',dispatchState:'intent'});}catch{}throw e;}
+    try{out=await options.stream({...params,idempotencyKey:attemptId,continuationRetry:false,freshRetry:false,noAmbiguousRetry:true,isCurrent:alive,onAdmissionWaiting:undefined,onUnauthorizedRefresh:undefined,recovery:undefined});}catch(e){everBlocked=true;try{await commit({...r,state:'blocked',dispatchState:'intent'});}catch{}throw e;}
     assert(alive());
     if(!out||out.aborted||out.truncated){everBlocked=true;await commit({...r,state:'blocked'});return out;}
-    await commit({...r,dispatchState:'observed'});return out;
+    const completion=out.verifiedCompletion;
+    if(out.state!=='SUCCEEDED'||out.idempotencyKey!==attemptId||!completion||completion.version!==1||completion.state!=='SUCCEEDED'||completion.idempotencyKey!==attemptId||completion.requestId!==out.requestId||!UUID.test(out.requestId||'')||!positive(completion.eventCount)||completion.eventCount<2||!Array.isArray(out.toolCalls)||out.toolCalls.length||typeof out.text!=='string'){
+      everBlocked=true;await commit({...r,state:'blocked'});throw error();
+    }
+    await commit({...r,dispatchState:'observed',attempt:{...attempt,state:'SUCCEEDED',requestId:out.requestId,eventCount:completion.eventCount,outputDigest:hash(out.text)}});return out;
   };
   const wrappedStore={...options.store,create:async(raw,format,meta)=>{
     assert(alive()&&r.state==='publication_pending'&&meta?.publication?.id===r.publication.id&&meta.publication.createdAt===r.publication.createdAt);
