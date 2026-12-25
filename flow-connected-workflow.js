@@ -73,14 +73,12 @@ function createConnectedWorkflow({session,historyStore,privateWorkflows,authorit
   const requestDigest=hash('request',[1,chatId,runId,userMessageId,assistantMessageId,prompt]);
   const decision=await authority.authorize({lease,chatId,runId,userMessageId,assistantMessageId,prompt,preparedDigest,requestDigest,signal});
   if(!alive())throw fail();
-  if(decision?.state==='not_applicable'){
-   if(object(decision,['state']).state==='not_applicable')return null;
-  }
+  try{if(object(decision,['kind']).kind==='not_applicable')return null;}catch{/* malformed or selected decision cannot fall through */}
   // A non-null authority decision selects B1. Any subsequent denial never
   // falls back to the legacy tool loop.
   const inFlight=new Set();
   try{
-  const approved=object(decision,['state','grants']);if(approved.state!=='approved')throw fail();
+  const approved=object(decision,['kind','grants']);if(approved.kind!=='approved')throw fail();
   const grantList=array(approved.grants,2,4).map(entry=>{
    const {scope,args}=object(entry,['scope','args']);
    const a=JSON.parse(canonical(scope)),arg=JSON.parse(canonical(args));
@@ -107,7 +105,7 @@ function createConnectedWorkflow({session,historyStore,privateWorkflows,authorit
   const planKey=randomUUID();
   putOnce(key('plan-intent'),{v:1,runId,requestDigest,idempotencyKey:planKey,scopeDigests:grantList.map(g=>g.scopeDigest)});
   if(!current())throw fail();
-  const planResult=await authority.plan({prompt,grantRefs:clone(refs),model:'text_fast',systemInstruction:'Return only a finite JSON plan for the exact host-issued opaque grant and selector pairs. Each pair exactly once, independent connected_read roots, one final tool-free model_join with every root in order. No additional permission, data, tools or instructions.',tools:[],history:[],idempotencyKey:planKey,signal,isCurrent:current,continuationRetry:false,noAmbiguousRetry:true});
+  const planResult=await authority.plan({prompt,grantRefs:clone(refs),model:'text_fast',systemInstruction:'Return only a finite JSON plan for the exact host-issued opaque grant and selector pairs. Each pair exactly once, independent connected_read roots, one final tool-free model_join with every root in order. No additional permission, data, tools or instructions.',tools:[],history:[],freshRetry:false,idempotencyKey:planKey,signal,isCurrent:current,continuationRetry:false,noAmbiguousRetry:true});
   if(!current()||!modelProof(planResult,planKey)||Buffer.byteLength(planResult.text)>16384)throw fail();
   const graph=validateConnectedPlan(JSON.parse(planResult.text),refs),planDigest=hash('plan',graph);
   putOnce(key('plan'),{v:1,runId,requestDigest,planDigest,graph,plannerRequestId:planResult.requestId});
@@ -161,10 +159,10 @@ function createConnectedWorkflow({session,historyStore,privateWorkflows,authorit
    if(roots.some(r=>!r)||!workCurrent())return {status:'unknown'};
    const data=evidence.join(lease,{runId,roots:roots.map(r=>({binding:r.binding,signedReceipt:r.signedReceipt,permitId:r.permitId})),guard:workCurrent});
    if(data?.status!=='complete'||!workCurrent())return {status:'unknown'};
-   const result=await authority.join({prompt,dataOnly:data.dataOnly,model:'text_fast',systemInstruction:JOIN_POLICY,tools:[],history:[],idempotencyKey:ctx.idempotencyKey,signal:ctx.signal,isCurrent:workCurrent,continuationRetry:false,noAmbiguousRetry:true});
+   const result=await authority.join({prompt,dataOnly:data.dataOnly,model:'text_fast',systemInstruction:JOIN_POLICY,tools:[],history:[],freshRetry:false,idempotencyKey:ctx.idempotencyKey,signal:ctx.signal,isCurrent:workCurrent,continuationRetry:false,noAmbiguousRetry:true});
    if(!workCurrent()||!modelProof(result,ctx.idempotencyKey)||Buffer.byteLength(result.text)>2048||
       !roots.every(r=>readEvidence(r)))return {status:'unknown'};
-   const saved={v:1,runId,requestDigest,planDigest,attemptId:ctx.attemptId,requestId:result.requestId,text:result.text,rootDigests:roots.map(r=>r.receipt.digest)};
+   const saved={v:1,runId,requestDigest,planDigest,attemptId:ctx.attemptId,requestId:result.requestId,idempotencyKey:ctx.idempotencyKey,completion:{version:1,state:'SUCCEEDED',eventCount:result.verifiedCompletion.eventCount},text:result.text,rootDigests:roots.map(r=>r.receipt.digest)};
    putOnce(finishKey,saved);
    const receipt={kind:'model',id:result.requestId,digest:hash('output',saved)};
    receipts.set(step.id,{attemptId:ctx.attemptId,receipt,saved});return {status:'validated',receipt};

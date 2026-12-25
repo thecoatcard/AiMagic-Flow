@@ -63,7 +63,7 @@ function fixture(t,{roots=3,invalidPlan=false,unknown=false,foreignPrepare=false
  });
  const plans=new Map(),permits=new Map(),calls=[],barrier=delay(),release=delay(),controller=new AbortController(),events=[];let active=0,max=0,joined=0;
  const authority={
-  authorize:async input=>{assert.equal(input.requestDigest,requestDigest);return decisionMode==='approved'?{state:'approved',grants:scopes}:decisionMode==='not_applicable'?{state:'not_applicable'}:null;},
+  authorize:async input=>{assert.equal(input.requestDigest,requestDigest);return decisionMode==='approved'?{kind:'approved',grants:scopes}:decisionMode==='not_applicable'?{kind:'not_applicable'}:null;},
   plan:async params=>{assert.deepEqual(params.tools,[]);assert.deepEqual(params.history,[]);const steps=params.grantRefs.map((r,i)=>({id:'step-'+i,kind:'connected_read',dependsOn:[],...r}));if(invalidPlan)steps[0].kind='write';const graph={v:1,steps:[...steps,{id:'join',kind:'model_join',dependsOn:steps.map(s=>s.id),grantRef:null,selectorRef:null}],outputId:'join'};return resultFromSse(params,JSON.stringify(graph));},
   bindPlan:async x=>{plans.set(x.stepId,x);},
   prepare:async tuple=>{
