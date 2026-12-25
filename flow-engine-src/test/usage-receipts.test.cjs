@@ -1,0 +1,24 @@
+const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
+const {load}=require('../test-support/load.cjs');
+const {createOwnerSession}=require('../../flow-owner-session');
+const {createOwnerStore}=require('../../flow-owner-store');
+const {createEngineOwnerState}=load('src/desktop/owner-state.ts');
+const a='a'.repeat(24),b='b'.repeat(24),date=new Date().toISOString();
+const receipt=(account=a,source='observed')=>({eventId:'attempt-final:12345678-1234-1234-1234-123456789abc',requestId:'12345678-1234-1234-1234-123456789abd',accountId:account,installationId:'fixture-install-a',product:'flow',status:'SUCCEEDED',occurredAt:date,usage:source===null?null:{source,counters:{input_tokens:7}}});
+test('protected activity dedupe and server receipt provenance; same-email owner switches cannot mix',t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'flow-w4-usage-'));t.after(()=>{if(path.basename(root).startsWith('flow-w4-usage-'))fs.rmSync(root,{recursive:true,force:true});});
+ let identity;const session=createOwnerSession({identity:()=>identity});const key=crypto.randomBytes(32);
+ const codec={isEncryptionAvailable:()=>true,encryptString:text=>{const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv);return Buffer.concat([iv,c.update(text),c.final(),c.getAuthTag()]);},decryptString:buffer=>{const d=crypto.createDecipheriv('aes-256-gcm',key,buffer.subarray(0,12));d.setAuthTag(buffer.subarray(-16));return Buffer.concat([d.update(buffer.subarray(12,-16)),d.final()]).toString();}};
+ const storage=createOwnerStore({root:path.join(root,'private'),session,crypto:codec});const owner=createEngineOwnerState({session,storage,isTrustedFrame:()=>true},path.join(root,'config.json'));
+ const login=(accountId,installationId)=>{identity={issuer:'https://fixture.invalid',accountId,installationId};return session.sync();};
+ const first=login(a,'fixture-install-a'),local={activityId:'activity-1',occurredAt:date};
+ assert.equal(owner.usage.add({inputTokens:2},first),true);const month=owner.usage.current(first).month;
+ const old=storage.bind(first,'usage',()=>true).get();assert.equal(old[month].inputTokens,2);
+ assert.equal(owner.usage.add({inputTokens:5},first,local),true);assert.equal(owner.usage.add({inputTokens:5},first,local),true);assert.equal(owner.usage.add({inputTokens:8},first,local),false);
+ assert.equal(owner.usage.recordServerReceipt(receipt(),first),true);assert.equal(owner.usage.recordServerReceipt(receipt(),first),true);assert.equal(owner.usage.recordServerReceipt({...receipt(),usage:{source:'estimated',counters:{input_tokens:9}}},first),false);
+ const missing={...receipt(a,null),eventId:'attempt-final:12345678-1234-1234-1234-123456789abe'};assert.equal(owner.usage.recordServerReceipt(missing,first),true);
+ assert.deepEqual(owner.usage.current(first).serverReceiptCounts,{observed:1,estimated:0,missing:1});assert.equal(owner.usage.current(first).activityTotals.inputTokens,5);assert.equal(owner.usage.current(first).priorEstimateTotals.inputTokens,2);assert.equal(owner.usage.current(first).totals.inputTokens,7);assert.deepEqual(storage.bind(first,'usage',()=>true).get(),old);
+ const second=login(b,'fixture-install-b');assert.equal(owner.usage.current(second).totals.inputTokens,0);assert.equal(owner.usage.recordServerReceipt(receipt(),second),false);assert.equal(owner.usage.add({inputTokens:100},first,local),false);assert.equal(owner.usage.recordServerReceipt(receipt(),first),false);
+ const third=login(a,'fixture-install-c');assert.equal(owner.usage.current(third).totals.inputTokens,7);assert.equal(owner.usage.recordServerReceipt(receipt(),third),true);assert.equal(owner.usage.current(third).serverReceiptCounts.observed,1);
+});

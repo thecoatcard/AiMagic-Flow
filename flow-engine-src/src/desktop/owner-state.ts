@@ -4,6 +4,7 @@ import { defaultConfig, migrateConfig, type FlowConfig } from '../core/config';
 import { emptyMemory, type MemoryData } from '../core/memory';
 import { addUsage, emptyUsage, monthKey } from '../core/usage';
 import { ConfigStore } from './config-store';
+import {createUsageReceiptLedger,usageReceiptValid,validUsageDelta} from './usage-receipts';
 
 type Lease = any;
 type OwnerHost = {session:{capture():Lease,isCurrent(lease:Lease):boolean,requireCurrent(lease:Lease):Lease,revision():number|null,effect(current:()=>boolean,work:()=>Promise<any>):Promise<any>,cleanup(work:()=>Promise<any>):Promise<any>,transitioning():boolean},storage:{exportOwned(lease:Lease,target:string,bytes:Buffer,options?:{canPublish?:()=>boolean}):Promise<boolean>,bind(lease:Lease,kind:string,validate:(value:any)=>boolean):any},isTrustedFrame(event:any):boolean};
@@ -48,7 +49,7 @@ export function createEngineOwnerState(host:OwnerHost|undefined,devicePath:strin
   const bind=(kind:string,validate:(value:any)=>boolean,lease:Lease)=>host!.storage.bind(requireLease(lease),kind,validate);
   const storageStatus=()=>{
     const lease=capture();if(!lease)return {available:false,reason:'Verified account identity required.'};
-    try{for(const [kind,validator] of [['memory',memoryValid],['history',historyValid],['usage',usageValid],['personal',personalValid]] as const)bind(kind,validator,lease).get();return {available:true};}
+    try{for(const [kind,validator] of [['memory',memoryValid],['history',historyValid],['usage',usageValid],['usage-receipts',usageReceiptValid],['personal',personalValid]] as const)bind(kind,validator,lease).get();return {available:true};}
     catch{return {available:false,reason:'Secure local storage is unavailable or damaged. Existing data was preserved.'};}
   };
   const memoryListeners:Array<()=>void>=[];
@@ -76,11 +77,17 @@ export function createEngineOwnerState(host:OwnerHost|undefined,devicePath:strin
     remove(id:string,lease:Lease=capture()){bind('history',historyValid,lease).put(list('',lease).filter((e:any)=>e.id!==id));},
     clear(lease:Lease=capture()){bind('history',historyValid,lease).put([]);},
   };
+  const receipts=createUsageReceiptLedger({isCurrent:lease=>!!host&&host.session.isCurrent(lease),bind:lease=>bind('usage-receipts',usageReceiptValid,lease)});
   const usage={
-    current(lease:Lease=capture()) {const month=monthKey(new Date());return {month,totals:lease?(bind('usage',usageValid,lease).get()?.[month]??emptyUsage()):emptyUsage()};},
-    add(delta:any,lease:Lease){if(!lease||!host?.session.isCurrent(lease))return false;
+    current(lease:Lease=capture()) {const current=receipts.current(lease),month=current.month,priorEstimateTotals=lease?(bind('usage',usageValid,lease).get()?.[month]??emptyUsage()):emptyUsage();return {...current,priorEstimateTotals,totals:addUsage(priorEstimateTotals,current.activityTotals)};},
+    add(delta:any,lease:Lease,identity?:{activityId:string,occurredAt:string}){
+      if(!lease||!host?.session.isCurrent(lease))return false;
+      // New stable local host IDs are deduplicated. Older callers without IDs
+      // retain only clearly labelled prior/unattributed device estimates.
+      if(identity!==undefined)return receipts.addActivity(delta,lease,identity);
       const record=bind('usage',usageValid,lease),months=record.get()??{},month=monthKey(new Date());
-      months[month]=addUsage(months[month]??emptyUsage(),delta);record.put(months);return true;}
+      months[month]=addUsage(months[month]??emptyUsage(),delta);record.put(months);return true;},
+    recordServerReceipt:receipts.recordServerReceipt,
   };
   // New device-only file. Never load the previous mixed-owner flow-config.json.
   const device=new ConfigStore(devicePath);
