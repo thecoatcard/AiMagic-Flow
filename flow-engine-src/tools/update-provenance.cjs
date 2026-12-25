@@ -30,7 +30,7 @@ for (const dir of ['core', 'desktop']) {
     files.push(entry);
   }
 }
-for (const rel of ['src/gemini-transport.ts', 'src/key-exports.ts', 'src/flow-entry.ts']) {
+for (const rel of ['src/gemini-transport.ts', 'src/key-exports.ts', 'src/flow-entry.ts', '../gateway-wire-contract.js', '../gateway-wire-contract.d.ts']) {
   files.push({ file: rel, sha256: sha(path.join(root, rel)), origin: 'rewritten' });
 }
 

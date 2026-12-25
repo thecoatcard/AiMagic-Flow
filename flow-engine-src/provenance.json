@@ -1,8 +1,8 @@
 {
   "shippedBundle": {
     "path": "flow-dist/flow-engine.js",
-    "bytes": 1201205,
-    "sha256": "352cd76db6875d53ff9f16517e73dd16e90eb7916f5eaac3cf041927150d2e75"
+    "bytes": 1221472,
+    "sha256": "e14050895ccb22c8d6cc740a00d4a8fc27766b42b58462fc0b56abdfa95f2b05"
   },
   "sdk": "@google/genai 1.52.0",
   "flowDictationRevision": "178520f (desktop 0.0.26). The shipped bundle was built from a different revision.",
@@ -60,7 +60,7 @@
     },
     {
       "file": "src/core/gateway.ts",
-      "sha256": "206a6368a3323598e6b2f6a970bb129ae627413d5c5850b90ef8d9e4e0f5b8ff",
+      "sha256": "28029c22296643119de89fdf3f1a564dcd2c9640beb0b068b59f39a038932766",
       "origin": "rewritten"
     },
     {
@@ -118,7 +118,7 @@
     },
     {
       "file": "src/core/stt.js",
-      "sha256": "78f40739db2cd4cb9e0a69ffab89e176c8621162ae0f119af4748ab12e99c734",
+      "sha256": "648b3420c4efae3df6c61d5a188235410a94b3867ff890efb942740f70b0b614",
       "origin": "recovered",
       "bundleLines": "41108-41309"
     },
@@ -217,7 +217,7 @@
     },
     {
       "file": "src/desktop/owner-state.ts",
-      "sha256": "6e1def8d8a413040bca7852af47be4eddcf4f5103111ddfce7af9236090a807c",
+      "sha256": "758817dd1de1720d6261c157885777e521fa0cfc4235f5ea145501fa6632f968",
       "origin": "rewritten"
     },
     {
@@ -256,6 +256,11 @@
       "origin": "rewritten"
     },
     {
+      "file": "src/desktop/usage-receipts.ts",
+      "sha256": "bc83d5db9cd0017baad93255399d2576c0ce70c646e43a151a78f6177d00160e",
+      "origin": "rewritten"
+    },
+    {
       "file": "src/desktop/usage-store.ts",
       "sha256": "d131d12f87ae585eabe00a7ec046f63226ba5c628e4e8230d141c52903e21dff",
       "origin": "flow-dictation",
@@ -284,7 +289,17 @@
     },
     {
       "file": "src/flow-entry.ts",
-      "sha256": "b77c1f96693875eec44fe279430ac26453d401d44f6a5e21c886597cb8b0600a",
+      "sha256": "c13b040e6753a664443a55cea8214f577736fd32dfb4c9c3de53906f27c3789d",
+      "origin": "rewritten"
+    },
+    {
+      "file": "../gateway-wire-contract.js",
+      "sha256": "e0286c7d4cce91414a45a3073d614a5892ceb0799f83bc994def3d9e9bb49227",
+      "origin": "rewritten"
+    },
+    {
+      "file": "../gateway-wire-contract.d.ts",
+      "sha256": "457c9a0571afbe4d63f1a793e5654013c8913948afebf0fd4ae9d309951c9f18",
       "origin": "rewritten"
     }
   ]

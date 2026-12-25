@@ -54,6 +54,7 @@ test('provenance.json matches the files in this tree', () => {
   for (const dir of ['core', 'desktop']) {
     for (const f of fs.readdirSync(path.join(root, 'src', dir))) assert.ok(listed.has(`src/${dir}/${f}`), `unlisted src/${dir}/${f}`);
   }
+  for(const rel of ['../gateway-wire-contract.js','../gateway-wire-contract.d.ts']) assert.ok(listed.has(rel),`unlisted ${rel}`);
   for (const f of prov.files) {
     assert.equal(sha(path.join(root, f.file)), f.sha256, `${f.file} changed, update provenance.json`);
   }

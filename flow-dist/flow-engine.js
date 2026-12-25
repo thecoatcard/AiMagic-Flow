@@ -1859,11 +1859,11 @@ var require_parse_proxy_response = __commonJS({
             }
             const key = header.slice(0, firstColon).toLowerCase();
             const value = header.slice(firstColon + 1).trimStart();
-            const current3 = headers[key];
-            if (typeof current3 === "string") {
-              headers[key] = [current3, value];
-            } else if (Array.isArray(current3)) {
-              current3.push(value);
+            const current4 = headers[key];
+            if (typeof current4 === "string") {
+              headers[key] = [current4, value];
+            } else if (Array.isArray(current4)) {
+              current4.push(value);
             } else {
               headers[key] = value;
             }
@@ -6593,8 +6593,8 @@ var init_fetch_blob = __esm({
       get [Symbol.toStringTag]() {
         return "Blob";
       }
-      static [Symbol.hasInstance](object) {
-        return object && typeof object === "object" && typeof object.constructor === "function" && (typeof object.stream === "function" || typeof object.arrayBuffer === "function") && /^(Blob|File)$/.test(object[Symbol.toStringTag]);
+      static [Symbol.hasInstance](object2) {
+        return object2 && typeof object2 === "object" && typeof object2.constructor === "function" && (typeof object2.stream === "function" || typeof object2.arrayBuffer === "function") && /^(Blob|File)$/.test(object2[Symbol.toStringTag]);
       }
     };
     Object.defineProperties(_Blob.prototype, {
@@ -6642,8 +6642,8 @@ var init_file = __esm({
       get [Symbol.toStringTag]() {
         return "File";
       }
-      static [Symbol.hasInstance](object) {
-        return !!object && object instanceof fetch_blob_default && /^(File)$/.test(object[Symbol.toStringTag]);
+      static [Symbol.hasInstance](object2) {
+        return !!object2 && object2 instanceof fetch_blob_default && /^(File)$/.test(object2[Symbol.toStringTag]);
       }
     };
     File3 = _File;
@@ -6795,14 +6795,14 @@ var NAME, isURLSearchParameters, isBlob, isAbortSignal, isDomainOrSubdomain, isS
 var init_is = __esm({
   "../node_modules/gaxios/node_modules/node-fetch/src/utils/is.js"() {
     NAME = Symbol.toStringTag;
-    isURLSearchParameters = (object) => {
-      return typeof object === "object" && typeof object.append === "function" && typeof object.delete === "function" && typeof object.get === "function" && typeof object.getAll === "function" && typeof object.has === "function" && typeof object.set === "function" && typeof object.sort === "function" && object[NAME] === "URLSearchParams";
+    isURLSearchParameters = (object2) => {
+      return typeof object2 === "object" && typeof object2.append === "function" && typeof object2.delete === "function" && typeof object2.get === "function" && typeof object2.getAll === "function" && typeof object2.has === "function" && typeof object2.set === "function" && typeof object2.sort === "function" && object2[NAME] === "URLSearchParams";
     };
-    isBlob = (object) => {
-      return object && typeof object === "object" && typeof object.arrayBuffer === "function" && typeof object.type === "string" && typeof object.stream === "function" && typeof object.constructor === "function" && /^(Blob|File)$/.test(object[NAME]);
+    isBlob = (object2) => {
+      return object2 && typeof object2 === "object" && typeof object2.arrayBuffer === "function" && typeof object2.type === "string" && typeof object2.stream === "function" && typeof object2.constructor === "function" && /^(Blob|File)$/.test(object2[NAME]);
     };
-    isAbortSignal = (object) => {
-      return typeof object === "object" && (object[NAME] === "AbortSignal" || object[NAME] === "EventTarget");
+    isAbortSignal = (object2) => {
+      return typeof object2 === "object" && (object2[NAME] === "AbortSignal" || object2[NAME] === "EventTarget");
     };
     isDomainOrSubdomain = (destination, original) => {
       const orig = new URL(original).hostname;
@@ -8016,8 +8016,8 @@ var init_request = __esm({
     init_get_search();
     init_referrer();
     INTERNALS3 = /* @__PURE__ */ Symbol("Request internals");
-    isRequest = (object) => {
-      return typeof object === "object" && typeof object[INTERNALS3] === "object";
+    isRequest = (object2) => {
+      return typeof object2 === "object" && typeof object2[INTERNALS3] === "object";
     };
     doBadDataWarn = (0, import_node_util3.deprecate)(
       () => {
@@ -9043,7 +9043,7 @@ var require_bignumber = __commonJS({
   "../node_modules/bignumber.js/bignumber.js"(exports2, module2) {
     (function(globalObject) {
       "use strict";
-      var BigNumber, isNumeric = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i, mathceil = Math.ceil, mathfloor = Math.floor, bignumberError = "[BigNumber Error] ", tooManyDigits = bignumberError + "Number primitive has more than 15 significant digits: ", BASE = 1e14, LOG_BASE = 14, MAX_SAFE_INTEGER = 9007199254740991, POWS_TEN = [1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13], SQRT_BASE = 1e7, MAX = 1e9;
+      var BigNumber, isNumeric = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i, mathceil = Math.ceil, mathfloor = Math.floor, bignumberError = "[BigNumber Error] ", tooManyDigits = bignumberError + "Number primitive has more than 15 significant digits: ", BASE = 1e14, LOG_BASE = 14, MAX_SAFE_INTEGER = 9007199254740991, POWS_TEN = [1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13], SQRT_BASE = 1e7, MAX2 = 1e9;
       function clone2(configObject) {
         var div, convertBase, parseNumeric, P = BigNumber2.prototype = { constructor: BigNumber2, toString: null, valueOf: null }, ONE = new BigNumber2(1), DECIMAL_PLACES = 20, ROUNDING_MODE = 4, TO_EXP_NEG = -7, TO_EXP_POS = 21, MIN_EXP = -1e7, MAX_EXP = 1e7, CRYPTO = false, MODULO_MODE = 1, POW_PRECISION = 0, FORMAT = {
           prefix: "",
@@ -9187,7 +9187,7 @@ var require_bignumber = __commonJS({
             if (typeof obj == "object") {
               if (obj.hasOwnProperty(p = "DECIMAL_PLACES")) {
                 v = obj[p];
-                intCheck(v, 0, MAX, p);
+                intCheck(v, 0, MAX2, p);
                 DECIMAL_PLACES = v;
               }
               if (obj.hasOwnProperty(p = "ROUNDING_MODE")) {
@@ -9198,24 +9198,24 @@ var require_bignumber = __commonJS({
               if (obj.hasOwnProperty(p = "EXPONENTIAL_AT")) {
                 v = obj[p];
                 if (v && v.pop) {
-                  intCheck(v[0], -MAX, 0, p);
-                  intCheck(v[1], 0, MAX, p);
+                  intCheck(v[0], -MAX2, 0, p);
+                  intCheck(v[1], 0, MAX2, p);
                   TO_EXP_NEG = v[0];
                   TO_EXP_POS = v[1];
                 } else {
-                  intCheck(v, -MAX, MAX, p);
+                  intCheck(v, -MAX2, MAX2, p);
                   TO_EXP_NEG = -(TO_EXP_POS = v < 0 ? -v : v);
                 }
               }
               if (obj.hasOwnProperty(p = "RANGE")) {
                 v = obj[p];
                 if (v && v.pop) {
-                  intCheck(v[0], -MAX, -1, p);
-                  intCheck(v[1], 1, MAX, p);
+                  intCheck(v[0], -MAX2, -1, p);
+                  intCheck(v[1], 1, MAX2, p);
                   MIN_EXP = v[0];
                   MAX_EXP = v[1];
                 } else {
-                  intCheck(v, -MAX, MAX, p);
+                  intCheck(v, -MAX2, MAX2, p);
                   if (v) {
                     MIN_EXP = -(MAX_EXP = v < 0 ? -v : v);
                   } else {
@@ -9247,7 +9247,7 @@ var require_bignumber = __commonJS({
               }
               if (obj.hasOwnProperty(p = "POW_PRECISION")) {
                 v = obj[p];
-                intCheck(v, 0, MAX, p);
+                intCheck(v, 0, MAX2, p);
                 POW_PRECISION = v;
               }
               if (obj.hasOwnProperty(p = "FORMAT")) {
@@ -9285,7 +9285,7 @@ var require_bignumber = __commonJS({
           if (!BigNumber2.DEBUG) return true;
           var i2, n, c = v.c, e2 = v.e, s2 = v.s;
           out: if ({}.toString.call(c) == "[object Array]") {
-            if ((s2 === 1 || s2 === -1) && e2 >= -MAX && e2 <= MAX && e2 === mathfloor(e2)) {
+            if ((s2 === 1 || s2 === -1) && e2 >= -MAX2 && e2 <= MAX2 && e2 === mathfloor(e2)) {
               if (c[0] === 0) {
                 if (e2 === 0 && c.length === 1) return true;
                 break out;
@@ -9321,7 +9321,7 @@ var require_bignumber = __commonJS({
           return function(dp) {
             var a, b, e2, k, v, i2 = 0, c = [], rand = new BigNumber2(ONE);
             if (dp == null) dp = DECIMAL_PLACES;
-            else intCheck(dp, 0, MAX);
+            else intCheck(dp, 0, MAX2);
             k = mathceil(dp / LOG_BASE);
             if (CRYPTO) {
               if (crypto.getRandomValues) {
@@ -9789,7 +9789,7 @@ var require_bignumber = __commonJS({
         P.decimalPlaces = P.dp = function(dp, rm2) {
           var c, n, v, x2 = this;
           if (dp != null) {
-            intCheck(dp, 0, MAX);
+            intCheck(dp, 0, MAX2);
             if (rm2 == null) rm2 = ROUNDING_MODE;
             else intCheck(rm2, 0, 8);
             return round(new BigNumber2(x2), dp + x2.e + 1, rm2);
@@ -10109,7 +10109,7 @@ var require_bignumber = __commonJS({
         P.precision = P.sd = function(sd, rm2) {
           var c, n, v, x2 = this;
           if (sd != null && sd !== !!sd) {
-            intCheck(sd, 1, MAX);
+            intCheck(sd, 1, MAX2);
             if (rm2 == null) rm2 = ROUNDING_MODE;
             else intCheck(rm2, 0, 8);
             return round(new BigNumber2(x2), sd, rm2);
@@ -10184,14 +10184,14 @@ var require_bignumber = __commonJS({
         };
         P.toExponential = function(dp, rm2) {
           if (dp != null) {
-            intCheck(dp, 0, MAX);
+            intCheck(dp, 0, MAX2);
             dp++;
           }
           return format(this, dp, rm2, 1);
         };
         P.toFixed = function(dp, rm2) {
           if (dp != null) {
-            intCheck(dp, 0, MAX);
+            intCheck(dp, 0, MAX2);
             dp = dp + this.e + 1;
           }
           return format(this, dp, rm2);
@@ -10280,7 +10280,7 @@ var require_bignumber = __commonJS({
           return +valueOf(this);
         };
         P.toPrecision = function(sd, rm2) {
-          if (sd != null) intCheck(sd, 1, MAX);
+          if (sd != null) intCheck(sd, 1, MAX2);
           return format(this, sd, rm2, 2);
         };
         P.toString = function(b) {
@@ -10691,20 +10691,20 @@ var require_parse = __commonJS({
           }
         }
         error("Bad array");
-      }, object = function() {
-        var key, object2 = /* @__PURE__ */ Object.create(null);
+      }, object2 = function() {
+        var key, object3 = /* @__PURE__ */ Object.create(null);
         if (ch === "{") {
           next("{");
           white();
           if (ch === "}") {
             next("}");
-            return object2;
+            return object3;
           }
           while (ch) {
             key = string();
             white();
             next(":");
-            if (_options.strict === true && Object.hasOwnProperty.call(object2, key)) {
+            if (_options.strict === true && Object.hasOwnProperty.call(object3, key)) {
               error('Duplicate key "' + key + '"');
             }
             if (suspectProtoRx.test(key) === true) {
@@ -10713,7 +10713,7 @@ var require_parse = __commonJS({
               } else if (_options.protoAction === "ignore") {
                 value();
               } else {
-                object2[key] = value();
+                object3[key] = value();
               }
             } else if (suspectConstructorRx.test(key) === true) {
               if (_options.constructorAction === "error") {
@@ -10721,15 +10721,15 @@ var require_parse = __commonJS({
               } else if (_options.constructorAction === "ignore") {
                 value();
               } else {
-                object2[key] = value();
+                object3[key] = value();
               }
             } else {
-              object2[key] = value();
+              object3[key] = value();
             }
             white();
             if (ch === "}") {
               next("}");
-              return object2;
+              return object3;
             }
             next(",");
             white();
@@ -10741,7 +10741,7 @@ var require_parse = __commonJS({
         white();
         switch (ch) {
           case "{":
-            return object();
+            return object2();
           case "[":
             return array();
           case '"':
@@ -10995,15 +10995,15 @@ var require_logging_utils = __commonJS({
         this.func.error = (...args) => this.invokeSeverity(LogSeverity.ERROR, ...args);
         this.func.sublog = (namespace2) => log(namespace2, this.func);
       }
-      invoke(fields, ...args) {
+      invoke(fields2, ...args) {
         if (this.upstream) {
           try {
-            this.upstream(fields, ...args);
+            this.upstream(fields2, ...args);
           } catch (e2) {
           }
         }
         try {
-          this.emit("log", fields, args);
+          this.emit("log", fields2, args);
         } catch (e2) {
         }
       }
@@ -11026,7 +11026,7 @@ var require_logging_utils = __commonJS({
         }
         this.filters = nodeFlag.split(",");
       }
-      log(namespace, fields, ...args) {
+      log(namespace, fields2, ...args) {
         try {
           if (!this.filtersSet) {
             this.setFilters();
@@ -11037,7 +11037,7 @@ var require_logging_utils = __commonJS({
             logger = this.makeLogger(namespace);
             this.cached.set(namespace, logger);
           }
-          logger(fields, ...args);
+          logger(fields2, ...args);
         } catch (e2) {
           console.error(e2);
         }
@@ -11057,27 +11057,27 @@ var require_logging_utils = __commonJS({
           return () => {
           };
         }
-        return (fields, ...args) => {
+        return (fields2, ...args) => {
           var _a2;
           const nscolour = `${colours_1.Colours.green}${namespace}${colours_1.Colours.reset}`;
           const pid = `${colours_1.Colours.yellow}${process2.pid}${colours_1.Colours.reset}`;
           let level2;
-          switch (fields.severity) {
+          switch (fields2.severity) {
             case LogSeverity.ERROR:
-              level2 = `${colours_1.Colours.red}${fields.severity}${colours_1.Colours.reset}`;
+              level2 = `${colours_1.Colours.red}${fields2.severity}${colours_1.Colours.reset}`;
               break;
             case LogSeverity.INFO:
-              level2 = `${colours_1.Colours.magenta}${fields.severity}${colours_1.Colours.reset}`;
+              level2 = `${colours_1.Colours.magenta}${fields2.severity}${colours_1.Colours.reset}`;
               break;
             case LogSeverity.WARNING:
-              level2 = `${colours_1.Colours.yellow}${fields.severity}${colours_1.Colours.reset}`;
+              level2 = `${colours_1.Colours.yellow}${fields2.severity}${colours_1.Colours.reset}`;
               break;
             default:
-              level2 = (_a2 = fields.severity) !== null && _a2 !== void 0 ? _a2 : LogSeverity.DEFAULT;
+              level2 = (_a2 = fields2.severity) !== null && _a2 !== void 0 ? _a2 : LogSeverity.DEFAULT;
               break;
           }
           const msg = util.formatWithOptions({ colors: colours_1.Colours.enabled }, ...args);
-          const filteredFields = Object.assign({}, fields);
+          const filteredFields = Object.assign({}, fields2);
           delete filteredFields.severity;
           const fieldsJson = Object.getOwnPropertyNames(filteredFields).length ? JSON.stringify(filteredFields) : "";
           const fieldsColour = fieldsJson ? `${colours_1.Colours.grey}${fieldsJson}${colours_1.Colours.reset}` : "";
@@ -11102,7 +11102,7 @@ var require_logging_utils = __commonJS({
       }
       makeLogger(namespace) {
         const debugLogger = this.debugPkg(namespace);
-        return (fields, ...args) => {
+        return (fields2, ...args) => {
           debugLogger(args[0], ...args.slice(1));
         };
       }
@@ -11124,16 +11124,16 @@ var require_logging_utils = __commonJS({
       makeLogger(namespace) {
         var _a2;
         const debugLogger = (_a2 = this.upstream) === null || _a2 === void 0 ? void 0 : _a2.makeLogger(namespace);
-        return (fields, ...args) => {
+        return (fields2, ...args) => {
           var _a3;
-          const severity = (_a3 = fields.severity) !== null && _a3 !== void 0 ? _a3 : LogSeverity.INFO;
+          const severity = (_a3 = fields2.severity) !== null && _a3 !== void 0 ? _a3 : LogSeverity.INFO;
           const json = Object.assign({
             severity,
             message: util.format(...args)
-          }, fields);
+          }, fields2);
           const jsonString = JSON.stringify(json);
           if (debugLogger) {
-            debugLogger(fields, jsonString);
+            debugLogger(fields2, jsonString);
           } else {
             console.log("%s", jsonString);
           }
@@ -11184,7 +11184,7 @@ var require_logging_utils = __commonJS({
       }
       const logger = (() => {
         let previousBackend = void 0;
-        const newLogger = new AdhocDebugLogger(namespace, (fields, ...args) => {
+        const newLogger = new AdhocDebugLogger(namespace, (fields2, ...args) => {
           if (previousBackend !== cachedBackend) {
             if (cachedBackend === null) {
               return;
@@ -11193,7 +11193,7 @@ var require_logging_utils = __commonJS({
             }
             previousBackend = cachedBackend;
           }
-          cachedBackend === null || cachedBackend === void 0 ? void 0 : cachedBackend.log(namespace, fields, ...args);
+          cachedBackend === null || cachedBackend === void 0 ? void 0 : cachedBackend.log(namespace, fields2, ...args);
         });
         return newLogger;
       })();
@@ -12114,13 +12114,13 @@ var require_util2 = __commonJS({
       }
     };
     exports2.LRUCache = LRUCache;
-    function removeUndefinedValuesInObject(object) {
-      Object.entries(object).forEach(([key, value]) => {
+    function removeUndefinedValuesInObject(object2) {
+      Object.entries(object2).forEach(([key, value]) => {
         if (value === void 0 || value === "undefined") {
-          delete object[key];
+          delete object2[key];
         }
       });
-      return object;
+      return object2;
     }
     async function isValidFile(filePath) {
       try {
@@ -20984,7 +20984,7 @@ var require_websocket = __commonJS({
     var net = require("net");
     var querystring = require("querystring");
     var tls = require("tls");
-    var { randomBytes, createHash } = require("crypto");
+    var { randomBytes, createHash: createHash2 } = require("crypto");
     var { Duplex, Readable } = require("stream");
     var { URL: URL2 } = require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
@@ -21681,8 +21681,8 @@ var require_websocket = __commonJS({
           abortHandshake(websocket, socket, "Invalid Upgrade header");
           return;
         }
-        const digest = createHash("sha1").update(key + GUID).digest("base64");
-        if (res.headers["sec-websocket-accept"] !== digest) {
+        const digest2 = createHash2("sha1").update(key + GUID).digest("base64");
+        if (res.headers["sec-websocket-accept"] !== digest2) {
           abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
           return;
         }
@@ -22066,7 +22066,7 @@ var require_websocket_server = __commonJS({
     var EventEmitter = require("events");
     var http3 = require("http");
     var { Duplex } = require("stream");
-    var { createHash } = require("crypto");
+    var { createHash: createHash2 } = require("crypto");
     var extension2 = require_extension();
     var PerMessageDeflate2 = require_permessage_deflate();
     var subprotocol2 = require_subprotocol();
@@ -22376,12 +22376,12 @@ var require_websocket_server = __commonJS({
           );
         }
         if (this._state > RUNNING) return abortHandshake(socket, 503);
-        const digest = createHash("sha1").update(key + GUID).digest("base64");
+        const digest2 = createHash2("sha1").update(key + GUID).digest("base64");
         const headers = [
           "HTTP/1.1 101 Switching Protocols",
           "Upgrade: websocket",
           "Connection: Upgrade",
-          `Sec-WebSocket-Accept: ${digest}`
+          `Sec-WebSocket-Accept: ${digest2}`
         ];
         const ws = new this.options.WebSocket(null, void 0, this.options);
         if (protocols.size) {
@@ -22463,13 +22463,125 @@ var require_websocket_server = __commonJS({
   }
 });
 
+// ../gateway-wire-contract.js
+var require_gateway_wire_contract = __commonJS({
+  "../gateway-wire-contract.js"(exports2, module2) {
+    "use strict";
+    var VERSION2 = 1;
+    var LIVE_PATH2 = "/v1/ai/live/connect";
+    var LIVE_PROTOCOL2 = "aimagic-live.v1";
+    var ID2 = /^[A-Za-z0-9._:-]{1,128}$/;
+    var TOKEN = /^[A-Za-z0-9_-]{1,512}$/;
+    var validId2 = (v) => typeof v === "string" && ID2.test(v);
+    var validToken = (v) => typeof v === "string" && TOKEN.test(v);
+    var validBearer2 = (v) => typeof v === "string" && v.length > 0 && v.length <= 16384 && !/\s|[\x00-\x1f\x7f]/.test(v);
+    var REASONS = /* @__PURE__ */ new Set(["concurrent", "quota", "recovering"]);
+    var KNOWN = new Set("UNAUTHORIZED CAPABILITY_DENIED QUOTA_EXCEEDED RATE_LIMITED SERVICE_STARTING GATEWAY_UNAVAILABLE GATEWAY_START_TIMEOUT GATEWAY_ERROR INVALID_REQUEST INVALID_RESPONSE INVALID_PROVIDER_RESPONSE MODEL_UNSUPPORTED NOT_FOUND OUTCOME_UNKNOWN REQUEST_CANCELLED IDEMPOTENCY_CONFLICT RECOVERY_IDENTITY_REQUIRED RECOVERY_UNAVAILABLE RESULT_NOT_REPLAYABLE PROVIDER_FAILED PROVIDER_INTERRUPTED PROVIDER_REFUSAL PROVIDER_STREAM_ERROR PROVIDER_GOING_AWAY TIMEOUT TOKEN_EXPIRED SESSION_REVOKED SESSION_LIMIT IDLE_TIMEOUT INVALID_FRAME FRAME_TOO_LARGE UPSTREAM_FAILED SLOW_CONSUMER FORBIDDEN DRAINING TOOL_NOT_ALLOWED TOOL_BUSY TOOL_INVALID_ARGS TOOL_DISABLED_FOR_ATTACHMENTS TOO_MANY_TOOL_CALLS UNEXPECTED_TOOL_CALL STREAM_ERROR STREAM_LIMIT MISSING_THOUGHT_SIGNATURE OTP_INVALID IDENTITY_UNVERIFIED IDENTITY_REAUTH_REQUIRED".split(" "));
+    var fields2 = (v, keys) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every((k) => keys.includes(k));
+    var knownCode = (code, status) => KNOWN.has(code) ? code : status === 401 ? "UNAUTHORIZED" : status === 403 ? "CAPABILITY_DENIED" : status === 429 ? "QUOTA_EXCEEDED" : [502, 503, 504].includes(status) ? "GATEWAY_UNAVAILABLE" : "GATEWAY_ERROR";
+    function normalizeProblem2(status, payload, headers) {
+      const p = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+      const code = knownCode(p.code, status), exact = typeof p.error === "string" && p.error.length <= 1024;
+      const preAdmissionStarting = status === 503 && p.code === "SERVICE_STARTING" && exact && fields2(p, ["code", "error"]);
+      const preAdmissionConcurrent = status === 429 && p.code === "QUOTA_EXCEEDED" && p.quota_reason === "concurrent" && exact && fields2(p, ["code", "error", "quota_reason"]) && headers?.get?.("retry-after") === "1";
+      const preAdmissionAuth = status === 401 && p.code === "UNAUTHORIZED" && p.error === "token_expired" && fields2(p, ["code", "error"]);
+      const quotaReason = status === 429 && p.quota_reason === "concurrent" ? "concurrent" : null;
+      const liveLimitReason = status === 429 && p.code === "QUOTA_EXCEEDED" && REASONS.has(p.limit_reason) ? p.limit_reason : null;
+      const requestId = validId2(p.request_id) ? p.request_id : validId2(p.session_id) ? p.session_id : null;
+      const state = ["ADMITTED", "RESERVED", "DISPATCHING", "STARTED", "SUCCEEDED", "FAILED", "CANCELLED", "UNRESOLVED"].includes(p.state) ? p.state : null;
+      const message = code === "OTP_INVALID" ? "Invalid code" : status === 401 ? "Sign in to AiMagic again." : status === 403 ? "This capability is unavailable." : status === 429 ? "AiMagic request limit reached." : code === "OUTCOME_UNKNOWN" ? "The previous request outcome is unknown." : code === "SERVICE_STARTING" ? "AiMagic is still starting. Try again shortly." : status >= 500 ? "AiMagic is temporarily unavailable. Try again soon." : "Gateway request failed.";
+      return Object.freeze({ version: VERSION2, code, status, message, requestId, state, quotaReason, liveLimitReason, preAdmissionStarting, preAdmissionConcurrent, preAdmissionAuth, outcomeUnknown: status === 409 && (code === "OUTCOME_UNKNOWN" || state === "UNRESOLVED") });
+    }
+    function validTicket2(value, installationId, now = Date.now()) {
+      return !!value && typeof value === "object" && !Array.isArray(value) && validId2(value.session_id) && validId2(installationId) && value.installation_id === installationId && validToken(value.ticket) && value.connect_path === LIVE_PATH2 && value.subprotocol === LIVE_PROTOCOL2 && typeof value.ticket_expires_at === "string" && Number.isFinite(Date.parse(value.ticket_expires_at)) && Date.parse(value.ticket_expires_at) > now;
+    }
+    function validReady2(frame, sessionId, now = Date.now()) {
+      const future = (v) => typeof v === "string" && Number.isFinite(Date.parse(v)) && Date.parse(v) > now;
+      return !!frame && typeof frame === "object" && !Array.isArray(frame) && frame.type === "ready" && validId2(sessionId) && frame.session_id === sessionId && future(frame.expires_at) && future(frame.auth_expires_at);
+    }
+    function current4(isCurrent, signal) {
+      return !signal?.aborted && (typeof isCurrent !== "function" || isCurrent() === true);
+    }
+    async function authorizedFetch2(fetchFn, url, init, isCurrent) {
+      if (!current4(isCurrent, init?.signal)) throw Object.assign(new Error("Gateway request no longer current."), { name: "AbortError", code: "REQUEST_CANCELLED" });
+      const response = await fetchFn(url, { ...init, redirect: "error" });
+      if (!current4(isCurrent, init?.signal)) {
+        try {
+          await response.body?.cancel?.();
+        } catch {
+        }
+        throw Object.assign(new Error("Gateway request no longer current."), { name: "AbortError", code: "REQUEST_CANCELLED" });
+      }
+      return response;
+    }
+    async function boundedJson2(response, max = 32768) {
+      if (!response || !Number.isSafeInteger(max) || max < 1 || max > 262144) return null;
+      const declared = response.headers?.get?.("content-length");
+      if (declared && /^\d+$/.test(declared) && Number(declared) > max) {
+        try {
+          void response.body?.cancel?.().catch(() => {
+          });
+        } catch {
+        }
+        return null;
+      }
+      try {
+        if (!response.body?.getReader) {
+          const raw = typeof response.text === "function" ? await response.text() : JSON.stringify(await response.json());
+          return typeof raw === "string" && Buffer.byteLength(raw, "utf8") <= max ? JSON.parse(raw) : null;
+        }
+        const reader = response.body.getReader(), chunks = [];
+        let size = 0;
+        try {
+          for (; ; ) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > max) {
+              try {
+                void reader.cancel().catch(() => {
+                });
+              } catch {
+              }
+              return null;
+            }
+            chunks.push(Buffer.from(value));
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        return null;
+      }
+    }
+    function normalizeCapabilitySnapshot(raw, product) {
+      if (!raw || raw.product !== product || typeof raw.policy_version !== "string" || !/^\d{4}-\d{2}-\d{2}\.\d+$/.test(raw.policy_version) || !Array.isArray(raw.operations) || raw.operations.length > 64) return null;
+      const seen = /* @__PURE__ */ new Set(), names = (v) => Array.isArray(v) && v.length <= 64 && v.every((x2) => typeof x2 === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(x2)) && new Set(v).size === v.length;
+      const operations = [];
+      for (const op of raw.operations) {
+        if (!op || !names([op.operation]) || seen.has(op.operation) || !["generate", "stream", "live", "embed", "speak", "text"].includes(op.kind) || typeof op.enabled !== "boolean" || !names(op.models) || !names(op.tools) || op.exclusive_tools !== void 0 && (!names(op.exclusive_tools) || op.exclusive_tools.some((t2) => !op.tools.includes(t2))) || !op.limits || typeof op.limits !== "object" || Array.isArray(op.limits)) return null;
+        const limits = {};
+        for (const [k, v] of Object.entries(op.limits)) {
+          if (!/^(max_[a-z_]+|dimensions)$/.test(k) || !(k === "max_output_tokens" && v === null) && (!Number.isSafeInteger(v) || v < 0)) return null;
+          limits[k] = v;
+        }
+        seen.add(op.operation);
+        operations.push(Object.freeze({ operation: op.operation, kind: op.kind, enabled: op.enabled, models: Object.freeze([...op.models]), tools: Object.freeze([...op.tools]), ...op.exclusive_tools && { exclusiveTools: Object.freeze([...op.exclusive_tools]) }, limits: Object.freeze(limits) }));
+      }
+      return Object.freeze({ version: VERSION2, policyVersion: raw.policy_version, product, operations: Object.freeze(operations) });
+    }
+    module2.exports = { VERSION: VERSION2, LIVE_PATH: LIVE_PATH2, LIVE_PROTOCOL: LIVE_PROTOCOL2, normalizeProblem: normalizeProblem2, validId: validId2, validBearer: validBearer2, validTicket: validTicket2, validReady: validReady2, current: current4, authorizedFetch: authorizedFetch2, boundedJson: boundedJson2, normalizeCapabilitySnapshot };
+  }
+});
+
 // src/flow-entry.ts
 var flow_entry_exports = {};
 __export(flow_entry_exports, {
   startFlowEngine: () => startFlowEngine
 });
 module.exports = __toCommonJS(flow_entry_exports);
-var import_node_crypto3 = require("node:crypto");
+var import_node_crypto4 = require("node:crypto");
 var import_promises4 = require("node:fs/promises");
 var path8 = __toESM(require("node:path"));
 var import_electron6 = require("electron");
@@ -25491,19 +25603,19 @@ function exportPersonalization(c) {
     style: c.style
   };
 }
-function importPersonalization(current3, raw) {
+function importPersonalization(current4, raw) {
   if (typeof raw !== "object" || raw === null || raw.kind !== EXPORT_KIND)
     throw new Error("This is not a Flow personalization export.");
   const r2 = raw;
   return migrateConfig({
-    ...current3,
+    ...current4,
     dictionary: r2.dictionary,
     appTones: r2.appTones,
     defaultTone: r2.defaultTone,
-    cleanupLevel: r2.cleanupLevel ?? current3.cleanupLevel,
-    hindiOutput: r2.hindiOutput ?? current3.hindiOutput,
-    outputLanguage: r2.outputLanguage ?? current3.outputLanguage,
-    smartFormatting: r2.smartFormatting ?? current3.smartFormatting,
+    cleanupLevel: r2.cleanupLevel ?? current4.cleanupLevel,
+    hindiOutput: r2.hindiOutput ?? current4.hindiOutput,
+    outputLanguage: r2.outputLanguage ?? current4.outputLanguage,
+    smartFormatting: r2.smartFormatting ?? current4.smartFormatting,
     snippets: r2.snippets,
     style: r2.style
   });
@@ -25675,6 +25787,7 @@ function estimateCost(t2, sttUsdPerHour) {
 var monthKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 
 // src/core/gateway.ts
+var import_gateway_wire_contract = __toESM(require_gateway_wire_contract());
 var import_node_crypto = require("node:crypto");
 var import_promises = require("node:timers/promises");
 var GatewayError = class extends Error {
@@ -25682,12 +25795,18 @@ var GatewayError = class extends Error {
   code;
   requestId;
   outcomeUnknown;
+  protocol;
+  quotaReason;
+  liveLimitReason;
   constructor(message, opts = {}) {
     super(message, opts.cause !== void 0 ? { cause: opts.cause } : void 0);
     this.name = "GatewayError";
     this.status = opts.status;
     this.code = opts.code;
     this.requestId = opts.requestId;
+    this.protocol = opts.protocol;
+    this.quotaReason = opts.protocol?.quotaReason;
+    this.liveLimitReason = opts.protocol?.liveLimitReason;
     this.outcomeUnknown = opts.outcomeUnknown ?? (opts.status === 409 && opts.code === "OUTCOME_UNKNOWN");
   }
 };
@@ -25713,7 +25832,7 @@ async function fetchWithRetry(fetchFn, url, init, opts = {}) {
       controller.abort();
     }, timeoutMs);
     try {
-      const res = await fetchFn(url, { ...init, signal });
+      const res = await (0, import_gateway_wire_contract.authorizedFetch)(fetchFn, url, { ...init, signal }, opts.canDispatch);
       if (RETRYABLE_STATUSES.has(res.status) && attempt < delays.length) {
         try {
           await res.body?.cancel();
@@ -25750,12 +25869,14 @@ function normalizeBaseUrl(baseUrl) {
       code: "INVALID_REQUEST"
     });
   }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) throw new GatewayError("Invalid gateway base URL.", { code: "INVALID_REQUEST" });
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new GatewayError("Gateway base URL must use http or https.", {
       status: 400,
       code: "INVALID_REQUEST"
     });
   }
+  if (parsed.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)) throw new GatewayError("HTTPS gateway required outside loopback.", { code: "INVALID_REQUEST" });
   return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
 }
 function toWebSocketUrl(httpBaseUrl, connectPath) {
@@ -25764,9 +25885,14 @@ function toWebSocketUrl(httpBaseUrl, connectPath) {
   const wsOrigin = httpBaseUrl.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:");
   return `${wsOrigin}${pathWithSlash}`;
 }
-async function resolveAccessToken(config) {
-  const token = (await config.getAccessToken()).trim();
-  if (!token) {
+function requireCurrent(config, signal) {
+  if (!(0, import_gateway_wire_contract.current)(config.isCurrent, signal)) throw Object.assign(new Error("Gateway request no longer current."), { name: "AbortError", code: "REQUEST_CANCELLED" });
+}
+async function resolveAccessToken(config, signal) {
+  requireCurrent(config, signal);
+  const raw = await config.getAccessToken(), token = typeof raw === "string" ? raw.trim() : "";
+  requireCurrent(config, signal);
+  if (!(0, import_gateway_wire_contract.validBearer)(token)) {
     throw new GatewayError("Missing gateway access token.", {
       status: 401,
       code: "UNAUTHORIZED"
@@ -25782,16 +25908,34 @@ async function parseJsonSafe(res) {
     return {};
   }
 }
-function httpErrorFromBody(status, body) {
-  const code = typeof body.code === "string" ? body.code : void 0;
-  const message = typeof body.error === "string" && body.error ? body.error : code ? `Gateway error ${status} (${code})` : RETRYABLE_STATUSES.has(status) ? "AiMagic is temporarily unavailable. Try again soon." : `Gateway HTTP ${status}`;
-  const requestId = typeof body.request_id === "string" ? body.request_id : typeof body.session_id === "string" ? body.session_id : void 0;
-  return new GatewayError(message, {
-    status,
-    code,
-    requestId,
-    outcomeUnknown: status === 409 && code === "OUTCOME_UNKNOWN"
-  });
+async function parseWireResponse(res) {
+  if (res.ok) return parseJsonSafe(res);
+  const value = await (0, import_gateway_wire_contract.boundedJson)(res);
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function httpErrorFromBody(status, body, headers) {
+  const protocol = (0, import_gateway_wire_contract.normalizeProblem)(status, body, headers);
+  return new GatewayError(protocol.message, { status, code: protocol.code, requestId: protocol.requestId ?? void 0, outcomeUnknown: protocol.outcomeUnknown, protocol });
+}
+async function executeAuthorized(config, token, send, signal) {
+  requireCurrent(config, signal);
+  const response = await send(token);
+  requireCurrent(config, signal);
+  if (response.status !== 401 || !config.onUnauthorizedRefresh) return { response, token };
+  const info = (0, import_gateway_wire_contract.normalizeProblem)(response.status, await parseJsonSafe(response.clone()), response.headers);
+  requireCurrent(config, signal);
+  if (!info.preAdmissionAuth) return { response, token };
+  const next = await config.onUnauthorizedRefresh(token);
+  requireCurrent(config, signal);
+  if (typeof next !== "string" || !(0, import_gateway_wire_contract.validBearer)(next.trim())) return { response, token };
+  try {
+    await response.body?.cancel();
+  } catch {
+  }
+  requireCurrent(config, signal);
+  const retried = await send(next.trim());
+  requireCurrent(config, signal);
+  return { response: retried, token: next.trim() };
 }
 function mapCloseCodeToStatus(closeCode) {
   switch (closeCode) {
@@ -25841,26 +25985,28 @@ function createGatewayCleanupClient(config, options = {}) {
   return {
     handlesRetries: true,
     async generate(system, user, signal, reqOptions) {
-      const token = await resolveAccessToken(config);
+      const token = await resolveAccessToken(config, signal);
       const tools = (operation === "dictation_ask" || operation === "flow_ask") && reqOptions?.search ? ["google_search"] : [];
       const input = {
         text: user,
         temperature,
         ...system ? { systemInstruction: system } : {}
       };
-      const res = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/generate`, {
+      const key = newKey();
+      const { response: res } = await executeAuthorized(config, token, (activeToken) => fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/generate`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          "Idempotency-Key": newKey()
+          Authorization: `Bearer ${activeToken}`,
+          "Idempotency-Key": key
         },
         body: JSON.stringify({ operation, model, input, tools }),
         signal
-      }, { ...operation === "flow_cleanup" ? { delaysMs: [80, 300] } : {}, canDispatch: reqOptions?.canDispatch });
-      const body = await parseJsonSafe(res);
+      }, { delaysMs: [], canDispatch: () => (0, import_gateway_wire_contract.current)(config.isCurrent, signal) && reqOptions?.canDispatch?.() !== false }), signal);
+      const body = await parseWireResponse(res);
+      requireCurrent(config, signal);
       if (reqOptions?.canDispatch?.() === false) throw Object.assign(new Error("Context no longer current"), { name: "AbortError" });
-      if (!res.ok) throw httpErrorFromBody(res.status, body);
+      if (!res.ok) throw httpErrorFromBody(res.status, body, res.headers);
       const usage = extractUsage(body.usage);
       if (usage) options.onUsage?.(usage);
       if (typeof body.text !== "string") {
@@ -25885,19 +26031,21 @@ function createGatewaySpeaker(config, options = {}) {
   const model = options.model ?? "tts_default";
   return {
     async synthesize(text, signal) {
-      const token = await resolveAccessToken(config);
-      const res = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/speak`, {
+      const token = await resolveAccessToken(config, signal);
+      const key = newKey();
+      const { response: res } = await executeAuthorized(config, token, (activeToken) => fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/speak`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          "Idempotency-Key": newKey()
+          Authorization: `Bearer ${activeToken}`,
+          "Idempotency-Key": key
         },
         body: JSON.stringify({ operation, model, input: { text } }),
         signal
-      }, { timeoutMs: 65e3, delaysMs: [] });
-      const body = await parseJsonSafe(res);
-      if (!res.ok) throw httpErrorFromBody(res.status, body);
+      }, { timeoutMs: 65e3, delaysMs: [], canDispatch: () => (0, import_gateway_wire_contract.current)(config.isCurrent, signal) }), signal);
+      const body = await parseWireResponse(res);
+      requireCurrent(config, signal);
+      if (!res.ok) throw httpErrorFromBody(res.status, body, res.headers);
       if (body.mime_type !== "audio/wav" || typeof body.audio !== "string" || body.audio.length === 0 || body.audio.length > 12 * 1024 * 1024) {
         throw new GatewayError("Gateway response is missing valid audio.", { status: res.status, code: "INVALID_RESPONSE" });
       }
@@ -25919,50 +26067,64 @@ function createGatewayLiveConnect(config, options = {}) {
   const tools = options.tools ?? [];
   const connectTimeoutMs = options.connectTimeoutMs ?? 1e4;
   return async (handlers, signal) => {
-    const installationId = config.installationId?.trim();
-    if (!installationId) {
+    const installationId = typeof config.installationId === "string" ? config.installationId.trim() : "";
+    if (!(0, import_gateway_wire_contract.validId)(installationId)) {
       throw new GatewayError("Missing installationId for gateway live session.", {
         status: 400,
         code: "INVALID_REQUEST"
       });
     }
-    const token = await resolveAccessToken(config);
+    const token = await resolveAccessToken(config, signal);
     signal?.throwIfAborted();
-    const sessionRes = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/live/sessions`, {
-      method: "POST",
-      signal,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-        "Idempotency-Key": newKey()
-      },
-      body: JSON.stringify({ operation, model, tools })
-    }, { delaysMs: [100, 400] });
-    const sessionBody = await parseJsonSafe(sessionRes);
-    if (!sessionRes.ok) throw httpErrorFromBody(sessionRes.status, sessionBody);
+    const key = newKey(), deadline = Date.now() + 2e4;
+    let sessionRes, sessionBody, activeToken = token;
+    for (let waits = 0; ; waits++) {
+      let result;
+      try {
+        result = await executeAuthorized(config, activeToken, (t2) => fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/live/sessions`, {
+          method: "POST",
+          signal,
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${t2}`, "Idempotency-Key": key },
+          body: JSON.stringify({ operation, model, tools })
+        }, { delaysMs: [], canDispatch: () => (0, import_gateway_wire_contract.current)(config.isCurrent, signal) }), signal);
+      } catch (error) {
+        if (!(0, import_gateway_wire_contract.current)(config.isCurrent, signal) || error?.name === "AbortError") throw error;
+        throw new GatewayError("Live reservation outcome is unknown. Check before trying again.", { status: 409, code: "OUTCOME_UNKNOWN" });
+      }
+      sessionRes = result.response;
+      activeToken = result.token;
+      sessionBody = await (0, import_gateway_wire_contract.boundedJson)(sessionRes, 32768) ?? {};
+      if (sessionRes.ok) break;
+      requireCurrent(config, signal);
+      const info = (0, import_gateway_wire_contract.normalizeProblem)(sessionRes.status, sessionBody, sessionRes.headers), retryAfter = sessionRes.headers.get("retry-after");
+      const pause = retryAfter && /^\d{1,6}$/.test(retryAfter) ? Number(retryAfter) * 1e3 : 5e3;
+      if (!info.preAdmissionStarting && sessionRes.status >= 500) throw new GatewayError("Live reservation outcome is unknown. Check before trying again.", { status: 409, code: "OUTCOME_UNKNOWN" });
+      if (!info.preAdmissionStarting || waits >= 3 || Date.now() + pause >= deadline) throw httpErrorFromBody(sessionRes.status, sessionBody, sessionRes.headers);
+      await (0, import_promises.setTimeout)(pause, void 0, { signal });
+    }
     const sessionId = typeof sessionBody.session_id === "string" ? sessionBody.session_id : "";
     const ticket = typeof sessionBody.ticket === "string" ? sessionBody.ticket : "";
-    const connectPath = typeof sessionBody.connect_path === "string" && sessionBody.connect_path ? sessionBody.connect_path : "/v1/ai/live/connect";
-    const subprotocol2 = typeof sessionBody.subprotocol === "string" && sessionBody.subprotocol ? sessionBody.subprotocol : "aimagic-live.v1";
+    const connectPath = import_gateway_wire_contract.LIVE_PATH, subprotocol2 = import_gateway_wire_contract.LIVE_PROTOCOL;
     let releaseRequested = false;
     const release = () => {
-      if (releaseRequested || !sessionId) return;
+      if (releaseRequested || !(0, import_gateway_wire_contract.validId)(sessionId) || sessionBody.installation_id !== installationId) return;
       releaseRequested = true;
       void fetchFn(`${baseUrl}/v1/ai/live/sessions/${encodeURIComponent(sessionId)}`, {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(3e3)
+        headers: { Authorization: `Bearer ${activeToken}` },
+        signal: AbortSignal.timeout(3e3),
+        redirect: "error"
       }).catch(() => void 0);
     };
     if (signal?.aborted) {
       release();
       signal.throwIfAborted();
     }
-    if (!sessionId || !ticket || sessionBody.installation_id && sessionBody.installation_id !== installationId) {
+    if (!(0, import_gateway_wire_contract.validTicket)(sessionBody, installationId) || !(0, import_gateway_wire_contract.current)(config.isCurrent, signal)) {
       release();
       throw new GatewayError("Gateway live ticket unavailable.", {
-        status: sessionRes.status,
-        code: "INVALID_RESPONSE"
+        status: 409,
+        code: "OUTCOME_UNKNOWN"
       });
     }
     let ws;
@@ -25977,7 +26139,7 @@ function createGatewayLiveConnect(config, options = {}) {
     let finishing = false;
     let settleRelease;
     const sendPcm = (bytes) => {
-      if (closedByClient || ws.readyState !== WS_OPEN) throw new GatewayError("Speech connection closed.", { code: "SOCKET_CLOSED" });
+      if (closedByClient || !(0, import_gateway_wire_contract.current)(config.isCurrent, signal) || ws.readyState !== WS_OPEN) throw new GatewayError("Speech connection closed.", { code: "SOCKET_CLOSED" });
       ws.send(bytes);
     };
     let cleanupSupported = false;
@@ -26015,7 +26177,7 @@ function createGatewayLiveConnect(config, options = {}) {
         });
       },
       sendRealtimeInput(p) {
-        if (ws.readyState !== WS_OPEN) throw new GatewayError("Speech connection closed.", { code: "SOCKET_CLOSED" });
+        if (!(0, import_gateway_wire_contract.current)(config.isCurrent, signal) || closedByClient || ws.readyState !== WS_OPEN) throw new GatewayError("Speech connection closed.", { code: "SOCKET_CLOSED" });
         if (p.audio?.data) {
           const pcm = Buffer.from(p.audio.data, "base64");
           sendPcm(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
@@ -26048,7 +26210,8 @@ function createGatewayLiveConnect(config, options = {}) {
         if (settled) return;
         finishReject(
           new GatewayError("Timed out waiting for gateway live session ready.", {
-            code: "CONNECT_TIMEOUT"
+            status: 409,
+            code: "OUTCOME_UNKNOWN"
           })
         );
       }, connectTimeoutMs);
@@ -26071,6 +26234,7 @@ function createGatewayLiveConnect(config, options = {}) {
       signal?.addEventListener("abort", abort, { once: true });
       ws.onopen = () => {
         try {
+          requireCurrent(config, signal);
           ws.send(
             JSON.stringify({
               type: "hello",
@@ -26084,6 +26248,11 @@ function createGatewayLiveConnect(config, options = {}) {
       };
       ws.onmessage = (ev) => {
         if (closedByClient) return;
+        if (!(0, import_gateway_wire_contract.current)(config.isCurrent, signal)) {
+          if (!settled) finishReject(Object.assign(new Error("Gateway request no longer current."), { name: "AbortError" }));
+          else adapter.close();
+          return;
+        }
         if (typeof ev.data !== "string") return;
         let frame;
         try {
@@ -26093,13 +26262,14 @@ function createGatewayLiveConnect(config, options = {}) {
         } catch {
           return;
         }
+        if (!settled && frame.type !== "ready" && frame.type !== "closing") return;
         switch (frame.type) {
           case "released":
             settleRelease?.();
             return;
           case "ready":
-            if (frame.session_id !== void 0 && frame.session_id !== sessionId) {
-              return finishReject(new GatewayError("Speech session mismatch.", { code: "INVALID_RESPONSE" }));
+            if (!(0, import_gateway_wire_contract.validReady)(frame, sessionId)) {
+              return finishReject(new GatewayError("Speech session mismatch.", { status: 409, code: "OUTCOME_UNKNOWN" }));
             }
             cleanupSupported = Array.isArray(frame.features) && frame.features.includes("cleanup");
             finishResolve();
@@ -26141,16 +26311,16 @@ function createGatewayLiveConnect(config, options = {}) {
             return;
           case "auth_expiring": {
             const refresh = options.onReauth ?? (() => Promise.resolve(config.getAccessToken()));
-            void Promise.resolve().then(refresh).then((fresh) => {
-              if (fresh && ws.readyState === WS_OPEN) {
+            void Promise.resolve().then(() => (0, import_gateway_wire_contract.current)(config.isCurrent, signal) && !closedByClient ? refresh() : null).then((fresh) => {
+              if (typeof fresh === "string" && (0, import_gateway_wire_contract.validBearer)(fresh.trim()) && !closedByClient && (0, import_gateway_wire_contract.current)(config.isCurrent, signal) && ws.readyState === WS_OPEN) {
                 ws.send(JSON.stringify({ type: "reauth", access_token: fresh.trim() }));
               }
             }).catch(() => void 0);
             return;
           }
           case "closing": {
-            const code = typeof frame.code === "string" ? frame.code : "CLOSING";
-            const message = typeof frame.message === "string" && frame.message ? frame.message : code;
+            const info = (0, import_gateway_wire_contract.normalizeProblem)(mapCloseCodeToStatus(frame.close_code) ?? 500, frame);
+            const code = info.code, message = info.message;
             const err = new GatewayError(message, {
               code,
               status: mapCloseCodeToStatus(frame.close_code),
@@ -26460,7 +26630,7 @@ var FRAME_BYTES = 32e3;
 var BURST_BYTES = 6 * FRAME_BYTES;
 function retryable(error) {
   const status = Number(error?.status);
-  return !(status >= 400 && status < 500 && status !== 408) && !["SESSION_REVOKED", "SESSION_LIMIT", "INVALID_FRAME", "FRAME_TOO_LARGE", "RATE_LIMITED", "QUOTA_EXCEEDED", "TOKEN_EXPIRED"].includes(error?.code);
+  return !(status >= 400 && status < 500 && status !== 408) && !["SESSION_REVOKED", "SESSION_LIMIT", "INVALID_FRAME", "FRAME_TOO_LARGE", "RATE_LIMITED", "QUOTA_EXCEEDED", "TOKEN_EXPIRED", "OUTCOME_UNKNOWN"].includes(error?.code);
 }
 var SttError = class extends Error {
   constructor(message, cause) {
@@ -26982,7 +27152,7 @@ var import_node_path2 = require("node:path");
 var MAX_SPOKEN_CHARS = 2e5;
 var CHUNK_CHARS = 1200;
 var synthesize = null;
-var current2 = null;
+var current3 = null;
 var pending = null;
 var session = 0;
 var currentOwner = null;
@@ -26999,10 +27169,10 @@ function stopSpeaking(owner) {
   pending?.abort();
   pending = null;
   try {
-    current2?.kill();
+    current3?.kill();
   } catch {
   }
-  current2 = null;
+  current3 = null;
   try {
     ended?.();
   } catch {
@@ -27044,10 +27214,10 @@ function playWav(clip2, id) {
           ["-NoProfile", "-NonInteractive", "-Command", '$ErrorActionPreference="Stop"; $player=New-Object System.Media.SoundPlayer $env:FLOW_WAV; $player.Load(); $player.PlaySync()'],
           { env: { ...process.env, FLOW_WAV: file }, windowsHide: true, stdio: "ignore" }
         );
-        current2 = child;
+        current3 = child;
         child.on("error", reject);
         child.on("exit", (code) => {
-          if (current2 === child) current2 = null;
+          if (current3 === child) current3 = null;
           if (code === null || code === 0) resolve2();
           else reject(new Error(`player exited with ${code}`));
         });
@@ -27190,7 +27360,7 @@ var AnswerWindow = class {
     this.anchor = anchor;
     this.reminders = reminders;
     const mine = (e2) => !!this.win && e2.sender === this.win.webContents && e2.senderFrame === this.win.webContents.mainFrame;
-    const current3 = (e2) => mine(e2) && this.mode !== "none" && owner.isOwnerCurrent?.(this.displayLease) === true;
+    const current4 = (e2) => mine(e2) && this.mode !== "none" && owner.isOwnerCurrent?.(this.displayLease) === true;
     const copy = (text) => {
       void Promise.resolve(owner.copyOwnedText?.(text, this.displayLease)).catch(() => {
       });
@@ -27201,12 +27371,12 @@ var AnswerWindow = class {
       this.box = b;
       if (!this.moved) this.placeCard();
     });
-    import_electron5.ipcMain.on("answer:copy", (e2) => current3(e2) && copy(this.displayText));
+    import_electron5.ipcMain.on("answer:copy", (e2) => current4(e2) && copy(this.displayText));
     import_electron5.ipcMain.on("answer:copy-text", (e2, text) => {
-      if (current3(e2) && typeof text === "string") copy(text.slice(0, MAX_COPY));
+      if (current4(e2) && typeof text === "string") copy(text.slice(0, MAX_COPY));
     });
     import_electron5.ipcMain.on("answer:speak", (e2) => {
-      if (!current3(e2)) return;
+      if (!current4(e2)) return;
       const lease = this.displayLease, win = this.win;
       const ended = () => {
         if (this.win === win && !win.isDestroyed() && owner.isOwnerCurrent?.(lease)) win.webContents.send("answer:speech-end");
@@ -27246,11 +27416,11 @@ var AnswerWindow = class {
     });
     import_electron5.ipcMain.on(
       "reminder:done",
-      (e2) => current3(e2) && this.act(() => this.reminders.done(this.current))
+      (e2) => current4(e2) && this.act(() => this.reminders.done(this.current))
     );
     import_electron5.ipcMain.on(
       "reminder:snooze",
-      (e2) => current3(e2) && this.act(() => this.reminders.snooze(this.current))
+      (e2) => current4(e2) && this.act(() => this.reminders.snooze(this.current))
     );
   }
   anchor;
@@ -27721,7 +27891,7 @@ var MicCapture = class {
 };
 
 // src/desktop/owner-state.ts
-var import_node_crypto2 = require("node:crypto");
+var import_node_crypto3 = require("node:crypto");
 
 // src/desktop/config-store.js
 var import_node_fs2 = __toESM(require("node:fs"));
@@ -27753,6 +27923,59 @@ var ConfigStore = class {
     return this.cfg;
   }
 };
+
+// src/desktop/usage-receipts.ts
+var import_node_crypto2 = require("node:crypto");
+var ID = /^[A-Za-z0-9_-]{1,128}$/;
+var UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+var MAX = 1e4;
+var fields = ["audioSeconds", "inputTokens", "outputTokens", "dictations"];
+var object = (v) => !!v && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
+var digest = (v) => (0, import_node_crypto2.createHash)("sha256").update(JSON.stringify(v)).digest("hex");
+var iso = (v) => typeof v === "string" && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
+var validUsageDelta = (v) => object(v) && Object.keys(v).length > 0 && Object.keys(v).every((k) => fields.includes(k) && typeof v[k] === "number" && Number.isFinite(v[k]) && v[k] >= 0 && v[k] <= 1e9 && (k === "audioSeconds" || Number.isSafeInteger(v[k])));
+var normalizedDelta = (v) => Object.fromEntries(fields.filter((k) => Object.hasOwn(v, k)).map((k) => [k, v[k]]));
+var validRef = (v) => object(v) && Object.keys(v).length === 8 && /^attempt-final:[a-f0-9-]{36}$/i.test(v.eventId ?? "") && UUID.test(String(v.eventId).slice(14)) && UUID.test(v.requestId ?? "") && /^[a-f0-9]{24}$/.test(v.accountId ?? "") && ID.test(v.installationId ?? "") && v.product === "flow" && ["SUCCEEDED", "FAILED", "CANCELLED", "UNRESOLVED"].includes(v.status) && iso(v.occurredAt) && (v.usage === null || object(v.usage) && Object.keys(v.usage).length === 2 && ["observed", "estimated"].includes(v.usage.source) && object(v.usage.counters) && Object.keys(v.usage.counters).length > 0 && Object.entries(v.usage.counters).every(([k, n]) => ["input_tokens", "output_tokens", "total_tokens", "cached_input_tokens", "reasoning_tokens", "audio_input_bytes", "audio_output_bytes", "audio_input_duration_ms", "audio_output_duration_ms"].includes(k) && Number.isSafeInteger(n) && Number(n) >= 0));
+var blank = () => ({ version: 1, activity: [], server: [] });
+function usageReceiptValid(v) {
+  return object(v) && Object.keys(v).length === 3 && v.version === 1 && Array.isArray(v.activity) && Array.isArray(v.server) && v.activity.length + v.server.length <= MAX && v.activity.every((r2) => object(r2) && Object.keys(r2).length === 4 && ID.test(r2.id ?? "") && iso(r2.occurredAt) && validUsageDelta(r2.delta) && r2.digest === digest([r2.id, r2.occurredAt, normalizedDelta(r2.delta)])) && v.server.every((r2) => object(r2) && Object.keys(r2).length === 4 && typeof r2.id === "string" && r2.id.startsWith("attempt-final:") && UUID.test(r2.id.slice(14)) && iso(r2.occurredAt) && ["observed", "estimated", "missing"].includes(r2.source) && /^[a-f0-9]{64}$/.test(r2.digest ?? "")) && new Set(v.activity.map((r2) => r2.id)).size === v.activity.length && new Set(v.server.map((r2) => r2.id)).size === v.server.length;
+}
+function createUsageReceiptLedger({ isCurrent, bind, now = () => /* @__PURE__ */ new Date() }) {
+  const record = (lease) => isCurrent(lease) ? bind(lease) : null;
+  function addActivity(delta, lease, identity) {
+    if (!identity || !ID.test(identity.activityId ?? "") || !iso(identity.occurredAt) || !validUsageDelta(delta)) return false;
+    const storage = record(lease);
+    if (!storage) return false;
+    const value = storage.get() ?? blank(), normalized = normalizedDelta(delta), hash = digest([identity.activityId, identity.occurredAt, normalized]);
+    const prior = value.activity.find((r2) => r2.id === identity.activityId);
+    if (prior) return prior.digest === hash;
+    if (value.activity.length + value.server.length >= MAX || !isCurrent(lease)) return false;
+    storage.put({ ...value, activity: [...value.activity, { id: identity.activityId, occurredAt: identity.occurredAt, delta: normalized, digest: hash }] });
+    return true;
+  }
+  function recordServerReceipt(receipt, lease) {
+    if (!validRef(receipt) || receipt.accountId !== lease?.accountId) return false;
+    const storage = record(lease);
+    if (!storage) return false;
+    const value = storage.get() ?? blank();
+    const usage = receipt.usage === null ? null : { source: receipt.usage.source, counters: Object.fromEntries(Object.entries(receipt.usage.counters).sort(([a], [b]) => a.localeCompare(b))) };
+    const hash = digest([receipt.eventId, receipt.requestId, receipt.accountId, receipt.installationId, receipt.product, receipt.status, receipt.occurredAt, usage]);
+    const prior = value.server.find((r2) => r2.id === receipt.eventId);
+    if (prior) return prior.digest === hash;
+    if (value.activity.length + value.server.length >= MAX || !isCurrent(lease)) return false;
+    storage.put({ ...value, server: [...value.server, { id: receipt.eventId, occurredAt: receipt.occurredAt, source: usage?.source ?? "missing", digest: hash }] });
+    return true;
+  }
+  function current4(lease) {
+    const month = monthKey(now()), storage = record(lease), value = storage?.get() ?? blank();
+    let activityTotals = emptyUsage();
+    for (const r2 of value.activity) if (monthKey(new Date(r2.occurredAt)) === month) activityTotals = addUsage(activityTotals, r2.delta);
+    const serverReceiptCounts = { observed: 0, estimated: 0, missing: 0 };
+    for (const r2 of value.server) if (monthKey(new Date(r2.occurredAt)) === month) serverReceiptCounts[r2.source]++;
+    return { month, activityTotals, serverReceiptCounts, source: "local-device-estimate" };
+  }
+  return { addActivity, recordServerReceipt, current: current4 };
+}
 
 // src/desktop/owner-state.ts
 var isObj2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -27794,7 +28017,7 @@ function createEngineOwnerState(host, devicePath) {
     const lease = capture();
     if (!lease) return { available: false, reason: "Verified account identity required." };
     try {
-      for (const [kind, validator] of [["memory", memoryValid], ["history", historyValid], ["usage", usageValid], ["personal", personalValid]]) bind(kind, validator, lease).get();
+      for (const [kind, validator] of [["memory", memoryValid], ["history", historyValid], ["usage", usageValid], ["usage-receipts", usageReceiptValid], ["personal", personalValid]]) bind(kind, validator, lease).get();
       return { available: true };
     } catch {
       return { available: false, reason: "Secure local storage is unavailable or damaged. Existing data was preserved." };
@@ -27824,7 +28047,7 @@ function createEngineOwnerState(host, devicePath) {
     add(text, app3 = "", lease = capture()) {
       if (!lease || !text.trim()) return false;
       const data = list("", lease);
-      bind("history", historyValid, lease).put([{ id: (0, import_node_crypto2.randomUUID)(), at: (/* @__PURE__ */ new Date()).toISOString(), text, app: app3 }, ...data].slice(0, 300));
+      bind("history", historyValid, lease).put([{ id: (0, import_node_crypto3.randomUUID)(), at: (/* @__PURE__ */ new Date()).toISOString(), text, app: app3 }, ...data].slice(0, 300));
       return true;
     },
     update(id, text, lease = capture()) {
@@ -27840,18 +28063,21 @@ function createEngineOwnerState(host, devicePath) {
       bind("history", historyValid, lease).put([]);
     }
   };
+  const receipts = createUsageReceiptLedger({ isCurrent: (lease) => !!host && host.session.isCurrent(lease), bind: (lease) => bind("usage-receipts", usageReceiptValid, lease) });
   const usage = {
     current(lease = capture()) {
-      const month = monthKey(/* @__PURE__ */ new Date());
-      return { month, totals: lease ? bind("usage", usageValid, lease).get()?.[month] ?? emptyUsage() : emptyUsage() };
+      const current4 = receipts.current(lease), month = current4.month, priorEstimateTotals = lease ? bind("usage", usageValid, lease).get()?.[month] ?? emptyUsage() : emptyUsage();
+      return { ...current4, priorEstimateTotals, totals: addUsage(priorEstimateTotals, current4.activityTotals) };
     },
-    add(delta, lease) {
+    add(delta, lease, identity) {
       if (!lease || !host?.session.isCurrent(lease)) return false;
+      if (identity !== void 0) return receipts.addActivity(delta, lease, identity);
       const record = bind("usage", usageValid, lease), months = record.get() ?? {}, month = monthKey(/* @__PURE__ */ new Date());
       months[month] = addUsage(months[month] ?? emptyUsage(), delta);
       record.put(months);
       return true;
-    }
+    },
+    recordServerReceipt: receipts.recordServerReceipt
   };
   const device = new ConfigStore(devicePath);
   let cachedLease = null, cachedPersonal = null, cachedError = null;
@@ -28724,8 +28950,8 @@ var Inserter = class {
       });
     }
   }
-  checkGuard(current3) {
-    if (!current3()) throw Error("Session changed");
+  checkGuard(current4) {
+    if (!current4()) throw Error("Session changed");
   }
   lastInsertAt = 0;
   lastWindowId = void 0;
@@ -28757,21 +28983,21 @@ var Inserter = class {
     return fresh.saved;
   }
   insert(text, html, windowId) {
-    const current3 = this.captureGuard();
-    return this.runEffect(current3, () => this.exclusive(() => this.paste(text, html, windowId, current3)));
+    const current4 = this.captureGuard();
+    return this.runEffect(current4, () => this.exclusive(() => this.paste(text, html, windowId, current4)));
   }
-  async paste(text, html, windowId, current3 = () => true) {
-    this.checkGuard(current3);
+  async paste(text, html, windowId, current4 = () => true) {
+    this.checkGuard(current4);
     checkTarget(windowId);
     const saved = await this.takeSnapshot();
-    this.checkGuard(current3);
+    this.checkGuard(current4);
     checkTarget(windowId);
     await writePayload(text, html);
     if (this.pending) clearTimeout(this.pending.timer);
     this.pending = null;
     const version = clipboardVersion();
     try {
-      this.checkGuard(current3);
+      this.checkGuard(current4);
       checkTarget(windowId);
     } catch (error) {
       if (await ownsClipboard(version, text)) await restore(saved);
@@ -28794,18 +29020,18 @@ var Inserter = class {
       });
     }, RESTORE_DELAY_MS);
   }
-  copyTextOwned(text, current3 = this.captureGuard()) {
-    return this.runEffect(current3, () => this.exclusive(async () => {
-      this.checkGuard(current3);
+  copyTextOwned(text, current4 = this.captureGuard()) {
+    return this.runEffect(current4, () => this.exclusive(async () => {
+      this.checkGuard(current4);
       const saved = await this.takeSnapshot();
-      this.checkGuard(current3);
+      this.checkGuard(current4);
       const before = clipboardVersion();
       if (!Number.isInteger(before)) return false;
       await import_electron32.clipboard.writeText(text);
       if (this.pending) clearTimeout(this.pending.timer);
       this.pending = null;
       const version = clipboardVersion();
-      if (current3()) return true;
+      if (current4()) return true;
       if (Number.isInteger(version) && version - before >>> 0 === 1 && await import_electron32.clipboard.readText() === text && clipboardVersion() === version) await restore(saved);
       else if (await import_electron32.clipboard.readText() === text) this.onCopyUncertain();
       return false;
@@ -28817,11 +29043,11 @@ var Inserter = class {
    * focused app receives Ctrl+C.
    */
   copySelection(maxWaitMs = 480, windowId) {
-    const current3 = this.captureGuard();
-    return this.runEffect(current3, () => this.exclusive(() => this.copy(maxWaitMs, windowId, current3)));
+    const current4 = this.captureGuard();
+    return this.runEffect(current4, () => this.exclusive(() => this.copy(maxWaitMs, windowId, current4)));
   }
-  async copy(maxWaitMs, windowId, current3 = () => true) {
-    this.checkGuard(current3);
+  async copy(maxWaitMs, windowId, current4 = () => true) {
+    this.checkGuard(current4);
     checkTarget(windowId);
     for (const key of [
       import_uiohook_napi.UiohookKey.Ctrl,
@@ -28835,7 +29061,7 @@ var Inserter = class {
     ])
       import_uiohook_napi.uIOhook.keyToggle(key, "up");
     const saved = await this.takeSnapshot();
-    this.checkGuard(current3);
+    this.checkGuard(current4);
     checkTarget(windowId);
     const marker = `flow-copy-${Date.now()}`;
     await import_electron32.clipboard.writeText(marker);
@@ -28844,19 +29070,19 @@ var Inserter = class {
     let version = clipboardVersion();
     let copied = marker;
     try {
-      this.checkGuard(current3);
+      this.checkGuard(current4);
       checkTarget(windowId);
       import_uiohook_napi.uIOhook.keyTap(import_uiohook_napi.UiohookKey.C, [MOD]);
       const started = Date.now();
       const deadline = started + maxWaitMs;
       while (Date.now() < deadline) {
         await sleep2(Math.min(Date.now() - started < 40 ? 8 : 32, deadline - Date.now()));
-        this.checkGuard(current3);
+        this.checkGuard(current4);
         checkTarget(windowId);
         const clipboardState = clipboardVersion();
         if (clipboardState !== void 0 && clipboardState === version) continue;
         const value = await import_electron32.clipboard.readText();
-        this.checkGuard(current3);
+        this.checkGuard(current4);
         checkTarget(windowId);
         if (clipboardState !== clipboardVersion()) throw new Error("Clipboard changed during copy");
         if (value !== marker) {
@@ -29352,14 +29578,15 @@ function startFlowEngine(opts = {}) {
   let endMedia = null;
   const dir = import_electron6.app.getPath("userData");
   const { store, memory, history, usage, capture: ownerAt, requireLease, storageStatus, clearCache } = createEngineOwnerState(opts.owner, path8.join(dir, "flow-device-config-v2.json"));
-  const recordUsageFor = (u, lease) => {
+  const recordUsageFor = (u, lease, identity) => {
     try {
-      return usage.add(u, lease);
+      return usage.add(u, lease, identity);
     } catch {
       debugLog("private-usage-unavailable", {});
       return false;
     }
   };
+  const voiceActivityIds = /* @__PURE__ */ new WeakMap();
   const trustedFrame = (e2) => !!(opts.owner?.isTrustedFrame(e2) || settings && !settings.isDestroyed() && e2.sender === settings.webContents && e2.senderFrame === settings.webContents.mainFrame);
   const privateLease = (e2, revision) => {
     if (!trustedFrame(e2)) throw Error("Not allowed.");
@@ -29570,7 +29797,7 @@ function startFlowEngine(opts = {}) {
       const generation = account;
       return () => generation === account && signedIn();
     },
-    (current3, work) => opts.owner?.session.effect(current3, work) ?? work(),
+    (current4, work) => opts.owner?.session.effect(current4, work) ?? work(),
     (work) => opts.owner?.session.cleanup(work) ?? work(),
     () => opts.onPrivateClipboardUncertain?.()
   );
@@ -29674,7 +29901,7 @@ function startFlowEngine(opts = {}) {
         }
         const currentMemory = memory.get(lease);
         if (!contextCurrent()) return null;
-        const done = applyAskResult(currentMemory, result, now, import_node_crypto3.randomUUID);
+        const done = applyAskResult(currentMemory, result, now, import_node_crypto4.randomUUID);
         if (done.memory !== currentMemory) {
           if (!lease) return "Private notes are locked until your account identity is verified.";
           memory.set(done.memory, lease);
@@ -29708,7 +29935,7 @@ function startFlowEngine(opts = {}) {
     },
     log: debugLog,
     now: Date.now,
-    recordUsage: (u, lease) => recordUsageFor(u, lease),
+    recordUsage: (u, lease, identity) => recordUsageFor(u, lease, identity),
     cue: (kind) => {
       if (store.get().app.soundCues) mic.cue(kind);
     },
@@ -29721,9 +29948,9 @@ function startFlowEngine(opts = {}) {
   const copyLast = async (lease) => {
     if (!signedIn() || !dictation.lastText) return false;
     const generation = account, text = dictation.lastText;
-    const current3 = () => generation === account && signedIn() && (!lease || opts.owner?.session.isCurrent(lease) === true);
+    const current4 = () => generation === account && signedIn() && (!lease || opts.owner?.session.isCurrent(lease) === true);
     try {
-      return await inserter.copyTextOwned(text, current3);
+      return await inserter.copyTextOwned(text, current4);
     } catch {
       return false;
     }
@@ -30124,7 +30351,12 @@ function startFlowEngine(opts = {}) {
         const r2 = await active.stt.finish(system ? { cleanup: { system } } : {});
         if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
         try {
-          recordUsageFor({ audioSeconds: r2.audioSeconds, dictations: 1 }, active.lease);
+          let receipt = voiceActivityIds.get(active);
+          if (!receipt) {
+            receipt = { activityId: (0, import_node_crypto4.randomUUID)(), occurredAt: (/* @__PURE__ */ new Date()).toISOString() };
+            voiceActivityIds.set(active, receipt);
+          }
+          recordUsageFor({ audioSeconds: r2.audioSeconds, dictations: 1 }, active.lease, receipt);
         } catch {
           debugLog("usage-write-error", {});
         }
@@ -30280,7 +30512,7 @@ function startFlowEngine(opts = {}) {
       overlay.refreshPending();
     },
     isSignedIn: signedIn,
-    recordUsage: (u, lease) => recordUsageFor(u, lease),
+    recordUsage: (u, lease, identity) => recordUsageFor(u, lease, identity),
     getUsageSummary: () => {
       const lease = requireLease();
       const { month, totals } = usage.current(lease);
