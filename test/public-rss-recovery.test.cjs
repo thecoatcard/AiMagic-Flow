@@ -77,10 +77,11 @@ test('standalone exact dates need one public synthesis without connected actions
  for(const p of ['Search my inbox for the release date','Find the release date and send it to Gmail','When was our private release published?'])assert.equal(standalonePublicDate(p),false);
  let calls=0,runs=0;
  const result=await require('../chat-web-search').runChatWithWebSearch({model:'text_fast',prompt,contents:[],capabilities:new Map(),
+  openPage:async(url)=>({status:'opened',url,html:'<title>Python Release Python 3.13.0 | Python.org</title><main>Release date: October 7, 2024. This stable release includes multiple changes to the language and standard library.</main>'}),
   callTool:async()=>{calls++;return {results:[primary]};},generateStream:async function*({tools,systemInstruction}){
     runs++;assert.equal(tools,undefined);assert.match(systemInstruction,/Oct. 7, 2024/);yield {text:'October 7, 2024'};
   }});
- assert.equal(result.sources[0].url,primary.url);assert.equal(calls,1);assert.equal(runs,1);
+ assert.equal(result.sources[0].url,primary.url);assert.match(result.text,/2024-10-07/);assert.equal(calls,0);assert.equal(runs,0);
 });
 test('exactDateExcerpt allows optional weekday token between event label and date',()=>{
  const ev=exactDateExcerpt('Python 3.13.0 was released on Monday, October 7, 2024 with free-threaded support.','Python 3.13.0 release date');
@@ -109,3 +110,5 @@ test('news search flags bare ambiguous IT assumption and labels Google News RSS 
  assert.equal(run.sources[0].sourceLabel,'Google News RSS redirect');
  assert.equal(run.sources[0].publisher,'Tech Daily');
 });
+
+

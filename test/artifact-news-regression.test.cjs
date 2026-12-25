@@ -146,22 +146,33 @@ test('exact signed in news prompt with anti-fabrication and explicit partial per
  const stale=story(4,'AI research reveals older development',{publishedAt:'2020-01-01T00:00:00.000Z'});
  const unrelated=story(5,'Local schools announce new school funding',{snippet:'The school board added specialist classrooms and additional teachers across several local schools.'});
  const calls=[];
- const result=await collectArtifactNews(p,{search:async q=>{
+ const {createTrustedNewsOpener}=require('../chat-artifact-news');
+ const {openPublicPage}=require('../public-research-fetch');
+ const all=[one,two,three,stale,unrelated],today=new Date().toISOString().slice(0,10);
+ const policy=all.map(x=>({origin:new URL(x.url).origin,path:/^\/news\/[a-z0-9-]+$/,publisher:x.publisher}));
+ const openArticle=createTrustedNewsOpener({policy,openPage:(url,options)=>openPublicPage(url,{...options,resolve:async()=>[{address:'93.184.216.34',family:4}],request:async target=>{
+   const x=all.find(s=>s.url===target.href);assert.ok(x);
+   return {status:200,type:'text/html',body:'<title>'+x.title+'</title><meta property="og:site_name" content="'+x.publisher+'"><meta property="article:published_time" content="'+x.publishedAt+'"><article>'+x.title+'. '+x.snippet+'</article>'};
+ }})});
+ const result=await collectArtifactNews(p,{openArticle,search:async q=>{
   calls.push(q);return q===p.regions[0].query?{status:'insufficient',results:[one]}:{status:'ok',results:[one,two,three,stale,unrelated]};
  }});
- assert.deepEqual(calls,['recent AI industry news','recent AI news']);
+ assert.deepEqual(calls,['recent AI industry news','recent artificial intelligence news developments']);
  assert.deepEqual(result.evidence.map(x=>x.url),[one.url,two.url,three.url]);
  assert.deepEqual(result.missing,[]);
  const deck=parsePlan(JSON.stringify(newsExcerptPptPlan(result.evidence,[],{requestedSlides:5})),'pptx');
  assert.equal(deck.slides.length,5);
+ assert.ok(require('../chat-artifact-news').validateOpenedNewsArtifact(deck,result.evidence,{requestedSlides:5}));
+ const forged=structuredClone(deck);forged.slides[2].body='Invented event [S2]';assert.equal(require('../chat-artifact-news').validateOpenedNewsArtifact(forged,result.evidence,{requestedSlides:5}),false);
  const bytes=await require('../chat-artifacts').renderBuffer(deck,'pptx');
  const zip=await require('jszip').loadAsync(bytes);
  assert.equal(Object.keys(zip.files).filter(x=>/^ppt\/slides\/slide\d+\.xml$/.test(x)).length,5);
  const refs=(await zip.file('ppt/slides/slide5.xml').async('string')).split('<a:t>').slice(1).map(x=>x.split('</a:t>')[0]).join('');
  for(const x of [one,two,three])assert.ok(refs.includes(x.publisher)&&refs.includes(x.url));
- const unavailable=await collectArtifactNews(p,{search:async q=>q===p.regions[0].query?{status:'unavailable',results:[]}:{status:'ok',results:[one]}});
+ const unavailable=await collectArtifactNews(p,{openArticle,search:async q=>q===p.regions[0].query?{status:'unavailable',results:[]}:{status:'ok',results:[one]}});
  assert.equal(unavailable.evidence.length,1);
  assert.match(unavailable.missing.join(' '),/Only 1 of 3/);
+ const noPolicy=await collectArtifactNews(p,{search:async()=>{throw Error('No approved policy must not fetch');}});assert.equal(noPolicy.evidence.length,0);
 });
 
 test('long actual news titles end at complete clauses and source deck calls metadata what it is',()=>{
@@ -176,3 +187,6 @@ test('long actual news titles end at complete clauses and source deck calls meta
  assert.match(p.slides.at(-1).body,/reported date/);
  assert.doesNotMatch(p.title,/Verified/i);
 });
+
+
+

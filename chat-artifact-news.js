@@ -46,7 +46,7 @@ function planArtifactNews(query,prompt){
   const headlinesOnly=/\b(?:headlines only|only (?:the )?headlines|just (?:the )?headlines)\b/i.test(prompt)&&!DETAIL.test(prompt);
   const count=counted?.[1]||prompt.match(/\b([1-9]|one|two|three|four|five|six|seven|eight|nine)\s+(?:(?:recent|latest|top|major|dated|technology|IT|AI|news)\s+){0,4}(?:stories|articles|headlines)\b/i)?.[1];
   const requested=count?(Number(count)||({one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9}[count.toLowerCase()])):null;
-  return {detailed:DETAIL.test(prompt)||(presentation&&!headlinesOnly),regions,...(broad&&!requested&&/\b(?:brief(?:ing)?|roundup)\b/i.test(prompt)&&{minRegionalStories:2}),...(requested&&{requestedStories:requested})};
+  return {detailed:DETAIL.test(prompt)||(presentation&&!headlinesOnly),requireOpened:/\b(?:verify|verified)\b/i.test(prompt)&&/\b(?:exact publication date|article URL|article link)\b/i.test(prompt),regions,...(broad&&!requested&&/\b(?:brief(?:ing)?|roundup)\b/i.test(prompt)&&{minRegionalStories:2}),...(requested&&{requestedStories:requested})};
 }
 const words=x=>new Set(clean(x,350).toLowerCase().match(/[a-z0-9]{3,}/g)?.filter(w=>!['the','and','for','from','with','news','today','latest','live','updates','says','said','this','that'].includes(w))||[]);
 function similarity(a,b){
@@ -85,7 +85,8 @@ function matchingDetail(story,hits,regionPlan){
   candidates.sort((a,b)=>b.score-a.score||b.snippet.length-a.snippet.length);
   return candidates[0]||null;
 }
-async function collectArtifactNews(plan,{search,lookup,signal,onActivity=()=>{}}){
+async function collectArtifactNews(plan,{search,lookup,openArticle,signal,isCurrent=()=>true,onActivity=()=>{},now=Date.now}={}){
+  if(plan?.requireOpened)return collectOpenedNews(plan,{search,openArticle,signal,isCurrent,onActivity,now});
   if(!plan||signal?.aborted)return {evidence:[],missing:[],aborted:!!signal?.aborted};
   // Pass through the explicit World evidence gate even for a future search
   // provider that supplies candidates without the shared planner's filtering.
@@ -246,6 +247,7 @@ function visibleExcerpt(text){
 // full article or a new opinion. The optional curated PowerPoint guidance
 // adds a concise regional overview and structured speaker notes.
 function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false,requestedSlides=null,prompt}={}){
+  if(evidence.some(e=>e.record?.kind==="opened_page"))return openedNewsPptPlan(evidence,missing,{requestedSlides,prompt});
   const slides=[{title:'Dated news briefing',body:'Publisher-linked feed/search excerpts. Article pages were not independently opened by this route.',bullets:missing.length?['Limited coverage: '+missing.join(', ')]:['Coverage is based on available publisher-attributed excerpts; publication dates are feed/search metadata.'],notes:'Prepared locally from retrieved article-specific search excerpts. The dates and publisher links come from feed/search metadata, not independent article-page checks. No outside claims are added.'}];
   const references=[],regions=new Map();
   for(const [i,item] of evidence.entries()){
@@ -325,4 +327,108 @@ function shouldComposeNewsLocally(format,detailed,synthesize,prompt){
   const analysis=typeof prompt==='string'?explicitNewsAnalysis(prompt):!!synthesize;
   return format==='pptx'&&detailed===true&&!analysis;
 }
-module.exports={planArtifactNews,collectArtifactNews,matchingDetail,providesDetail,isEditorialHeadline,newsExcerptPptPlan,newsVisibleSourceSlides,newsCoverageError,explicitNewsAnalysis,shouldComposeNewsLocally};
+
+// Strict opened-page verification path for requests explicitly requiring
+// publisher/date/article confirmation. The opener must have a trusted host
+// policy; a search hit never itself authorizes a publisher GET.
+function createTrustedNewsOpener({policy=[],openPage=require('./public-research-fetch').openPublicPage}={}){
+ return async({story,subject,signal,isCurrent})=>{
+  const rule=policy.find(r=>{try{return new URL(story.url).origin===r.origin;}catch{return false;}});
+  if(!rule||!rule.publisher||typeof openPage!=='function')return null;
+  const page=await openPage(story.url,{policy,signal,isCurrent});
+  return require('./public-research-fetch').extractOpenedEvidence(page,{subject,expectedPublisher:rule.publisher});
+ };
+}
+async function collectOpenedNews(plan,{search,openArticle,signal,isCurrent=()=>true,now=Date.now,onActivity=()=>{}}={}){
+ const cancelled=()=>signal?.aborted||!isCurrent();
+ if(cancelled())return {status:'cancelled',aborted:true,evidence:[],missing:[]};
+ const {publicTopicAllowed,canonicalPublicUrl,validateResearchEvidence}=require('./public-research-evidence');
+ const deadline=AbortSignal.timeout(15000),combined=signal?AbortSignal.any([signal,deadline]):deadline;
+ const current=()=>!combined.aborted&&isCurrent();
+ if(typeof openArticle!=='function'||typeof search!=='function')return {status:'insufficient',aborted:false,evidence:[],missing:['No approved article-page verification capability']};
+ const jobs=[];let queries=0;
+ for(const region of plan.regions){
+  const np=planNewsSearch(region.query,[],{now:now()});
+  if(!np)continue;
+  const subject=region.query.replace(/\b(?:genuinely|relevant|major|credible|verified|recent|latest|today(?:'s)?|news|stories|articles|industry|sector)\b/gi,' ').replace(/\s+/g,' ').trim()||region.name+' news';
+  if(!publicTopicAllowed(subject))continue;
+  const variants=[region.query,region.query.replace(/\bAI\b/gi,'artificial intelligence').replace(/\bindustry\b/gi,' ')+ ' developments'].map(q=>q.replace(/\s+/g,' ').trim());
+  const seen=new Set();
+  for(const query of variants){
+   if(!current()||queries>=3||seen.has(query)||!publicTopicAllowed(query))continue;
+   seen.add(query);queries++;
+   onActivity('Searching approved public news scope');
+   let result;try{result=await search(query,{signal:combined,history:[],withStatus:true});}catch{continue;}
+   const rows=Array.isArray(result)?result:result?.results||[];
+   for(const story of rows){
+    const url=canonicalPublicUrl(story?.url);
+    if(!url||!isArticleUrl(url)||!story.title||!story.publisher||isEditorialSource(story)||jobs.some(x=>x.story.url===url))continue;
+    jobs.push({region,story:{...story,url},subject,np});
+   }
+  }
+ }
+ const evidence=[],picked=new Set(),wanted=plan.requestedStories||3;
+ for(let i=0;i<Math.min(jobs.length,6)&&evidence.length<wanted&&current();i+=2){
+  const batch=await Promise.all(jobs.slice(i,i+2).map(async({region,story,subject,np})=>{
+   if(!current())return null;
+   onActivity('Checking article page provenance');
+   try{
+    const r=await openArticle({story,subject,signal:combined,isCurrent:current});
+    if(!current()||!validateResearchEvidence(r)||r.kind!=='opened_page'||r.url!==story.url||r.subject!==subject||!r.dates.publication||!r.claims.length||r.publisher.toLowerCase()!==String(story.publisher).toLowerCase())return null;
+    const pday=r.dates.publication.day,ms=Date.parse(pday+'T00:00:00Z');
+    if(!Number.isFinite(ms)||pday>new Date(np.now).toISOString().slice(0,10)||np.range&&(pday<np.range.start||pday>=np.range.end)||!np.range&&(np.exactToday?pday!==np.day:ms<np.now-np.recentDays*86400000-86400000))return null;
+    if(story.publishedDate&&story.publishedDate!==pday||story.publishedAt&&String(story.publishedAt).slice(0,10)!==pday)return null;
+    const match=similarity(r.title,story.title);if(match.overlap<2||match.score<.7)return null;
+    const terms=words(subject),actual=words(r.title+' '+r.passage);
+    if(/\bAI\b|artificial intelligence/i.test(subject)&&!/\bAI\b|artificial intelligence/i.test(r.title+' '+r.passage))return null;
+    const relevant=[...terms].filter(t=>!['news','industry','sector'].includes(t));
+    if(relevant.length&&!relevant.some(t=>actual.has(t))&&!(/\bAI\b|artificial intelligence/i.test(subject)&&/\bAI\b|artificial intelligence/i.test(r.title+' '+r.passage)))return null;
+    return {region,r};
+   }catch{return null;}
+  }));
+  for(const item of batch.filter(Boolean)){
+   if(evidence.length>=wanted)break;
+   const {region,r}=item;
+   if(picked.has(r.storyId)||evidence.some(e=>similarity(e.record.title,r.title).score>=.85&&similarity(e.record.title,r.title).overlap>=3))continue;
+   picked.add(r.storyId);
+   evidence.push({heading:r.title,url:r.url,publisher:r.publisher,publishedAt:r.dates.publication.day,record:r,text:[region.name,r.title,'Verified publisher '+r.publisher+'; publication '+r.dates.publication.day,'Opened source excerpt: '+r.claims.map(c=>c.span).join(' '),'Source: '+r.url].join('\n')});
+  }
+ }
+ if(cancelled())return {status:'cancelled',aborted:true,evidence:[],missing:[]};
+ const missing=evidence.length<wanted?['Only '+evidence.length+' of '+wanted+' requested article pages verified']:[]; 
+ return {status:evidence.length?'ok':'insufficient',aborted:false,evidence,missing,coverage:{requested:wanted,verified:evidence.length,kind:'opened_page',queries,openedCandidates:Math.min(jobs.length,6)}};
+}
+function openedNewsPptPlan(evidence,missing=[],{requestedSlides=null,prompt}={}){
+ const {validateResearchEvidence}=require('./public-research-evidence');
+ if(!evidence.length||evidence.some(e=>!validateResearchEvidence(e.record)||e.record.kind!=='opened_page'))throw Error('Verified article pages required');
+ const publishers=new Set(evidence.map(e=>e.record.publisher));const dates=evidence.map(e=>e.record.dates.publication.day).sort();
+ const slides=[{title:'Verified news briefing',body:evidence.length+' independently opened article pages from '+publishers.size+' publisher(s). Verified publication window: '+dates[0]+' to '+dates.at(-1)+'.',bullets:missing.length?missing.slice(0,3):['Each cited claim links to its publisher, article URL and publication date.']}];
+ for(const [i,{record:r}] of evidence.entries()){
+  const claim=r.claims.find(c=>c.span.length<=185);
+  if(!claim)throw Error('No source claim fits the native slide contract');
+  const label='[S'+(i+1)+']';
+  slides.push({title:visibleTitle(r.title),body:claim.span+' '+label,bullets:[r.publisher+' | '+r.dates.publication.day,label+' '+r.url],notes:claim.claimId+' '+claim.span});
+ }
+ const references=evidence.map(({record:r},i)=>'[S'+(i+1)+'] '+r.publisher+' | '+r.dates.publication.day+' | '+r.url);
+ if(references.some(r=>r.length>150)||references.length>4)throw Error('Verified source links exceed visible native layout');
+ if(requestedSlides!==null&&slides.length+1<requestedSlides&&missing.length){
+  if(slides.length+2===requestedSlides)slides.push({title:'Coverage limitations',body:missing.join('; ').slice(0,230),bullets:['Unverified stories were excluded rather than inventing evidence.']});
+ }
+ slides.push({title:'Sources and coverage',body:'Publication dates and direct publisher URLs for the displayed claims.',bullets:references});
+ if(requestedSlides!==null&&slides.length!==requestedSlides)throw Object.assign(Error('Verified evidence does not fit the requested exact slide count.'),{code:'FLOW_NEWS_EXACT_COUNT'});
+ return {filename:'Verified News Briefing.pptx',title:'Verified news briefing',theme:explicitArtifactTheme(prompt)||'teal',slides};
+}
+function validateOpenedNewsArtifact(plan,evidence,{missing=[],requestedSlides=null,prompt}={}){
+ try{
+  const expected=openedNewsPptPlan(evidence,missing,{requestedSlides,prompt});
+  if(!Array.isArray(plan?.slides)||plan.slides.length!==expected.slides.length)return false;
+  return expected.slides.every((row,i)=>{
+   const actual=plan.slides[i];
+   return actual?.title===row.title&&actual.body===row.body&&JSON.stringify(actual.bullets||[])===JSON.stringify(row.bullets||[])&&(!row.notes||actual.notes===row.notes);
+  });
+ }catch{return false;}
+}
+module.exports={createTrustedNewsOpener,collectOpenedNews,openedNewsPptPlan,validateOpenedNewsArtifact,planArtifactNews,collectArtifactNews,matchingDetail,providesDetail,isEditorialHeadline,newsExcerptPptPlan,newsVisibleSourceSlides,newsCoverageError,explicitNewsAnalysis,shouldComposeNewsLocally};
+
+
+

@@ -253,12 +253,23 @@ async function runChatWithWebSearch({
   allowPublicNews = true,
   newsResearch = collectNewsEvidence,
   now = Date.now,
+  openPage, isCurrent = ()=>true,
 }) {
   const newsPlan = allowPublicNews && publicQueryAllowed(prompt) ? planNewsSearch(prompt, contents, { now: now() }) : null;
   if(newsPlan) return runPublicNewsRequest({plan:newsPlan,signal,onActivity,sendText,research:newsResearch,searchFallback:searchDuckDuckGo});
   // DuckDuckGo is the default search. Google Search grounding only runs when a model is explicitly marked true.
   const useNative = capabilities.get(model) === true;
   const genericPlan = planPublicSearch(prompt,contents);
+  // Exact official page evidence, never a search index or provider grounding date.
+  if(genericPlan?.exactDate && require('./public-research-fetch').officialReleaseTarget(genericPlan.query)){
+    const evidence=await require('./public-research-fetch').verifyOfficialRelease(genericPlan.query,{openPage,signal,isCurrent}).catch(()=>null);
+    if(signal?.aborted||!isCurrent())return {text:'',sources:[],aborted:true};
+    const date=evidence?.dates?.event?.day;
+    const text=date?'Verified release date: '+date+'. Source: ['+evidence.publisher+']('+evidence.url+').':'The exact release date could not be independently verified from the official release page. Search excerpts alone are not sufficient.';
+    sendText(text);
+    return {text,sources:evidence?[{title:evidence.title,url:evidence.url,publisher:evidence.publisher,evidence}]:[],usage:null,searchProvider:evidence?'Verified official page':null};
+  }
+
   const stockIntent = isStockPriceIntent(prompt);
   const needsFreshInfo = publicQueryAllowed(prompt) && (stockIntent || !!genericPlan);
   const fallback = async () => {
@@ -396,3 +407,4 @@ module.exports = {
   runChatWithWebSearch,
   createPublicSearchSession,
 };
+
