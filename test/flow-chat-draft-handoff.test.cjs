@@ -97,3 +97,28 @@ test('changing a panel, layout, or source revision cannot renew the same finaliz
  const revision=f.revision+1;f.setSource({...f.source,sourceIdentity:[1,'quick_ask',f.sourceRef,2,2,revision],sourceRevision:revision});
  assert.equal(f.broker.issue(f.lease,{sourceRef:f.sourceRef,sourceRevision:revision,mode:'continue'}),false);assert.equal(f.drafts.length,0);assert.equal(f.probes.length,1);
 });
+
+test('inherited toJSON hooks cannot collide exact draft digests or renew a stable capture',()=>{
+ const f=fixture(),identity=f.source.sourceIdentity;
+ const arrayHook=Object.getOwnPropertyDescriptor(Array.prototype,'toJSON'),objectHook=Object.getOwnPropertyDescriptor(Object.prototype,'toJSON');let invoked=0;
+ try{
+  Object.defineProperty(Array.prototype,'toJSON',{value(){invoked++;return [];},configurable:true});
+  assert.throws(()=>draftInputDigest(identity,'alpha'));assert.throws(()=>draftInputDigest(identity,'beta'));assert.equal(issue(f),false);assert.equal(invoked,0);
+  delete Array.prototype.toJSON;
+  Object.defineProperty(Object.prototype,'toJSON',{get(){invoked++;return ()=>[];},configurable:true});
+  assert.throws(()=>draftInputDigest(identity,'alpha'));assert.equal(issue(f),false);assert.equal(invoked,0);
+ }finally{if(arrayHook)Object.defineProperty(Array.prototype,'toJSON',arrayHook);else delete Array.prototype.toJSON;if(objectHook)Object.defineProperty(Object.prototype,'toJSON',objectHook);else delete Object.prototype.toJSON;}
+ assert.notEqual(draftInputDigest(identity,'alpha'),draftInputDigest(identity,'beta'));
+ assert.equal(issue(f),true);f.broker.revoke('focus');const revision=f.revision+1;f.setSource({...f.source,sourceIdentity:[1,'quick_ask',f.sourceRef,2,2,revision],sourceRevision:revision});
+ assert.equal(f.broker.issue(f.lease,{sourceRef:f.sourceRef,sourceRevision:revision,mode:'continue'}),false);assert.equal(f.drafts.length,0);
+});
+
+test('a prototype hook added after original issuance cannot authorize a changed source reread',()=>{
+ const f=fixture();assert.equal(issue(f),true);let invoked=0;const hook=Object.getOwnPropertyDescriptor(Array.prototype,'toJSON');
+ try{
+  Object.defineProperty(Array.prototype,'toJSON',{value(){invoked++;return [];},configurable:true});
+  f.setSource({...f.source,text:'beta changed after original capture'});
+  assert.equal(f.broker.acceptTarget(f.lease,ready(f)),false);assert.equal(invoked,0);assert.equal(f.drafts.length,0);
+ }finally{if(hook)Object.defineProperty(Array.prototype,'toJSON',hook);else delete Array.prototype.toJSON;}
+ assert.equal(f.broker.acceptTarget(f.lease,ready(f)),false);assert.equal(issue(f),false);
+});

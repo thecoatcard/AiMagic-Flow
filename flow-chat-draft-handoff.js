@@ -46,8 +46,13 @@ function exactText(text,blank){
   requireValid(blank?text==='':text.trim().length>0);
   return text;
 }
+function assertJsonPrototypes(){
+  // Inspect own descriptors without invoking potentially inherited hooks.
+  requireValid(Object.getPrototypeOf(Array.prototype)===Object.prototype&&Object.getPrototypeOf(Object.prototype)===null&&!Object.getOwnPropertyDescriptor(Array.prototype,'toJSON')&&!Object.getOwnPropertyDescriptor(Object.prototype,'toJSON'));
+}
+function sameIdentity(a,b){if(a.length!==b.length)return false;for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;return true;}
 function draftInputDigest(identity,text){
-  const id=sourceIdentity(identity);exactText(text,id[1]==='voice_reselect');
+  assertJsonPrototypes();const id=sourceIdentity(identity);exactText(text,id[1]==='voice_reselect');
   return createHash('sha256').update('aimagic-g3/v1/draft-input\0','ascii').update(JSON.stringify([1,id,text]),'utf8').digest('hex');
 }
 function checkedCandidate(raw,request){
@@ -79,7 +84,7 @@ function createDraftHandoffBroker({session,now=Date.now,readSource,isSourceCurre
   function live(record,lease){const t=now();return exactLease(record,lease)&&generation===record.generation&&int(t)&&t>=record.issuedAt&&t<record.expiresAt;}
   function sourceCurrent(lease,record,phase){
     const actual=checkedCandidate(readSource(lease,record.request),record.request);
-    return actual.digest===record.digest&&actual.proof===record.proof&&actual.disposition===record.disposition&&actual.needsReselect===record.needsReselect&&isSourceCurrent(lease,record.sourceIdentity,record.request.mode,phase)===true;
+    return actual.text===record.text&&sameIdentity(actual.sourceIdentity,record.sourceIdentity)&&actual.digest===record.digest&&actual.proof===record.proof&&actual.disposition===record.disposition&&actual.needsReselect===record.needsReselect&&isSourceCurrent(lease,record.sourceIdentity,record.request.mode,phase)===true;
   }
   function targetCurrent(lease,record,targetRevision,phase){
     return canTransfer(lease,{sourceIdentity:record.sourceIdentity,mode:record.request.mode,ownerRevision:record.ownerRevision,targetRevision,phase})===true;
@@ -93,7 +98,10 @@ function createDraftHandoffBroker({session,now=Date.now,readSource,isSourceCurre
       // same finalized input. We retain only bounded hashes per current lease.
       if(pending){if(live(pending,lease))return false;revoke();}
       const candidate=checkedCandidate(readSource(lease,Object.freeze(request)),request);
-      const identity=candidate.sourceIdentity;const marker=JSON.stringify(identity[1]==='quick_ask'?[identity[1],identity[2]]:identity[1]==='voice'?[identity[1],identity[2],identity[4],identity[5]]:[identity[1],identity[2]]);requireValid(!used.has(marker)&&used.size<MAX_CAPTURE_MARKERS&&current(lease));
+      const identity=candidate.sourceIdentity;assertJsonPrototypes();
+      // All marker components have validated fixed character grammars, with
+      // no delimiter character. No inherited JSON/array method influences it.
+      const marker=identity[1]+'|'+identity[2]+(identity[1]==='voice'?'|'+identity[4]+'|'+identity[5]:'');requireValid(!used.has(marker)&&used.size<MAX_CAPTURE_MARKERS&&current(lease));
       const issuedAt=now();requireValid(int(issuedAt)&&issuedAt<=Number.MAX_SAFE_INTEGER-TTL_MS);
       const token=randomBytes(32).toString('base64url');requireValid(opaque(token));
       const record={lease,issuer:lease.issuer,accountId:lease.accountId,installationId:lease.installationId,ownerRevision:lease.epoch,request:Object.freeze(request),sourceIdentity:candidate.sourceIdentity,digest:candidate.digest,proof:candidate.proof,disposition:candidate.disposition,needsReselect:candidate.needsReselect,text:candidate.text,issuedAt,expiresAt:issuedAt+TTL_MS,token,generation:++generation,ready:false,timer:null};
