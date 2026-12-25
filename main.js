@@ -236,7 +236,7 @@ function syncEngineOwner(){
 }
 // A free Render host sleeps when idle. A cheap GET /health every 5 minutes keeps it awake while signed in.
 const WARMUP_INTERVAL_MS = 5 * 60_000;
-let warmupTimer = null;
+
 
 const boundsFile = () => path.join(app.getPath('userData'), 'window-bounds.json');
 const themeFile = () => path.join(app.getPath('userData'), 'aimagic-theme.json');
@@ -331,26 +331,13 @@ function loadGatewaySession() {
   }
 }
 
-function warmUpBackend() {
-  if (!gatewayAuth.baseUrl) return;
-  // Not awaited. Failures are ignored inside warmUpGateway.
-  void warmUpGateway({ gatewayUrl: gatewayAuth.baseUrl });
-}
-
-function stopWarmupLoop() {
-  if (warmupTimer) {
-    clearInterval(warmupTimer);
-    warmupTimer = null;
-  }
-}
-
-function startWarmupLoop() {
-  stopWarmupLoop();
-  warmUpBackend();
-  warmupTimer = setInterval(warmUpBackend, WARMUP_INTERVAL_MS);
-  warmupTimer.unref?.();
-}
-
+const healthWarmup=require('./flow-health-warmup').createWarmupLoop({
+  intervalMs:WARMUP_INTERVAL_MS,
+  isCurrent:({generation,baseUrl})=>!signingOut&&!isQuitting&&sessionGuard.isCurrent(generation)&&gatewayAuth.baseUrl===baseUrl&&Boolean(gatewayAuth.accessToken||gatewayAuth.refreshToken),
+  run:({scope,signal})=>warmUpGateway({gatewayUrl:scope.baseUrl,fetchImpl:(url,opts)=>globalThis.fetch(url,{...opts,signal:AbortSignal.any([opts.signal,signal].filter(Boolean)),redirect:'error'})})
+});
+function stopWarmupLoop(){healthWarmup.stop();}
+function startWarmupLoop(){if(gatewayAuth.baseUrl)healthWarmup.start({generation:sessionGuard.current(),baseUrl:gatewayAuth.baseUrl});}
 // Theme ids the renderer may save, mapped to the native theme source they need (Coatcard palettes pick light or dark chrome).
 const THEME_NATIVE_SOURCE = {
   dark: 'dark',
@@ -2003,7 +1990,7 @@ app.on('second-instance', () => {
   showWindow();
 });
 app.on('activate', () => showWindow());
-app.on('before-quit', () => { isQuitting = true; artifactOpener.clear(); scheduledTasks?.stop(); quickAsk?.cancelAll(); quickAskPanel?.reset(); });
+app.on('before-quit', () => { isQuitting = true; stopWarmupLoop(); artifactOpener.clear(); scheduledTasks?.stop(); quickAsk?.cancelAll(); quickAskPanel?.reset(); });
 
 app.whenReady().then(() => {
   void artifactOpener.sweep();

@@ -28,12 +28,24 @@ function operation(name, params = {}) {
 }
 // An authenticated installation is captured before any network request. No route,
 // account ID, installation ID, lease token or arbitrary body comes from renderer.
+// Keep immediate admission unchanged. Spread periodic healthy calls only;
+// transient failure may shorten the next delay before the last verified expiry.
+function heartbeatDelay({heartbeatMs=30000,random=Math.random,unavailable=false,failed=false,expiresAt,now=Date.now(),requestTimeoutMs=12000}={}){
+ if(unavailable)return Math.max(heartbeatMs,300000);
+ if(failed){
+  const remaining=Number.isFinite(expiresAt)?expiresAt-now:0;
+  return remaining>0?Math.max(Math.min(heartbeatMs,1000),Math.min(heartbeatMs,remaining-requestTimeoutMs-2000)):heartbeatMs;
+ }
+ const spread=Math.min(5000,Math.round(heartbeatMs*.15));
+ let value=Number(random());if(!Number.isFinite(value))value=.5;
+ return Math.max(1,heartbeatMs+Math.round((Math.min(1,Math.max(0,value))*2-1)*spread));
+}
 function createScheduledTasks({ getSession, isCurrent, getOwnerLease=()=>null, isOwnerCurrent=()=>false, isDeviceEnabled, getWindow,
   confirmReminder, notify = () => {}, onUpdated = () => {}, fetchImpl=globalThis.fetch,
-  delay = ms => new Promise(resolve => setTimeout(resolve,ms)), now=Date.now, heartbeatMs=30000, requestTimeoutMs=12000, createTimeoutMs=25000 }) {
+  delay = ms => new Promise(resolve => setTimeout(resolve,ms)), now=Date.now, heartbeatMs=30000, random=Math.random, requestTimeoutMs=12000, createTimeoutMs=25000 }) {
   let active = false, timer = null, epoch = 0, reviewBusy = false;
   let deviceAbort = new AbortController();
-  let seen=new Set(), unavailableGeneration=null, watchingGeneration=null;
+  let seen=new Set(), unavailableGeneration=null, watchingGeneration=null,watchingLease=null,lastVerifiedExpiry=null;
   const prepared=new Map();
   function session() {
     const s=getSession(),lease=getOwnerLease();
@@ -192,12 +204,12 @@ function createScheduledTasks({ getSession, isCurrent, getOwnerLease=()=>null, i
     const valid=()=>enabled(s,watchEpoch);
     const beat=await call(s,['POST','/device/heartbeat',{}],valid,deviceAbort.signal);
     if(!valid())return;
-    if(beat.unavailable){unavailableGeneration=s.generation;return;}
-    if(!beat.ok)return;
-    unavailableGeneration=null;
+    if(beat.unavailable){unavailableGeneration=s.generation;return {unavailable:true};}
+    if(!beat.ok)return {failed:true};
+    unavailableGeneration=null;const expiry=Date.parse(beat.expiresAt);if(Number.isFinite(expiry)&&expiry>now()&&expiry-now()<=120000)lastVerifiedExpiry=expiry;
     // Heartbeat carries only task/run identifiers, never private instructions.
     // No automatic lease claims or controls. Bound in-memory notification dedupe.
-    if(!Array.isArray(beat.pending))return;
+    if(!Array.isArray(beat.pending))return {failed:false};
     let changed=false;
     for(const item of beat.pending.slice(0,500)) {
       if(!valid())return;
@@ -206,26 +218,27 @@ function createScheduledTasks({ getSession, isCurrent, getOwnerLease=()=>null, i
       seen.add(item.runId);changed=true;
     }
     if(changed&&valid()){notify();onUpdated();}
+    return {failed:false};
   }
-  function stop(){active=false;prepared.clear();epoch++;deviceAbort.abort();deviceAbort=new AbortController();if(timer)clearTimeout(timer);timer=null;seen.clear();watchingGeneration=null;}
+  function stop(){active=false;prepared.clear();epoch++;deviceAbort.abort();deviceAbort=new AbortController();if(timer)clearTimeout(timer);timer=null;seen.clear();watchingGeneration=null;watchingLease=null;lastVerifiedExpiry=null;}
   function sync() {
     const s=session();
     if(!s||!isDeviceEnabled()){if(active||reviewBusy)stop();return;}
-    if(active&&watchingGeneration===s.generation)return;
+    if(active&&watchingGeneration===s.generation&&watchingLease===s.lease)return;
     if(active)stop();
-    active=true;watchingGeneration=s.generation;
+    active=true;watchingGeneration=s.generation;watchingLease=s.lease;
     const watchEpoch=epoch;
     const tick=async()=>{
       if(!active||!enabled(s,watchEpoch))return;
       // Existing task uses captured generation but current rotated token.
       const fresh=session();
-      try { await heartbeat(fresh,watchEpoch); } catch {}
+      let result;try { result=await heartbeat(fresh,watchEpoch); } catch {result={failed:true};}
       if(active&&enabled(s,watchEpoch)) {
-        timer=setTimeout(tick,unavailableGeneration===s.generation?Math.max(heartbeatMs,300000):heartbeatMs);timer.unref?.();
+        timer=setTimeout(tick,heartbeatDelay({heartbeatMs,random,unavailable:unavailableGeneration===s.generation,failed:result?.failed===true,expiresAt:lastVerifiedExpiry,now:now(),requestTimeoutMs}));timer.unref?.();
       }
     };
     void tick();
   }
   return {api,preparePreview,verifyPreview,register,reviewDevice,sync,stop,heartbeat};
 }
-module.exports={createScheduledTasks,operation};
+module.exports={createScheduledTasks,operation,heartbeatDelay};
