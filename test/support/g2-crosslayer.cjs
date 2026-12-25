@@ -22,7 +22,7 @@ if(!process.versions.electron){
  require('node:test')('actual hidden protected chat G2 three reads cap2 and exact signed Fastify/Mongo receipt join',()=>{
   a.equal(process.platform,'win32');backendProof();
   const tmp=fs.realpathSync(os.tmpdir()),profile=fs.mkdtempSync(path.join(tmp,'flow-g2-hidden-'));
-  try{const env=require('./g1-harness-scope.cjs').fixtureEnv(process.env);const r=require('node:child_process').spawnSync(require('electron'),[__filename,profile],{env,encoding:'utf8',windowsHide:true,timeout:90000});if(r.error)throw r.error;a.equal(r.status,0,r.stdout+r.stderr);console.log(r.stdout);}
+  try{const env={...require('./g1-harness-scope.cjs').fixtureEnv(process.env),NODE_ENV:'test'};const r=require('node:child_process').spawnSync(require('electron'),[__filename,profile],{env,encoding:'utf8',windowsHide:true,timeout:90000});if(r.error)throw r.error;a.equal(r.status,0,r.stdout+r.stderr);console.log(r.stdout);}
   finally{if(ownedProfile(profile)===profile)fs.rmSync(profile,{recursive:true,force:true,maxRetries:5});}
  });
 }else{
