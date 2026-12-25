@@ -78,3 +78,44 @@ test('actual host refresh source rejects stale A→B→A lease before dispatch a
  assert.equal(await ctx.refreshGatewayAccessToken(initial),null);assert.equal(calls,1);
  assert.equal(await ctx.refreshGatewayAccessToken(newLease),'new-A');assert.equal(calls,2);assert.equal(notifications,1);
 });
+
+test('actual Live wiring preserves opaque prepared object through durable host entry and exact terminal; no forged copy dispatch',async t=>{
+ const {createLiveVoiceService}=require('../flow-voice-wiring'),{createFlowGates}=require('../flow-gates'),{createApprovals}=require('../flow-approvals');
+ const {createPrivateWorkflowScope}=require('../flow-private-workflows'),{createHostWorkflow}=require('../flow-host-workflow');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'flow-wave3-voice-integrated-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const owner=createOwnerSession({identity:()=>({issuer:'https://fixture.invalid',accountId:'account-A',installationId:'device-A'})}),lease=owner.sync();
+ const historyStore=createHistoryStore({root:path.join(root,'history'),session:owner,crypto});
+ const privateWorkflows=createPrivateWorkflowScope({root:path.join(root,'workflow'),session:owner,crypto});
+ const preparedChat=createPreparedChat({session:owner,historyStore,privateWorkflows});
+ const binding=createVoiceHostBinding({session:owner,historyStore,preparedChat});
+ const events=[],ipc=new Map();let live,preparedResult,dispatch=0,invocation;
+ const host=createHostWorkflow({session:owner,historyStore,privateWorkflows,requirePrepared:true,verifyArtifact:async()=>null,
+   runRuntime:async(req,h)=>{dispatch++;assert.equal(req.prompt,'Explain Java streams');h.emit('chat:done','Streams process elements.');},
+   stream:async()=>{throw Error('No external provider expected');},lookupStatus:async()=>null,recoverText:async()=>null});
+ const service=createLiveVoiceService({
+   isOwnerRevisionCurrent:revision=>owner.matchesRevision(revision),captureOwner:()=>owner.capture(),isOwnerCurrent:value=>owner.isCurrent(value),
+   loadVoiceHistory:(l,id)=>binding.loadHistory(l,id),
+   persistHistoryEvent:(l,scope,e)=>e.type==='transcript-committed'?historyStore.appendVoice(l,{chatId:scope.conversationId,voiceChatId:scope.chatId,eventId:e.id,role:e.role,text:e.text,turnId:e.turnId}):null,
+   prepareWorkflow:input=>preparedResult=binding.prepare(input),
+   verifyWorkflowTerminal:(p,c,v,l)=>binding.verifyTerminal(p,c,v,l),
+   runWorkflow:async ctx=>{invocation=ctx.prepared;assert.equal(ctx.prepared,preparedResult);assert.equal(binding.take({...ctx.prepared}),null);const bound=binding.take(ctx.prepared);assert.ok(bound);assert.equal(binding.take(ctx.prepared),null);const i=ctx.prepared.identity;
+     await host({lease:bound.lease,chatId:i.conversationId,runId:i.runId,userMessageId:i.userMessageId,assistantMessageId:i.assistantMessageId,request:bound.request,prompt:bound.request.prompt,preparedDigest:bound.bindingDigest,signal:ctx.signal,abort:()=>ctx.controller.abort(),emit:ctx.emit});},
+   shouldUseWorkflow:()=>true,workflowReviewCount:()=>0,speakWorkflow:async()=>null,
+   ipcMain:{handle:(name,fn)=>ipc.set(name,fn)},fromMainWindow:e=>e===true,
+   getEngine:()=>({startLiveVoice:async()=>({ok:true}),stopLiveVoice:async()=>{},playLiveVoice(){},interruptLiveVoice(){}}),
+   gates:createFlowGates({initial:{liveVoice:true,apps:true}}),approvals:createApprovals({getAccount:()=>lease.accountId,send:()=>{}}),composioTools:{handle:async()=>{throw Error('No connected provider expected');}},
+   hasAuth:()=>true,getAuth:()=>({gatewayUrl:lease.issuer}),getAccount:()=>lease.accountId,getGeneration:()=>lease.epoch,
+   createLiveSession:async h=>{live=h;return {sendAudio(){},sendAudioEnd(){},ping(){},close(){},sendToolResult(){}};},
+   send:(_ch,e)=>events.push(e),retryDelaysMs:[0],progressSpeech:async()=>null
+ });
+ try{
+  assert.equal((await ipc.get('voice:start')(true,undefined,undefined,lease.epoch)).ok,true);
+  live.onTranscript({role:'input',text:'Explain Java streams',final:true,finished:true});
+  const deadline=Date.now()+5000;while(!events.some(e=>e.type==='workflow-event'&&e.channel==='chat:done')&&Date.now()<deadline)await new Promise(r=>setTimeout(r,10));
+  assert.equal(dispatch,1);assert.equal(invocation,preparedResult);
+  const start=events.find(e=>e.type==='workflow-start'),done=events.find(e=>e.type==='workflow-event'&&e.channel==='chat:done');
+  assert.ok(start&&done);assert.deepEqual(start.identity,done.identity);assert.equal(start.identity.runId,preparedResult.identity.runId);
+  assert.equal(historyStore.terminal(lease,{chatId:start.identity.conversationId,runId:start.identity.runId,userMessageId:start.identity.userMessageId,assistantMessageId:start.identity.assistantMessageId}).text,'Streams process elements.');
+  assert.equal(events.some(e=>Object.hasOwn(e,'binding')),false);
+ }finally{await service.end();}
+});
