@@ -35,7 +35,7 @@ if(!process.versions.electron){
   const records=new Map();const record=()=>{if(!records.has(auth.email))records.set(auth.email,structuredClone(seed));return records.get(auth.email);};
   const result=()=>({ok:true,skills:structuredClone(record())});
   const storeMap=new Map();
-  const realSkills=fs.existsSync(path.join(root,'flow-skills.js'))?require('../flow-skills').createSkills({
+  const realSkills=fs.existsSync(path.join(root,'flow-skills.js'))?require('./support/skill-fixture.cjs').createSkills({
     getAccount:()=>auth.email,isSignedIn:()=>auth.authenticated===true,
     store:{read:key=>storeMap.get(key),write:(key,value)=>storeMap.set(key,value)}
   }):null;
@@ -145,3 +145,4 @@ if(!process.versions.electron){
   assert.equal(external,0);w.destroy();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
 }
+

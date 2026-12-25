@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict');
-const {createSkills}=require('../flow-skills');
+const {createSkills}=require('./support/skill-fixture.cjs');
 const {composeAssistantInstruction,assistantModeNote}=require('../flow-assistant-answer-policy');
 const {streamFlowChat,CHAT_LIMITS}=require('../gateway-client');
 const {FUNCTION_DECLARATIONS}=require('../flow-composio-tools');
@@ -58,3 +58,4 @@ test('actual gateway payload for an SVG population graph preserves SVG routing a
  await streamFlowChat({gatewayUrl:'https://gateway.aimagic.test',accessToken:'test-token',text:prompt,history:[{role:'user',text:'Illustrative supplied values only: 2000=100, 2010=120, 2020=140 units. These are not India statistics.'}],systemInstruction,tools:[],fetchImpl:async(_url,init)=>{payload=JSON.parse(init.body);return new Response('event: started\ndata: {"event_id":"e1","request_id":"req"}\n\nevent: delta\ndata: {"event_id":"e2","request_id":"req","text":"Fixture"}\n\nevent: completed\ndata: {"event_id":"e3","request_id":"req"}\n\n',{status:200,headers:{'Content-Type':'text/event-stream'}});}});
  const p=payload.input.systemInstruction;assert.match(p,/SVG-FIRST VISUAL ROUTING/);assert.match(p,/Flow draws a real SVG automatically/);assert.match(p,/explicitly asks for an SVG image/);assert.match(p,/Do not fill missing years/);assert.match(p,/Previous assistant text alone is not independently verified evidence/);assert.match(p,/Visual Explanations guidance:/);assert.match(p,/source beside the graph/);assert.ok(Buffer.byteLength(p)<=CHAT_LIMITS.systemInstruction);
 });
+

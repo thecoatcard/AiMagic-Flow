@@ -5,7 +5,7 @@ test('screenshot parent search is narrow',()=>{
  for(const query of ['Java','Finance',''])assert.equal(withinUserRequest('NOTION_SEARCH_NOTION_PAGE',{query},prompt,'read'),query==='Java');
 });
 test('detailed Java notes select learning guidance',()=>{
- const s=require('../flow-skills').createSkills({getAccount:()=>'a',isSignedIn:()=>true,store:{read:()=>({})}});
+ const s=require('./support/skill-fixture.cjs').createSkills({getAccount:()=>'a',isSignedIn:()=>true,store:{read:()=>({})}});
  assert.match(s.systemNote(prompt),/misconceptions/);
 });
 test('natural export intent and code requests',()=>{
@@ -86,3 +86,4 @@ test('installed upgrade checks chat storage and preferences for 1.0.28',()=>{
  const script=fs.readFileSync('scripts/verify-windows-installed-upgrade.cjs','utf8');
  assert.match(script,/const storageFixture = \[[^\]]*'1\.0\.28'/);
 });
+

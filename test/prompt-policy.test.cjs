@@ -1,5 +1,5 @@
 const test=require('node:test'), assert=require('node:assert/strict');
-const {createSkills}=require('../flow-skills');
+const {createSkills}=require('./support/skill-fixture.cjs');
 const {assistantModeNote,composeAssistantInstruction}=require('../flow-assistant-answer-policy');
 const {generateArtifact,artifactInstruction}=require('../chat-artifacts');
 const {createNativeVoiceTools}=require('../flow-live-tools');
@@ -72,3 +72,4 @@ test('worst-case UTF-8 prompt stays within 16KiB with runtime policy retained',(
  assert.match(source,/systemInstruction:buildSystemInstruction\(assistantModeNote\(\{mode:quick\?'quick':'chat',attachments:true/);
  assert.match(source,/systemInstruction: buildSystemInstruction\(assistantModeNote\(\{mode:quick\?'quick':'chat',web:!plainGreeting/);
 });
+

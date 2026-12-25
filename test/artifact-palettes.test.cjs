@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),JSZip=require('jszip'),zlib=require('node:zlib');
 const a=require('../chat-artifacts'),palette=require('../chat-artifact-palettes');
 const {streamFlowChat}=require('../gateway-client');
-const {createSkills}=require('../flow-skills');
+const {createSkills}=require('./support/skill-fixture.cjs');
 const registry=createSkills({getAccount:()=> 'fixture',isSignedIn:()=>true,store:{read:()=>({})}});
 const plans={
  pptx:{filename:'Fixture.pptx',title:'Fixture',slides:[{title:'First',body:'One important point'},{title:'Second',body:'Another important point'}]},
@@ -125,3 +125,4 @@ test('generalized pdfStyle supports named paper/theme pairs through applyArtifac
  const p=palette.pdfPalette('plum','ivory');
  assert.equal(p.paper,'#FFFFF0');assert.equal(p.surface,'#FFFFF0');assert.equal(p.onDark,'#FFFFFF');
 });
+

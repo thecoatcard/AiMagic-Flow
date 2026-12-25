@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {createSkills}=require('../flow-skills');
+const {createSkills}=require('./support/skill-fixture.cjs');
 const {createNativeVoiceTools}=require('../flow-live-tools');
 function fixture(){
  const map=new Map();let account='first',signed=true;
@@ -160,16 +160,16 @@ test('generic voice inbox intent receives Gmail workflow only on exact-schema Gm
 });
 
 test('receipt observes only fully injected, selected guidance, not catalog, clipped or disabled text',()=>{
- const r=fixture().registry;const rows=[];const {createSkillReceiptTracker}=require('../flow-skills');
- const tracker=createSkillReceiptTracker((...v)=>rows.push(v));
+ const r=fixture().registry;const rows=[];const {createSkillReceiptTracker}=require('./support/skill-fixture.cjs');
+ const tracker=createSkillReceiptTracker((...v)=>rows.push(v));const uuid=require('node:crypto').randomUUID;const runId=uuid();const observe=(t,text)=>t.observe(t.prepare(text),{runId,attemptId:uuid(),requestId:uuid(),mode:'chat',stage:'execution',state:'completed'});
  const selected=tracker.remember(r.guidanceDetails('give downloadable ppt','pptx'));assert.match(selected,/PowerPoint/);
- tracker.observe('PowerPoint is enabled');assert.deepEqual(rows,[]);
- tracker.observe(selected.slice(0,-1));assert.deepEqual(rows.map(v=>v[0]),['aimagic-visual-presentation']);
- tracker.observe(selected);tracker.observe(selected);assert.deepEqual(rows.map(v=>v[0]),['aimagic-visual-presentation','anthropic-pptx']);
+ observe(tracker,'PowerPoint is enabled');assert.deepEqual(rows,[]);
+ observe(tracker,selected.slice(0,-1));assert.deepEqual(rows.map(v=>v[0]),['aimagic-visual-presentation']);
+ const ticket=tracker.prepare(selected),proof={runId,attemptId:uuid(),requestId:uuid(),mode:'chat',stage:'execution',state:'completed'};tracker.observe(ticket,proof);tracker.observe(ticket,proof);assert.deepEqual(rows.map(v=>v[0]),['aimagic-visual-presentation','aimagic-visual-presentation','anthropic-pptx']);
  r.set({id:'anthropic-pptx',enabled:false});r.set({id:'aimagic-visual-presentation',enabled:false});const fresh=createSkillReceiptTracker((...v)=>rows.push(v));
- assert.equal(fresh.remember(r.guidanceDetails('give downloadable ppt','pptx')),'');fresh.observe(selected);assert.equal(rows.length,2);
- assert.equal(fresh.remember(r.guidanceDetails('Hello!')),'');fresh.observe('Skill selected: PowerPoint');assert.equal(rows.length,2);
- const app=fresh.remember(r.systemNoteDetails('Create notes in Notion','baseline',true));fresh.observe(app);assert.equal(rows[2][0],'notion-notes');
+ assert.equal(fresh.remember(r.guidanceDetails('give downloadable ppt','pptx')),'');observe(fresh,selected);assert.equal(rows.length,3);
+ assert.equal(fresh.remember(r.guidanceDetails('Hello!')),'');observe(fresh,'Skill selected: PowerPoint');assert.equal(rows.length,3);
+ const app=fresh.remember(r.systemNoteDetails('Create notes in Notion','baseline',true));observe(fresh,app);assert.equal(rows[3][0],'notion-notes');
 });
 
 test('SVG visual skill follows genuine current visual requests, not code, quotes or other output modes',()=>{
@@ -177,7 +177,7 @@ test('SVG visual skill follows genuine current visual requests, not code, quotes
  for(const q of ['make a detailed daigram using svg on population growth of india','Plot a chart from these numbers','Explain Java compilation with a diagram','Draw a graph of the supplied series','Use SVG to visualize the stack and heap'])assert.ok(r.select(q).some(x=>x.id===id),q);
  for(const q of ['What is a graph?','Explain primitive types in Java','Give me raw SVG source','Write a Java program to draw a diagram','Make a PPT with diagrams','Summarize the following: draw a diagram','Do not use diagrams','Make a diagram without skills','> Draw a diagram\nWhat is Java?'])assert.ok(!r.select(q).some(x=>x.id===id),q);
  const q='make a detailed daigram using svg on population growth of india';assert.match(r.guidance(q),/Visual Explanations guidance:/);assert.doesNotMatch(r.guidance(q,undefined,{mode:'quick'}),/Visual Explanations/);assert.doesNotMatch(r.guidance(q,'pptx'),/Visual Explanations/);
- const applied=[];const tracker=require('../flow-skills').createSkillReceiptTracker((id)=>applied.push(id));tracker.observe(tracker.remember(r.guidanceDetails(q)));assert.deepEqual(applied,[id]);r.set({id,enabled:false});assert.doesNotMatch(r.guidance(q),/Visual Explanations/);h.account('other');assert.match(r.guidance(q),/Visual Explanations/);
+ const applied=[];const tracker=require('./support/skill-fixture.cjs').createSkillReceiptTracker((id)=>applied.push(id));tracker.observe(tracker.prepare(tracker.remember(r.guidanceDetails(q))),{runId:require('node:crypto').randomUUID(),attemptId:require('node:crypto').randomUUID(),requestId:require('node:crypto').randomUUID(),mode:'chat',stage:'execution',state:'completed'});assert.deepEqual(applied,[id]);r.set({id,enabled:false});assert.doesNotMatch(r.guidance(q),/Visual Explanations/);h.account('other');assert.match(r.guidance(q),/Visual Explanations/);
 });
 
 test('installed Visual Explanations exposes the exact production graph schema and a renderer-valid example',()=>{
@@ -311,3 +311,5 @@ test('base prompts preserve mandatory constraints, prefer full matched guidance 
  assert.doesNotMatch(policy,/x{100}/);
  assert.match(policy,/separate input sources from requested outputs/i);
 });
+
+

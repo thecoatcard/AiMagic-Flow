@@ -12,7 +12,7 @@ test('explicit skill-prefaced requests use the artifact planner on the first tur
  assert.ok(a.routeFiles('Use the Visual Presentation skill to create a PPTX on Java and email it to my inbox').error);
  assert.equal(a.routeFiles('Use the Visual Presentation skill to create a PPTX from my Gmail inbox').app,'GMAIL');
  const route=a.routeFiles(full),store=a.makeStore({owner:()=>'fixture'});
- const {createSkills}=require('../flow-skills'),{streamFlowChat}=require('../gateway-client');
+ const {createSkills}=require('./support/skill-fixture.cjs'),{streamFlowChat}=require('../gateway-client');
  const registry=createSkills({getAccount:()=> 'fixture',isSignedIn:()=>true,store:{read:()=>({})}});
  let calls=0;
  const result=await a.generateArtifact({format:route.formats[0],prompt:full,guidance:registry.guidanceDetails(full,'pptx').text||registry.guidance(full,'pptx'),store,stream:params=>streamFlowChat({...params,gatewayUrl:'https://fixture.example',accessToken:'fixture',fetchImpl:async(_url,opts)=>{
@@ -67,3 +67,4 @@ test('grounded exact deck retries wrong model slide count, attaches real provena
  await assert.rejects(a.generateEvidenceArtifact({format:'pptx',prompt:'Create a TWO-slide PPT',evidence,store:{create:async()=>{saves++;}},stream:async()=>{calls++;return{text:JSON.stringify({...plan,slides:[plan.slides[0]]})}}}),{code:'FLOW_ARTIFACT_PLAN_INVALID'});
  assert.equal(calls,2);assert.equal(saves,0);
 });
+

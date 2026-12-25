@@ -21,7 +21,7 @@ test('explicit private or attached-file reads remain fail-closed or route to the
 });
 
 test('negative styling constraints in original masterclass prompt keep real PowerPoint and visual guidance enabled',()=>{
- const {createSkills}=require('../flow-skills');const r=createSkills({getAccount:()=> 'fixture',isSignedIn:()=>true,store:{read:()=>null,write:()=>{}}});
+ const {createSkills}=require('./support/skill-fixture.cjs');const r=createSkills({getAccount:()=> 'fixture',isSignedIn:()=>true,store:{read:()=>null,write:()=>{}}});
  const ids=r.guidanceDetails(exact,'pptx').entries.map(x=>x.id);assert.ok(ids.includes('aimagic-visual-presentation'));assert.ok(ids.includes('anthropic-pptx'));assert.ok(ids.includes('anthropic-theme-factory'));
  assert.ok(r.guidance('Create a PDF. Do not use a generic corporate PDF template.','pdf').includes('PDF guidance'));
  assert.equal(r.guidance('Create a PowerPoint without using the PowerPoint skill','pptx').includes('PowerPoint · PPTX guidance:'),false);
@@ -29,3 +29,4 @@ test('negative styling constraints in original masterclass prompt keep real Powe
  for(const constraint of ['Do not use PDF as a source.','Do not use PDF code examples.','Do not use the PDF file.','Do not use a generic PDF template.'])assert.ok(r.guidance('Create a PDF. '+constraint,'pdf').includes('PDF guidance:'),constraint);
  assert.ok(r.guidanceDetails('Create a PowerPoint. Do not use a PowerPoint file.','pptx').entries.some(x=>x.id==='aimagic-visual-presentation'));
 });
+

@@ -2,7 +2,8 @@
 
 // Curated, static workflow guidance only. Installation cannot grant a tool,
 // change a system permission, authorize a read/write, or load executable code.
-const crypto=require('node:crypto');
+const {createHash}=require('node:crypto');
+const {validateManifest,capabilityAvailable,knownRoles}=require('./flow-skill-manifest');
 const NOTION_BASE='Resolve the exact destination with a focused named search; if no unique parent is specified or identifiable, ask for one parent/page. Discover exact actions and verified schemas rather than guessing IDs or properties. Read only the intended page/blocks. For writing, plan the requested sections, create one titled page after review, reuse its confirmed ID, and append in non-overlapping ordered batches (argument JSON below 8 KiB, at most 95 children per batch, text items at most 1,900 characters). Use native headings 1–3, structured paragraphs, lists, and labeled code blocks when helpful. Keep review requirements intact. Never recreate or repeat already confirmed content; stop at declined/failed/unknown writes and report confirmed and remaining sections. Verify the exact destination and receipt, including returned page ID/link when available.';
 const STUDY=' For explicitly requested educational/study/interview notes, explain foundations before advanced concepts, use a practical example, define unfamiliar terms, and add useful comparisons, misconceptions, or revision questions. For coding problems, compare brute force, improved and optimized approaches only if meaningful; include complexity, a dry run, and the requested language. Match requested length and depth; do not turn ordinary meeting/task notes into a textbook or invent source facts.';
 const {anthropicSkills}=require('./anthropic-skills');
@@ -43,6 +44,9 @@ const SKILLS=Object.freeze([
  ...anthropicSkills,
 ]);
 const known=new Map(SKILLS.map(s=>[s.id,s]));
+const manifests=validateManifest(SKILLS,require('./flow-skill-manifest.json'));
+const trustedDetails=new WeakMap();
+function details(text,entries,unavailable=[],context){const result=Object.freeze({text,entries:Object.freeze(entries.map(e=>Object.freeze({...e,revision:manifests.get(e.id)?.revision,digest:manifests.get(e.id)?.digest}))),unavailable:Object.freeze(unavailable)});if(context)trustedDetails.set(result,Object.freeze(context));return result;}
 const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
 const plain=o=>o!==null&&typeof o==='object'&&!Array.isArray(o)&&[null,Object.prototype].includes(Object.getPrototypeOf(o));
 function intentText(text){
@@ -159,25 +163,33 @@ function educationalNotes(text){
  return /\b(?:study|education(?:al)?|learning notes|interview prep(?:aration)?|exam prep(?:aration)?|tutorial|coding problem|algorithm|data structures?|revision|teach|explain(?:ed)?|detailed\s+(?:[\w+#.-]+\s+){0,4}notes?|notes?\s+(?:on|about|for)\s+(?:[A-Z][\w+#.-]*|java|python|javascript|science|math|machine learning|programming))\b/i.test(text);
 }
 function noteFor(s,text){return s.note+(s.id==='notion-notes'&&educationalNotes(text)?STUDY:'');}
-function createSkills({getAccount,isSignedIn,store}){
- function account(){const id=isSignedIn()&&getAccount();return typeof id==='string'&&id?crypto.createHash('sha256').update('flow-skills-v1:'+id).digest('hex'):'';}
- function states(key){const saved=store.read(key);return plain(saved)?saved:{};}
+function createSkills({session,store,capabilities=()=>null}={}){
+ if(!session||typeof session.capture!=='function'||typeof session.isCurrent!=='function'||!store||typeof store.read!=='function')throw Error('Verified owner skill store required.');
+ function account(){const lease=session.capture();return lease&&session.isCurrent(lease)===true?lease:null;}
+ function states(lease){if(!session.isCurrent(lease))throw Error('Skill owner changed');const saved=store.read(lease);if(!session.isCurrent(lease))throw Error('Skill owner changed');return plain(saved)?saved:{};}
+ function snapshot(lease,options={}){
+  const mode=options.mode||'chat',stage=options.stage||'execution',raw=capabilities(lease,{...options,mode,stage});
+  if(!plain(raw)||raw.version!==1||raw.ownerRevision!==lease.epoch||typeof raw.policyVersion!=='string'||!raw.policyVersion||raw.policyVersion.length>100||!Array.isArray(raw.roles)||raw.roles.some(r=>!knownRoles.includes(r))||!session.isCurrent(lease))return {roles:[],mode,stage};
+  return {roles:[...new Set(raw.roles)],mode,stage};
+ }
+ function compatible(s,scope){return capabilityAvailable(manifests.get(s.id),scope);}
  function state(s,saved){const v=own(saved,s.id)&&plain(saved[s.id])?saved[s.id]:null; const installed=v&&typeof v.installed==='boolean'?v.installed:s.defaultInstalled;return {installed,enabled:installed&&(v&&typeof v.enabled==='boolean'?v.enabled:(s.defaultEnabled??true))};}
- function view(saved){return SKILLS.map(({note,trigger,format,...s})=>({...s,...state(s,saved)}));}
- function list(){const key=account();if(!key)return {ok:false,error:'Sign in to manage skills.'};try{return {ok:true,skills:view(states(key))};}catch{return {ok:false,error:'Could not read skill preferences.'};}}
- function set(p){
-  const key=account();if(!key)return {ok:false,error:'Sign in to manage skills.'};
-  if(!plain(p)||!known.has(p.id)||!Object.keys(p).every(k=>['id','installed','enabled'].includes(k))||(!own(p,'installed')&&!own(p,'enabled'))||['installed','enabled'].some(k=>own(p,k)&&typeof p[k]!=='boolean'))return {ok:false,error:'Invalid skill preference.'};
+ function view(saved){return SKILLS.map(({note,trigger,format,...s})=>({...s,...state(s,saved),compatible:manifests.has(s.id),...(manifests.has(s.id)&&{manifestVersion:1,manifestRevision:manifests.get(s.id).revision,requiredRoles:manifests.get(s.id).anyRoles})}));}
+ function list(ownerRevision){const key=account();if(!key||ownerRevision!==key.epoch)return {ok:false,error:'Sign in to manage skills.'};try{return {ok:true,skills:view(states(key))};}catch{return {ok:false,error:'Could not read skill preferences.'};}}
+ function set(p,ownerRevision){
+  const key=account();if(!key||ownerRevision!==key.epoch)return {ok:false,error:'Sign in to manage skills.'};
+  if(!plain(p)||!known.has(p.id)||!manifests.has(p.id)||!Object.keys(p).every(k=>['id','installed','enabled'].includes(k))||(!own(p,'installed')&&!own(p,'enabled'))||['installed','enabled'].some(k=>own(p,k)&&typeof p[k]!=='boolean'))return {ok:false,error:'Invalid skill preference.'};
   try{const saved=states(key),s=known.get(p.id),before=state(s,saved);
     const installed=own(p,'installed')?p.installed:before.installed;
     if(!installed&&p.enabled===true)return {ok:false,error:'Install the skill before enabling it.'};
     const enabled=installed&&(own(p,'enabled')?p.enabled:own(p,'installed')&&!before.installed?true:before.enabled);
     const next=Object.fromEntries(SKILLS.filter(s=>own(saved,s.id)).map(s=>[s.id,state(s,saved)]));next[p.id]={installed,enabled};
-    store.write(key,next);return {ok:true,skills:view(next)};
+    if(!session.isCurrent(key))throw Error("Skill owner changed");store.write(key,next);if(!session.isCurrent(key))throw Error("Skill owner changed");return {ok:true,skills:view(next)};
   }catch{return {ok:false,error:'Could not save skill preferences.'};}
  }
- function select(text,options={}){const key=account();if(!key)return [];try{const t=intentText(text),saved=states(key);return SKILLS.filter(s=>state(s,saved).enabled&&matches(s,t,options)).map(s=>({id:s.id,name:s.name,toolkit:s.toolkit,note:noteFor(s,t)}));}catch{return [];}}
+ function select(text,options={}){const key=account();if(!key)return [];try{const t=intentText(text),saved=states(key),scope=snapshot(key,options);return SKILLS.filter(s=>state(s,saved).enabled&&compatible(s,scope)&&matches(s,t,options)).map(s=>({id:s.id,name:s.name,toolkit:s.toolkit,note:noteFor(s,t)}));}catch{return [];}}
  function systemNoteDetails(text, mandatoryNotionNote='',appOnly=false,options={}){
+   const lease=account();if(!lease)return {text:'',entries:[],unavailable:[]};
    const active=select(text,options).filter(s=>!appOnly||!['anthropic','aimagic'].includes(s.toolkit));
    const synthesisNotes={
      'notion-notes':'Organize the supplied verified page evidence into a self-contained explanation or requested document. Preserve the stated page identity and scope, distinguish confirmed decisions and follow-ups from assumptions.',
@@ -186,19 +198,20 @@ function createSkills({getAccount,isSignedIn,store}){
    };
    const entries=active.map(s=>({id:s.id,name:s.name,fragment:'Curated workflow ('+s.name+'), guidance only; existing scope and review always apply. '+(options.stage==='synthesis'&&synthesisNotes[s.id]?synthesisNotes[s.id]+' Do not request more app reads or writes in this tool-free synthesis stage.':s.note)}));
    const fallback=options.stage!=='synthesis'&&mandatoryNotionNote&&!active.some(s=>s.id==='notion-notes')&&matches(SKILLS[0],intentText(text))?mandatoryNotionNote:'';
-   return {text:[...entries.map(s=>s.fragment),fallback].filter(Boolean).join('\n\n'),entries};
+   return details([...entries.map(s=>s.fragment),fallback].filter(Boolean).join('\n\n'),entries,[],{mode:options.mode||'chat',stage:options.stage||'execution',isCurrent:()=>session.isCurrent(lease)});
  }
  function systemNote(...args){return systemNoteDetails(...args).text;}
- function guidanceDetails(text,format,{mode='chat'}={}){
+ function guidanceDetails(text,format,{mode='chat',stage='execution',verifiedToolkits=[]}={}){
    const key=account();if(!key)return {text:'',entries:[]};
    try{
-     const saved=states(key),t=intentText(text),entries=[];
+     const saved=states(key),t=intentText(text),entries=[],unavailable=[],scope=snapshot(key,{mode,stage,format,verifiedToolkits});
      let size=0;
      const required=s=>!!format&&(s.format===format||s.id==='anthropic-'+format);
      const supportingIds=new Set(['anthropic-doc-coauthoring','anthropic-internal-comms','anthropic-discernment-nudge','anthropic-theme-factory','anthropic-brand-guidelines','anthropic-canvas-design',evidenceSkill.id]);
-     const guidanceSkills=[visualPresentationSkill,...(format||mode!=='chat'?[]:[visualExplanationsSkill]),...localFileSkills,evidenceSkill,...anthropicSkills];
+     const guidanceSkills=[visualPresentationSkill,...(format||mode==='quick'?[]:[visualExplanationsSkill]),...localFileSkills,evidenceSkill,...anthropicSkills];
      const candidates=guidanceSkills.filter(s=>{
        if(!state(s,saved).enabled||excluded(s,t)||allSkillsExcluded(t))return false;
+       if(!compatible(s,scope)){if(required(s)||matches(s,t))unavailable.push(s.id);return false;}
        if(!format)return matches(s,t);
        if(required(s))return true;
        if(s.category==='Documents'||!supportingIds.has(s.id))return false;
@@ -219,46 +232,80 @@ function createSkills({getAccount,isSignedIn,store}){
        entries.push({id:s.id,name:s.name,fragment});size+=bytes;
        if(entries.length===5)break;
      }
-     return {text:entries.map(s=>s.fragment).join('\n'),entries};
+     return details(entries.map(s=>s.fragment).join('\n'),entries,unavailable,{mode,stage,isCurrent:()=>session.isCurrent(key)});
    }catch{return {text:'',entries:[]};}
  }
  function guidance(...args){return guidanceDetails(...args).text;}
  function catalogNote(text){
    const t=intentText(text);
    if(!/\b(?:what|which|list|show|tell me|available|enabled|installed|disabled)\b[^.!?\n]{0,100}\bskills?\b|\bskills?\s+(?:are|do i have|available|enabled|installed|disabled)\b/i.test(t))return '';
-   const result=list();if(!result.ok)return 'Skill settings unavailable. Do not guess what is enabled.';
+   const lease=account(),result=lease?list(lease.epoch):{ok:false};if(!result.ok)return 'Skill settings unavailable. Do not guess what is enabled.';
    return result.skills.map(s=>s.name+' ('+(!s.installed?'not installed':s.enabled?'enabled':'disabled')+')').join('; ')+'. Skills provide guidance only; enable or disable them in Skills settings.';
  }
  function voiceHint(text,{toolkit,discoveredToolkit}={}){
-   const active=select(text,{verifiedToolkits:discoveredToolkit?[discoveredToolkit]:[]}).filter(s=>s.toolkit!=='aimagic'&&(!toolkit||s.toolkit===toolkit));
+   const active=select(text,{mode:'voice',verifiedToolkits:discoveredToolkit?[discoveredToolkit]:[]}).filter(s=>!toolkit||s.toolkit===toolkit);
    // A generic inbox request does not itself establish Gmail. Add this local
    // workflow only after the native adapter returned an exact Gmail schema.
    const t=intentText(text),gmail=known.get('gmail-workflow'),key=account();
    if(key&&discoveredToolkit==='gmail'&&(!toolkit||toolkit==='gmail')&&!active.some(s=>s.id===gmail.id)&&!allSkillsExcluded(t)&&!excluded(gmail,t)&&
       /\b(?:my|our|the)\s+(?:recent\s+)?(?:e-?mails?|inbox|mail|drafts?)\b/i.test(t)&&/\b(?:check|read|review|fetch|find|search|summari[sz]e|show|look|send|draft|reply)\b/i.test(t)&&
       !/\b(?:outlook|microsoft (?:mail|exchange)|yahoo mail|proton ?mail)\b/i.test(t)){
-     try{if(state(gmail,states(key)).enabled)active.push({id:gmail.id,name:gmail.name,toolkit:gmail.toolkit,note:gmail.note});}catch{}
+     try{if(state(gmail,states(key)).enabled&&compatible(gmail,snapshot(key,{mode:'voice',verifiedToolkits:[discoveredToolkit]})))active.push({id:gmail.id,name:gmail.name,toolkit:gmail.toolkit,note:gmail.note});}catch{}
    }
    return active.length?active.map(s=>({id:s.id,guidance:s.note})):undefined;
  }
  return {list,set,select,systemNote,systemNoteDetails,voiceHint,guidance,guidanceDetails,catalogNote};
 }
-// Track only curated fragments that were selected by this request's registry
-// and actually included in a model-bound instruction. Never inspect generated
-// text, retrieved content or skill names alone as evidence of use.
-function createSkillReceiptTracker(onApplied){
- const candidates=new Map(),emitted=new Set();
- function remember(details){
-   for(const row of details?.entries||[])if(known.has(row.id)&&typeof row.fragment==='string'&&row.fragment)candidates.set(row.id+'\0'+row.fragment,row);
-   return details?.text||'';
+// Receipt authority is host admission, never prompt selection or generated text.
+// The details object is branded by the trusted registry and cannot be supplied
+// by renderer/model code. Prepare only records included instruction fragments.
+function createSkillReceiptTracker(onApplied=()=>{},{isCurrent=()=>true}={}){
+ const candidates=new Map(),tickets=new WeakMap(),emitted=new Set(),records=[];
+ const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+ function remember(value){
+   const context=trustedDetails.get(value);if(!context||!context.isCurrent()||!isCurrent())return '';
+   for(const row of value.entries)if(known.has(row.id)&&typeof row.fragment==='string'&&row.fragment&&manifests.get(row.id)?.digest===row.digest)candidates.set(row.id+'\0'+row.fragment+'\0'+context.mode+'\0'+context.stage,{...row,context});
+   return value.text||'';
  }
- function observe(systemInstruction){
-   if(typeof systemInstruction!=='string')return;
-   for(const row of candidates.values())if(!emitted.has(row.id)&&systemInstruction.includes(row.fragment)){
-     emitted.add(row.id);onApplied(row.id,known.get(row.id).name);
+ function prepare(systemInstruction){
+   if(typeof systemInstruction!=='string'||!isCurrent())return null;
+   // User-presentation preference is not trusted skill provenance.
+   const authoritative=systemInstruction.split('\n\nPRESENTATION PREFERENCE (')[0];
+   const selected=[...candidates.values()].filter(row=>row.context.isCurrent()&&authoritative.includes(row.fragment));
+   if(!selected.length)return null;
+   const ticket=Object.freeze({});tickets.set(ticket,selected);return ticket;
+ }
+ function validProof(proof,local=false){
+   return plain(proof)&&uuid.test(typeof proof.runId==='string'?proof.runId:'')&&uuid.test(typeof proof.attemptId==='string'?proof.attemptId:'')&&
+     uuid.test(typeof (local?proof.nativeReceiptId:proof.requestId)==='string'?(local?proof.nativeReceiptId:proof.requestId):'')&&
+     ['chat','voice','quick'].includes(proof.mode)&&['planning','execution','synthesis'].includes(proof.stage)&&
+     (local?proof.state==='completed':proof.state==='admitted'||proof.state==='completed')&&isCurrent();
+ }
+ function admit(rows,proof,local=false){
+   if(!rows||!validProof(proof,local))return false;let accepted=false;
+   for(const row of rows){
+     const m=manifests.get(row.id),context=row.context;if(!m||m.digest!==row.digest||!context?.isCurrent()||context.mode!==proof.mode||context.stage!==proof.stage)continue;
+     const key=[proof.runId,proof.attemptId,row.id,m.digest].join('\0');
+     if(emitted.has(key))continue;
+     if(records.length>=256)return false;
+     const receipt=Object.freeze({version:1,skillId:row.id,revision:m.revision,digest:m.digest,fragmentDigest:createHash('sha256').update(row.fragment).digest('hex'),runId:proof.runId,attemptId:proof.attemptId,mode:proof.mode,stage:proof.stage,state:proof.state,...(local?{nativeReceiptId:proof.nativeReceiptId}:{requestId:proof.requestId})});
+     emitted.add(key);records.push(receipt);accepted=true;
+     onApplied(row.id,known.get(row.id).name,receipt);
    }
+   return accepted;
  }
- return {remember,observe};
+ function observe(ticket,proof){
+   if(!ticket||!tickets.has(ticket)||!validProof(proof))return false;
+   const rows=tickets.get(ticket);tickets.delete(ticket);return admit(rows,proof);
+ }
+ function applyLocal(value,proof){const context=trustedDetails.get(value);return !!context&&context.isCurrent()&&admit(value.entries.map(row=>({...row,context})),proof,true);}
+ return {remember,prepare,observe,applyLocal,receipts:()=>isCurrent()?records.slice():[]};
 }
+
 const skillActivityName=id=>known.get(id)?.name;
 module.exports={createSkills,createSkillReceiptTracker,skillActivityName};
+
+
+
+
+

@@ -56,7 +56,7 @@ test('reject arbitrary SVG/HTML, external resources, bad dimensions, shape type,
  assert.throws(()=>a.parsePlan(JSON.stringify({...fixture,slides:[{title:'X',visual:fixture.slides[1].visual,bullets:['X'.repeat(73)]}]}),'pptx'),{code:'FLOW_ARTIFACT_PLAN_INVALID'});
 });
 test('local visual presentation skill auto-selects only relevant deliverables, honors account disable and receipts',()=>{
- const {createSkills,createSkillReceiptTracker}=require('../flow-skills');let data={};
+ const {createSkills,createSkillReceiptTracker}=require('./support/skill-fixture.cjs');let data={};
  const s=createSkills({getAccount:()=> 'fixture',isSignedIn:()=>true,store:{read:()=>data,write:(_k,v)=>data=v}});
  const prompt='Make a visually rich PPT on Java architecture';
  let details=s.guidanceDetails(prompt,'pptx');
@@ -66,14 +66,14 @@ test('local visual presentation skill auto-selects only relevant deliverables, h
  assert.ok(!s.select('Write a Java program to read a PPT file').some(e=>e.id==='aimagic-visual-presentation'));
  const used=[];const tracker=createSkillReceiptTracker((id)=>used.push(id));tracker.remember(details);
  tracker.observe('unrelated');assert.equal(used.length,0);
- tracker.observe(a.artifactInstruction('pptx',details.text));assert.ok(used.includes('aimagic-visual-presentation'));
+ tracker.observe(tracker.prepare(a.artifactInstruction('pptx',details.text)),{runId:require('node:crypto').randomUUID(),attemptId:require('node:crypto').randomUUID(),requestId:require('node:crypto').randomUUID(),mode:'chat',stage:'execution',state:'completed'});assert.ok(used.includes('aimagic-visual-presentation'));
  assert.equal(s.set({id:'aimagic-visual-presentation',enabled:false}).ok,true);
  details=s.guidanceDetails(prompt,'pptx');assert.ok(!details.entries.some(e=>e.id==='aimagic-visual-presentation'));
  assert.ok(details.entries.some(e=>e.id==='anthropic-pptx'));
 });
 
 test('actual gateway client receives bounded JSON slide-plan schema and the selected local design guidance',async()=>{
- const {createSkills,createSkillReceiptTracker}=require('../flow-skills');
+ const {createSkills,createSkillReceiptTracker}=require('./support/skill-fixture.cjs');
  const {streamFlowChat}=require('../gateway-client');
  const registry=createSkills({getAccount:()=> 'fixture',isSignedIn:()=>true,store:{read:()=>({})}});
  const prompt='Create a visual PowerPoint on a library lending workflow with a custom diagram';
@@ -81,16 +81,17 @@ test('actual gateway client receives bounded JSON slide-plan schema and the sele
  const synthetic={filename:'Library.pptx',title:'Library lending',theme:'forest',slides:[{title:'Borrowing flow',visual:{kind:'process',steps:[{title:'Find book',detail:'Choose a title.'},{title:'Borrow',detail:'Record checkout.'},{title:'Return',detail:'Check book in.'}]}}]};
  let dispatched=0;
  const store=a.makeStore({owner:()=> 'fixture'});
- const result=await a.generateArtifact({format:'pptx',prompt,guidance,store,stream:params=>{
-  tracker.observe(params.systemInstruction);
-  return streamFlowChat({...params,gatewayUrl:'https://gateway.example',accessToken:'fixture',fetchImpl:async(_url,opts)=>{
+ const result=await a.generateArtifact({format:'pptx',prompt,guidance,store,stream:async params=>{
+  const ticket=tracker.prepare(params.systemInstruction),id=require('node:crypto').randomUUID();
+  const completed=await streamFlowChat({...params,gatewayUrl:'https://gateway.example',accessToken:'fixture',fetchImpl:async(_url,opts)=>{
    dispatched++;const body=JSON.parse(opts.body);assert.deepEqual(body.tools,[]);
    assert.equal(body.input.responseFormat,'json');assert.equal(body.input.text,prompt);
    assert.match(body.input.systemInstruction,/Visual Presentation guidance/);assert.match(body.input.systemInstruction,/canvas/);
    assert.match(body.input.systemInstruction,/semantic tokens/);assert.doesNotMatch(body.input.systemInstruction,/Java architecture/);
-   const enc=new TextEncoder(),stream=new ReadableStream({start(c){for(const [event,data] of [['started',{request_id:'fixture'}],['delta',{text:JSON.stringify(synthetic)}],['completed',{state:'SUCCEEDED'}]])c.enqueue(enc.encode('event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n'));c.close();}});
+   const enc=new TextEncoder(),stream=new ReadableStream({start(c){for(const [event,data] of [['started',{request_id:id}],['delta',{text:JSON.stringify(synthetic)}],['completed',{state:'SUCCEEDED'}]])c.enqueue(enc.encode('event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n'));c.close();}});
    return{ok:true,status:200,body:stream};
   }});
+  assert.equal(completed.requestId,id);tracker.observe(ticket,{runId:require('node:crypto').randomUUID(),attemptId:require('node:crypto').randomUUID(),requestId:completed.requestId,mode:'chat',stage:'execution',state:'completed'});return completed;
  }});
  assert.equal(dispatched,1);assert.ok(used.includes('aimagic-visual-presentation'));assert.ok(used.includes('anthropic-pptx'));
  assert.equal(store.preview(result.card.id,0).title,'Borrowing flow');assert.ok((await store.read(result.card.id)).bytes.length>1000);
@@ -182,3 +183,5 @@ test('only unambiguous explicit deck counts are exact; never inflate a requested
  await assert.rejects(a.generateArtifact({format:'pptx',prompt:'Create exactly 5 slides',stream:async()=>{calls++;return{text:JSON.stringify({...raw,slides:raw.slides.slice(0,4)})}},store:{create:async()=>{saves++}}}),{code:'FLOW_ARTIFACT_PLAN_INVALID'});
  assert.equal(calls,2);assert.equal(saves,0);
 });
+
+

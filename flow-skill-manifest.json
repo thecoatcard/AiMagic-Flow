@@ -1,0 +1,499 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "id": "notion-notes",
+      "revision": "1.1.0",
+      "source": "flow-curated",
+      "digest": "31e248d7acad292f836f59944786abc16200081b96bc0d61d3826bcee184a85a",
+      "anyRoles": [
+        "connected:notion:read"
+      ],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "gmail-workflow",
+      "revision": "1.1.0",
+      "source": "flow-curated",
+      "digest": "e4d5f75e21cd9bfc22e1859abffafa761f0ce41e8a9524c8cd9e1076a37071e8",
+      "anyRoles": [
+        "connected:gmail:read"
+      ],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "sheets-workflow",
+      "revision": "1.1.0",
+      "source": "flow-curated",
+      "digest": "cb92c5387b82ff0b010bcf443b59ea9e5ecee771a14ac368690ee7c8e14722b4",
+      "anyRoles": [
+        "connected:googlesheets:read"
+      ],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-visual-presentation",
+      "revision": "1.1.0",
+      "source": "flow-curated",
+      "digest": "13aac6ece81105f409f2f381f5703e1bed8104bfe4e241322524896065f5e5e2",
+      "anyRoles": [
+        "artifact:pptx"
+      ],
+      "modes": [
+        "chat",
+        "voice"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-visual-explanations",
+      "revision": "1.1.0",
+      "source": "flow-curated",
+      "digest": "2ec6df44d9cbe9e562241e979c7f882875d43408888bb436f1b24880e8f65eed",
+      "anyRoles": [
+        "visual:render"
+      ],
+      "modes": [
+        "chat",
+        "voice"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-csv-file",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "0d4bbefb1b5ef44ed94e3c4c436848dde97b8b7ce8a57eed98980fcc10eec7d1",
+      "anyRoles": [
+        "artifact:csv"
+      ],
+      "modes": [
+        "chat",
+        "voice"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-txt-file",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "f25d11294b1f5ae5c0ff0e4dfc61a3e20884fbcb22a77b2cc51e6aa0a6f1768a",
+      "anyRoles": [
+        "artifact:txt"
+      ],
+      "modes": [
+        "chat",
+        "voice"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-json-file",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "2abe0193500ea6b0689807a5abbdabbba6579cf76e64d4de5c95e95d0bbceac9",
+      "anyRoles": [
+        "artifact:json"
+      ],
+      "modes": [
+        "chat",
+        "voice"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-research-evidence",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "c40fcb549c88b8d024bdc70d05d23b14c069041f3bc2ddbc8c64326ae497f044",
+      "anyRoles": [
+        "public:research",
+        "connected:evidence:read"
+      ],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-academy-guide",
+      "revision": "1.0.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "9073ac2bbc88786e17676d58008fcc4c36329f654446b8170548b0c53bd2bf0a",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-algorithmic-art",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "fe511c955116094226ddf872675ba24f9ac4f6325cca65c873ce49fde6abecd9",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-brand-guidelines",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "c8482a0852aff732439938c82ff0d66132ce89725c6b1ac289a19fe538a6449d",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-canvas-design",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "a3a0414d7d5d3c59017cd8fb7a428c8b3e3b625244f6dc5c3cc5041f0c23396f",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-claude-api",
+      "revision": "1.0.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "4e612dc89392a9765d1f6174413cbbf43cd4be7cdb6d0d0884d68584d6e8e102",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-discernment-nudge",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "2ed1f317416052bf86a86a20f47af5f12528dbbca052cc46d864f47a7095dd99",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-doc-coauthoring",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "00a9d5adda93f1983f945db63917fa535c048f7de0d341dffa3ffb4ee6560085",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-docx",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "5f2237977e3fdb7c81789a52b82887be02a33a8b521008606ccd4a1d863eeb0e",
+      "anyRoles": [
+        "artifact:docx"
+      ],
+      "modes": [
+        "chat",
+        "voice"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-frontend-design",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "801ce4aea569eced8f17fce0da58716869350ba2c368cf4460cbd51d45022025",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-internal-comms",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "24eba4ffd8e86fffa44011da8628fdf0d69507c7dd6631ebecfbf7a2b75df59a",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-mcp-builder",
+      "revision": "1.0.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "b0091a3f1a7f388d90685c2d339bf8a9ebf3304330d9697a188934ca14820bf1",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-pdf",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "d3167930e7823251b90a1f0d721c94952987a8b245ba998e7834add9aa176fd3",
+      "anyRoles": [
+        "artifact:pdf"
+      ],
+      "modes": [
+        "chat",
+        "voice"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-pptx",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "d21cc8f2162d530540a7487bd24883246775d645162ebd88f3e4abd9d8df05ca",
+      "anyRoles": [
+        "artifact:pptx"
+      ],
+      "modes": [
+        "chat",
+        "voice"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-skill-creator",
+      "revision": "1.0.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "cc407e9c9c3716b9812c874084dddf0f255634aec68663b0ac8bae295654efcb",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-slack-gif-creator",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "547681e56d7639183219e430efc701ab0a55eb24776d91ae3d235654a74416a2",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-theme-factory",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "5cd2de46854dfb892c03bd53b23dd9f42ca881e30aeda0b9de220958c05f06d1",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-web-artifacts-builder",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "447d07a298e49a0efc153d281992028a94891507872efec9879d8256dbb73021",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-webapp-testing",
+      "revision": "1.0.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "05c59f033dac65c400d9d298cf349a12278ed1000532d77c4a715d61cc73dc38",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "anthropic-xlsx",
+      "revision": "1.1.0",
+      "source": "flow-adapted-anthropic-719bc4d",
+      "digest": "fd62857cc19eb63b000a6c6152aef5684a5ce2ff391b7a23eb543aae97ff3432",
+      "anyRoles": [
+        "artifact:xlsx"
+      ],
+      "modes": [
+        "chat",
+        "voice"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    }
+  ]
+}
