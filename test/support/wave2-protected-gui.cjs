@@ -68,17 +68,20 @@ function installProtectedGui({ipcMain,win,profile=process.argv[2],useHost=()=>fa
   const nativeActivity=createNativeActivityHistory({isCurrent:lease=>owner.isCurrent(lease),persist:(lease,scope,event)=>historyStore.projectVoiceActivity(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,turnId:event.turnId,eventId:event.eventId,activity:event.activity})});
   function voiceStart(chatId,requested,revision=owner.revision()){assert.ok(owner.matchesRevision(revision));voice={lease:owner.capture(),chatId,conversationId:requested||randomUUID(),workflows:new Map()};nativeActivity.reset();return {ok:true,chatId,conversationId:voice.conversationId};}
   function sendVoice(e){
-    if(voice&&voice.chatId===e.chatId&&owner.isCurrent(voice.lease)){
+    if(voice&&voice.chatId===e.chatId&&owner.isCurrent(voice.lease)&&(!voice.ended||e.type==='workflow-event'&&['chat:done','chat:error'].includes(e.channel))){
       const {lease,chatId,conversationId}=voice;e={conversationId,...e};
       if(e.type==='transcript-committed'||e.type==='document-ready'){
         try{const receipt=historyStore.appendVoice(lease,{chatId:conversationId,voiceChatId:chatId,eventId:e.id,role:e.type==='document-ready'?'output':e.role,text:e.text,turnId:e.turnId,fileIds:e.type==='document-ready'?[e.card.id]:[]});if(e.type==='transcript-committed')nativeActivity.observe(lease,voice,e);e={...e,history:receipt};}catch{e={...e,historyUnavailable:true};}
       }else if(e.type==='tool-activity'||e.type==='tool-turn-complete'){const receipt=nativeActivity.observe(lease,voice,e);if(receipt)e={...e,history:receipt};}
       else if(e.type==='workflow-start'){
-        const assistantMessageId=randomUUID(),runId=randomUUID(),row=historyStore.bindVoiceRun(lease,{chatId:conversationId,voiceChatId:chatId,eventId:e.entryId,runId,assistantMessageId});voice.workflows.set(e.id,{runId,assistantMessageId,userMessageId:row.id,activity:new ToolActivityModel(),fileIds:[]});
+        const runId=randomUUID(),assistantMessageId=randomUUID(),turnId=e.turnId;
+        const row=historyStore.bindVoiceRun(lease,{chatId:conversationId,voiceChatId:chatId,eventId:e.entryId,turnId,runId,assistantMessageId});
+        const identity={ownerRevision:lease.epoch,conversationId,voiceChatId:chatId,turnId,finalizedEventId:e.entryId,userMessageId:row.id,runId,assistantMessageId,requestId:e.id};
+        voice.workflows.set(e.id,{runId,assistantMessageId,userMessageId:row.id,identity,activity:new ToolActivityModel(),fileIds:[]});e={...e,identity};
       }else if(e.type==='workflow-event'){
-        const wf=voice.workflows.get(e.id),v=e.value;if(wf){if(e.channel==='chat:tool-activity')wf.activity.tool(v);if(e.channel==='chat:file'&&v?.id)wf.fileIds.push(v.id);if(e.channel==='chat:done'){wf.activity.finish('done');historyStore.projectTerminal(lease,{chatId:conversationId,runId:wf.runId,userMessageId:wf.userMessageId,assistantMessageId:wf.assistantMessageId,seq:2,terminalState:'completed',text:v,fileIds:wf.fileIds,activity:wf.activity.toJSON()});voice.workflows.delete(e.id);}}
+        const wf=voice.workflows.get(e.id),v=e.value;if(wf){e={...e,identity:wf.identity};if(e.channel==='chat:tool-activity')wf.activity.tool(v);if(e.channel==='chat:file'&&v?.id)wf.fileIds.push(v.id);if(e.channel==='chat:done'){wf.activity.finish('done');historyStore.projectTerminal(lease,{chatId:conversationId,runId:wf.runId,userMessageId:wf.userMessageId,assistantMessageId:wf.assistantMessageId,seq:2,terminalState:'completed',text:v,fileIds:wf.fileIds,activity:wf.activity.toJSON()});voice.workflows.delete(e.id);}}
       }
-      if(e.type==='state'&&e.state==='idle'){voice=null;nativeActivity.reset();}
+      if(e.type==='state'&&e.state==='idle'){voice.ended=true;nativeActivity.reset();}
     }
     win.webContents.send('voice:event',e);
   }

@@ -18,6 +18,12 @@ const invokeOwned=async(channel,...args)=>{
   return result;
 };
 const invokeArtifact=async(channel,revision,...args)=>{const sequence=privateRevisionSequence,current=await initialPrivateRevision();if(sequence!==privateRevisionSequence||!Number.isSafeInteger(revision)||revision!==current)throw Error('Private storage session changed.');const result=await ipcRenderer.invoke(channel,...args,revision);if(sequence!==privateRevisionSequence)throw Error('Private storage session changed.');return result;};
+const invokeTask=async(channel,p,fields)=>{
+ const sequence=privateRevisionSequence,revision=await initialPrivateRevision();
+ if(sequence!==privateRevisionSequence||!Number.isSafeInteger(p?.ownerRevision)||p.ownerRevision!==revision)throw Error('Private storage session changed.');
+ const result=await ipcRenderer.invoke(channel,{...Object.fromEntries(fields.map(k=>[k,p[k]])),ownerRevision:revision});
+ if(sequence!==privateRevisionSequence)throw Error('Private storage session changed.');return result;
+};
 const on = (ch, cb) => ipcRenderer.on(ch, (_e, p) => cb(p));
 // A new renderer/reload must not reuse a prior in-flight request ID.
 let chatRequestId = null;
@@ -82,16 +88,16 @@ contextBridge.exposeInMainWorld('api', {
     set: p => ipcRenderer.invoke('skills:set',p),
   },
   tasks: {
-    preview: (p) => ipcRenderer.invoke('tasks:preview', {instruction:p?.instruction,timezone:p?.timezone}),
-    create: (p) => ipcRenderer.invoke('tasks:create', {instruction:p?.instruction,timezone:p?.timezone,confirmed:p?.confirmed===true,clientRequestId:p?.clientRequestId,expectedNextRunAt:p?.expectedNextRunAt}),
-    list: () => ipcRenderer.invoke('tasks:list'),
-    runs: (p) => ipcRenderer.invoke('tasks:runs', {id:p?.id}),
-    pause: (p) => ipcRenderer.invoke('tasks:pause', {id:p?.id}),
-    resume: (p) => ipcRenderer.invoke('tasks:resume', {id:p?.id}),
-    deleteTask: (p) => ipcRenderer.invoke('tasks:delete', {id:p?.id,confirmed:p?.confirmed===true}),
-    runNow: (p) => ipcRenderer.invoke('tasks:run-now', {id:p?.id,clientRequestId:p?.clientRequestId}),
-    markRead: (p) => ipcRenderer.invoke('tasks:mark-read', {id:p?.id,runId:p?.runId}),
-    reviewDevice: (p) => ipcRenderer.invoke('tasks:review-device', {id:p?.id,runId:p?.runId}),
+    preview: p=>invokeTask('tasks:preview',p,['instruction','timezone']),
+    create: p=>invokeTask('tasks:create',p,['previewId','previewDigest','confirmed','clientRequestId']),
+    list: p=>invokeTask('tasks:list',p,[]),
+    runs: p=>invokeTask('tasks:runs',p,['id']),
+    pause: p=>invokeTask('tasks:pause',p,['id']),
+    resume: p=>invokeTask('tasks:resume',p,['id']),
+    deleteTask: p=>invokeTask('tasks:delete',p,['id','confirmed']),
+    runNow: p=>invokeTask('tasks:run-now',p,['id','clientRequestId']),
+    markRead: p=>invokeTask('tasks:mark-read',p,['id','runId']),
+    reviewDevice: p=>invokeTask('tasks:review-device',p,['id','runId']),
     onUpdated: (cb) => on('tasks:updated',cb),
   },
   getGates: () => ipcRenderer.invoke('gates:get'),
@@ -150,7 +156,7 @@ contextBridge.exposeInMainWorld('api', {
 
 // Live Voice (plan phase 3). Main owns the call, the microphone and every approval. This only sends clicks and shows state.
 contextBridge.exposeInMainWorld('voiceApi', {
-  start:(conversationId,history,ownerRevision)=>ipcRenderer.invoke('voice:start',conversationId,history,ownerRevision),
+  start:(conversationId,_history,ownerRevision)=>ipcRenderer.invoke('voice:start',conversationId,undefined,ownerRevision),
   end: () => ipcRenderer.invoke('voice:end'),
   mute: (muted) => ipcRenderer.invoke('voice:mute', muted === true),
   interrupt: () => ipcRenderer.invoke('voice:interrupt'),

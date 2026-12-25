@@ -708,14 +708,15 @@ function revokeLocalSession() {
   notifySessionChanged();
 }
 
-async function refreshGatewayAccessToken() {
-  if (signingOut) return null;
-  if (refreshInFlight) return refreshInFlight;
+async function refreshGatewayAccessToken(expectedLease) {
+  const lease=expectedLease??engineOwnerSession.capture(),generation=sessionGuard.current();
+  const current=()=>!signingOut&&sessionGuard.isCurrent(generation)&&(!lease||engineOwnerSession.isCurrent(lease));
+  if(!current()||expectedLease!==undefined&&!engineOwnerSession.isCurrent(expectedLease))return null;
+  if(refreshInFlight){const result=await refreshInFlight;return current()?result:null;}
   if (!gatewayAuth.baseUrl || !gatewayAuth.refreshToken || !gatewayAuth.installationId) {
     revokeLocalSession();
     return null;
   }
-  const generation = sessionGuard.current();
   refreshInFlight = (async () => {
     try {
       const refreshed = await refreshFlowSession({
@@ -724,7 +725,7 @@ async function refreshGatewayAccessToken() {
         installationId: gatewayAuth.installationId,
       });
       // The user signed out or signed in again while this call was running. Drop the result.
-      if (!sessionGuard.isCurrent(generation)) return null;
+      if(!current())return null;
       const priorOwner=verifiedEngineIdentity;
       const oldVerifiedId=verifiedEngineIdentity?.accountId||gatewayAuth.user?.accountId;
       if(oldVerifiedId&&refreshed.user?.accountId&&oldVerifiedId!==refreshed.user.accountId){revokeLocalSession();return null;}
@@ -744,7 +745,7 @@ async function refreshGatewayAccessToken() {
       notifySessionChanged();
       return gatewayAuth.accessToken;
     } catch (err) {
-      if (!sessionGuard.isCurrent(generation)) return null;
+      if(!current())return null;
       // Only a rejected refresh token ends the session. Network and server outages keep it and retry later.
       const status = err?.status || 0;
       if (status === 400 || status === 401 || status === 403) {
@@ -757,7 +758,7 @@ async function refreshGatewayAccessToken() {
       if (sessionGuard.isCurrent(generation)) refreshInFlight = null;
     }
   })();
-  return refreshInFlight;
+  const result=await refreshInFlight;return current()?result:null;
 }
 
 function getGatewayAuth() {
@@ -1281,21 +1282,17 @@ async function* streamFlowChatChunks(params, stream = streamFlowChat) {
 liveVoiceService = createLiveVoiceService({
   // Finalized user speech enters the exact typed chat request pipeline.
   // A provider-generated tool call never grants authority.
-  runWorkflow:async({prompt,history,requestId,chatId,conversationId,finalizedEventId,controller,active,emit,setSpeechAllowed})=>{
-    const owner = approvalAccount();
-    const generation = sessionGuard.current();
-    const sameConversationBusy = [...activeRuns.values()].some(r => r.owner === owner && r.generation === generation && r.conversationId === conversationId);
-    const totalBusy = [...activeRuns.values()].filter(r => r.owner === owner && r.generation === generation).length;
-    if(!active()||sameConversationBusy||totalBusy>=MAX_CONCURRENT_CHATS||quickAsk?.getState()){
-      emit('chat:error',{message:'Another request is still working. Wait or stop it before asking again.',retrySafe:false});return;
-    }
-    const lease=engineOwnerSession.capture();
-    if(!engineOwnerSession.isCurrent(lease)||!finalizedEventId)throw Error('Verified finalized speech required.');
-    const historyRunId=require('crypto').randomUUID(),historyAssistantMessageId=require('crypto').randomUUID();
-    const input=historyStore.bindVoiceRun(lease,{chatId:conversationId,voiceChatId:chatId,eventId:finalizedEventId,runId:historyRunId,assistantMessageId:historyAssistantMessageId});
-    const token=preparedChat.prepare(lease,{prompt:input.text,conversationId,historyRunId,historyUserMessageId:input.id,historyAssistantMessageId});
-    const bound=preparedChat.consume(lease,token);
-    await startChat({...bound.request,requestId},null,{chatId,controller,active,emit,setSpeechAllowed},bound.bindingDigest);
+  loadVoiceHistory:(lease,conversationId)=>voiceHostBinding.loadHistory(lease,conversationId),
+  prepareWorkflow:input=>voiceHostBinding.prepare(input),
+  verifyWorkflowTerminal:(prepared,channel,value,lease)=>voiceHostBinding.verifyTerminal(prepared,channel,value,lease),
+  runWorkflow:async({prepared,controller,active,deliver,emit,setSpeechAllowed})=>{
+    const bound=voiceHostBinding.take(prepared);
+    if(!bound)return;
+    const identity=prepared.identity;
+    const voice={identity,lease:bound.lease,chatId:identity.voiceChatId,controller,active,deliver,emit,
+      publicScope:prepared.ordinarySpeechSafe===true,
+      setSpeechAllowed:value=>setSpeechAllowed?.(prepared.ordinarySpeechSafe===true&&value===true)};
+    await startChat({...bound.request,requestId:identity.requestId},null,voice,bound.bindingDigest);
   },
   shouldUseWorkflow:(text,history)=>!isBareChatGreeting({text,history}),
   workflowReviewCount:chatId=>flowApprovals.listPending().filter(p=>voiceWorkflowChatIds.get(p.chatId)===chatId).length,
@@ -1318,12 +1315,14 @@ liveVoiceService = createLiveVoiceService({
       return [];
     }
   },
-  speakWorkflow:async(text,signal,provenance)=>{
-    // Never route source records or secrets into a separate provider request.
-    const short=require('./flow-workflow-speech').workflowSpeechText(text,provenance);
-    if(signal.aborted)return null;
-    const clip=await flowEngine?.synthesizeSpeechClip?.(short,AbortSignal.any([signal,AbortSignal.timeout(9000)]));
-    return require('./flow-progress-policy').wavToPcm(clip);
+  speakWorkflow:async(_short,signal,provenance,prepared)=>{
+    // Independently read the exact durable terminal under the original lease.
+    // The separate synthesizer receives only a proven ordinary short reply or
+    // the fixed neutral status, never supplied/private transcript or tool data.
+    const short=voiceHostBinding.speechText(prepared,provenance,signal);
+    if(!short||signal?.aborted||!voiceHostBinding.current(prepared))return null;
+    const clip=await flowEngine?.synthesizeSpeechClip?.(short,AbortSignal.any([signal,prepared.binding.lease.signal,AbortSignal.timeout(9000)].filter(Boolean)));
+    return !signal?.aborted&&voiceHostBinding.speechText(prepared,provenance,signal)===short&&voiceHostBinding.current(prepared)?require('./flow-progress-policy').wavToPcm(clip):null;
   },
   skillHint: (text, context) => skills.voiceHint(text, context),
   ipcMain,
@@ -1331,14 +1330,14 @@ liveVoiceService = createLiveVoiceService({
   getEngine: () => flowEngine,
   isOwnerRevisionCurrent:revision=>engineOwnerSession.matchesRevision(revision),
   captureOwner:()=>engineOwnerSession.capture(),isOwnerCurrent:lease=>engineOwnerSession.isCurrent(lease),
-  persistHistoryEvent:(lease,scope,event)=>{if(event.type==='tool-turn-complete')return historyStore.projectVoiceActivity(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,turnId:event.turnId,eventId:event.eventId,activity:event.activity});const fileIds=event.type==='document-ready'&&event.card?.id?[event.card.id]:[];for(const id of fileIds)if(!artifactStoreFor(lease).card(id))throw Error('Unavailable artifact receipt.');return historyStore.appendVoice(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,eventId:event.id,role:event.type==='document-ready'?'output':event.role,text:event.text,turnId:event.turnId,fileIds});},
+  persistHistoryEvent:(lease,scope,event)=>{if(event.type==='tool-turn-complete')return historyStore.projectVoiceActivity(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,turnId:event.turnId,eventId:event.eventId,activity:event.activity});const fileIds=event.type==='document-ready'&&event.card?.id?[event.card.id]:[];for(const id of fileIds)if(artifactStoreFor(lease).bundleProof(id)?.card?.id!==id)throw Error('Unavailable artifact receipt.');return historyStore.appendVoice(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,eventId:event.id,role:event.type==='document-ready'?'output':event.role,text:event.text,turnId:event.turnId,fileIds});},
   beforeAudioStart: () => readAloud.stop(),
   gates: flowGates,
   approvals: flowApprovals,
   composioTools,
   hasAuth: hasGatewayAuth,
   getAuth: requireSignedInGatewayAuth,
-  refreshToken: refreshGatewayAccessToken,
+  refreshToken: lease=>engineOwnerSession.isCurrent(lease)?refreshGatewayAccessToken(lease):Promise.resolve(null),
   createLiveSession: params => {chatTitleGenerator.cancel();return createFlowLiveSession(params);},
   send: (channel, payload) => sendWindowMessage(channel, payload),
   controlStart: (req) => controlController.start(req),
@@ -1361,26 +1360,45 @@ const chatTitleGenerator = chatTitles.createGenerator({
 const toolContinuations = new Map();
 const continuationIntent = text => /^(?:(?:yeah|yes|ok(?:ay)?|sure)[,\s]+)?(?:please\s+)?(?:continue|keep going|carry on|finish (?:it|the rest)|resume)(?:\s+please)?[.!?]*$/i.test(String(text||'').trim());
 const preparedChat=require('./flow-prepared-chat').createPreparedChat({session:engineOwnerSession,historyStore,privateWorkflows,prepareImage:prepareAiImagePayload,prepareVisual:prepareVisualRegeneration});
+const voiceHostBinding=require('./flow-voice-host-binding').createVoiceHostBinding({
+  session:engineOwnerSession,historyStore,preparedChat,
+  canPrepare:({lease,conversationId})=>{
+    const generation=sessionGuard.current();
+    if(signingOut||!engineOwnerSession.isCurrent(lease)||quickAsk?.getState())return false;
+    const current=[...activeRuns.values()].filter(r=>r.generation===generation);
+    return current.length<MAX_CONCURRENT_CHATS&&!current.some(r=>r.conversationId===conversationId);
+  },
+});
 const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
   requirePrepared:true,
   session:engineOwnerSession,historyStore,privateWorkflows,
   verifyArtifact:verifyArtifactReceipt,verifyArtifactCurrent:artifactReceiptCurrent,
-  runRuntime:(req,host)=>{if(req.artifactResumeOnly===true){host.emit('chat:done','This older document checkpoint cannot be verified as the original protected run. No new model request or file write was started.');return;}if(host.voice&&require('./flow-schedule-intent').scheduleIntent(req.prompt)){const hint=require('./flow-schedule-intent').validateScheduleHint(req.prompt);if(!hint.ambiguousClock)host.emit('chat:task-preview',require('./flow-schedule-intent').scheduleText(req.prompt));host.emit('chat:done',hint.ambiguousClock?hint.reason:'Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');return;}return startChatRuntime(req,null,host.voice,{...host,controller:{signal:host.signal,abort:host.abort}});},
+  verifySchedulePreview:(lease,preview)=>scheduledTasks?.verifyPreview(lease,preview)===true,
+  runRuntime:async(req,host)=>{if(req.artifactResumeOnly===true){host.emit('chat:done','This older document checkpoint cannot be verified as the original protected run. No new model request or file write was started.');return;}if(host.voice&&require('./flow-schedule-intent').scheduleIntent(req.prompt)){
+    const lease=host.voice.lease;
+    if(!host.guard()||host.signal?.aborted||!engineOwnerSession.isCurrent(lease))return;
+    const result=await scheduledTasks?.preparePreview({instruction:require('./flow-schedule-intent').scheduleText(req.prompt),timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,ownerRevision:lease.epoch});
+    if(!host.guard()||host.signal?.aborted||!engineOwnerSession.isCurrent(lease))return;
+    if(result?.ok&&scheduledTasks.verifyPreview(lease,result.preview)===true){host.emit('chat:task-preview',result.preview);host.emit('chat:done','Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');}
+    else host.emit('chat:done','A schedule could not be verified. Open Tasks to check the supported scope and time. Nothing was scheduled.');
+    return;
+  }return startChatRuntime(req,null,host.voice,{...host,controller:{signal:host.signal,abort:host.abort}});},
   stream:streamFlowChat,lookupStatus:params=>fetchFlowRecoveryStatus({...requireSignedInGatewayAuth(),...params}),recoverText:recoverFlowText,
   getPublicModelAuth:lease=>{engineOwnerSession.requireCurrent(lease);return requireSignedInGatewayAuth();},
   recordPublicModelUsage:(usage,lease)=>{if(engineOwnerSession.isCurrent(lease)){const normalized=normalizeUsage(usage);if(normalized)flowEngine.recordUsage(normalized,lease);}},
   publicModelCapacity:async(lease,signal)=>{engineOwnerSession.requireCurrent(lease);const auth=requireSignedInGatewayAuth();const discovery=await fetchFlowCapabilities({...auth,signal:AbortSignal.any([lease.signal,signal,AbortSignal.timeout(3000)].filter(Boolean))});engineOwnerSession.requireCurrent(lease);return artifactConcurrencyFromCapabilities(discovery);},
-  startPublicRun:({lease,chatId,runId,request,signal,abort})=>{
+  startPublicRun:({lease,chatId,runId,request,signal,abort,voice})=>{
     engineOwnerSession.requireCurrent(lease);const generation=sessionGuard.current();
-    if(signingOut||hasActiveRun({generation})||quickAsk?.getState()||liveVoiceService?.audioBusy()||typeof abort!=='function')return null;
-    const requestId=request.requestId||runId,entry={controller:{signal,abort},conversationId:chatId,owner:approvalAccount(),generation,source:'chat',startedAt:Date.now(),potentialWrite:false};
+    const voiceCurrent=voice?.publicScope===true&&voice.lease===lease&&voice.identity?.runId===runId&&voice.identity?.conversationId===chatId&&voice.active?.()===true;
+    if(signingOut||hasActiveRun({generation})||quickAsk?.getState()||voice&&!voiceCurrent||!voice&&liveVoiceService?.audioBusy()||typeof abort!=='function')return null;
+    const requestId=request.requestId||runId,entry={controller:{signal,abort},conversationId:chatId,owner:approvalAccount(),generation,source:voice?'voice':'chat',startedAt:Date.now(),potentialWrite:false};
     activeRuns.set(requestId,entry);return ()=>{if(activeRuns.get(requestId)===entry)activeRuns.delete(requestId);};
   },
 });
 async function startChat(req,quick=null,voice=null,bindingDigest=null){
   if(quick)return startChatRuntime(req,quick,voice);
-  const lease=engineOwnerSession.capture(),controller=voice?.controller||new AbortController();
-  const emit=(channel,value)=>{if(!engineOwnerSession.isCurrent(lease)||historyStore.isTombstoned(lease,req.historyRunId,req.conversationId))return;if(voice){if(voice.active())voice.emit(channel,value);}else sendWindowMessage(channel,{requestId:req.requestId,value});};
+  const lease=voice?.lease??engineOwnerSession.capture(),controller=voice?.controller||new AbortController();
+  const emit=(channel,value)=>{if(!engineOwnerSession.isCurrent(lease)||historyStore.isTombstoned(lease,req.historyRunId,req.conversationId))return;if(voice){const terminal=channel==='chat:done'||channel==='chat:error';if(voice.active()||terminal&&voice.deliver?.()===true)voice.emit(channel,value);}else sendWindowMessage(channel,{requestId:req.requestId,value});};
   try{
     const row=historyStore.input(lease,req.conversationId,req.historyUserMessageId,req.historyRunId,req.historyAssistantMessageId);
     if(!bindingDigest||!row||row.text!==req.prompt||row.attachmentCount!==(Array.isArray(req.attachments)?Math.min(req.attachments.length,4):undefined)||Boolean(row.visualRepair)!==Boolean(req.visualRepair))throw Error('Protected request mismatch.');
@@ -1441,6 +1459,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
     for (const [existingId, entry] of activeRuns) {
       if (entry.generation !== generation || entry.owner !== owner) continue;
       if (convId && entry.conversationId === convId) {
+        if(voice){send('chat:error',{message:'Another request is still working in this conversation.',retrySafe:false});eventBatcher?.close();return;}
         activeRuns.delete(existingId);
         entry.controller.abort();
       }
@@ -1701,10 +1720,11 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
       const bundle=createArtifactBundle({deliverables:format.deliverables,formats:format.formats,scope:initialScope,currentScope:resumeScope,prompt,store:runStore,signal,onStage:(label,task,s)=>telemetry.trackTool(label,task,s)});
       cards.push(...bundle.reusedCards);
       const documentStore={reservePublication:()=>runStore.reservePublication(),receipt:(id,expected)=>runStore.receipt(id,expected),bundleProof:id=>runStore.bundleProof(id),create:(raw,ext,opts)=>telemetry.trackTool('Create '+ext.toUpperCase()+' file',()=>{if(!current())throw Object.assign(Error('Private session changed.'),{name:'AbortError'});if(ext==='xlsx'&&format.source==='history')files.validateExactHistoryWorkbook(raw,prompt,evidence);return runStore.create(files.annotateArtifactLimitations(raw,ext,prompt),ext,opts);},opts?.signal)};
-      let detailedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[],researchResult=null;
+      let detailedNews=false,verifiedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[],researchResult=null;
       const localNewsPlan=()=>{
         const selected=skills.guidanceDetails(prompt,'pptx').entries.find(x=>x.id==='anthropic-pptx');
         const plan=newsExcerptPptPlan(evidence,missingNews,{presentationGuidance:!!selected,requestedSlides:files.exactPptxSlideCount(prompt),prompt});
+        if(verifiedNews&&!require('./chat-artifact-news').validateOpenedNewsArtifact(files.parsePlan(JSON.stringify(plan),'pptx'),evidence,{missing:missingNews,requestedSlides:files.exactPptxSlideCount(prompt),prompt}))throw Object.assign(Error('Opened evidence or visible sources could not be verified.'),{code:'FLOW_ARTIFACT_EVIDENCE_INVALID'});
         if(selected)telemetry.appliedSkill(selected.id,selected.name);
         return plan;
       };
@@ -1746,11 +1766,15 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
             for(const item of researchResult.evidence){sources.push({title:item.heading,url:item.url});evidence.push(item);}
             if(researchResult.status!=='ok'||!evidence.length)return finish('The requested public evidence could not be fully verified. No file was created. '+(researchResult.missing.length?'Missing: '+researchResult.missing.join('; ')+'. ':'')+'Retry, or ask to research the missing sources separately first.');
           }else if(news){
-            detailedNews=news.detailed;
-            const result=await telemetry.trackTool('Research current news',()=>collectArtifactNews(news,{search:publicSearch,lookup:(query,options)=>searchBingRss(query,{...options,withStatus:false}),signal,onActivity:reportActivity}),signal);
+            detailedNews=news.detailed;verifiedNews=news.requireOpened===true;
+            if(verifiedNews&&cards.length){cards.length=0;return finish('Older artifact evidence cannot be verified against the opened-source requirement. No file was published.');}
+            if(verifiedNews&&bundle.primaryFormats.some(ext=>ext!=='pptx'))return finish('An opened-source evidence export is not supported in this requested format. No file was created.');
+            // No publisher origin policy has been approved. Strict opened-source
+            // requests fail closed without discovery or arbitrary URL access.
+            const result=await telemetry.trackTool('Research current news',()=>collectArtifactNews(news,{search:verifiedNews?(q,opts)=>searchBingRss(q,{...opts,news:true,withStatus:true}):publicSearch,lookup:(query,options)=>searchBingRss(query,{...options,withStatus:false}),signal,onActivity:reportActivity,isCurrent:current}),signal);
             if(result.aborted)return {aborted:true,sources:[]};
             missingNews=result.missing;
-            if(!result.evidence.length)return finish(searchStatusMessage(result.status)+'. No file was created.');
+            if(!result.evidence.length)return finish(verifiedNews?'Article pages and exact dates could not be verified with approved publishers. No file was created.':searchStatusMessage(result.status)+'. No file was created.');
             for(const item of result.evidence){sources.push({title:item.heading,url:item.url});evidence.push(item);}
             const incompleteNews=newsCoverageError(news,evidence,prompt,format.formats);if(incompleteNews)return finish(incompleteNews);
           }else{
@@ -1770,7 +1794,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
         for(const ext of bundle.primaryFormats){
           if(!current())return {aborted:true,sources:[]};
           reportActivity('Creating '+ext.toUpperCase()+' file');
-          if(shouldComposeNewsLocally(ext,detailedNews,format.synthesize,prompt)){
+          if(verifiedNews&&ext==='pptx'||shouldComposeNewsLocally(ext,detailedNews,format.synthesize,prompt)){
             cards.push(await documentStore.create(JSON.stringify(localNewsPlan()),ext,{signal}));
             newsLocalCopy=true;
           }else if(format.source==='history'){
@@ -1824,7 +1848,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
           bundle.remember(cards.at(-1));
         }
         cards.push(...await bundle.complete());
-        return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'.':'No file was created.')+(pageTargetNotes.length?' '+pageTargetNotes.join(' '):'')+(Number.isInteger(cards.find(c=>c.format==='xlsx')?.sheetCount)?' Workbook contains '+cards.find(c=>c.format==='xlsx').sheetCount+' worksheet(s).':'')+(format.formats.includes('xlsx')&&files.xlsxLimitations(prompt,cards.find(c=>c.format==='xlsx')).length?' Partial workbook: '+files.xlsxLimitations(prompt,cards.find(c=>c.format==='xlsx')).map(x=>x.detail).join(' ')+' See the Export limitations section in the workbook.':'')+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated article excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
+        return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'.':'No file was created.')+(pageTargetNotes.length?' '+pageTargetNotes.join(' '):'')+(Number.isInteger(cards.find(c=>c.format==='xlsx')?.sheetCount)?' Workbook contains '+cards.find(c=>c.format==='xlsx').sheetCount+' worksheet(s).':'')+(format.formats.includes('xlsx')&&files.xlsxLimitations(prompt,cards.find(c=>c.format==='xlsx')).length?' Partial workbook: '+files.xlsxLimitations(prompt,cards.find(c=>c.format==='xlsx')).map(x=>x.detail).join(' ')+' See the Export limitations section in the workbook.':'')+(historyFallbacks.length?' The requested AI transformation was unavailable for '+historyFallbacks.join(', ')+'. Exported the prior answer instead, without claiming a new summary.':historyCopies.length?' Exported the previous answer locally, without independent fact verification.':'')+(newsLocalFallback?' The AI plan could not be completed; this local presentation contains the retrieved excerpts and source links.':newsLocalCopy?' Built locally from dated source excerpts and source links; no model reconstruction required.':'')+(missingNews.length?' Coverage is limited: no verified '+(detailedNews?'article details':'news')+' for '+missingNews.join(', ')+'.':''));
       }catch(error){
         const reason=error?.deckRecovery||error?.documentRecovery;
         const retained=Number.isInteger(error?.resumeParts)&&error.resumeParts>0;
@@ -1857,6 +1881,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
       signal: controller.signal,
       capabilities: directDate ? new Map() : chatSearchCapabilities,
       allowPublicNews: !images.length,
+      openPage:(...args)=>require('./public-research-fetch').openPublicPage(...args),isCurrent:runCurrent,
       newsResearch: async (plan,opts) => (await telemetry.trackTool('Search current news', () => collectNewsEvidence(plan,{...opts,withStatus:true}), opts.signal)).results,
       onGrounding: () => telemetry.observedTool('Google Search'),
       generateStream: ({ model: selectedModel, systemInstruction: system, signal, tools }) => {
@@ -1986,9 +2011,9 @@ app.whenReady().then(() => {
   loadGatewaySession();
   loadFlowGates();
   scheduledTasks = createScheduledTasks({
-    getSession: () => hasGatewayAuth() ? { generation: sessionGuard.current(), account: approvalAccount(), baseUrl: gatewayAuth.baseUrl,
-      installationId: gatewayAuth.installationId, accessToken: gatewayAuth.accessToken,
-      refresh: sessionGuard.bindRefresh(() => gatewayAuth.accessToken, refreshGatewayAccessToken) } : null,
+    getOwnerLease:()=>engineOwnerSession.capture(),isOwnerCurrent:lease=>engineOwnerSession.isCurrent(lease),
+    getSession: () => {const lease=engineOwnerSession.capture();if(!engineOwnerSession.isCurrent(lease)||!hasGatewayAuth()||signingOut||isQuitting||gatewayAuth.installationId!==lease.installationId||gatewayAuth.user?.accountId!==lease.accountId||normalizeGatewayUrl(gatewayAuth.baseUrl)!==lease.issuer)return null;
+      return {generation:sessionGuard.current(),account:lease.accountId,baseUrl:lease.issuer,installationId:lease.installationId,accessToken:gatewayAuth.accessToken,refresh:sessionGuard.bindRefresh(()=>gatewayAuth.accessToken,()=>refreshGatewayAccessToken(lease))};},
     isCurrent: generation => sessionGuard.isCurrent(generation) && !signingOut && !isQuitting,
     isDeviceEnabled: () => flowGates.isOn('desktop'), getWindow: () => win,
     confirmReminder: (parent, instruction, {handoff,cancelSignal} = {}) => showTaskReviewDialog({ BrowserWindow, ipcMain, parent, instruction, handoff, signal:cancelSignal, theme:loadSavedTheme() }),
@@ -2311,17 +2336,7 @@ app.whenReady().then(() => {
       return partial?{...message,run:{...message.run,partialPreview:partial.text,partialTruncated:partial.truncated}}:message;
     });
     const request=options?.terminal;let terminal;
-    if(request&&typeof request==='object'){
-      const user=historyStore.input(lease,id,request.userMessageId,request.runId,request.assistantMessageId);
-      if(user?.run?.state&&user.run.state!=='running'){
-        const [assistant]=historyStore.select({ownerLease:lease,conversationId:id,sourceIds:[request.assistantMessageId],limit:1});
-        if(assistant?.role==='model'&&assistant.messageId===request.assistantMessageId){
-          const tail=historyStore.page(lease,id,{offset:Math.max(0,page.messageCount-20),limit:20,revision:page.revision});
-          const exact=tail?.messages.find(m=>m.id===assistant.messageId&&m.role==='model');
-          terminal={id:assistant.messageId,userMessageId:user.id,runId:user.run.id,state:user.run.state,text:assistant.text,...(exact?.activity&&{activity:exact.activity})};
-        }
-      }
-    }
+    if(request&&typeof request==='object')terminal=historyStore.terminal(lease,{chatId:id,userMessageId:request.userMessageId,runId:request.runId,assistantMessageId:request.assistantMessageId});
     return {...page,messages,...(terminal&&{terminal})};
   }));
   ipcMain.handle('history:chat-prepare',(e,request,revision)=>historyCall(e,revision,lease=>preparedChat.prepare(lease,request)));
@@ -2335,7 +2350,7 @@ app.whenReady().then(() => {
     // Renderer can request a new user input or metadata/delete, but cannot
     // author terminal model output, run progress, voice proof or artifact receipts.
     if(Array.isArray(op?.messages))for(const message of op.messages){
-      if(message?.role!=='user'||message?.run?.state!=='running'||message?.run?.seq!==1||Object.keys(message.run).some(key=>!['id','assistantMessageId','state','seq','startedAt','reportedActions'].includes(key))||message.run.reportedActions!==0||typeof message.run.id!=='string'||!/^[a-f0-9-]{36}$/i.test(message.run.id)||typeof message.run.assistantMessageId!=='string'||!/^[a-f0-9-]{36}$/i.test(message.run.assistantMessageId)||message.voiceCommit||message.voiceTurn||message.fileIds||message.sources||message.activity||message.quote||message.artifactRecovery)throw Error('Authoritative history projection required.');
+      if(message?.role!=='user'||message?.run?.state!=='running'||message?.run?.seq!==1||Object.keys(message.run).some(key=>!['id','assistantMessageId','state','seq','startedAt','reportedActions'].includes(key))||message.run.reportedActions!==0||typeof message.run.id!=='string'||!/^[a-f0-9-]{36}$/i.test(message.run.id)||typeof message.run.assistantMessageId!=='string'||!/^[a-f0-9-]{36}$/i.test(message.run.assistantMessageId)||message.voiceCommit||message.voiceTurn||message.fileIds||message.sources||message.activity||message.quote||message.artifactRecovery||message.schedulePreview)throw Error('Authoritative history projection required.');
     }
     const result=historyStore.commit(lease,op);
     if(op?.delete===true)for(const [id,run] of activeRuns)if(run.conversationId===op.chatId&&run.generation===sessionGuard.current())abortRun(id);

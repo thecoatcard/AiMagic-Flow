@@ -62,9 +62,9 @@ test('journal-authorized main terminal projection binds exact stable messages an
 });
 
 test('native finalized voice receipts are stable, dedupe exact events and bind shared workflow only to the actual input',t=>{
- const {root,session,lease}=fixture(t),store=createHistoryStore({root,session,crypto});const event={chatId:'voice-chat',voiceChatId:'voice-session',eventId:'1',role:'input',text:'finalized voice fixture'};
+ const {root,session,lease}=fixture(t),store=createHistoryStore({root,session,crypto});const event={chatId:'voice-chat',voiceChatId:'voice-session',eventId:'1',role:'input',turnId:'1:1',text:'finalized voice fixture'};
  const committed=store.appendVoice(lease,event);assert.equal(store.appendVoice(lease,event).row.id,committed.row.id);assert.throws(()=>store.appendVoice(lease,{...event,text:'forged'}));
- const bound=store.bindVoiceRun(lease,{chatId:event.chatId,voiceChatId:event.voiceChatId,eventId:event.eventId,runId:'voice-run',assistantMessageId:'voice-answer'});assert.equal(bound.id,committed.row.id);assert.equal(bound.run.seq,1);
+ const bound=store.bindVoiceRun(lease,{chatId:event.chatId,voiceChatId:event.voiceChatId,eventId:event.eventId,turnId:event.turnId,runId:'voice-run',assistantMessageId:'voice-answer'});assert.equal(bound.id,committed.row.id);assert.equal(bound.run.seq,1);
  assert.equal(store.input(lease,event.chatId,bound.id,'voice-run','voice-answer').text,event.text);assert.equal(store.input(lease,event.chatId,bound.id,'voice-run','wrong'),null);
- assert.throws(()=>store.bindVoiceRun(lease,{chatId:event.chatId,voiceChatId:event.voiceChatId,eventId:event.eventId,runId:'wrong',assistantMessageId:'voice-answer'}));
+ assert.throws(()=>store.bindVoiceRun(lease,{chatId:event.chatId,voiceChatId:event.voiceChatId,eventId:event.eventId,turnId:event.turnId,runId:'wrong',assistantMessageId:'voice-answer'}));
 });

@@ -264,3 +264,24 @@ test('failed metadata queue recovers only after trusted terminal revision, then 
  await env.writeHistoryFor(conversation,[]);
  assert.equal(calls.length,2);assert.equal(calls[1].delete,true);assert.equal(calls[1].expectedRevision,2);assert.equal(f.historyStore.read(f.lease,f.args.chatId),null);assert.ok(errors.length);
 });
+
+test('protected host persists only a live owner-verified schedule preview before terminal delivery; forged or expired preview never emitted',async t=>{
+ for(const mode of ['valid','forged','expired']){
+  const f=fixture(t),preview={id:'preview-fixture-id',digest:'fixture-digest',policyVersion:1,expiresAt:Date.now()+60000,title:'Fixture reminder',instruction:'Remind me',timezone:'Asia/Kolkata',schedule:{type:'once'},scope:{type:'reminder'},nextRunAt:'2026-12-26T10:00:00Z',warnings:[]};
+  let allowed=mode!=='forged';
+  const run=f.make(async(_req,host)=>{host.emit('chat:task-preview',preview);if(mode==='expired')allowed=false;host.emit('chat:done','Review schedule.');},{verifySchedulePreview:(lease,v)=>allowed&&f.session.isCurrent(lease)&&JSON.stringify(v)===JSON.stringify(preview)});
+  await run(f.args);
+  const terminal=f.historyStore.terminal(f.lease,f.args);
+  const events=f.events.filter(([c])=>c==='chat:task-preview');
+  assert.equal(events.length,mode==='valid'?1:0);
+  assert.deepEqual(terminal?.schedulePreview,mode==='valid'?preview:undefined);
+  assert.equal(terminal?.state,mode==='valid'?'completed':'unknown');
+ }
+});
+test('prebound cancelled workflow records durable stopped with no local/model dispatch',async t=>{
+ const f=fixture(t);let dispatch=0;f.controller.abort();
+ await f.make(async()=>{dispatch++;})(f.args);
+ assert.equal(dispatch,0);
+ assert.equal(f.historyStore.terminal(f.lease,f.args)?.state,'stopped');
+ assert.deepEqual(f.events,[['chat:done',null]]);
+});

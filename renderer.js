@@ -793,9 +793,9 @@ async function refreshMainProjection(run){
  // text/state rather than replacing it with a transient streaming buffer.
  const terminal=result.value.terminal;
  if(exact&&terminal?.id===exact.assistantMessageId&&terminal.userMessageId===exact.userMessageId&&terminal.runId===exact.runId&&typeof terminal.text==='string'){
-   const assistant=run.history.find(row=>row.id===exact.assistantMessageId);if(assistant){assistant.text=terminal.text;if(terminal.activity&&AimagicActivity.parseToolSnapshot(terminal.activity))assistant.activity=terminal.activity;}
-   run.entry.run.state=terminal.state;delete run.entry.run.partialPreview;delete run.entry.run.partialTruncated;
- }
+   const assistant=run.history.find(row=>row.id===exact.assistantMessageId);if(assistant){assistant.text=terminal.text;for(const k of ['fileIds','sources','quote','artifactRecovery','activity','schedulePreview']){if(terminal[k]!==undefined)assistant[k]=terminal[k];else delete assistant[k];}}
+   run.entry.run.state=terminal.state;run.entry.run.seq=terminal.receiptSeq;delete run.entry.run.partialPreview;delete run.entry.run.partialTruncated;
+ }else if(exact)throw Error('Exact terminal receipt unavailable.');
  conversation.messages=run.history.slice();return true;
  }catch{reportHistoryError('Protected run history could not be confirmed.');return false;}
 }
@@ -882,7 +882,7 @@ async function chatSend(visualRepair=null) {
     const draftOwner = historyOwner;
     const draftConversation = activeConversationId;
     const submittedDraft = inputEl.value;
-    window.FlowTasks.openDraft(window.FlowScheduleIntent?.scheduleText(rawPrompt)??rawPrompt, {
+    window.FlowTasks.openDraft(window.FlowScheduleIntent?.scheduleText(rawPrompt)??rawPrompt, {ownerRevision,
       onPreviewSettled(ok) {
         if (!ok) return;
         if (historyOwner === draftOwner && activeConversationId === draftConversation && inputEl.value === submittedDraft) {
@@ -2726,6 +2726,8 @@ async function commitVoiceHistory(e) {
      !e.id||e.id.length>100||typeof e.text!=='string'||!e.text.trim())return;
   const marker=e.chatId+':'+e.role+':'+e.id;
   const text=e.text.trim().slice(0,12000);
+  const receipt=e.history,row=receipt?.row,role=e.role==='input'?'user':'model';
+  if(receipt?.id!==binding.conversationId||!Number.isSafeInteger(receipt.revision)||!row?.id||row.voiceCommit!==marker||row.role!==role||String(row.text).trim()!==text){reportHistoryError('Live Voice transcript could not be saved securely.');return;}
   let conversation=conversations.find(c=>c.id===binding.conversationId);
   if(conversation&&historyScope(conversation)!==binding.owner)return;
   const now=new Date().toISOString();
@@ -2734,8 +2736,9 @@ async function commitVoiceHistory(e) {
     conversations.unshift(conversation);
   }
   if(conversation.messages.some(m=>m.voiceCommit===marker))return;
-  const voiceTurn=e.role==='output'&&typeof e.turnId==='string'&&/^\d{1,12}:\d{1,12}$/.test(e.turnId)?e.chatId+':'+e.turnId:'';
-  conversation.messages=[...conversation.messages,{id:e.history?.row?.id||newHistoryId(),role:e.role==='input'?'user':'model',text,voiceCommit:marker,...(e.type==='document-ready'&&e.card?.id&&{fileIds:[e.card.id]}),...(voiceTurn&&{voiceTurn})}];
+  const voiceTurn=typeof e.turnId==='string'&&/^\d{1,12}:\d{1,12}$/.test(e.turnId)?e.chatId+':'+e.turnId:'';
+  if(voiceTurn&&row.voiceTurn!==voiceTurn)return;
+  conversation.messages=[...conversation.messages,{...row}];
   const first=conversation.messages.find(m=>m.role==='user'&&m.text);
   const subject=conversation.messages.find(m=>m.role==='user'&&AimagicChatTitles.substantive(m.text));
   if(conversation.titleState==='pending'&&['Live Voice','New conversation'].includes(conversation.title)&&subject)conversation.title=AimagicChatTitles.fallback(subject.text);
@@ -2749,28 +2752,41 @@ async function commitVoiceHistory(e) {
   renderChatHistory();
   if(e.role==='output')queueConversationTitle(conversation);
 }
+function voiceWorkflowIdentity(e){
+  const i=e?.identity;
+  if(!i||typeof i!=='object'||i.ownerRevision!==acctSession?.privateStorageRevision||
+    i.requestId!==e.id||i.voiceChatId!==e.chatId||!['conversationId','runId','assistantMessageId','requestId'].every(k=>voiceConversationIdPattern.test(i[k]||''))||
+    typeof i.userMessageId!=='string'||!i.userMessageId||typeof i.finalizedEventId!=='string'||!i.finalizedEventId||
+    !/^\d{1,12}:\d{1,12}$/.test(i.turnId||''))return null;
+  return i;
+}
 function voiceWorkflowStart(e){
-  const binding=voiceBinding;
-  if(!binding||liveVoiceState==='idle'||chatStreaming||e.chatId!==binding.chatId||e.chatId!==liveVoiceChatId||
-    activeConversationId!==binding.conversationId||binding.owner!==historyOwner||binding.owner!==voiceHistoryOwner(acctSession)||
-    typeof e.id!=='string'||typeof e.entryId!=='string'||typeof e.text!=='string')return;
+  const binding=voiceBinding,i=voiceWorkflowIdentity(e);
+  if(!i||!binding||liveVoiceState==='idle'||chatStreaming||e.chatId!==binding.chatId||e.chatId!==liveVoiceChatId||
+    activeConversationId!==binding.conversationId||i.conversationId!==binding.conversationId||binding.owner!==historyOwner||binding.owner!==voiceHistoryOwner(acctSession)||
+    e.entryId!==i.finalizedEventId||typeof e.text!=='string')return;
   const entry=chatHistory.at(-1);
-  if(entry?.role!=='user'||entry.text!==e.text||entry.voiceCommit!==e.chatId+':input:'+e.entryId)return;
-  entry.run={id:e.id,state:'running',startedAt:new Date().toISOString(),reportedActions:0};
-  setPendingRun({id:binding.conversationId,owner:binding.owner,history:chatHistory,entry,rows:null,voiceWorkflow:e.id});
-  savePendingHistory(pendingChat);
+  if(entry?.role!=='user'||entry.id!==i.userMessageId||entry.text!==e.text||entry.voiceCommit!==e.chatId+':input:'+e.entryId||entry.voiceTurn!==e.chatId+':'+i.turnId)return;
+  entry.run={id:i.runId,assistantMessageId:i.assistantMessageId,state:'running',seq:1,startedAt:new Date().toISOString(),reportedActions:0};
+  setPendingRun({id:i.conversationId,owner:binding.owner,history:chatHistory,entry,rows:null,assistantMessageId:i.assistantMessageId,voiceWorkflow:i.requestId,voiceIdentity:Object.freeze({...i})});
   setStreamingState(true);chatStopRequested=false;chatLastPrompt=entry.text;chatLastHadFiles=false;
   chatStreamBuffer='';generatedFiles=[];chatStreamSources=[];chatStreamQuote=null;
   chatStreamEl=chatAppendBubble('ai','',true,undefined,undefined,undefined,undefined,
     window.FlowSvgSourceIntent?.wantsSvgSource(entry.text)===true,window.FlowSvgSourceIntent?.wantsMermaidSource(entry.text)===true);
-  // New native captions belong after this shared reply, not inside its old host.
   voiceConversation=null;voiceTranscriptRows.clear();
   renderSidebarHistory();scrollChatToBottom();
 }
 function voiceWorkflowEvent(e){
-  const run=pendingChat,binding=voiceBinding;
-  if(!run||!binding||run.voiceWorkflow!==e.id||e.chatId!==binding.chatId||
-    binding.owner!==historyOwner||binding.owner!==voiceHistoryOwner(acctSession)||run.id!==binding.conversationId)return;
+  const run=pendingChat,binding=voiceBinding,i=voiceWorkflowIdentity(e),saved=run?.voiceIdentity;
+  if(!i||!saved||!Object.keys(saved).every(k=>saved[k]===i[k])||run.voiceWorkflow!==i.requestId||
+    run.owner!==historyOwner||run.owner!==voiceHistoryOwner(acctSession)||run.id!==i.conversationId)return;
+  const terminal=e.channel==='chat:done'||e.channel==='chat:error';
+  if(e.type==='workflow-unconfirmed'){
+    cancelPendingStreamPaint();finishChatActivity('failed');deletePendingRun(run.id);chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
+    setStreamingState(pendingChats.size>0);reportHistoryError('Voice result could not be confirmed. Check protected conversation history.');return;
+  }
+  if(e.type==='workflow-cancelling'){chatActivityView?.setWorkingLabel('Stopping workflow');return;}
+  if(!terminal&&(!binding||liveVoiceState==='idle'||binding.chatId!==i.voiceChatId||binding.conversationId!==i.conversationId))return;
   const v=e.value;
   switch(e.channel){
     case 'chat:chunk': return chatChunkReceived(v);
@@ -2781,14 +2797,13 @@ function voiceWorkflowEvent(e){
     case 'chat:artifact-recovery': if(['resume','retry'].includes(v))run.artifactRecovery=v; return;
     case 'chat:sources': chatStreamSources=Array.isArray(v)?v:[]; return;
     case 'chat:quote': chatStreamQuote=v;return;
-    case 'chat:task-preview': if(typeof v==='string'&&v.length<=12000)run.voiceTaskPreview=v;return;
+    case 'chat:task-preview': return; // Preview is projected from exact protected terminal history.
     case 'chat:error': return chatStreamError(v);
-    case 'chat:done': {
-      const preview=run.voiceTaskPreview;
-      chatStreamDone(v);
-      if(preview&&typeof v==='string'&&binding.owner===historyOwner&&activeConversationId===binding.conversationId)window.FlowTasks?.openDraft?.(preview,{source:'voice-task-preview'});
-      return;
-    }
+    case 'chat:done': return (async()=>{
+      await chatStreamDone(v);
+      const preview=run.history.find(row=>row.id===run.assistantMessageId)?.schedulePreview;
+      if(preview&&typeof v==='string'&&run.entry.run.state==='completed'&&run.owner===historyOwner&&i.ownerRevision===acctSession?.privateStorageRevision&&activeConversationId===i.conversationId)window.FlowTasks?.openPreview?.(preview,{source:'voice-task-preview',ownerRevision:i.ownerRevision});
+    })();
   }
 }
 function clearPublicQueryReview(reviewId){
@@ -2985,7 +3000,7 @@ if (window.voiceApi) {
   liveAttachmentUI=window.FlowLiveAttachmentUI?.bind({api:window.voiceApi,getOwner:()=>voiceHistoryOwner(acctSession),onClearPrivate:clearPrivateVoiceCaptions});
   window.voiceApi.onEvent((e) => {
     if(e?.type==='workflow-start')voiceWorkflowStart(e);
-    else if(e?.type==='workflow-event')voiceWorkflowEvent(e);
+    else if(['workflow-event','workflow-cancelling','workflow-unconfirmed'].includes(e?.type))voiceWorkflowEvent(e);
     else if (e?.type === 'workflow-mode' && liveVoiceState !== 'idle') {
       if (e.mode === 'legacy' || e.mode === 'unavailable') {
         voiceNotice(e.mode === 'unavailable' ? 'Live Voice workflow mode is unavailable; continuing with basic voice.' : 'Live Voice is using legacy workflow mode.');
@@ -3053,9 +3068,8 @@ if (window.voiceApi) {
       showComposerError('Prior history from this legacy or unowned chat cannot be shared with Live Voice. Starting a new isolated voice conversation.');
     }
     voiceStartConversation=existing?.id||null;
-    const context=existing?.messages?.slice(-20).map(m=>({role:m.role,text:m.text}));
     const ownerRevision=acctSession.privateStorageRevision;
-    const res=await window.voiceApi.start(voiceStartConversation||undefined,context,ownerRevision).catch(()=>null);
+    const res=await window.voiceApi.start(voiceStartConversation||undefined,undefined,ownerRevision).catch(()=>null);
     if(acctSession?.privateStorageRevision!==ownerRevision)return;
     if (!res?.ok) {
       if (res?.cancelled === true) return;
