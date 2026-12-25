@@ -1407,6 +1407,15 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
   chatTitleGenerator.cancel();
   const generation = sessionGuard.current();
   const usageOwner=engineOwnerSession.capture();
+  const usageActivityIdentities=new Map();
+  const recordRunUsage=(delta,label)=>{
+    if(!delta||!engineOwnerSession.isCurrent(usageOwner))return false;
+    const hostAttempt=host?.attemptId;
+    if(typeof hostAttempt!=='string'||!hostAttempt)return flowEngine.recordUsage(delta,usageOwner);
+    let identity=usageActivityIdentities.get(label);
+    if(!identity){identity={activityId:require('node:crypto').createHash('sha256').update(JSON.stringify([hostAttempt,label])).digest('hex'),occurredAt:new Date().toISOString()};usageActivityIdentities.set(label,identity);}
+    return flowEngine.recordUsage(delta,usageOwner,identity);
+  };
   const runCurrent=()=>sessionGuard.isCurrent(generation)&&!signingOut&&engineOwnerSession.isCurrent(usageOwner)&&(!host||host.guard());
   const emit = (channel, value) => {
     if (runCurrent()) {
@@ -1451,7 +1460,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
     try{
       const result=await runVisualRegeneration({plan,stream:measuredStream,auth:requireSignedInGatewayAuth(),signal:controller.signal});
       if(controller.signal.aborted||result.aborted){send('chat:done',null);return;}
-      const usage=normalizeUsage(result.usage);if(usage)flowEngine.recordUsage(usage,usageOwner);
+      const usage=normalizeUsage(result.usage);if(usage)recordRunUsage(usage,'visual-repair');
       telemetry.publishMetrics();send('chat:chunk',result.text);send('chat:done',result.text);
     }catch(error){if(controller.signal.aborted||error?.name==='AbortError')send('chat:done',null);else send('chat:error',{message:formatGatewayError(error),retrySafe:false});}
     finally{eventBatcher?.close();if(activeRuns.get(runKey)?.controller===controller)activeRuns.delete(runKey);}
@@ -1682,7 +1691,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
       if(candidate){
         const result=await telemetry.trackTool('Identify artifact intent',()=>classifySemanticArtifact({prompt,candidate,stream:measuredStream,auth,signal:controller.signal}),controller.signal);
         if(result?.aborted||controller.signal.aborted){send('chat:done',null);return;}
-        const usage=normalizeUsage(result?.usage);if(usage)flowEngine.recordUsage(usage,usageOwner);
+        const usage=normalizeUsage(result?.usage);if(usage)recordRunUsage(usage,'artifact-intent');
         format=result?.route||null;
       }
     }
@@ -1807,7 +1816,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
-            if(usage)flowEngine.recordUsage(usage,usageOwner);
+            if(usage)recordRunUsage(usage,'artifact-'+ext);
             cards.push(result.card);
             if(result.localCopy)historyCopies.push(result.card.name);
             if(result.fallbackReason)historyFallbacks.push(result.card.name);
@@ -1825,7 +1834,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
             }
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
-            if(usage)flowEngine.recordUsage(usage,usageOwner);
+            if(usage)recordRunUsage(usage,'artifact-'+ext);
             cards.push(result.card);
           }else if(evidence.length){
             const raw=JSON.stringify(files.evidencePlan(ext,evidence,{prompt}));
@@ -1845,7 +1854,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
-            if(usage)flowEngine.recordUsage(usage,usageOwner);
+            if(usage)recordRunUsage(usage,'artifact-'+ext);
             cards.push(result.card);
             if(result.longDocument?.targetMet===false){const [min,max]=result.longDocument.targetPages;pageTargetNotes.push('The complete PDF is '+result.longDocument.actualPages+' pages (requested '+min+(max===min?'':'–'+max)+'). No filler was added and no content was removed to force pagination.');}
           }
@@ -1944,14 +1953,14 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
       },controller.signal);
       if(repaired?.recovered){
         response.text=repaired.text;
-        const repairUsage=normalizeUsage(repaired.usage);if(repairUsage)flowEngine.recordUsage(repairUsage,usageOwner);
+        const repairUsage=normalizeUsage(repaired.usage);if(repairUsage)recordRunUsage(repairUsage,'answer-visual-repair');
       }
     }
     if (response.usage) {
-      flowEngine.recordUsage({
+      recordRunUsage({
         inputTokens: response.usage.promptTokenCount ?? 0,
         outputTokens: (response.usage.candidatesTokenCount ?? 0) + (response.usage.thoughtsTokenCount ?? 0),
-      },usageOwner);
+      },'answer');
     }
     let marketQuote = response.quote || null;
     if (!marketQuote && !response.aborted && isStockPriceIntent(prompt) && (response.usedGoogleSearch || response.sources.length)) {

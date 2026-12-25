@@ -127,7 +127,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   let endMedia: (() => void) | null = null;
   const dir = app.getPath('userData');
   const {store,memory,history,usage,capture:ownerAt,requireLease,storageStatus,clearCache}=createEngineOwnerState(opts.owner,path.join(dir,'flow-device-config-v2.json'));
-  const recordUsageFor=(u:any,lease:any)=>{try{return usage.add(u,lease);}catch{debugLog('private-usage-unavailable',{});return false;}};
+  const recordUsageFor=(u:any,lease:any,identity?:{activityId:string,occurredAt:string})=>{try{return usage.add(u,lease,identity);}catch{debugLog('private-usage-unavailable',{});return false;}};
+  const voiceActivityIds=new WeakMap<object,{activityId:string,occurredAt:string}>();
   const trustedFrame=(e:any)=>!!(opts.owner?.isTrustedFrame(e)||(settings&&!settings.isDestroyed()&&e.sender===settings.webContents&&e.senderFrame===settings.webContents.mainFrame));
   const privateLease=(e:any,revision:unknown)=>{if(!trustedFrame(e))throw Error('Not allowed.');const lease=requireLease();if(revision!==lease.epoch)throw Error('Private storage session changed.');return lease;};
   const handlePrivate=(channel:string,fn:(lease:any,...args:any[])=>any)=>ipcMain.handle(channel,async(e,revision,...args)=>{const lease=privateLease(e,revision);const result=await fn(lease,...args);requireLease(lease);return result;});
@@ -424,7 +425,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     },
     log: debugLog,
     now: Date.now,
-    recordUsage: (u:any,lease:any)=>recordUsageFor(u,lease),
+    recordUsage: (u:any,lease:any,identity?:{activityId:string,occurredAt:string})=>recordUsageFor(u,lease,identity),
     cue: (kind: string) => {
       if (store.get().app.soundCues) mic.cue(kind);
     },
@@ -809,7 +810,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
         const system = cleanupSystemFor(store.get(), undefined, undefined, active.stt.interim ? '' : active.stt.finals.trim());
         const r = await active.stt.finish(system ? { cleanup: { system } } : {});
         if (active.owner !== account) return { ok: false, error: SIGN_IN_MSG };
-        try { recordUsageFor({audioSeconds:r.audioSeconds,dictations:1},active.lease); } catch { debugLog('usage-write-error', {}); }
+        try { let receipt=voiceActivityIds.get(active);if(!receipt){receipt={activityId:randomUUID(),occurredAt:new Date().toISOString()};voiceActivityIds.set(active,receipt);}recordUsageFor({audioSeconds:r.audioSeconds,dictations:1},active.lease,receipt); } catch { debugLog('usage-write-error', {}); }
         debugLog('chat-voice-stt', {
           ms: Date.now() - stoppedAt,
           finalizeMs: r.finalizeMs,
@@ -950,7 +951,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     resetSession,
     refreshOwner:()=>{if(ownerAt())watcher.start();else watcher.reset();overlay.refreshPending();},
     isSignedIn: signedIn,
-    recordUsage: (u:any,lease:any)=>recordUsageFor(u,lease),
+    recordUsage: (u:any,lease:any,identity?:{activityId:string,occurredAt:string})=>recordUsageFor(u,lease,identity),
     getUsageSummary: () => {
       const lease=requireLease();const {month,totals}=usage.current(lease);
       return {

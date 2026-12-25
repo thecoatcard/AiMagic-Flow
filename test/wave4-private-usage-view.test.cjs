@@ -10,3 +10,10 @@ test('actual main usage handlers deny stale or foreign revisions before any read
  const pending=handlers['usage:summary'](trusted,{ownerRevision:a.epoch});assert.equal(calls,1);engineOwnerSession.revoke();owner={...owner,accountId:'B'};engineOwnerSession.sync();release(summary);assert.equal((await pending).ok,false);
 });
 function requireFromMain(){return path=>path==='./flow-private-usage-view'?require('../flow-private-usage-view'):require(path);}
+
+test('actual main run activity IDs are stable per trusted attempt and distinct per completed stage; stale owner no write',()=>{
+ const main=fs.readFileSync(require.resolve('../main.js'),'utf8'),start=main.indexOf('const usageActivityIdentities=new Map()'),end=main.indexOf('const runCurrent=',start);assert.ok(start>0&&end>start);
+ const calls=[],host={attemptId:'trusted-attempt'},usageOwner={},engineOwnerSession={isCurrent:()=>true},flowEngine={recordUsage:(...args)=>{calls.push(args);return true;}};
+ const record=Function('host','usageOwner','engineOwnerSession','flowEngine','require',main.slice(start,end)+'\nreturn recordRunUsage;')(host,usageOwner,engineOwnerSession,flowEngine,require);
+ record({inputTokens:7},'answer');record({inputTokens:7},'answer');record({inputTokens:2},'artifact-pdf');assert.equal(calls[0][2],calls[1][2]);assert.notEqual(calls[0][2].activityId,calls[2][2].activityId);assert.equal(calls[0][1],usageOwner);engineOwnerSession.isCurrent=()=>false;assert.equal(record({inputTokens:100},'late'),false);assert.equal(calls.length,3);
+});
