@@ -15,7 +15,7 @@ if(!process.versions.electron){
   let external=0;session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,cb)=>{external++;cb({cancel:true});});
   const root=path.resolve(__dirname,'..'),win=new BrowserWindow({show:false,width:1100,height:800,useContentSize:true,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
   let appsEnabled=true,voiceEnds=0,voiceStarts=0,autoStatusCalls=0,gateDelay=0;
-  const requests=[];
+  const requests=[];let cachedPreview=null,previewCount=0;
   const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
   const auth={authenticated:true,phase:'authenticated',email:'wave2@example.invalid',user:{accountId:'fixture-wave2'},privateStorageRevision:1,baseUrl:'https://fixture.invalid',baseUrl:'https://fixture.invalid'};
   for(const [ch,fn] of Object.entries({
@@ -28,12 +28,14 @@ if(!process.versions.electron){
    'approval:pending':()=>({ok:true,items:[]}),
    'dictation:status':()=>({state:'hidden'}),
    'tasks:list':()=>({ok:true,items:[]}),
-   'tasks:preview':(p)=>p.instruction.toLowerCase().includes('unsupported')?{ok:false,error:'Not supported yet'}:{ok:true,preview:{id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),title:'Job check',instruction:p.instruction,timezone:p.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:'2026-12-25T14:30:00.000Z'}},
+   'tasks:capabilities':()=>require('./support/g4-task-catalog.cjs').catalog(),
+   'tasks:verify-preview':p=>p.ownerRevision===protectedGui.owner.revision()&&p.previewId===cachedPreview?.id&&p.previewDigest===cachedPreview?.digest?{ok:true,preview:cachedPreview}:{ok:false},
+   'tasks:preview':(p)=>p.instruction.toLowerCase().includes('unsupported')?{ok:false,error:'Not supported yet'}:{ok:true,preview:{id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),title:'Job check',instruction:p.instruction,timezone:p.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:new Date(Date.now()+3600000).toISOString()}},
    'voice:start':(requested,history,ownerRevision)=>{assert.equal(requested,undefined,'legacy unowned chat must not be sent to voice');assert.equal(history,undefined,'legacy context must not escape to voice');assert.equal(ownerRevision,protectedGui.owner.revision());voiceStarts++;const id=requested||require('node:crypto').randomUUID();win.webContents.send('voice:event',{type:'state',state:'listening',chatId:'v-'+voiceStarts,conversationId:id,muted:false,busy:false});return {ok:true,chatId:'v-'+voiceStarts,conversationId:id};},
    'voice:end':()=>{voiceEnds++;win.webContents.send('voice:event',{type:'state',state:'idle',chatId:'v-'+voiceStarts,muted:false,busy:false});return {ok:true};},
   }))ipcMain.handle(ch,(_e,...args)=>fn(...args));
   const protectedGui=require('./support/wave2-protected-gui.cjs').installProtectedGui({ipcMain,win,getStatus:()=>auth});
-  ipcMain.on('chat:start',(_e,req)=>requests.push(req));ipcMain.on('chat:stop',()=>{});
+  ipcMain.on('chat:start',(e,wire)=>{const req=protectedGui.accept(e,wire);if(require('../flow-schedule-intent').classifyScheduleIntent(req.prompt).kind==='not_schedule'){requests.push(req);return;}previewCount++;if(req.prompt.includes('unsupported')){protectedGui.send(req.requestId,'chat:done','This task is not supported for scheduling. Nothing was scheduled.');return;}cachedPreview={id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),title:'Job check',instruction:req.prompt,timezone:'Asia/Kolkata',schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:new Date(Date.now()+3600000).toISOString()};protectedGui.send(req.requestId,'chat:task-preview',cachedPreview);protectedGui.send(req.requestId,'chat:done','Review schedule. Nothing was scheduled.');});ipcMain.on('chat:stop',()=>{});
   const run=code=>win.webContents.executeJavaScript(code);
   const wait=async code=>{const end=Date.now()+6000;while(!await run(code)){assert.ok(Date.now()<end,code);await delay(20);}};
   await win.loadFile(path.join(root,'index.html'));
@@ -70,7 +72,8 @@ if(!process.versions.electron){
   assert.match(notice,/legacy or unowned.*cannot be shared/i);
 
   // 4. Bug G+K: voice-task-preview keeps Live Voice alive; manual navigation ends it.
-  await run("window.FlowTasks.openDraft('Check my job application emails every day at 8 PM',{source:'voice-task-preview',ownerRevision:acctSession.privateStorageRevision})");
+  cachedPreview={id:'voice-preview',digest:'b'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),title:'Job check',instruction:'Check my job application emails every day at 8 PM',timezone:'Asia/Kolkata',schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:new Date(Date.now()+3600000).toISOString()};
+  await run("window.FlowTasks.openPreview({id:'voice-preview',digest:'"+cachedPreview.digest+"'},{source:'voice-task-preview',ownerRevision:acctSession.privateStorageRevision,guard:()=>true})");
   await wait("pageIsActive('tasks')&&document.getElementById('tasks-preview').checkVisibility()");
   assert.equal(voiceEnds,0,'voice-task-preview must not end Live Voice');
   assert.equal(await run("liveVoiceState"),'listening');
@@ -78,16 +81,24 @@ if(!process.versions.electron){
   await wait("liveVoiceState==='idle'");
   assert.equal(voiceEnds,1,'manual nav away from chat must end Live Voice');
 
-  // 5. Bug K: rejected tasks preview preserves composer draft; accepted preview clears it.
+  // 5. Bug K: explicitly sent rejected schedule retains its original protected input; accepted schedule needs explicit review and cannot overwrite a Tasks draft.
   // Leave the deliberately unowned legacy voice fixture and start a normal current-owner chat.
   await run("startNewChat()");
   await run("(()=>{const i=document.getElementById('aiMagic-chat-input');i.value='Check unsupported action every day at 8 PM';i.dispatchEvent(new Event('input'));chatSend();})()");
-  await wait("pageIsActive('tasks')&&document.getElementById('tasks-status').textContent.includes('Not supported yet')");
-  assert.equal(await run("document.getElementById('aiMagic-chat-input').value"),'Check unsupported action every day at 8 PM');
-  await run("navigateToPage('chat')");
+  await wait("!chatStreaming&&chatHistory.some(m=>m.text.includes('not supported for scheduling'))");
+  assert.equal(await run("chatHistory[0].text"),'Check unsupported action every day at 8 PM');
+  assert.equal(await run("pageIsActive('chat')"),true);assert.equal(await run("document.querySelector('.flow-schedule-review')"),null);
+  await run("startNewChat();navigateToPage('chat')");
   await run("(()=>{const i=document.getElementById('aiMagic-chat-input');i.value='Check my job application emails every day at 8 PM';i.dispatchEvent(new Event('input'));chatSend();})()");
+  await wait("!chatStreaming&&!!document.querySelector('.flow-schedule-review')");
+  assert.equal(await run("pageIsActive('chat')"),true);
+  // The earlier Tasks preview/draft must not be silently replaced.
+  await run("document.querySelector('.flow-schedule-review').click()");
+  await wait("document.querySelector('.flow-schedule-review').nextElementSibling.textContent.includes('occupied')");
+  assert.equal(await run("pageIsActive('chat')"),true);
+  await run("document.getElementById('tasks-cancel').click();const d=document.getElementById('tasks-instruction');d.value='';d.dispatchEvent(new Event('input'));document.querySelector('.flow-schedule-review').click()");
   await wait("pageIsActive('tasks')&&document.getElementById('tasks-preview').checkVisibility()");
-  await wait("document.getElementById('aiMagic-chat-input').value===''");
+  await wait("document.getElementById('aiMagic-chat-input').value===''");assert.equal(previewCount,2);
 
   assert.equal(requests.length,0,'schedule previews must not start ordinary chat generation');
   assert.equal(external,0);

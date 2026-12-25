@@ -39,11 +39,11 @@ if (!process.versions.electron) {
     const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
     const calls=[],tasks=[],runs=[],deleted=[];
     const preview={title:'Job application email check',instruction:'Check my job application emails every day at 8 PM',timezone:'Asia/Kolkata',
-      schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:'2026-12-24T14:30:00.000Z',warnings:['Only read-only checks are permitted.']};
+      schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:new Date(Date.now()+3600000).toISOString(),warnings:['Only read-only checks are permitted.']};
     const subjectScope={kind:'cloud_read',app:'gmail',operation:'check_gmail_metadata',filter:'subject',value:'QA Report',query:'newer_than:1d subject:"QA Report"',limit:25};
     const senderScope={kind:'cloud_read',app:'gmail',operation:'check_gmail_metadata',filter:'sender',value:'tester@example.invalid',query:'newer_than:1d from:"tester@example.invalid"',limit:25};
     const newsScope={kind:'cloud_read',app:'web',operation:'public_topic_news',topic:'Java release',period:'today_utc',limit:6};
-    let offline=false,delayPreview=null,archiveSupported=true;
+    let offline=false,delayPreview=null,archiveSupported=true,cachedPreview=null;
     function fixturePreview(p){
       assert.equal(p.ownerRevision,protectedGui.owner.revision());const next={...preview,id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),instruction:p.instruction,timezone:p.timezone};
       if(p.instruction.includes('QA Report'))Object.assign(next,{title:'Check Gmail by subject',scope:subjectScope,warnings:[]});
@@ -58,6 +58,8 @@ if (!process.versions.electron) {
       'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
       'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false,expiresAt:null}),'approval:pending':()=>({ok:true,items:[]}),
       'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>offline?{ok:false,error:'Tasks temporarily unavailable'}:{ok:true,items:tasks,...(archiveSupported&&{deletedItems:deleted})},
+      'tasks:capabilities':()=>require('./support/g4-task-catalog.cjs').catalog(),
+      'tasks:verify-preview':p=>p.ownerRevision===protectedGui.owner.revision()&&p.previewId===cachedPreview?.id&&p.previewDigest===cachedPreview?.digest?{ok:true,preview:cachedPreview}:{ok:false},
       'tasks:preview':async p=>{if(delayPreview)await delayPreview;return offline?{ok:false,error:'Tasks temporarily unavailable'}:fixturePreview(p);},
       'tasks:create':p=>{assert.equal(p.confirmed,true);assert.ok(p.clientRequestId);assert.equal(p.previewId,'preview-fixture');assert.equal(p.previewDigest,'a'.repeat(64));assert.equal(p.ownerRevision,protectedGui.owner.revision());tasks.push({...preview,id:'task-1',status:'active',unreadCount:0});return {ok:true,item:tasks[0]};},
       'tasks:pause':p=>{assert.equal(p.id,'task-1');tasks[0].status='paused';return {ok:true,item:tasks[0]};},
@@ -79,7 +81,7 @@ if (!process.versions.electron) {
       await delay(270);const pending=new Promise(resolve=>win.webContents.once('paint',(_e,_dirty,img)=>resolve(img)));win.webContents.invalidate();
       const img=await Promise.race([pending,delay(1200).then(()=>win.webContents.capturePage())]);assert.ok(!img.isEmpty());fs.writeFileSync(path.join(resolved,name+'.png'),img.toPNG());
     };
-    let normalChat=0;ipcMain.on('chat:start',()=>{normalChat++});
+    let normalChat=0;ipcMain.on('chat:start',(e,wire)=>{const req=protectedGui.accept(e,wire),intent=require('../flow-schedule-intent').classifyScheduleIntent(req.prompt);if(intent.kind==='not_schedule'){normalChat++;return;}const result=fixturePreview({instruction:require('../flow-schedule-intent').scheduleText(req.prompt),timezone:'Asia/Kolkata',ownerRevision:protectedGui.owner.revision()});if(result.ok){cachedPreview=result.preview;protectedGui.send(req.requestId,'chat:task-preview',cachedPreview);}protectedGui.send(req.requestId,'chat:done',result.ok?'Review the proposed schedule. Nothing was scheduled.':result.error);});
     await win.loadFile(path.join(root,'index.html'));
     await waitFor(()=>historyReady&&privateHistoryReadable&&document.getElementById('aiMagic-chat-input').checkVisibility()&&!document.getElementById('auth-gate').checkVisibility());
     await waitFor(()=>!document.getElementById('tasks-instruction').disabled);
@@ -89,6 +91,7 @@ if (!process.versions.electron) {
     await waitFor(()=>document.getElementById('tasks-preview').checkVisibility());
     assert.equal(calls.filter(x=>x.ch==='tasks:create').length,0);
     await shot('preview-dark');
+    await waitFor(()=>document.getElementById('tasks-catalog').textContent.includes('Gmail'));
     await run(()=>document.getElementById('tasks-cancel').click());
     await waitFor(()=>document.getElementById('tasks-preview').hidden);
     assert.equal(calls.filter(x=>x.ch==='tasks:create').length,0);
@@ -97,12 +100,18 @@ if (!process.versions.electron) {
     await run(()=>{const i=document.getElementById('tasks-instruction');i.value='changed request';i.dispatchEvent(new Event('input'));});
     assert.ok(await run(()=>document.getElementById('tasks-preview').hidden&&document.getElementById('tasks-confirm').disabled));
     assert.equal(calls.filter(x=>x.ch==='tasks:create').length,0);
-    await run(()=>{document.querySelector('[data-page="chat"]').click();const input=document.getElementById('aiMagic-chat-input');input.value='Every day at 10 PM, check my job application emails and give me a summary.';input.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click()});
+    await run(()=>{const d=document.getElementById('tasks-instruction');d.value='';d.dispatchEvent(new Event('input'));document.querySelector('[data-page="chat"]').click();startNewChat();const input=document.getElementById('aiMagic-chat-input');input.value='Every day at 10 PM, check my job application emails and give me a summary.';input.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click()});
+    await waitFor(()=>!chatStreaming&&!!document.querySelector('.flow-schedule-review'));
+    assert.ok(await run(()=>pageIsActive('chat')));assert.equal(calls.filter(x=>x.ch==='tasks:create').length,0);
+    await run(()=>document.querySelector('.flow-schedule-review').click());
     await waitFor(()=>document.getElementById('tasks-preview').checkVisibility());
     assert.equal(normalChat,0);assert.equal(calls.filter(x=>x.ch==='tasks:create').length,0);
     await run(()=>document.getElementById('tasks-cancel').click());
     // New generic capabilities must disclose the exact scope before any mutation.
-    await run(()=>{document.querySelector('[data-page="chat"]').click();const input=document.getElementById('aiMagic-chat-input');input.value='Every day at 10 PM, check my Gmail for subject "QA Report" and give me a summary.';input.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click()});
+    await run(()=>{const d=document.getElementById('tasks-instruction');d.value='';d.dispatchEvent(new Event('input'));document.querySelector('[data-page="chat"]').click();startNewChat();const input=document.getElementById('aiMagic-chat-input');input.value='Every day at 10 PM, check my Gmail for subject "QA Report" and give me a summary.';input.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click()});
+    await waitFor(()=>!chatStreaming&&!!document.querySelector('.flow-schedule-review'));
+    assert.ok(await run(()=>pageIsActive('chat')));assert.equal(calls.filter(x=>x.ch==='tasks:create').length,0);
+    await run(()=>document.querySelector('.flow-schedule-review').click());
     await waitFor(()=>document.getElementById('tasks-preview').checkVisibility());
     assert.ok(await run(()=>{const t=document.getElementById('tasks-preview-detail').textContent;return t.includes('Subject filter')&&t.includes('QA Report')&&t.includes('newer_than:1d subject:"QA Report"')&&t.includes('25 per run')&&t.includes('never sends, modifies or reads email bodies')&&t.includes('Timezone')}));
     await run(()=>document.getElementById('tasks-cancel').click());
@@ -110,7 +119,10 @@ if (!process.versions.electron) {
     await waitFor(()=>document.getElementById('tasks-preview').checkVisibility());
     assert.ok(await run(()=>{const t=document.getElementById('tasks-preview-detail').textContent;return t.includes('Sender filter')&&t.includes('tester@example.invalid')&&t.includes('newer_than:1d from:')&&t.includes('read only')}));
     await run(()=>document.getElementById('tasks-cancel').click());
-    await run(()=>{document.querySelector('[data-page="chat"]').click();const input=document.getElementById('aiMagic-chat-input');input.value='Find public news about Java release every day at 8 PM';input.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click()});
+    await run(()=>{const d=document.getElementById('tasks-instruction');d.value='';d.dispatchEvent(new Event('input'));document.querySelector('[data-page="chat"]').click();startNewChat();const input=document.getElementById('aiMagic-chat-input');input.value='Find public news about Java release every day at 8 PM';input.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click()});
+    await waitFor(()=>!chatStreaming&&!!document.querySelector('.flow-schedule-review'));
+    assert.ok(await run(()=>pageIsActive('chat')));assert.equal(calls.filter(x=>x.ch==='tasks:create').length,0);
+    await run(()=>document.querySelector('.flow-schedule-review').click());
     await waitFor(()=>document.getElementById('tasks-preview').checkVisibility());
     assert.ok(await run(()=>{const t=document.getElementById('tasks-preview-detail').textContent;return t.includes('Public topic')&&t.includes('Java release')&&t.includes('Today (UTC)')&&t.includes('6 per run')&&t.includes('sent to the news provider')&&t.includes('no article browsing')}));
     await run(()=>document.getElementById('tasks-cancel').click());
@@ -130,7 +142,10 @@ if (!process.versions.electron) {
     await waitFor(()=>document.getElementById('tasks-list').textContent.includes('Stored unknown operation'));
     assert.ok(await run(()=>{const cards=[...document.querySelectorAll('.tasks-card')],subject=cards.find(c=>c.textContent.includes('Stored subject check')),topic=cards.find(c=>c.textContent.includes('Stored topic check')),unknown=cards.find(c=>c.textContent.includes('Stored unknown operation'));return subject.textContent.includes('QA Report')&&topic.textContent.includes('Java release')&&unknown.textContent.includes('scope could not be verified')&&[...unknown.querySelectorAll('button')].find(b=>b.textContent==='Resume').disabled&&[...unknown.querySelectorAll('button')].find(b=>b.textContent==='Delete').disabled===false}));
     tasks.splice(0,tasks.length);await run(()=>document.getElementById('tasks-refresh').click());await waitFor(()=>document.getElementById('tasks-list').textContent.includes('No scheduled tasks yet'));
-    await run(()=>{document.querySelector('[data-page="chat"]').click();const input=document.getElementById('aiMagic-chat-input');input.value='/task Check my job application emails every day at 8 PM';input.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click()});
+    await run(()=>{const d=document.getElementById('tasks-instruction');d.value='';d.dispatchEvent(new Event('input'));document.querySelector('[data-page="chat"]').click();startNewChat();const input=document.getElementById('aiMagic-chat-input');input.value='/task Check my job application emails every day at 8 PM';input.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click()});
+    await waitFor(()=>!chatStreaming&&!!document.querySelector('.flow-schedule-review'));
+    assert.ok(await run(()=>pageIsActive('chat')));assert.equal(calls.filter(x=>x.ch==='tasks:create').length,0);
+    await run(()=>document.querySelector('.flow-schedule-review').click());
     await waitFor(()=>document.getElementById('tasks-preview').checkVisibility());
     assert.equal(normalChat,0);
     await run(()=>{document.getElementById('tasks-confirm').click();document.getElementById('tasks-confirm').click();});

@@ -20,7 +20,7 @@ if(!process.versions.electron){
   const root=path.resolve(__dirname,'..'),w=new BrowserWindow({show:false,width:900,height:700,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,backgroundThrottling:false}});
   const user=(email)=>({authenticated:true,phase:'authenticated',email,user:{accountId:'fixture-'+email.split('@')[0]},privateStorageRevision:1,baseUrl:'https://gateway.example.invalid'});
   let account=user('first@example.invalid'),callId='',conversationId='',serial=0;
-  const requestedIds=[],requestedHistory=[];let taskPreviewCalls=0,taskCreateCalls=0;
+  const requestedIds=[],requestedHistory=[];let taskPreviewCalls=0,taskCreateCalls=0,taskVerifyCalls=0,verifiedPreview=null;
   const card={id:'a1b2c3d4-e5f6-47ab-88ab-0123456789ab',name:'voice-fixture.pdf',format:'pdf',bytes:1024,expiresAt:Date.now()+60000};
   const send=e=>protectedGui.sendVoice(e);
   const state=(s)=>send({type:'state',state:s,chatId:callId,conversationId,muted:false,busy:false});
@@ -30,7 +30,7 @@ if(!process.versions.electron){
    'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
    'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,enabled:false,available:true}),
    'dictation:status':()=>({state:'hidden'}),'voice:start':(requested,history)=>{requestedIds.push(requested??null);requestedHistory.push(history??null);callId='voice-test-'+(++serial);const result=protectedGui.voiceStart(callId,requested);conversationId=result.conversationId;state('listening');return result},
-   'tasks:preview':()=>{taskPreviewCalls++;return {ok:false,error:'Unexpected duplicate request'};},'tasks:create':()=>{taskCreateCalls++;return {ok:false,error:'No approval supplied'};},
+   'tasks:verify-preview':p=>{taskVerifyCalls++;return p.ownerRevision===protectedGui.owner.revision()&&p.previewId===verifiedPreview?.id&&p.previewDigest===verifiedPreview?.digest?{ok:true,preview:verifiedPreview}:{ok:false};},'tasks:preview':()=>{taskPreviewCalls++;return {ok:false,error:'Unexpected duplicate request'};},'tasks:create':()=>{taskCreateCalls++;return {ok:false,error:'No approval supplied'};},
    'chat:file-info':id=>account.email==='first@example.invalid'&&id===card.id?card:null,
    'voice:end':()=>{state('idle');return{ok:true}},'voice:mute':()=>({ok:true}),
   };
@@ -159,10 +159,13 @@ if(!process.versions.electron){
   send({type:'workflow-start',chatId:callId,id:scheduleRequest,entryId:'11',turnId:'1:11',text:schedulePrompt});
   await wait("pendingChat?.voiceWorkflow==="+JSON.stringify(scheduleRequest));
   const preview={id:'voice-preview-fixture',digest:'b'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),title:'Job check',instruction:schedulePrompt,timezone:'Asia/Kolkata',schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:new Date(Date.now()+3600000).toISOString(),warnings:[]};
-  send({type:'workflow-event',chatId:callId,id:scheduleRequest,channel:'chat:task-preview',value:preview});
+  verifiedPreview=preview;send({type:'workflow-event',chatId:callId,id:scheduleRequest,channel:'chat:task-preview',value:preview});
   await delay(40);assert.equal(await run("pageIsActive('tasks')"),false);assert.equal(taskPreviewCalls,0);assert.equal(taskCreateCalls,0);
   send({type:'workflow-event',chatId:callId,id:scheduleRequest,channel:'chat:done',value:'Review schedule. Nothing was scheduled.'});
-  await wait("pageIsActive('tasks')&&document.getElementById('tasks-preview').checkVisibility()");
+  await wait("!chatStreaming&&!!document.querySelector('.flow-schedule-review')");
+  assert.equal(await run("pageIsActive('chat')"),true);assert.equal(taskVerifyCalls,0);
+  await run("document.querySelector('.flow-schedule-review').click()");
+  await wait("pageIsActive('tasks')&&document.getElementById('tasks-preview').checkVisibility()");assert.equal(taskVerifyCalls,1);
   assert.equal(taskPreviewCalls,0);assert.equal(taskCreateCalls,0);assert.equal(await run('liveVoiceState'),'listening');
   assert.deepEqual(protectedGui.read(scheduleChat).messages.at(-1).schedulePreview,preview);
   await run("navigateToPage('chat')");await run("document.getElementById('voice-end').click()");await wait("liveVoiceState==='idle'");

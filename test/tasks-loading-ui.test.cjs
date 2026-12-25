@@ -26,13 +26,14 @@ if(!process.versions.electron) {
       'approval:auto-status':()=>({ok:true,available:true,enabled:false,expiresAt:null}),'dictation:status':()=>({state:'hidden'})};
     for(const [ch,fn] of Object.entries(handlers))ipcMain.handle(ch,fn);
     let mode='delayed',release,previewCalls=0,listCalls=0,writes=0,rejectedConfirms=0;
-    const reordered='Every day at 8 PM, check my job application emails.',displayedRun='2026-12-25T14:30:00.000Z';
+    const reordered='Every day at 8 PM, check my job application emails.',displayedRun=new Date(Date.now()+3600000).toISOString();
     const json=data=>({ok:true,status:200,json:async()=>data});
     const {createScheduledTasks}=require('../scheduled-tasks-device');
     const lease={accountId:syntheticSession.account,installationId:syntheticSession.installationId,issuer:syntheticSession.baseUrl,epoch:1,signal:new AbortController().signal};
     const service=createScheduledTasks({getSession:()=>syntheticSession,isCurrent:g=>g===1,getOwnerLease:()=>lease,isOwnerCurrent:l=>l===lease,isDeviceEnabled:()=>false,getWindow:()=>win,
       confirmReminder:async()=>false,requestTimeoutMs:900,fetchImpl:async(url,req)=>{
         assert.equal(req.headers.Authorization,'Bearer fixture-token');
+        if(url.endsWith('/capabilities'))return json(require('./support/g4-task-catalog.cjs').catalog());
         if(url.endsWith('/preview')) {previewCalls++;const body=JSON.parse(req.body);assert.equal(body.instruction,previewCalls===1?'Check my job application emails every day at 8 PM':reordered);
           assert.notEqual(body.timezone,'Asia/Calcutta');return json({ok:true,preview:{id:'receipt-'+previewCalls,digest:String(previewCalls).repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),title:'Email check',instruction:body.instruction,timezone:body.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:displayedRun}});}
         if(req.method==='POST'&&url.endsWith('/v1/flow/tasks')){
@@ -75,7 +76,7 @@ if(!process.versions.electron) {
     await wait(()=>document.getElementById('tasks-preview').checkVisibility()&&document.getElementById('tasks-preview-detail').textContent.includes('Every day at 8 PM'));
     assert.equal(previewCalls,2);assert.equal(rejectedConfirms,0);
     await run(()=>document.getElementById('tasks-confirm').click());
-    await wait(()=>document.getElementById('tasks-status').textContent.includes('next run time changed')&&document.getElementById('tasks-preview').hidden);
+    await wait(()=>document.getElementById('tasks-status').textContent.includes('The preview expired or the next run changed. Preview the schedule again.')&&document.getElementById('tasks-preview').hidden);
     assert.equal(rejectedConfirms,1);assert.equal(writes,0);
     mode='hung';await run(()=>document.getElementById('tasks-refresh').click());
     await wait(()=>document.getElementById('tasks-status').textContent.includes('timed out')&&!document.getElementById('tasks-refresh').disabled);
