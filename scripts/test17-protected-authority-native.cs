@@ -8,6 +8,9 @@ using System.Security.Principal;
 public static class Test17AuthorityNative {
  [StructLayout(LayoutKind.Sequential)] private struct SA { public int Length; public IntPtr Security; [MarshalAs(UnmanagedType.Bool)] public bool Inherit; }
  [StructLayout(LayoutKind.Sequential)] private struct Mapping { public uint Read,Write,Execute,All; }
+ [StructLayout(LayoutKind.Sequential)] private struct FT { public uint Low,High; }
+ [StructLayout(LayoutKind.Sequential)] private struct FileInfo { public uint Attributes; public FT Creation,Access,Write; public uint Volume,SizeHigh,SizeLow,Links,IndexHigh,IndexLow; }
+ [DllImport("kernel32.dll",SetLastError=true)] private static extern bool GetFileInformationByHandle(IntPtr file,out FileInfo info);
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern uint GetFileAttributesW(string path);
  [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string text,uint version,out IntPtr sd,IntPtr size);
  [DllImport("kernel32.dll",SetLastError=true)] private static extern IntPtr LocalFree(IntPtr h);
@@ -32,6 +35,12 @@ public static class Test17AuthorityNative {
   if(!Path.IsPathRooted(p)||Path.GetFullPath(p)!=p)throw new InvalidOperationException("Noncanonical path");
   string at=Path.GetPathRoot(p);
   foreach(string piece in p.Substring(at.Length).Split(new char[]{'\\'},StringSplitOptions.RemoveEmptyEntries)){at=Path.Combine(at,piece);uint f=GetFileAttributesW(at);if(f==0xffffffff||(f&0x400)!=0)throw new InvalidOperationException("Missing or reparse path");}
+ }
+ public static void AssertEmptyOrdinaryFile(string p){
+  AssertOrdinaryPath(p);
+  IntPtr h=CreateFileW(p,0x80,7,IntPtr.Zero,3,0x00200000,IntPtr.Zero);
+  WinStage(h!=Invalid,"empty-file-open");
+  try{FileInfo f;WinStage(GetFileInformationByHandle(h,out f),"empty-file-info");if((f.Attributes&0x410)!=0||f.SizeHigh!=0||f.SizeLow!=0||f.Links!=1)throw new InvalidOperationException("Test17 expected ordinary single-link empty file");}finally{CloseHandle(h);}
  }
  public static void NewDirectory(string p,string s){
   SA a=Security(s);try{Win(CreateDirectoryW(p,ref a));}finally{LocalFree(a.Security);}

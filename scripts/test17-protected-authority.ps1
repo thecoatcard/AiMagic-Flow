@@ -2,7 +2,7 @@
 # Independently verify exact script bytes before the owner manually approves UAC.
 [CmdletBinding()]
 param(
- [Parameter(Mandatory=$true)][ValidateSet('Inspect','Provision','VerifyDisabled','CleanupDisabled')][string]$Mode,
+ [Parameter(Mandatory=$true)][ValidateSet('Inspect','Provision','ResumeEmpty','VerifyEmptyPartial','VerifyDisabled','CleanupDisabled')][string]$Mode,
  [Parameter(Mandatory=$true)][ValidatePattern('^S-1-(?:[0-9]+-)+[0-9]+$')][string]$OwnerSid,
  [Parameter(Mandatory=$true)][string]$SourceDir,
  [string]$CleanupConfirmation=''
@@ -21,16 +21,17 @@ $ProfileNamespace='AiMagicFlow-Test17'
 $Node='C:\Program Files\nodejs\node.exe'
 $NodeSha='BA4E6D110E8C1592A1ECD390F6B05F3DA124B13871A5BE62B341A07A853C6C32'
 $NodeCertSha='5C6F2342B18CA97D20DCA08A4E62DE9503C386CA370F7B425CE6B0373317D683'
-$NativeSha='3F6C7FF8D449FA685DA4D44E0C0801F7F853DEB3434C0146F2B3A56E23B3EB39'
+$NativeSha='8170C9EDFE84AAA3C72D208E1174AD5DC5ED3763D145946F95DA0C173BF47656'
 $KeyScriptSha='8CED35348F4262FA29E8E6FFD5FC25A42F4D3797C32C752771409D3B4F9BD8B7'
 $AnchorFile=$TrustRoot+'\anchor.json'
 $PrivateKeyFile=$PrivateRoot+'\local-signing-key.pkcs8'
 $KeyScriptFile=$PrivateRoot+'\key-init.cjs'
+$RetainedTemp='C:\Program Files\AiMagicFlow-Test17-Bootstrap-ecd8b37e342a4f8ab2ca3832e433ed97'
 if(-not [Environment]::Is64BitProcess -or -not [Environment]::Is64BitOperatingSystem){throw '64-bit Windows authority required'}
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 if($identity.User.Value -cne $OwnerSid){throw 'Actual Windows SID does not match approved owner'}
 $admin=([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if(($Mode -in @('Provision','CleanupDisabled')) -ne $admin){throw 'Manual owner elevation required only for explicit administrative mode'}
+if(($Mode -in @('Provision','ResumeEmpty','CleanupDisabled')) -ne $admin){throw 'Manual owner elevation required only for explicit administrative mode'}
 if($Mode -eq 'CleanupDisabled' -and $CleanupConfirmation -cne 'Remove disabled Test17 trust only'){throw 'Separate explicit cleanup confirmation required'}
 if([Environment]::GetFolderPath('CommonApplicationData') -cne 'C:\ProgramData' -or [Environment]::GetFolderPath('ProgramFiles') -cne 'C:\Program Files'){throw 'System roots differ from reviewed paths'}
 $ProfileRoot=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) $ProfileNamespace
@@ -79,7 +80,12 @@ function Assert-Node {
  if($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or (Sha $sig.SignerCertificate.RawData) -cne $NodeCertSha){throw 'Trusted Node publisher differs'}
 }
 function Assert-ProtectedAcl([string]$p,[bool]$private,[bool]$registry=$false){
- $acl=Get-Acl -LiteralPath $p
+ $acl=if($registry){
+  # Registry provider Get-Acl cannot resolve this exact existing key on
+  # Windows PowerShell 5. Explicit Registry64 query is the authority.
+  $rk=Registry-Open $false
+  try{if($PSVersionTable.PSVersion.Major -le 5){$rk.GetAccessControl([Security.AccessControl.AccessControlSections]'Owner,Group,Access')}else{[Microsoft.Win32.RegistryAclExtensions]::GetAccessControl($rk,[Security.AccessControl.AccessControlSections]'Owner,Group,Access')}}finally{$rk.Dispose()}
+ }else{Get-Acl -LiteralPath $p}
  $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
  if(-not $acl.AreAccessRulesProtected -or $owner -notin @('S-1-5-18','S-1-5-32-544')){throw 'Authority ACL owner/protection mismatch'}
  $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
@@ -137,8 +143,43 @@ function Assert-NewOrDisabledAcl {
  foreach($p in @($PrivateRoot,$PrivateKeyFile,$KeyScriptFile)){Assert-LimitedDenied $p $false $true}
  Assert-LimitedDenied $RegistryNative $true $false
 }
+function Assert-EmptyRegistry {
+ $key=Registry-Open $false
+ try{if($key.GetValueNames().Count -ne 0 -or $key.GetSubKeyNames().Count -ne 0){throw 'Partial registry is not exact empty state'}}finally{$key.Dispose()}
+}
+function Assert-EmptyPartialAdmin {
+ Assert-NoInstall;Assert-NewOrDisabledAcl
+ $publicNames=@(Get-ChildItem -LiteralPath $TrustRoot -Force | ForEach-Object {$_.Name})
+ $privateNames=@(Get-ChildItem -LiteralPath $PrivateRoot -Force | ForEach-Object {$_.Name})
+ if($publicNames.Count -ne 2 -or $publicNames -cnotcontains 'private' -or $publicNames -cnotcontains 'anchor.json' -or $privateNames.Count -ne 2 -or $privateNames -cnotcontains 'local-signing-key.pkcs8' -or $privateNames -cnotcontains 'key-init.cjs'){throw 'Partial directory names differ; no resume'}
+ foreach($p in @($AnchorFile,$PrivateKeyFile,$KeyScriptFile)){[Test17AuthorityNative]::AssertEmptyOrdinaryFile($p)}
+ Assert-EmptyRegistry
+ # Only metadata/ACL of the exact retained earlier compiler directory; no
+ # enumeration, content read, mutation or cleanup.
+ [Test17AuthorityNative]::AssertOrdinaryPath($RetainedTemp)
+ Assert-ProtectedAcl $RetainedTemp $true
+ Assert-LimitedDenied $RetainedTemp $false $true
+}
+function Assert-OrdinaryPartial {
+ Assert-NoInstall
+ foreach($p in @($TrustRoot,$AnchorFile)){[Test17AuthorityNative]::AssertOrdinaryPath($p)}
+ Assert-ProtectedAcl $TrustRoot $false;Assert-ProtectedAcl $AnchorFile $false;Assert-ProtectedAcl $RegistryPath $false $true
+ [Test17AuthorityNative]::AssertEmptyOrdinaryFile($AnchorFile)
+ Assert-EmptyRegistry
+ foreach($p in @($TrustRoot,$AnchorFile,$PrivateRoot,$PrivateKeyFile,$KeyScriptFile)){
+  foreach($mask in @(2,4,0x10,0x40,0x100,0x10000,0x40000,0x80000)){if([Test17AuthorityNative]::ProbeFile($p,$mask)){throw 'Ordinary owner can mutate protected authority'}}
+  if([Test17AuthorityNative]::ProbeFile($p,1) -ne ($p -in @($TrustRoot,$AnchorFile))){throw 'Ordinary owner private/public readability mismatch'}
+ }
+ foreach($mask in @(2,4,0x10000,0x40000,0x80000)){if([Test17AuthorityNative]::ProbeRegistry($RegistrySubkey,$mask)){throw 'Ordinary owner can mutate protected registry'}}
+ if(-not [Test17AuthorityNative]::ProbeRegistry($RegistrySubkey,0x20019)){throw 'Ordinary owner cannot query protected registry'}
+}
 Assert-ParentRights
 Assert-Node
+if($Mode -eq 'VerifyEmptyPartial'){
+ Assert-OrdinaryPartial
+ [PSCustomObject]@{state='partial-empty-visible';registryValueCount=0;publicAnchorBytes=0;verifiedOrdinaryOwner=$true;privateEmptyVerified=$false;installed=$false;productionActivation=$false}|ConvertTo-Json -Compress
+ return
+}
 if($Mode -eq 'Inspect'){
  Assert-NewScope
  Write-Output 'Exact isolated paths and GUID absent; ordinary owner cannot replace protected ancestors; trusted Node verified. No changes.'
@@ -171,23 +212,32 @@ if($Mode -eq 'CleanupDisabled'){
  Write-Output 'Disabled Test17 trust only removed. Existing app data and Test16 untouched.'
  return
 }
-# Provision only. New directories/files/registry are created with initial
-# protected security descriptors; failure never takes over or deletes unknown state.
-Assert-NewScope
+# Provision or narrowly resume the exact previously-created empty objects.
+# All elevated partial preconditions pass before any write, never overwrite
+# nonempty files/registry or mint after uncertain prior key generation.
+if($Mode -eq 'ResumeEmpty'){Assert-EmptyPartialAdmin}else{Assert-NewScope}
 $adminDir='O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
 $publicDir=$adminDir+"(A;OICI;0x1200A9;;;$OwnerSid)"
 $adminFile='O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)'
 $publicFile=$adminFile+"(A;;0x1200A9;;;$OwnerSid)"
 $registryAcl='O:BAG:BAD:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)'+"(A;CI;KR;;;$OwnerSid)"
+$stage='exact-preconditions'
 try{
- [Test17AuthorityNative]::NewDirectory($TrustRoot,$publicDir)
- [Test17AuthorityNative]::NewDirectory($PrivateRoot,$adminDir)
- [Test17AuthorityNative]::NewRegistryKey($RegistrySubkey,$registryAcl)
- [Test17AuthorityNative]::NewEmptyFile($AnchorFile,$publicFile)
- [Test17AuthorityNative]::NewEmptyFile($PrivateKeyFile,$adminFile)
- [Test17AuthorityNative]::NewEmptyFile($KeyScriptFile,$adminFile)
- Assert-NewOrDisabledAcl
+ if($Mode -eq 'Provision'){
+  $stage='atomic-create'
+  [Test17AuthorityNative]::NewDirectory($TrustRoot,$publicDir)
+  [Test17AuthorityNative]::NewDirectory($PrivateRoot,$adminDir)
+  [Test17AuthorityNative]::NewRegistryKey($RegistrySubkey,$registryAcl)
+  [Test17AuthorityNative]::NewEmptyFile($AnchorFile,$publicFile)
+  [Test17AuthorityNative]::NewEmptyFile($PrivateKeyFile,$adminFile)
+  [Test17AuthorityNative]::NewEmptyFile($KeyScriptFile,$adminFile)
+ }
+ $stage='protected-empty-precheck'
+ Assert-NewOrDisabledAcl;Assert-EmptyRegistry
+ foreach($p in @($AnchorFile,$PrivateKeyFile,$KeyScriptFile)){[Test17AuthorityNative]::AssertEmptyOrdinaryFile($p)}
+ $stage='protected-initializer-write'
  [IO.File]::WriteAllBytes($KeyScriptFile,$keyBytes)
+ $stage='disabled-registry-write'
  $key=Registry-Open $true
  try{
   $key.SetValue('Version',1,[Microsoft.Win32.RegistryValueKind]::DWord)
@@ -200,14 +250,17 @@ try{
   $key.SetValue('State','disabled',[Microsoft.Win32.RegistryValueKind]::String)
   $key.Flush()
  }finally{$key.Dispose()}
+ $stage='protected-key-initializer'
  Assert-Node
  if((Get-FileHash -LiteralPath $KeyScriptFile -Algorithm SHA256).Hash -cne $KeyScriptSha){throw 'Protected initializer changed'}
  $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$Node;$info.Arguments='"'+$KeyScriptFile+'" "'+$OwnerSid+'"';$info.WorkingDirectory=$TrustRoot;$info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
  $info.EnvironmentVariables.Clear();$info.EnvironmentVariables['SystemRoot']='C:\Windows';$info.EnvironmentVariables['WINDIR']='C:\Windows';$info.EnvironmentVariables['TEMP']=$PrivateRoot;$info.EnvironmentVariables['TMP']=$PrivateRoot
  $process=[Diagnostics.Process]::Start($info)
  try{if(-not $process.WaitForExit(15000)){$process.Kill();throw 'Initializer timeout'};$stdout=$process.StandardOutput.ReadToEnd().Trim();$null=$process.StandardError.ReadToEnd();if($process.ExitCode -ne 0 -or $stdout -cnotmatch '^[a-f0-9]{64}$'){throw 'Initializer failed'}}finally{$process.Dispose()}
+ $stage='public-anchor-bind'
  $key=Registry-Open $true
  try{$key.SetValue('AnchorFingerprint',$stdout,[Microsoft.Win32.RegistryValueKind]::String);$key.Flush()}finally{$key.Dispose()}
+ $stage='disabled-state-verify'
  Assert-NewOrDisabledAcl;Read-Anchor (Read-DisabledState)
  [PSCustomObject]@{state='disabled';epochFloor=0;anchorFingerprint=$stdout;ordinaryVerificationRequired=$true;installed=$false;productionActivation=$false}|ConvertTo-Json -Compress
-}catch{throw 'Dedicated trust provisioning stopped. No startup grant or production activation created. Do not overwrite partial state; review separately.'}
+}catch{throw ('Dedicated trust provisioning stopped at '+$stage+'. No startup grant or production activation created. Do not overwrite partial state; review separately.')}

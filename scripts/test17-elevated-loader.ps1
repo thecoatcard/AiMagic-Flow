@@ -5,7 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $PSModuleAutoLoadingPreference='None'
 $SystemPS='C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
-$ScriptSha='F0C311F2299BADC9F0071FDC314C89A24560B59E9253DB1E6FCEEB67842E76FB'
+$ScriptSha='5F139A063CDA2E48829163D11054B2BDD58D97428E74562FAB20B07B4CCDC060'
 $PowerShellSha='95CE2ACBC6CD9D7F4A22759D39A8D40FC2A53CEEECF068EF856849F0D2076961'
 $PowerShellCert='E984867EEB6C36DF23AC5D84AF2C0CF8553D7E6BD5AF63F8CCB02DE97841F07A'
 if(-not [Environment]::Is64BitProcess -or [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName -ine $SystemPS -or $PSVersionTable.PSVersion.Major -ne 5){throw 'Exact trusted system Windows PowerShell required'}
@@ -60,7 +60,7 @@ try{
  [Environment]::SetEnvironmentVariable('TEMP',$temp,'Process')
  [Environment]::SetEnvironmentVariable('TMP',$temp,'Process')
  # Same exact checked script bytes, not a second read or -File.
- & ([ScriptBlock]::Create($source)) -Mode Provision -OwnerSid $OwnerSid -SourceDir $SourceDir
+ & ([ScriptBlock]::Create($source)) -Mode ResumeEmpty -OwnerSid $OwnerSid -SourceDir $SourceDir
 }finally{
  [Environment]::SetEnvironmentVariable('TEMP',$null,'Process')
  [Environment]::SetEnvironmentVariable('TMP',$null,'Process')
