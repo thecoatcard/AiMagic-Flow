@@ -343,9 +343,9 @@ var Dictation = class {
           : probeFailed ? "Selection unavailable. Copy last dictation" : "Window changed. Copy last dictation" });
       }
       if (selection) return await this.runCommand(selection, r2.text, t0);
-      if (this.kind === "ask") return await this.runAsk(r2.text);
+      if (this.kind === "ask") return await this.runAsk(r2.text,"finalized_stt");
       const spoken = detectAsk(r2.text);
-      if (spoken) return await this.runAsk(spoken);
+      if (spoken) return await this.runAsk(spoken,"implicit_stt");
       this.state = "cleaning";
       const t1 = this.d.now();
       const appId = await this.app;
@@ -438,13 +438,17 @@ var Dictation = class {
       this.d.media?.end();
       if (this.cued) this.d.cue?.("stop");
       this.cued = false;
-      await this.runAsk(selection.slice(0, MAX_ASK_SELECTION));
+      await this.runAsk(selection.slice(0, MAX_ASK_SELECTION),"clipboard_selection");
     } catch (e2) {
       if (this.stt === stt) await this.fail(this.state, "Ask failed", e2);
     }
   }
   /** Rewrites the user's selection by the spoken instruction and pastes the result over it. */
   async runCommand(selection, instruction, t0) {
+    // A selected or revoked draft capture must never slip into an editor/speech
+    // adapter via a delayed selection probe. Claim before any await/effect.
+    if(this.askCapture&&this.d.claimAskDraft&&this.d.claimAskDraft(this.askCapture,instruction,this.stt?.ownerLease,"selection_command")!=="ordinary")
+      return this.finish({state:"error",message:"Draft capture changed. Nothing was sent."});
     this.timing.action = "edit";
     const stt = this.stt;
     const appId = await this.app;
@@ -485,7 +489,7 @@ var Dictation = class {
     this.finish({ state: "done", message: "Edited" });
   }
   /** Answers the spoken question in the popup. Nothing is typed into the user's app. */
-  async runAsk(question) {
+  async runAsk(question,origin="unverified") {
     this.timing.action = "ask";
     const stt = this.stt;
     this.state = "cleaning";
@@ -493,7 +497,7 @@ var Dictation = class {
     // The exact current finalized STT input may be explicitly claimed for a
     // draft before any Ask, memory or connected adapter is invoked.
     if(this.askCapture&&this.d.claimAskDraft){
-      const disposition=this.d.claimAskDraft(this.askCapture,question,stt?.ownerLease);
+      const disposition=this.d.claimAskDraft(this.askCapture,question,stt?.ownerLease,origin);
       if(disposition==='draft')return this.finish({state:'hidden',draftReady:true});
       if(disposition!=='ordinary')return this.finish({state:'error',message:'Draft capture changed. Nothing was sent.'});
     }

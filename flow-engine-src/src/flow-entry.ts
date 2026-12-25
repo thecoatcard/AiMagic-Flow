@@ -413,8 +413,8 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       const capture=opts.onQuickAskDraftReady?askDraftCapture.begin(ownerAt()):null;
       opts.onQuickAskStart?.(capture);return capture;
     },
-    claimAskDraft: (capture:any,question:string,lease:any)=>{
-      const result=askDraftCapture.claim(capture,question,lease);
+    claimAskDraft: (capture:any,question:string,lease:any,origin:string)=>{
+      const result=askDraftCapture.claim(capture,question,lease,origin);
       if(result==='draft')opts.onQuickAskDraftReady?.(capture);
       return result;
     },

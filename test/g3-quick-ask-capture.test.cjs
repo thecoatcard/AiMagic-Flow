@@ -6,14 +6,14 @@ test('explicit preadmission mode only: exact capture, owner, and finalized origi
  const lease={epoch:1};let current=lease;
  const source=createAskDraftCapture({isCurrent:l=>l===current});
  const normal=source.begin(lease);
- assert.equal(source.claim(normal,'Ordinary question',lease),'ordinary');
+ assert.equal(source.claim(normal,'Ordinary question',lease,'finalized_stt'),'ordinary');
  assert.equal(normal.chooseDraft(),false);
  assert.equal(normal.readReady(),null);
  const selected=source.begin(lease);
  assert.equal(selected.chooseDraft(),true);
- assert.equal(source.claim(selected,'Create a PDF on Java streams.',lease),'draft');
+ assert.equal(source.claim(selected,'Create a PDF on Java streams.',lease,'finalized_stt'),'draft');
  assert.equal(selected.readReady().text,'Create a PDF on Java streams.');
- assert.equal(source.claim(selected,'Different question',lease),'denied');
+ assert.equal(source.claim(selected,'Different question',lease,'finalized_stt'),'denied');
  assert.equal(selected.readReady().text,'Create a PDF on Java streams.');
  current={epoch:2};assert.equal(selected.readReady(),null);
  current={epoch:3};assert.equal(selected.chooseDraft(),false);
@@ -22,12 +22,12 @@ test('cancel, supersession, forged capture, foreign STT lease and oversized inpu
  const lease={epoch:1},source=createAskDraftCapture({isCurrent:l=>l===lease});
  const old=source.begin(lease);old.chooseDraft();
  const active=source.begin(lease);active.chooseDraft();
- assert.equal(source.claim(old,'old',lease),'denied');
- assert.equal(source.claim({...active},'fake',lease),'denied');
- assert.equal(source.claim(active,'wrong lease',{epoch:1}),'denied');
- active.revoke();assert.equal(source.claim(active,'cancelled',lease),'denied');
- const over=source.begin(lease);over.chooseDraft();assert.equal(source.claim(over,'x'.repeat(8193),lease),'denied');assert.equal(over.readReady(),null);
- const bad=source.begin(lease);bad.chooseDraft();assert.equal(source.claim(bad,'\ud800',lease),'denied');
+ assert.equal(source.claim(old,'old',lease,'finalized_stt'),'denied');
+ assert.equal(source.claim({...active},'fake',lease,'finalized_stt'),'denied');
+ assert.equal(source.claim(active,'wrong lease',{epoch:1},'finalized_stt'),'denied');
+ active.revoke();assert.equal(source.claim(active,'cancelled',lease,'finalized_stt'),'denied');
+ const over=source.begin(lease);over.chooseDraft();assert.equal(source.claim(over,'x'.repeat(8193),lease,'finalized_stt'),'denied');assert.equal(over.readReady(),null);
+ const bad=source.begin(lease);bad.chooseDraft();assert.equal(source.claim(bad,'\ud800',lease,'finalized_stt'),'denied');
 });
 
 test('actual finalized Dictation draft mode bypasses Ask, memory/delegate and answer/insertion adapters',async()=>{
@@ -40,7 +40,7 @@ test('actual finalized Dictation draft mode bypasses Ask, memory/delegate and an
   newStt:()=>({ownerLease:lease,connecting:Promise.resolve(),pushAudio(){},cancel(){},finish:async()=>({text:'Send a message to Ravi.'})}),
   inserter:{copySelection:async()=>'',insert:async()=>{inserted++;}},
   onAskStart:()=>capture=source.begin(lease),
-  claimAskDraft:(c,q,l)=>source.claim(c,q,l),
+  claimAskDraft:(c,q,l,origin)=>source.claim(c,q,l,origin),
   ask:async()=>{ordinary++;return 'Synthetic ordinary answer';},showAnswer:()=>{shown++;}
  });
  await d.keyDown('ask');assert.equal(capture.chooseDraft(),true);await d.keyUp();
@@ -70,7 +70,7 @@ test('trusted focused Quick Ask panel resolves exact draft candidate, no answer-
  assert.equal(handlers.get('quick-ask-panel:draft-mode')({...e,senderFrame:{}},rev),false);
  assert.equal(handlers.get('quick-ask-panel:draft-mode')(e,rev-1),false);
  assert.equal(handlers.get('quick-ask-panel:draft-mode')(e,rev),true);
- assert.equal(source.claim(capture,'Create a detailed PDF.',lease),'draft');
+ assert.equal(source.claim(capture,'Create a detailed PDF.',lease,'finalized_stt'),'draft');
  assert.equal(panel.draftReady(capture),true);const draftRev=events.at(-1).layoutRevision;
  assert.equal(events.at(-1).kind,'draft');assert.equal(events.at(-1).question,'Create a detailed PDF.');
  assert.equal(await handlers.get('quick-ask-panel:continue-in-chat')(e,draftRev),true);
@@ -79,4 +79,30 @@ test('trusted focused Quick Ask panel resolves exact draft candidate, no answer-
  panel.begin();panel.answer('Potentially private or effectful old question','Old ordinary result');panel.focus();
  assert.equal(await handlers.get('quick-ask-panel:continue-in-chat')(e,events.at(-1).layoutRevision),false);
  assert.equal(handoffs,1);
+});
+
+test('selected draft mode cannot reinterpret delayed clipboard selection or start a selection command',async()=>{
+ const {load}=require('../flow-engine-src/test-support/load.cjs');
+ const {Dictation}=load('src/desktop/dictation.js');
+ const lease={epoch:1};let capture,releaseProbe,askCalls=0,commandCalls=0,inserts=0,pastes=0,spoken=0;
+ const source=createAskDraftCapture({isCurrent:l=>l===lease});
+ const d=new Dictation({tailMs:0,silenceWarnMs:0,overlay:()=>{},now:Date.now,log(){},editSelection:()=>true,
+  foregroundWindowId:()=>1,activeApp:async()=> 'fixture-editor',
+  mic:{start:async cb=>cb(Buffer.alloc(1280,18)),stop:async()=>{}},
+  newStt:()=>({ownerLease:lease,connecting:Promise.resolve(),pushAudio(){},cancel(){},finish:async()=>({text:'Rewrite this.'})}),
+  inserter:{copySelection:async()=>new Promise(r=>releaseProbe=r),insert:async()=>{inserts++;},press:async()=>{pastes++;}},
+  onAskStart:()=>capture=source.begin(lease),claimAskDraft:(c,q,l,origin)=>source.claim(c,q,l,origin),
+  ask:async()=>{askCalls++;return 'answer';},command:async()=>{commandCalls++;return 'edit';},speak:()=>{spoken++;return true;}
+ });
+ const begin=d.keyDown('ask');while(!releaseProbe)await new Promise(r=>setImmediate(r));
+ assert.equal(capture.chooseDraft(),true);releaseProbe('synthetic clipboard selection');await begin;
+ assert.equal(capture.readReady(),null,'selection must never become a finalized speech draft');
+ assert.deepEqual([askCalls,commandCalls,inserts,pastes,spoken],[0,0,0,0,0]);
+ assert.equal(d.state,'idle');
+ releaseProbe=null;const second=d.keyDown('ask');while(!releaseProbe)await new Promise(r=>setImmediate(r));
+ assert.equal(capture.chooseDraft(),true);releaseProbe('');await second;
+ await d.runCommand('synthetic selection','Rewrite this.',Date.now());
+ assert.equal(capture.readReady(),null);
+ assert.deepEqual([askCalls,commandCalls,inserts,pastes,spoken],[0,0,0,0,0]);
+ assert.equal(d.state,'idle');
 });

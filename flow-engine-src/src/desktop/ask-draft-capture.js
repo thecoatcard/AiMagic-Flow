@@ -18,11 +18,14 @@ function createAskDraftCapture({isCurrent}){
    revoke:()=>clear(entry)});
   entry.capture=capture;active=entry;return capture;
  }
- function claim(capture,text,sttLease){
+ function claim(capture,text,sttLease,origin){
   const entry=active;
   if(!entry||entry.capture!==capture||entry.lease!==sttLease||!isCurrent(entry.lease))return 'denied';
   if(entry.phase==='listening'||entry.phase==='ordinary_only'){entry.phase='admitted';entry.revision=++revision;return 'ordinary';}
   if(entry.phase!=='selected')return 'denied';
+  // Only the exact successful STT finalization branch can authorize a selected
+  // draft. Clipboard selections, commands and unproven origins never do.
+  if(origin!=='finalized_stt'){clear(entry);return 'denied';}
   if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text,'utf8')>8192||Buffer.from(text,'utf8').toString('utf8')!==text){clear(entry);return 'denied';}
   entry.text=text;entry.phase='ready';entry.revision=++revision;return 'draft';
  }
