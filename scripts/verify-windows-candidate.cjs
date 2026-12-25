@@ -5,7 +5,10 @@ const { createReadStream } = require('node:fs');
 const fs = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { load } = require('js-yaml');
-const { listPackage, extractFile } = require('@electron/asar');
+const { listPackage, extractFile, statFile } = require('@electron/asar');
+const {spawnSync}=require('node:child_process');
+const {packagePath,readPackageInventory}=require('./release-package-evidence.cjs');
+const {sourceEvidence}=require('./release-source-evidence.cjs');
 const { FILE, validateBuildIdentity } = require('../build-identity');
 const { readGit } = require('./write-build-identity.cjs');
 const { version } = require('../package.json');
@@ -32,7 +35,10 @@ async function verify() {
   assert.ok((await fs.stat(exe + '.blockmap')).size > 0);
   const archive = join(dist,'win-unpacked','resources','app.asar');
   const build = validateBuildIdentity(JSON.parse(extractFile(archive,FILE).toString()),version);
-  assert.ok(build && build.commit, 'Missing verified packaged build identity.');
+  assert.ok(build && build.commit && build.dirty===false, 'Missing clean packaged build identity.');
+  assert.equal(readGit(resolve('.')).dirty,false,'Candidate checkout is dirty');
+  const source=sourceEvidence(resolve('.'));
+  for(const [name,expected] of [['flow-dist/flow-engine.js',source.engineBundleSha256],['flow-dist/chat-markdown-renderer.js',source.rendererBundleSha256],['flow-dist/chat-mermaid.js',source.mermaidBundleSha256]]) assert.equal(createHash('sha256').update(extractFile(archive,name,false)).digest('hex'),expected,'Packaged bundle differs from checked source: '+name);
   assert.equal(build.commit,readGit(resolve('.')).commit, 'Packaged build source checkout mismatch');
   if(process.env.AIMAGIC_BUILD_LABEL) assert.equal(build.label,process.env.AIMAGIC_BUILD_LABEL);
   console.log('Verified ASAR build identity: '+JSON.stringify(build));
@@ -51,6 +57,20 @@ async function verify() {
   }
   for(const name of ['.git','.agents','.claude','AGENTS.md','CLAUDE.md'])
     assert.ok(!entries.some(entry=>entry===name||entry.startsWith(name+'/')),'Unexpected development content: '+name);
-  console.log('Verified installer, update manifest, and required packaged runtime assets for ' + version);
+  // Independently inspect every archive entry. Actual promotion additionally
+  // requires trusted platform publisher proof and the signed full inventory.
+  for(const name of entries){
+    packagePath('asar/'+name);
+    const stat=statFile(archive,name,false);
+    assert.ok(stat&&!stat.link,'Archive link prohibited: '+name);
+  }
+  for(const name of ['flow-window-bounds.js','release-startup.js'])assert.ok(entries.includes(name),'Missing release runtime file: '+name);
+  const inventory=readPackageInventory(archive,join(dist,'win-unpacked','resources'),['browser-extension','browser-host','playwright-browsers']);
+  console.log('Observed complete package inventory hash: '+inventory.sha256);
+  const blockCheck=spawnSync(process.platform==='win32'?'python':'python3',[resolve('scripts/verify-release-blockmap.py'),exe,exe+'.blockmap'],{encoding:'utf8',windowsHide:true,timeout:120000});
+  assert.equal(blockCheck.status,0,'Block map byte verification unavailable or invalid');
+  // No local fixture or checksum can establish a production signature or
+  // independent backend compatibility. No approved publisher pin is shipped.
+  throw Error('Package promotion unavailable: independently trusted publisher and paired backend proof are absent.');
 }
 verify().catch(error => { console.error(error); process.exitCode = 1; });

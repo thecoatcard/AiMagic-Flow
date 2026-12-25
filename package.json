@@ -46,6 +46,7 @@
     },
     "files": [
       "!test/**",
+      "!release-trust.js",
       "!flow-note-sync.js",
       "!flow-sync-core.js",
       "!flow-sync-chain.js",
