@@ -6,7 +6,7 @@ const crypto=require('node:crypto'),path=require('node:path');
 const {types}=require('node:util');
 const {canonical,domainBytes,digest}=require('./release-owner-preview-wire');
 const {readRuntimeInventory,inventoryDigest}=require('./release-owner-preview-inventory');
-const ID=Object.freeze({appId:'com.aimagicflow.desktop.test17',productName:'AiMagic Flow Test17',exeName:'AiMagic Flow Test17.exe',profileNamespace:'AiMagicFlow-Test17'});
+const ID=Object.freeze({appId:'com.aimagicflow.desktop.test17',productName:'AiMagic Flow Test17',exeName:'AiMagic Flow Test17.exe',nsisGuid:'d8a9cb3f-75ee-4d4a-a53a-7c1e625d8a17',profileNamespace:'AiMagicFlow-Test17'});
 const INSTALLER='AiMagic-Flow-Setup-1.0.30-x64-Test17.exe',HEX=/^[a-f0-9]{64}$/,COMMIT=/^[a-f0-9]{40}$/,UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b),hex=x=>typeof x==='string'&&HEX.test(x),uuid=x=>typeof x==='string'&&UUID.test(x),positive=x=>Number.isSafeInteger(x)&&x>0;
 const time=(x)=>Number.isSafeInteger(x)&&x>=0;
@@ -28,7 +28,7 @@ function base(x,kind,n,clock,epoch){
  return Array.isArray(x)&&x.length===n&&x[0]===1&&x[1]===kind&&x[2]==='owner-local-unsigned'&&positive(x[3])&&x[3]===epoch&&time(x[4])&&time(x[5])&&x[4]<=clock&&clock<x[5]&&x[5]>x[4]&&x[5]-x[4]<=86400000;
 }
 function intentShape(x,clock,epoch){
- return base(x,'build-intent',22,clock,epoch)&&x.slice(6,8).every(v=>typeof v==='string'&&COMMIT.test(v))&&x.slice(8,14).every(hex)&&x[14]===ID.appId&&x[15]===ID.productName&&x[16]===ID.exeName&&uuid(x[17])&&x[18]===ID.profileNamespace&&origin(x[19])&&x[20]===x[19]&&hex(x[21]);
+ return base(x,'build-intent',22,clock,epoch)&&x.slice(6,8).every(v=>typeof v==='string'&&COMMIT.test(v))&&x.slice(8,14).every(hex)&&x[14]===ID.appId&&x[15]===ID.productName&&x[16]===ID.exeName&&x[17]===ID.nsisGuid&&x[18]===ID.profileNamespace&&origin(x[19])&&x[20]===x[19]&&hex(x[21]);
 }
 function promotionShape(x,clock,epoch){
  return base(x,'promotion',14,clock,epoch)&&x.slice(6,9).every(hex)&&positive(x[9])&&x[9]<=2*1024*1024*1024&&x.slice(10,13).every(hex)&&x[13]==='unsigned';
