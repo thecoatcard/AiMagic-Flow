@@ -41,6 +41,31 @@ function vault({root,owner,crypto,now=Date.now}){
       if(kind==='file')fs.linkSync(tmp,file);else fs.renameSync(tmp,file);
     }finally{try{fs.unlinkSync(tmp);}catch{}}
   }
+  // Append-only records for protected workflow evidence. Existing put() retains
+  // its prior replace semantics; this path never falls back to rename or unlink
+  // a destination, including when the filesystem cannot make a hard link.
+  function putNew(kind,id,value,{beforeCommit}={}){
+    if(kind!=='workflow-output'||typeof beforeCommit!=='function'||beforeCommit()!==true)throw Error('Secure workflow append unavailable.');
+    const info=locate(kind,id);if(!info)throw Error('Secure workflow append unavailable.');
+    const {key,file,folder}=info;
+    if(Buffer.byteLength(JSON.stringify(value),'utf8')>2*1024*1024)throw Error('Workflow record exceeds secure storage limit.');
+    const tmp=path.join(folder,randomUUID()+'.tmp'),data=crypto.encryptString(JSON.stringify({key,value,at:now()}));
+    let created=null;
+    function ownedTemp(){
+      try{const st=fs.lstatSync(tmp);return !!created&&st.isFile()&&!st.isSymbolicLink()&&st.dev===created.dev&&st.ino===created.ino;}catch{return false;}
+    }
+    try{
+      const fd=fs.openSync(tmp,'wx',0o600);
+      try{created=fs.fstatSync(fd);fs.writeFileSync(fd,data);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+      // Re-resolve the original owner directory and temporary inode. The
+      // synchronous guard is the last check before an exclusive atomic link.
+      const current=locate(kind,id);
+      if(!current||current.key!==key||current.file!==file||current.folder!==folder||!ownedTemp()||beforeCommit()!==true)throw Error('Secure workflow append unavailable.');
+      fs.linkSync(tmp,file);
+      if(beforeCommit()!==true)throw Error('Secure workflow append outcome unavailable.');
+      return true;
+    }finally{if(ownedTemp())try{fs.unlinkSync(tmp);}catch{}}
+  }
   function get(kind,id,{strict=false}={}){
     try{
       const info=locate(kind,id);
@@ -67,6 +92,6 @@ function vault({root,owner,crypto,now=Date.now}){
     if(!info&&strict)throw Error('Secure local storage unavailable.');
     if(info)fs.rmSync(info.file,{force:true});
   }
-  return {put,get,remove};
+  return {put,putNew,get,remove};
 }
 module.exports={vault};

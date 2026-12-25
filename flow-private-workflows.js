@@ -12,8 +12,9 @@ function createPrivateWorkflowScope({root,session,crypto,now=Date.now}){
   const raw=vault({root,crypto,now,owner:()=>ownerKey(lease)});
   const get=(kind,id)=>{session.requireCurrent(lease);const v=raw.get(kind,id,{strict:true});session.requireCurrent(lease);if(v===undefined)throw invalid();return v;};
   const put=(kind,id,value)=>{session.requireCurrent(lease);raw.put(kind,id,value,{strict:true});session.requireCurrent(lease);if(JSON.stringify(get(kind,id))!==JSON.stringify(value))throw invalid();};
+  const putNew=(kind,id,value)=>{try{session.requireCurrent(lease);raw.putNew(kind,id,value,{beforeCommit:()=>session.isCurrent(lease)});session.requireCurrent(lease);if(JSON.stringify(get(kind,id))!==JSON.stringify(value))throw invalid();session.requireCurrent(lease);return true;}catch{throw invalid();}};
   const remove=(kind,id)=>{session.requireCurrent(lease);raw.remove(kind,id,{strict:true});session.requireCurrent(lease);};
-  const scoped=Object.freeze({get,put,remove,owner:()=>ownerKey(lease)});bound.set(lease,scoped);return scoped;
+  const scoped=Object.freeze({get,put,putNew,remove,owner:()=>ownerKey(lease)});bound.set(lease,scoped);return scoped;
  }
  function withLease(lease,work){session.requireCurrent(lease);return context.run(lease,work);}
  function currentLease(){return session.requireCurrent(context.getStore());}
