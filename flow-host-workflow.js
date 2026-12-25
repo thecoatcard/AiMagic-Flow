@@ -80,7 +80,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
    const result=await connectedWorkflow({lease,chatId,runId,userMessageId,assistantMessageId,prompt:row.text,preparedDigest,signal,guard:inputCurrent});
    if(result!==null){
     if(!inputCurrent())return {state:'unavailable'};
-    const completed=result?.state==='completed'&&typeof result.text==='string'&&!!result.text.trim()&&!signal?.aborted;
+    const completed=result?.state==='completed'&&typeof result.text==='string'&&!!result.text.trim()&&!signal?.aborted&&typeof result.verifyFinal==='function'&&result.verifyFinal()===true;
     const text=completed?result.text:'The approved connected reads or synthesis could not be fully verified. No additional read or model request was started automatically.';
     historyStore.projectTerminal(lease,{chatId,runId,userMessageId,assistantMessageId,seq:Number.isSafeInteger(result?.seq)&&result.seq>0?result.seq:1,terminalState:completed?'completed':signal?.aborted?'stopped':'unknown',text});
     if(session.isCurrent(lease)&&!historyStore.isTombstoned(lease,runId,chatId))emit(completed?'chat:done':'chat:error',completed?text:{message:text,retrySafe:false});

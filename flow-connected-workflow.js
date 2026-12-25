@@ -55,7 +55,7 @@ function modelProof(result,key){
  const p=result?.verifiedCompletion;
  return !!p&&p.version===1&&p.state==='SUCCEEDED'&&uuid(p.requestId)&&p.requestId===result.requestId&&
   p.idempotencyKey===key&&result.idempotencyKey===key&&Number.isSafeInteger(p.eventCount)&&p.eventCount>=2&&
-  result.state==='SUCCEEDED'&&Array.isArray(result.toolCalls)&&!result.toolCalls.length&&!result.aborted&&!result.recovered&&
+  result.state==='SUCCEEDED'&&Array.isArray(result.toolCalls)&&!result.toolCalls.length&&!result.aborted&&!result.recovered&&!result.truncated&&!result.sources?.length&&!result.webSources?.length&&
   typeof result.text==='string'&&!!result.text.trim();
 }
 function createConnectedWorkflow({session,historyStore,privateWorkflows,authority,evidence,publicKey,keyId,now=Date.now}={}){
@@ -71,14 +71,17 @@ function createConnectedWorkflow({session,historyStore,privateWorkflows,authorit
   if(!alive()||![chatId,runId,userMessageId,assistantMessageId].every(uuid)||!hex(preparedDigest)||
    typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>2048)return null;
   const requestDigest=hash('request',[1,chatId,runId,userMessageId,assistantMessageId,prompt]);
-  const admitted=await authority.authorize({lease,chatId,runId,userMessageId,assistantMessageId,prompt,preparedDigest,requestDigest,signal});
+  const decision=await authority.authorize({lease,chatId,runId,userMessageId,assistantMessageId,prompt,preparedDigest,requestDigest,signal});
   if(!alive())throw fail();
-  if(admitted===null)return null;
+  if(decision?.state==='not_applicable'){
+   if(object(decision,['state']).state==='not_applicable')return null;
+  }
   // A non-null authority decision selects B1. Any subsequent denial never
   // falls back to the legacy tool loop.
   const inFlight=new Set();
   try{
-  const grantList=array(admitted,2,4).map(entry=>{
+  const approved=object(decision,['state','grants']);if(approved.state!=='approved')throw fail();
+  const grantList=array(approved.grants,2,4).map(entry=>{
    const {scope,args}=object(entry,['scope','args']);
    const a=JSON.parse(canonical(scope)),arg=JSON.parse(canonical(args));
    if(!Array.isArray(a)||a.length!==30||a[0]!==1||a[1]!==lease.issuer||a[2]!==lease.accountId||
@@ -175,7 +178,7 @@ function createConnectedWorkflow({session,historyStore,privateWorkflows,authorit
   const state=await coordinator.start({lease,runId,requestDigest,signal});
   if(!current()||state.state!=='completed'||!steps.every(s=>readReceipt(s,state.steps[s.id].receipt,state.steps[s.id].attempt)))return {state:'unavailable',seq:state.seq};
   const final=receipts.get(graph.outputId);
-  return {state:'completed',text:final.saved.text,seq:state.seq};
+  return {state:'completed',text:final.saved.text,seq:state.seq,verifyFinal:()=>{try{return current()&&state.state==='completed'&&steps.every(s=>readReceipt(s,state.steps[s.id].receipt,state.steps[s.id].attempt));}catch{return false;}}};
   }catch{return {state:'unavailable',seq:1};}
   finally{await Promise.allSettled([...inFlight]);}
  };
