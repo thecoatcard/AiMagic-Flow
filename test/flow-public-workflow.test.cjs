@@ -135,8 +135,10 @@ test('official public-document target expansion is host allowlisted, per-step ex
  const f=fixture(t,'Research official OpenJDK 21 release page and Oracle JDK 21 migration guide then write a concise comparison in chat.');
  const {planPublicWorkflow}=require('../flow-public-workflow');const plan=planPublicWorkflow(f.args.prompt);assert.equal(plan.targets.length,4);assert.ok(plan.targets.every(t=>t.url&&/^https:\/\/(?:openjdk.org|docs.oracle.com)\//.test(t.url)));
  const expected=new Set(plan.targets.map(t=>t.url)),actual=[];let active=0,max=0;
- const fetchImpl=async(url,init)=>{assert.ok(expected.has(url));assert.equal(init.redirect,'error');assert.equal(init.credentials,'omit');actual.push(url);active++;max=Math.max(max,active);await new Promise(r=>setTimeout(r,20));active--;return new Response('<html><title>Official documentation</title><main>Public source excerpt. '+('Documented information about the public Java release or migration. '.repeat(5))+'</main></html>',{headers:{'content-type':'text/html'}});};
- const transport=fixtureTransport(),run=createHostWorkflow({session:f.session,historyStore:f.historyStore,privateWorkflows:f.privateWorkflows,verifyArtifact:async()=>null,runRuntime:async()=>{throw Error('Unexpected ordinary route');},stream:streamFlowChat,lookupStatus:transport.lookupStatus,recoverText:recoverFlowText,getPublicModelAuth:transport.auth,publicReadOptions:{fetchImpl,search:async()=>{throw Error('Unexpected generic search');}},publicModelCapacity:async()=>2});
+ const officialFixtureTransport={resolve:async()=>[{address:'93.184.216.34',family:4}],request:async(url,init)=>{
+  assert.ok(expected.has(url.href));assert.equal(init.address,'93.184.216.34');actual.push(url.href);active++;max=Math.max(max,active);await new Promise(r=>setTimeout(r,20));active--;return {status:200,type:'text/html',body:'<html><title>Official documentation</title><main>Public source excerpt. '+('Documented information about the public Java release or migration. '.repeat(5))+'</main></html>'};
+ }};
+ const transport=fixtureTransport(),run=createHostWorkflow({session:f.session,historyStore:f.historyStore,privateWorkflows:f.privateWorkflows,verifyArtifact:async()=>null,runRuntime:async()=>{throw Error('Unexpected ordinary route');},stream:streamFlowChat,lookupStatus:transport.lookupStatus,recoverText:recoverFlowText,getPublicModelAuth:transport.auth,publicReadOptions:{officialFixtureTransport,fetchImpl:()=>assert.fail('Official path must not use raw fetch'),search:async()=>{throw Error('Unexpected generic search');}},publicModelCapacity:async()=>2});
  await run(f.args);assert.deepEqual(new Set(actual),expected);assert.equal(actual.length,4);assert.equal(max,2);assert.equal(transport.calls.filter(c=>c.method==='POST').length,5);assert.equal(f.historyStore.read(f.lease,f.args.chatId).messages.at(-1).text,'Summary [S1] [S2] [S3] [S4]');
 });
 test('default production public search adapter transports only exact scoped public queries, no cookies or redirects',async t=>{
@@ -204,3 +206,19 @@ test('ambiguous and sensitive documentation scope never dispatches DAG or ordina
  }
  for(const prompt of ['Research public IPv6 protocol documentation and TCP documentation then write a comparison in chat.','Research Python 3.13.0 documentation and Java 21 documentation then write a comparison in chat.',original])assert.ok(planPublicWorkflow(prompt),prompt);
 });
+
+test('official PhaseA must use pinned synthetic resolver/request and never legacy raw fetch for mixed or private DNS',async t=>{
+ const prompt='Research official OpenJDK 21 release page and Oracle JDK 21 migration guide then write a concise comparison in chat.';
+ for(const addresses of [[{address:'127.0.0.1',family:4}],[{address:'93.184.216.34',family:4},{address:'10.0.0.4',family:4}]]){
+  const f=fixture(t,prompt),transport=fixtureTransport();let raw=0,pinned=0,resolved=0;
+  const run=createHostWorkflow({session:f.session,historyStore:f.historyStore,privateWorkflows:f.privateWorkflows,verifyArtifact:async()=>null,runRuntime:async()=>{throw Error('Unexpected route');},stream:streamFlowChat,lookupStatus:transport.lookupStatus,recoverText:recoverFlowText,getPublicModelAuth:transport.auth,publicReadOptions:{
+   fetchImpl:async()=>{raw++;return new Response('<title>Unexpected raw fetch</title><main>'+('Public content. '.repeat(20))+'</main>',{headers:{'content-type':'text/html'}});},
+   officialFixtureTransport:{resolve:async()=>{resolved++;return addresses;},request:async()=>{pinned++;throw Error('No private request');}}
+  },publicModelCapacity:async()=>2});
+  await run(f.args);assert.equal(raw,0);assert.ok(resolved>0);assert.equal(pinned,0);assert.equal(transport.calls.filter(c=>c.method==='POST').length,0);
+  assert.notEqual(f.privateWorkflows.workflowStore.load(f.lease,f.args.runId).value.state,'completed');
+ }
+});
+
+
+

@@ -180,8 +180,15 @@ function createPublicWorkflow({session,historyStore,privateWorkflows,stream,look
     activeReads.set(workerSignal,{current:workerCurrent,queries:queryPlan?[queryPlan.query,queryPlan.alternate].filter(Boolean):[]});
     let result;try{
      const exactSearch=(query,options)=>{if(!workerCurrent()||query!==target.query||options.signal!==workerSignal)throw unavailable();return (readOptions.search||search)(query,options);};
-     const exactFetch=(url,init)=>{if(!workerCurrent()||init.signal?.aborted||!target.url||safeOfficialUrl(url)!==target.url)throw unavailable();return publicFetch(url,{...init,credentials:'omit',redirect:'error'});};
-     result=await collectResearchArtifact({queries:[target.query],query:target.query,officialOnly:!!target.url,exactDate:false,blocked:false,...(target.url&&{explicitUrls:[target.url]})},{search:exactSearch,fetchImpl:exactFetch,signal:workerSignal,isScopeCurrent:workerCurrent});
+     const exactOpenPage=(url,init)=>{
+      if(!workerCurrent()||init.signal?.aborted||!target.url||safeOfficialUrl(url)!==target.url||url!==target.url)throw unavailable();
+      const u=new URL(target.url),fixture=readOptions.officialFixtureTransport;
+      const isCurrent=()=>workerCurrent()&&init.isCurrent()===true;
+      // Fixture transport is explicit host-only dependency injection. Real
+      // PhaseA official requests always use independently pinned DNS/TLS.
+      return require('./public-research-fetch').openPublicPage(url,{...init,policy:[{origin:u.origin,exactPath:u.pathname}],isCurrent,...(fixture&&{resolve:fixture.resolve,request:fixture.request})});
+     };
+     result=await collectResearchArtifact({queries:[target.query],query:target.query,officialOnly:!!target.url,exactDate:false,blocked:false,...(target.url&&{explicitUrls:[target.url]})},{search:exactSearch,openPage:exactOpenPage,signal:workerSignal,isScopeCurrent:workerCurrent});
     }finally{activeReads.delete(workerSignal);}
     const evidence=boundedEvidence(result);
     return evidence&&alive()&&ctx.isCurrent()?put(step,ctx.attemptId,evidence,ctx.isCurrent):{status:'unknown'};
@@ -255,3 +262,4 @@ function createPublicWorkflow({session,historyStore,privateWorkflows,stream,look
  return run;
 }
 module.exports={planPublicWorkflow,createPublicWorkflow,isPublicGraph};
+

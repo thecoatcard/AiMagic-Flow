@@ -103,23 +103,18 @@ function exactGaDate(html){
  }
  return null;
 }
-async function fetchOfficialPage(page,{fetchImpl=globalThis.fetch,openPage,signal,isCurrent=()=>true,timeoutMs=9000}={}){
+async function fetchOfficialPage(page,{openPage=require("./public-research-fetch").openPublicPage,signal,isCurrent=()=>true,timeoutMs=9000}={}){
  const url=safeOfficialUrl(page.url);if(!url||signal?.aborted)return null;
  const controller=new AbortController(),abort=()=>controller.abort(signal?.reason);
  signal?.addEventListener('abort',abort,{once:true});
  const timer=setTimeout(()=>controller.abort(new Error('Source fetch timed out')),timeoutMs);
  try{
-  let html;
-  if(openPage||fetchImpl===globalThis.fetch){
-   const opener=openPage||require('./public-research-fetch').openPublicPage,u=new URL(url);
-   const opened=await opener(url,{policy:[{origin:u.origin,exactPath:u.pathname}],signal:controller.signal,isCurrent,timeoutMs,maxBytes:MAX_HTML});
-   if(opened?.status!=='opened'||opened.url!==url||!isCurrent())return null;html=opened.html;
-  }else{
-   // Injected transport is an existing isolated fixture seam.
-   const response=await fetchImpl(url,{signal:controller.signal,redirect:'error',credentials:'omit',headers:{accept:'text/html','user-agent':'AiMagicFlow/1.0 (public documentation research)'}});
-   if(!response.ok||response.url&&safeOfficialUrl(response.url)!==url||!/^text\/html\b/i.test(response.headers?.get('content-type')||''))return null;
-   html=await boundedResponseText(response,MAX_HTML);
-  }
+  const u=new URL(url);
+  // The host opener receives only this exact, preauthorized origin/path.
+  // Never choose a legacy/raw fetch based on function identity.
+  const opened=await openPage(url,{policy:[{origin:u.origin,exactPath:u.pathname}],signal:controller.signal,isCurrent,timeoutMs,maxBytes:MAX_HTML});
+  if(opened?.status!=='opened'||opened.url!==url||!isCurrent()||typeof opened.html!=='string'||Buffer.byteLength(opened.html)>MAX_HTML)return null;
+  const html=opened.html;
   const title=textOnly(html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1]||'').slice(0,150);
   const main=html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1]||html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)?.[1];
   if(!title||!main)return null;
@@ -134,7 +129,7 @@ async function fetchOfficialPage(page,{fetchImpl=globalThis.fetch,openPage,signa
  }catch{return null;}
  finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
 }
-async function collectResearchArtifact(plan,{search,fetchImpl=globalThis.fetch,openPage,signal,onActivity=()=>{},isScopeCurrent,runStage=(_label,fn)=>fn()}={}){
+async function collectResearchArtifact(plan,{search,openPage,signal,onActivity=()=>{},isScopeCurrent,runStage=(_label,fn)=>fn()}={}){
  if(!plan||plan.blocked||signal?.aborted)return {evidence:[],missing:[],status:signal?.aborted?'cancelled':'blocked'};
  const sources=plan.explicitUrls?plan.explicitUrls.map(url=>({name:url,pages:[{url,release:/^https:\/\/openjdk\.org\/projects\/jdk\//.test(url)}]})):plan.queries.map(officialDocument);
  if(plan.officialOnly&&sources.some(x=>!x))return {evidence:[],missing:plan.queries.filter((_,i)=>!sources[i]),status:'unverified_official_source'};
@@ -146,7 +141,7 @@ async function collectResearchArtifact(plan,{search,fetchImpl=globalThis.fetch,o
    if(signal?.aborted||isScopeCurrent&&isScopeCurrent()!==true)return {evidence:[],missing:[],status:'cancelled'};
    const batch=pages.slice(i,i+2);
    onActivity('Reading official documentation ('+(i+1)+'-'+(i+batch.length)+' of '+pages.length+')');
-   const rows=await Promise.all(batch.map(page=>fetchOfficialPage(page,{fetchImpl,openPage,signal,isCurrent:isScopeCurrent||(()=>true)})));
+   const rows=await Promise.all(batch.map(page=>fetchOfficialPage(page,{openPage,signal,isCurrent:isScopeCurrent||(()=>true)})));
    rows.forEach((row,j)=>{if(row)evidence.push(row);else missing.push(batch[j].url);});
   }
   if(signal?.aborted||isScopeCurrent&&isScopeCurrent()!==true)return {evidence:[],missing:[],status:'cancelled'};
@@ -207,4 +202,5 @@ function validateResearchArtifact(plan,result){
  return true;
 }
 module.exports={planResearchArtifact,planExplicitSourceLinks,collectResearchArtifact,validateResearchArtifact,officialDocument,safeOfficialUrl,exactGaDate};
+
 

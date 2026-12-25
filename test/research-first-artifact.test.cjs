@@ -1,5 +1,9 @@
 const test=require('node:test'),assert=require('node:assert/strict'),zlib=require('node:zlib');
 const a=require('../chat-artifacts'),r=require('../chat-research-artifact'),{streamFlowChat}=require('../gateway-client');
+const fixtureOpenPage=fetcher=>(url,opts)=>require('../public-research-fetch').openPublicPage(url,{...opts,resolve:async()=>[{address:'93.184.216.34',family:4}],request:async(target,transport)=>{
+ assert.equal(transport.address,'93.184.216.34');const response=await fetcher(target.href,{redirect:'error',credentials:'omit',headers:{accept:'text/html'},signal:transport.signal});
+ return {status:response.status,type:response.headers.get('content-type'),body:await response.text()};
+}});
 const exact='Research the official OpenJDK 21 release page and Oracle JDK 21 migration guide for a team upgrading from Java 17 to 21. Compare three important changes and migration risks. Then create a downloadable PDF checklist with a comparison table, steps, exact release date, and official source URLs. Use only verified details and clearly state gaps.';
 const release='https://openjdk.org/projects/jdk/21/',guide='https://docs.oracle.com/en/java/javase/21/migrate/';
 const urls=[release,guide+'index.html',guide+'significant-changes-jdk-release.html',guide+'preparing-migration.html'];
@@ -25,14 +29,14 @@ test('research-first actual file output is recognized without replacing the requ
 });
 test('bounded explicit official retrieval never follows arbitrary links, verifies the date from the GA milestone and reports missing sources',async()=>{
  const plan=a.routeFiles(exact).research,seen=[];
- const result=await r.collectResearchArtifact(plan,{fetchImpl:async(url,opts)=>{seen.push(url);return fixtureFetch(url,opts);},search:()=>assert.fail('Known official pages use direct safe retrieval')});
+ const result=await r.collectResearchArtifact(plan,{openPage:fixtureOpenPage(async(url,opts)=>{seen.push(url);return fixtureFetch(url,opts);}),search:()=>assert.fail('Known official pages use direct safe retrieval')});
  assert.deepEqual(seen,urls);assert.equal(result.status,'ok');assert.equal(result.verifiedDate,'2023-09-19');assert.equal(result.evidence.length,4);
  assert.ok(result.evidence[0].text.includes('2023-09-19'));assert.doesNotMatch(result.evidence[0].text,/Verified General Availability date: 2023-08-10/);
  assert.equal(r.exactGaDate('<tr><td>2023/08/10</td><td>Last updated: release candidate</td></tr>'),null);
  for(const url of ['http://openjdk.org/projects/jdk/21/','https://openjdk.org.evil.example/projects/jdk/21/','https://user@openjdk.org/projects/jdk/21/','https://127.0.0.1/projects/jdk/21/','https://openjdk.org/projects/jdk/21/?token=private','https://docs.oracle.com/other'])assert.equal(r.safeOfficialUrl(url),null);
- const missing=await r.collectResearchArtifact(plan,{fetchImpl:(url,opts)=>url===urls[0]?new Response('Not found',{status:404}):fixtureFetch(url,opts)});
+ const missing=await r.collectResearchArtifact(plan,{openPage:fixtureOpenPage((url,opts)=>url===urls[0]?new Response('Not found',{status:404}):fixtureFetch(url,opts))});
  assert.equal(missing.status,'insufficient');assert.equal(missing.verifiedDate,null);assert.ok(missing.missing.includes('Exact General Availability date'));
- const unfamiliar=await r.collectResearchArtifact(a.routeFiles('Research the official Example Product 7 guide. Then create a PDF.').research,{fetchImpl:()=>assert.fail('Unknown publisher must not trigger arbitrary page fetch')});
+ const unfamiliar=await r.collectResearchArtifact(a.routeFiles('Research the official Example Product 7 guide. Then create a PDF.').research,{openPage:fixtureOpenPage(()=>assert.fail('Unknown publisher must not trigger arbitrary page fetch'))});
  assert.equal(unfamiliar.status,'unverified_official_source');assert.deepEqual(unfamiliar.evidence,[]);
 });
 test('generic multiple public research queries remain separate, bounded, and require source coverage',async()=>{
@@ -44,7 +48,7 @@ test('generic multiple public research queries remain separate, bounded, and req
  const missing=await r.collectResearchArtifact(route.research,{search:async()=>({results:[]})});assert.equal(missing.status,'insufficient');
 });
 test('exact research-first fixture runs real grounded gateway client and persists one actual PDF with checklist, table, exact date and official URLs',{skip:process.platform!=='win32'},async()=>{
- const route=a.routeFiles(exact),retrieved=await r.collectResearchArtifact(route.research,{fetchImpl:fixtureFetch});
+ const route=a.routeFiles(exact),retrieved=await r.collectResearchArtifact(route.research,{openPage:fixtureOpenPage(fixtureFetch)});
  const store=a.makeStore({owner:()=> 'fixture'});let calls=0,saves=0,finalPlan;
  const raw={filename:'Java-migration-checklist.pdf',title:'Java 17 to 21 Migration Checklist',theme:'forest',sections:[
   {heading:'Release and scope',blocks:[{kind:'prose',text:'General Availability: 2023-09-19 [S1]. Oracle migration guide [S2].'}]},
@@ -93,3 +97,4 @@ test('public research overlaps at most two workers and preserves request order',
  const stale=await r.collectResearchArtifact({queries},{isScopeCurrent:()=>valid,search:async()=>{valid=false;return {results:[]};}});
  assert.equal(stale.status,'cancelled');assert.deepEqual(stale.evidence,[]);
 });
+
