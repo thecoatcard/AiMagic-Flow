@@ -64,7 +64,7 @@ test('failed socket construction releases the issued live session once', async (
     createWebSocket: () => { throw new Error('socket failed'); },
     fetch: async (url, init) => {
       calls.push([url, init.method, init.headers.Authorization]);
-      return ok({ session_id: 'sess', ticket: 'ticket' });
+      return ok({session_id:'sess',ticket:'ticket',installation_id:'installation',connect_path:'/v1/ai/live/connect',subprotocol:'aimagic-live.v1',ticket_expires_at:new Date(Date.now()+60000).toISOString()});
     },
   });
   await assert.rejects(connect({}), /socket failed/);

@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const {normalizeProblem,validTicket,validReady,current,authorizedFetch,boundedJson,normalizeCapabilitySnapshot,LIVE_PROTOCOL,LIVE_PATH}=require('./gateway-wire-contract');
 const { setTimeout: sleep } = require('node:timers/promises');
 const {interruptedVisual,prepareVisualRegeneration,runVisualRegeneration,validateRegeneratedVisual,UNRECOVERED}=require('./chat-visual-regeneration');
 const {wantsSvgSource,wantsMermaidSource}=require('./svg-source-intent');
@@ -16,7 +17,7 @@ const FLOW_OPERATIONS = Object.freeze({
   CONTROL: 'flow_control',
 });
 
-const LIVE_SUBPROTOCOL = 'aimagic-live.v1';
+const LIVE_SUBPROTOCOL = LIVE_PROTOCOL;
 const FLOW_PRODUCT = 'flow';
 const DEFAULT_TEXT_MODEL = 'text_fast';
 const DEFAULT_LIVE_MODEL = 'live_stt';
@@ -25,7 +26,7 @@ const VOICE_LIVE_MODEL = 'live_voice';
 const LIVE_OPERATIONS = Object.freeze([FLOW_OPERATIONS.LIVE, FLOW_OPERATIONS.VOICE]);
 const LIVE_NAME = /^[a-z][a-z0-9_-]{0,63}$/;
 const LIVE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-const DEFAULT_CONNECT_PATH = '/v1/ai/live/connect';
+const DEFAULT_CONNECT_PATH = LIVE_PATH;
 const LIVE_STARTUP_WAIT_MS = 20_000;
 const LIVE_STARTUP_MAX_RETRIES = 3;
 
@@ -77,6 +78,7 @@ function normalizeGatewayUrl(gatewayUrl) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new GatewayError('Gateway URL must use http or https.', { code: 'INVALID_CONFIG' });
   }
+  if(parsed.protocol==='http:'&&!['localhost','127.0.0.1','[::1]'].includes(parsed.hostname))throw new GatewayError('HTTPS gateway required outside loopback.',{code:'INVALID_CONFIG'});
   if (parsed.username || parsed.password) {
     throw new GatewayError('Gateway URL must not contain credentials.', { code: 'INVALID_CONFIG' });
   }
@@ -118,19 +120,22 @@ function extractRefreshedToken(refreshed) {
   return '';
 }
 
-async function fetchWithAuthRefresh({ accessToken, onUnauthorizedRefresh, makeRequest }) {
+async function fetchWithAuthRefresh({accessToken,onUnauthorizedRefresh,makeRequest,signal,isCurrent,readOnly=false}) {
+  const check=()=>{if(!current(isCurrent,signal))throw Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError',code:'REQUEST_CANCELLED'});};
+  check();
   const initialToken = requireAccessToken(accessToken);
-  const firstResponse = await makeRequest(initialToken);
+  const firstResponse = await makeRequest(initialToken);check();
   if (firstResponse.status !== 401 || typeof onUnauthorizedRefresh !== 'function') {
     return { response: firstResponse, accessToken: initialToken };
   }
-  const refreshed = await onUnauthorizedRefresh(initialToken);
+  if(!readOnly){let p;try{p=await boundedJson(firstResponse.clone());}catch{}if(!normalizeProblem(401,p,firstResponse.headers).preAdmissionAuth)return {response:firstResponse,accessToken:initialToken};}
+  check();const refreshed = await onUnauthorizedRefresh(initialToken);check();
   const nextToken = extractRefreshedToken(refreshed);
   if (!nextToken) {
     return { response: firstResponse, accessToken: initialToken };
   }
   try { await firstResponse.body?.cancel?.(); } catch {}
-  const retryResponse = await makeRequest(nextToken);
+  check();const retryResponse = await makeRequest(nextToken);check();
   return { response: retryResponse, accessToken: nextToken };
 }
 
@@ -341,20 +346,20 @@ function normalizeImages(images) {
   return out;
 }
 
-async function readErrorResponse(response) {
+async function readErrorResponse(response,{wire=false}={}) {
   let payload = null;
   let rawText = '';
   try {
-    rawText = await response.text();
-    payload = rawText ? JSON.parse(rawText) : null;
+    if(wire)payload=await boundedJson(response);else{rawText=await response.text();payload=rawText?JSON.parse(rawText):null;}
   } catch {
     payload = null;
   }
   // A non-JSON body (for example an HTML 502 page from the host) is never shown. Use fixed text.
-  const message = payload?.error || payload?.message || (
+  const protocol=normalizeProblem(response.status,payload,response.headers);
+  const message = wire?protocol.message:payload?.error || payload?.message || (
     RETRYABLE_STATUSES.has(response.status) ? UNAVAILABLE_MESSAGE : `Gateway returned HTTP ${response.status}.`
   );
-  const code = payload?.code || (
+  const code = wire?protocol.code:payload?.code || (
     response.status === 401 ? 'UNAUTHORIZED'
       : response.status === 403 ? 'CAPABILITY_DENIED'
       : response.status === 429 ? 'QUOTA_EXCEEDED'
@@ -364,29 +369,19 @@ async function readErrorResponse(response) {
   const error = new GatewayError(message, {
     status: response.status,
     code,
-    requestId: payload?.request_id || null,
-    state: payload?.state || null,
-    quotaReason: payload?.quota_reason || null,
+    requestId:wire?protocol.requestId:payload?.request_id||null,
+    state:wire?protocol.state:payload?.state||null,
+    quotaReason:protocol.quotaReason,
   });
+  error.protocol=protocol;
   // Live limit_reason never authorizes a chat retry.
-  if (response.status === 429 && payload?.code === 'QUOTA_EXCEEDED' &&
-      ['concurrent','quota'].includes(payload.limit_reason)) error.liveLimitReason = payload.limit_reason;
-  if (response.status === 429 && payload?.limit_reason === 'recovering') error.staleSlot = true;
+  if(protocol.liveLimitReason==='recovering')error.staleSlot=true;else if(protocol.liveLimitReason)error.liveLimitReason=protocol.liveLimitReason;
   // Preserve opaque claimRef from Composio onboarding errors for support correlation.
   if (typeof payload?.claimRef === 'string' && /^[A-Za-z0-9_-]{4,40}$/.test(payload.claimRef)) {
     error.claimRef = payload.claimRef;
   }
-  // Fast admission refuses before reserving quota or recording an idempotency
-  // receipt. A denial with a request ID is the legacy admission path and is NOT
-  // retried here. Require the exact server-defined non-admission response.
-  if (response.status === 429 && payload?.code === 'QUOTA_EXCEEDED' &&
-      payload.quota_reason === 'concurrent' && typeof payload.error === 'string' &&
-      Object.keys(payload).every(k => ['code','error','quota_reason'].includes(k)) &&
-      response.headers?.get?.('retry-after') === '1') error.preAdmissionConcurrent = true;
-  // The readiness middleware's full pre-admission receipt has exactly these
-  // two fields. Do not infer safe retry from a proxy 503 or allocated receipt.
-  if (response.status === 503 && payload?.code === 'SERVICE_STARTING' && typeof payload?.error === 'string' &&
-      Object.keys(payload).every(key => key === 'code' || key === 'error')) error.preAdmissionStarting = true;
+  if(protocol.preAdmissionConcurrent)error.preAdmissionConcurrent=true;
+  if(protocol.preAdmissionStarting)error.preAdmissionStarting=true;
   return error;
 }
 
@@ -398,6 +393,7 @@ async function fetchWithRetry(fetchImpl, url, init = {}, {
   totalTimeoutMs = Infinity,
   retryTimeout = true,
   retryJsonErrors = true,
+  isCurrent,
 } = {}) {
   const outer = init.signal;
   const deadline = performance.now() + totalTimeoutMs;
@@ -413,7 +409,7 @@ async function fetchWithRetry(fetchImpl, url, init = {}, {
       controller.abort();
     }, remaining) : null;
     try {
-      const response = await fetchImpl(url, { ...init, signal });
+      const response = await authorizedFetch(fetchImpl,url,{...init,signal},isCurrent);
       if (RETRYABLE_STATUSES.has(response.status) && attempt < delaysMs.length &&
           (retryJsonErrors || !response.headers?.get?.('content-type')?.includes('application/json'))) {
         try { await response.body?.cancel?.(); } catch {}
@@ -421,7 +417,7 @@ async function fetchWithRetry(fetchImpl, url, init = {}, {
         return response;
       }
     } catch (err) {
-      if (outer?.aborted) throw err;
+      if (!current(isCurrent,outer)) throw err;
       if (timedOut && !retryTimeout) throw timeoutError();
       if (attempt >= delaysMs.length) {
         if (timedOut) throw timeoutError();
@@ -555,10 +551,8 @@ async function* iterateBodyChunks(body) {
 // The server answers a repeated Idempotency-Key with only the stored state. FAILED and CANCELLED mean the first
 // attempt ended with no answer and nothing to replay (for example a timed-out attempt that the retry then hit).
 // UNRESOLVED is the same: the first attempt left no answer, and sending it again under a new key is the only way out.
-const isDeadReplay = (payload) => ['FAILED', 'CANCELLED', 'UNRESOLVED'].includes(payload?.state);
 
 // The server refuses a repeated key whose first attempt has no known outcome with HTTP 409 OUTCOME_UNKNOWN.
-const isUnknownReplay = (error) => error?.status === 409 && (error.code === 'OUTCOME_UNKNOWN' || error.state === 'UNRESOLVED');
 
 function stateOnlyError(payload, status) {
   const pending = ['ADMITTED', 'RESERVED', 'DISPATCHING'].includes(payload?.state);
@@ -599,7 +593,7 @@ async function streamFlowChat({
   admissionWaitMs = 60000,
   admissionRetryDelayMs = 1000,
   recovery,
-  noAmbiguousRetry=false,
+  noAmbiguousRetry=false,isCurrent,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -663,7 +657,7 @@ async function streamFlowChat({
     if(prior)throw stateOnlyError(prior,200);
   }
   const request = () => fetchWithAuthRefresh({
-    accessToken,
+    accessToken,signal,isCurrent,
     onUnauthorizedRefresh:recovery?undefined:onUnauthorizedRefresh,
     makeRequest: (token) => {checkRecovery();return fetchWithRetry(fetchImpl, `${baseUrl}/v1/ai/stream`, {
       method: 'POST',
@@ -676,7 +670,7 @@ async function streamFlowChat({
       body,
       signal,
       ...(recovery&&{redirect:'error'}),
-    }, { timeoutMs: Infinity, totalTimeoutMs: Infinity, delaysMs: recovery||noAmbiguousRetry?[]:[400], retryTimeout: false, retryJsonErrors: false });},
+    }, { timeoutMs: Infinity, totalTimeoutMs: Infinity, delaysMs:[],retryTimeout:false,retryJsonErrors:false,isCurrent });},
   });
 
   let response;
@@ -689,7 +683,7 @@ async function streamFlowChat({
     for (;;) {
       ({ response } = await request());
       if (response.ok) break;
-      const error = await readErrorResponse(response);
+      const error = await readErrorResponse(response,{wire:true});
       if (!onAdmissionWaiting || !error.preAdmissionConcurrent || signal?.aborted) throw error;
       waitDeadline ??= Date.now() + admissionWaitMs;
       const maxWaits = Math.max(5, Math.ceil(admissionWaitMs / Math.max(250, admissionRetryDelayMs)));
@@ -706,13 +700,6 @@ async function streamFlowChat({
   if(recovery){checkRecovery();if(response.headers?.get?.('x-flow-recovery')!=='1')throw new GatewayError('Bound recovery protocol not confirmed.',{code:'OUTCOME_UNKNOWN'});}
   if (response.headers?.get?.('content-type')?.includes('application/json')) {
     const payload = await response.json();
-    // Only a confirmed failed/cancelled replay may be resubmitted, within the original budget.
-    if (['FAILED', 'CANCELLED'].includes(payload?.state) && !idempotencyKey && !freshRetry && !signal?.aborted) {
-      return streamFlowChat({
-        gatewayUrl, accessToken, text, systemInstruction, history, images, files, temperature, responseFormat, model, tools, toolProfile, functionDeclarations,
-        signal, onChunk, onEvent, onToolCall, onUnauthorizedRefresh, fetchImpl, freshRetry: true, continuationRetry,
-      });
-    }
     throw stateOnlyError(payload, response.status);
   }
   let completed = false;
@@ -728,6 +715,7 @@ async function streamFlowChat({
 
   const handleParsed = async (parsed) => {
     if (!parsed) return;
+    if(!current(isCurrent,signal))throw Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'});
     if(verifier){
       checkRecovery();const frame=verifier.accept(parsed);if(!frame)return;
       if(await recovery.onFrame(frame)!==true)throw new GatewayError('Verified recovery frame could not be saved.',{code:'OUTCOME_UNKNOWN',requestId,partialText:accumulated});
@@ -735,7 +723,7 @@ async function streamFlowChat({
     }
     const { event, data } = parsed;
     if (data?.request_id) requestId = data.request_id;
-    onEvent?.(parsed);
+    onEvent?.(event==='error'?{event,data:{...normalizeProblem(500,data)}}:parsed);
 
     if (event === 'started') {
       if (data?.state) state = data.state;
@@ -771,10 +759,9 @@ async function streamFlowChat({
       return;
     }
     if (event === 'error') {
-      throw new GatewayError(data?.error || data?.message || 'Gateway stream failed.', {
-        code: data?.code || 'STREAM_ERROR',
-        requestId: data?.request_id || requestId,
-        state: data?.state || null,
+      const info=normalizeProblem(500,data);
+      throw new GatewayError(info.message,{
+        code:info.code,requestId:info.requestId||requestId,state:info.state,
         partialText: accumulated,
       });
     }
@@ -841,7 +828,7 @@ async function streamFlowChat({
         if(closed)return {text:[failedVisual.prefix,closed].filter(Boolean).join('\n\n'),usage:null,recovered:true,replacedVisual:true};
         try{
           const repaired=await runVisualRegeneration({plan,auth:{gatewayUrl,accessToken,onUnauthorizedRefresh},signal,
-            stream:params=>streamFlowChat({...params,fetchImpl,onEvent,freshRetry:true,continuationRetry:true})});
+            stream:params=>streamFlowChat({...params,fetchImpl,onEvent,isCurrent,freshRetry:true,continuationRetry:true})});
           if(repaired.aborted||signal?.aborted)return {text:accumulated,aborted:true,state:'CANCELLED',requestId,idempotencyKey:key};
           if(!repaired.text||repaired.text===UNRECOVERED)throw err;
           return {...repaired,text:[failedVisual.prefix,repaired.text].filter(Boolean).join('\n\n'),usage:null,recovered:true,replacedVisual:true};
@@ -854,7 +841,7 @@ async function streamFlowChat({
           text: 'Continue the previous answer from where it stopped. Start a new sentence, do not repeat the existing answer, and complete the original question. Do not use tools.',
           history: [...normalizedHistory, {role:'user',text:input.text}, {role:'model',text:accumulated}],
           tools: [], signal, onEvent, onUnauthorizedRefresh, fetchImpl,
-          freshRetry: true, continuationRetry: true,
+          freshRetry:true,continuationRetry:true,isCurrent,
           onChunk: (piece, data) => {
             if (!piece) return;
             if (!delivered) { delivered = true; suffix = '\n\n'; onChunk?.('\n\n'); }
@@ -910,7 +897,7 @@ async function generateFlow({
   onUnauthorizedRefresh,
   fetchImpl = globalThis.fetch,
   freshRetry = false,
-  retry = true,
+  retry = true,isCurrent,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -943,7 +930,7 @@ async function generateFlow({
   });
 
   const { response } = await fetchWithAuthRefresh({
-    accessToken,
+    accessToken,signal,isCurrent,
     onUnauthorizedRefresh,
     makeRequest: (token) => fetchWithRetry(fetchImpl, `${baseUrl}/v1/ai/generate`, {
       method: 'POST',
@@ -955,28 +942,16 @@ async function generateFlow({
       }),
       body,
       signal,
-    }, retry ? {} : {delaysMs:[],retryTimeout:false,retryJsonErrors:false}),
+    }, {delaysMs:[],retryTimeout:false,retryJsonErrors:false,isCurrent}),
   });
 
   if (!response.ok) {
-    const error = await readErrorResponse(response);
-    if (retry && isUnknownReplay(error) && !idempotencyKey && !freshRetry && !signal?.aborted) {
-      return generateFlow({
-        gatewayUrl, accessToken, operation, text, systemInstruction, images, temperature, model, tools,
-        signal, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
-      });
-    }
+    const error = await readErrorResponse(response,{wire:true});
     throw error;
   }
 
-  const payload = await response.json();
+  const payload=await response.json();if(!current(isCurrent,signal))throw Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'});
   if (payload?.state && typeof payload?.text !== 'string') {
-    if (retry && isDeadReplay(payload) && !idempotencyKey && !freshRetry && !signal?.aborted) {
-      return generateFlow({
-        gatewayUrl, accessToken, operation, text, systemInstruction, images, temperature, model, tools,
-        signal, onUnauthorizedRefresh, fetchImpl, freshRetry: true,
-      });
-    }
     throw stateOnlyError(payload, response.status);
   }
   if (typeof payload?.text !== 'string') {
@@ -1023,20 +998,23 @@ async function proposeControlAction({
 }
 
 async function fetchFlowCapabilities({
-  gatewayUrl, accessToken, signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS), onUnauthorizedRefresh, fetchImpl = globalThis.fetch,
+  gatewayUrl, accessToken, signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS), onUnauthorizedRefresh, fetchImpl = globalThis.fetch,isCurrent,
 }) {
   const baseUrl = normalizeGatewayUrl(gatewayUrl);
   const { response } = await fetchWithAuthRefresh({
     accessToken,
     onUnauthorizedRefresh,
-    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/models`, {
+    makeRequest: (token) => authorizedFetch(fetchImpl,`${baseUrl}/v1/ai/models`, {
       method: 'GET',
       headers: buildAuthHeaders({ accessToken: token, accept: 'application/json' }),
       signal,
-    }),
+    },isCurrent),readOnly:true,signal,isCurrent,
   });
-  if (!response.ok) throw await readErrorResponse(response);
-  return response.json();
+  if (!response.ok) throw await readErrorResponse(response,{wire:true});
+  const payload=await boundedJson(response,128*1024);if(!current(isCurrent,signal))throw Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'});
+  const verified=normalizeCapabilitySnapshot(payload,FLOW_PRODUCT);
+  if(!verified)throw new GatewayError('Gateway capabilities are unavailable or incompatible.',{code:'INVALID_RESPONSE'});
+  return {policy_version:verified.policyVersion,product:verified.product,operations:verified.operations.map(({exclusiveTools,...op})=>({...op,...(exclusiveTools&&{exclusive_tools:exclusiveTools})}))};
 }
 
 async function fetchFlowRecoveryStatus({gatewayUrl,accessToken,idempotencyKey,payloadDigest,requestId=null,signal=AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),fetchImpl=globalThis.fetch,isCurrent=()=>true}){
@@ -1084,7 +1062,7 @@ function recoverFlowText({requestId,status,frames}){
 }
 
 async function fetchFlowRequestStatus({
-  gatewayUrl, accessToken, requestId, signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS), onUnauthorizedRefresh, fetchImpl = globalThis.fetch,
+  gatewayUrl, accessToken, requestId, signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS), onUnauthorizedRefresh, fetchImpl = globalThis.fetch,isCurrent,
 }) {
   const id = String(requestId || '').trim();
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
@@ -1092,16 +1070,16 @@ async function fetchFlowRequestStatus({
   }
   const baseUrl = normalizeGatewayUrl(gatewayUrl);
   const { response } = await fetchWithAuthRefresh({
-    accessToken,
+    accessToken,signal,isCurrent,readOnly:true,
     onUnauthorizedRefresh,
-    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/requests/${encodeURIComponent(id.toLowerCase())}`, {
+    makeRequest: (token) => authorizedFetch(fetchImpl,`${baseUrl}/v1/ai/requests/${encodeURIComponent(id.toLowerCase())}`, {
       method: 'GET',
       headers: buildAuthHeaders({ accessToken: token, accept: 'application/json' }),
       signal,
-    }),
+    },isCurrent),
   });
   if (!response.ok) throw await readErrorResponse(response);
-  return response.json();
+  const payload=await response.json();if(!current(isCurrent,signal))throw Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'});return payload;
 }
 
 async function checkFlowGatewayStatus({
@@ -1109,30 +1087,30 @@ async function checkFlowGatewayStatus({
   accessToken,
   signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),
   onUnauthorizedRefresh,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = globalThis.fetch,isCurrent,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
   }
   const baseUrl = normalizeGatewayUrl(gatewayUrl);
   const { response } = await fetchWithAuthRefresh({
-    accessToken,
+    accessToken,signal,isCurrent,readOnly:true,
     onUnauthorizedRefresh,
-    makeRequest: (token) => fetchImpl(`${baseUrl}/v1/ai/status`, {
+    makeRequest: (token) => authorizedFetch(fetchImpl,`${baseUrl}/v1/ai/status`, {
       method: 'GET',
       headers: buildAuthHeaders({
         accessToken: token,
         accept: 'application/json',
       }),
       signal,
-    }),
+    },isCurrent),
   });
 
   if (!response.ok) {
     throw await readErrorResponse(response);
   }
 
-  const payload = await response.json();
+  const payload = await response.json();if(!current(isCurrent,signal))throw Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'});
   return {
     status: payload?.status === 'available' ? 'available' : 'unavailable',
     capabilities: {
@@ -1178,7 +1156,7 @@ async function createFlowLiveSession({
   onClose,
   onError,
   onUnauthorizedRefresh,
-  readyTimeoutMs = 10000,
+  readyTimeoutMs = 10000,isCurrent,
   fetchImpl = globalThis.fetch,
   WebSocketImpl = globalThis.WebSocket,
 }) {
@@ -1216,8 +1194,8 @@ async function createFlowLiveSession({
     signal?.throwIfAborted();
     const remaining = startupDeadline === null ? FIRST_BYTE_TIMEOUT_MS : startupDeadline - performance.now();
     if (remaining <= 0) throw new GatewayError('AiMagic is still starting. Try Live Voice again shortly.', { status:503, code:'SERVICE_STARTING' });
-    const result = await fetchWithAuthRefresh({
-      accessToken: activeAccessToken,
+    let result;try{result=await fetchWithAuthRefresh({
+      accessToken:activeAccessToken,signal,isCurrent,
       onUnauthorizedRefresh,
       makeRequest: (token) => {
         signal?.throwIfAborted();
@@ -1233,15 +1211,15 @@ async function createFlowLiveSession({
         }),
         body: sessionBody,
         signal,
-      }, { delaysMs:[], retryTimeout:false, retryJsonErrors:false, timeoutMs:Math.min(FIRST_BYTE_TIMEOUT_MS,budget) });
+      }, { delaysMs:[], retryTimeout:false, retryJsonErrors:false, timeoutMs:Math.min(FIRST_BYTE_TIMEOUT_MS,budget),isCurrent });
       },
-    });
+    });}catch(error){if(!current(isCurrent,signal)||error?.name==='AbortError')throw error;throw new GatewayError('Live reservation outcome is unknown. Check before trying again.',{status:409,code:'OUTCOME_UNKNOWN'});}
     sessionResponse = result.response;
     activeAccessToken = result.accessToken;
     if (sessionResponse.ok) break;
-    const error = await readErrorResponse(sessionResponse);
+    const error = await readErrorResponse(sessionResponse,{wire:true});
     signal?.throwIfAborted();
-    if (error.preAdmissionStarting !== true) throw error;
+    if(error.preAdmissionStarting!==true){if(error.status>=500){const unknown=new GatewayError('Live reservation outcome is unknown. Check before trying again.',{status:409,code:'OUTCOME_UNKNOWN',requestId:error.requestId});if(error.claimRef)unknown.claimRef=error.claimRef;throw unknown;}throw error;}
     startupDeadline ??= performance.now() + LIVE_STARTUP_WAIT_MS;
     const retryAfter = sessionResponse.headers?.get?.('retry-after');
     // The readiness middleware supplies a delta in seconds (currently 5).
@@ -1255,37 +1233,28 @@ async function createFlowLiveSession({
     await sleep(delay, undefined, { signal });
   }
 
-  const meta = await sessionResponse.json();
+  const meta=await boundedJson(sessionResponse,32768);
   const sessionId = meta?.session_id;
   const ticket = meta?.ticket;
-  const connectPath = String(meta?.connect_path || DEFAULT_CONNECT_PATH);
-  const subprotocol = String(meta?.subprotocol || LIVE_SUBPROTOCOL);
+  const connectPath=DEFAULT_CONNECT_PATH,subprotocol=LIVE_SUBPROTOCOL;
 
   // The POST reserved capacity even if the WebSocket handshake never reaches ready.
   let release;
   const cancelReservation = () => release ??= (async () => {
-    if (!sessionId) return;
+    if (!sessionId||meta?.installation_id!==instId) return;
     try {
       const res = await fetchImpl(`${baseUrl}/v1/ai/live/sessions/${encodeURIComponent(sessionId)}`, {
         method: 'DELETE',
         headers: buildAuthHeaders({ accessToken: activeAccessToken, accept: 'application/json' }),
-        signal: AbortSignal.timeout(3000),
+        signal: AbortSignal.timeout(3000),redirect:'error',
       });
       await res.body?.cancel?.();
     } catch {}
   })();
-  if (signal?.aborted) { void cancelReservation(); signal.throwIfAborted(); }
-  if (!sessionId || !ticket) {
+  if(!current(isCurrent,signal)||!validTicket(meta,instId)){
     void cancelReservation();
-    throw new GatewayError('Gateway live session response missing session_id or ticket.', {
-      code: 'GATEWAY_ERROR',
-    });
-  }
-  if (!connectPath.startsWith('/') || connectPath.includes('?') || connectPath.includes('#')) {
-    void cancelReservation();
-    throw new GatewayError('Invalid connect_path returned by gateway.', {
-      code: 'GATEWAY_ERROR',
-    });
+    if(!current(isCurrent,signal))throw Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'});
+    throw new GatewayError('Gateway live ticket unavailable. Allocation is not confirmed safe to repeat.',{status:409,code:'OUTCOME_UNKNOWN'});
   }
 
   const wsUrl = `${toWsBaseUrl(baseUrl)}${connectPath}`;
@@ -1317,7 +1286,7 @@ async function createFlowLiveSession({
     };
 
     const timer = setTimeout(() => {
-      finish(new GatewayError('Timed out waiting for gateway live ready frame.', { code: 'READY_TIMEOUT' }));
+      finish(new GatewayError('Timed out waiting for gateway live ready frame. Allocation outcome is unknown.',{status:409,code:'OUTCOME_UNKNOWN'}));
     }, readyTimeoutMs);
 
     const onAbort = () => {
@@ -1338,6 +1307,7 @@ async function createFlowLiveSession({
 
     addWsListener(ws, 'open', () => {
       if (settled) return;
+      if(!current(isCurrent,signal)){finish(Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'}));return;}
       try {
         ws.send(JSON.stringify({ type: 'hello', session_id: sessionId, installation_id: instId }));
       } catch (error) { finish(error); }
@@ -1345,6 +1315,7 @@ async function createFlowLiveSession({
 
     addWsListener(ws, 'message', (event) => {
       if(closed)return;
+      if(!current(isCurrent,signal)){if(!ready)finish(Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'}));else{try{ws.close(1000);}catch{}void cancelReservation();}return;}
       const raw = event?.data !== undefined ? event.data : event;
       if (typeof raw !== 'string') {
         // Spoken reply audio (24 kHz PCM16) arrives as binary frames once the session is ready.
@@ -1365,14 +1336,15 @@ async function createFlowLiveSession({
 
       if (!ready) {
         if (frame.type === 'ready') {
+          if(!current(isCurrent,signal)||!validReady(frame,sessionId)){finish(new GatewayError('Gateway live ready mismatch.',{status:409,code:'OUTCOME_UNKNOWN'}));return;}
           ready = true;
           finish(null, frame);
           return;
         }
         if (frame.type === 'closing') {
           closingFrame = frame;
-          finish(new GatewayError(frame.message || 'Gateway closed live session.', {
-            code: frame.code || 'LIVE_CLOSED',
+          finish(new GatewayError(normalizeProblem(500,frame).message, {
+            code: normalizeProblem(500,frame).code,
             requestId: sessionId,
           }));
           return;
@@ -1421,7 +1393,7 @@ async function createFlowLiveSession({
   });
 
   const ensureOpen = () => {
-    if (closed || ws.readyState !== 1) {
+    if (closed || !current(isCurrent,signal)||ws.readyState !== 1) {
       throw new GatewayError('Live session is not open.', { code: 'LIVE_NOT_OPEN', requestId: sessionId });
     }
   };
@@ -1513,7 +1485,7 @@ async function requestFlowOtp({
     throw new GatewayError('A valid email address is required.', { code: 'INVALID_REQUEST' });
   }
 
-  const response = await fetchImpl(`${baseUrl}/auth/login`, {
+  const response = await fetchImpl(`${baseUrl}/auth/login`, {redirect:'error',
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1561,7 +1533,7 @@ async function verifyFlowOtpAndLogin({
   const resolvedPlatform = normalizePlatform(platform);
   const resolvedVersion = String(version || '1.0.0').trim() || '1.0.0';
 
-  const verifyResponse = await fetchImpl(`${baseUrl}/auth/verify`, {
+  const verifyResponse = await fetchImpl(`${baseUrl}/auth/verify`, {redirect:'error',
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1587,7 +1559,7 @@ async function verifyFlowOtpAndLogin({
     throw new GatewayError('Verification response missing auth token.', { code: 'GATEWAY_ERROR' });
   }
 
-  const sessionResponse = await fetchImpl(`${baseUrl}/auth/v2/installations/session`, {
+  const sessionResponse = await fetchImpl(`${baseUrl}/auth/v2/installations/session`, {redirect:'error',
     method: 'POST',
     headers: buildAuthHeaders({
       accessToken: legacyToken,
@@ -1656,7 +1628,7 @@ async function refreshFlowSession({
     });
   }
 
-  const response = await fetchImpl(`${baseUrl}/auth/v2/installations/refresh`, {
+  const response = await fetchImpl(`${baseUrl}/auth/v2/installations/refresh`, {redirect:'error',
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1711,7 +1683,7 @@ async function logoutFlowSession({
     });
   }
 
-  const response = await fetchImpl(`${baseUrl}/auth/v2/installations/logout`, {
+  const response = await fetchImpl(`${baseUrl}/auth/v2/installations/logout`, {redirect:'error',
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1739,7 +1711,7 @@ async function fetchFlowUsage({
   to,
   signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),
   onUnauthorizedRefresh,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = globalThis.fetch,isCurrent,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -1752,23 +1724,23 @@ async function fetchFlowUsage({
   const url = `${baseUrl}/v1/ai/usage${query ? `?${query}` : ''}`;
 
   const { response } = await fetchWithAuthRefresh({
-    accessToken,
+    accessToken,signal,isCurrent,readOnly:true,
     onUnauthorizedRefresh,
-    makeRequest: (token) => fetchImpl(url, {
+    makeRequest: (token) => authorizedFetch(fetchImpl,url, {
       method: 'GET',
       headers: buildAuthHeaders({
         accessToken: token,
         accept: 'application/json',
       }),
       signal,
-    }),
+    },isCurrent),
   });
 
   if (!response.ok) {
     throw await readErrorResponse(response);
   }
 
-  const payload = await readJsonSafe(response);
+  const payload = await readJsonSafe(response);if(!current(isCurrent,signal))throw Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'});
   const count = (n) => Number.isSafeInteger(n) && n >= 0;
   const hasBucket = [payload?.observed, payload?.estimated, payload?.missing].some((bucket) => count(bucket?.event_count));
   if (!hasBucket && !count(payload?.request_count)) {
@@ -1783,7 +1755,7 @@ async function fetchFlowUsageEvents({
   limit = 20,
   signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),
   onUnauthorizedRefresh,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = globalThis.fetch,isCurrent,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
@@ -1793,23 +1765,23 @@ async function fetchFlowUsageEvents({
   const url = `${baseUrl}/v1/ai/usage/events?limit=${parsedLimit}`;
 
   const { response } = await fetchWithAuthRefresh({
-    accessToken,
+    accessToken,signal,isCurrent,readOnly:true,
     onUnauthorizedRefresh,
-    makeRequest: (token) => fetchImpl(url, {
+    makeRequest: (token) => authorizedFetch(fetchImpl,url, {
       method: 'GET',
       headers: buildAuthHeaders({
         accessToken: token,
         accept: 'application/json',
       }),
       signal,
-    }),
+    },isCurrent),
   });
 
   if (!response.ok) {
     throw await readErrorResponse(response);
   }
 
-  const payload = await readJsonSafe(response);
+  const payload = await readJsonSafe(response);if(!current(isCurrent,signal))throw Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'});
   if (!Array.isArray(payload?.events) || payload.events.some((event) => !event || typeof event !== "object" || Array.isArray(event))) {
     throw new GatewayError("Gateway usage history was invalid.", { code: "INVALID_RESPONSE" });
   }
@@ -1826,20 +1798,20 @@ async function requestFlowApi({
   body,
   signal = AbortSignal.timeout(FIRST_BYTE_TIMEOUT_MS),
   onUnauthorizedRefresh,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = globalThis.fetch,isCurrent,
 }) {
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
   }
-  if (typeof path !== 'string' || !path.startsWith('/')) {
+  if (typeof path!=='string'||!path.startsWith('/')||path.startsWith('//')||/[\\#\x00-\x20]/.test(path)) {
     throw new GatewayError('Invalid request path.', { code: 'INVALID_CONFIG' });
   }
   const url = `${normalizeGatewayUrl(gatewayUrl)}${path}`;
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   const { response } = await fetchWithAuthRefresh({
-    accessToken,
-    onUnauthorizedRefresh,
-    makeRequest: (token) => fetchImpl(url, {
+    accessToken,signal,isCurrent,readOnly:method==='GET'||method==='HEAD',
+    onUnauthorizedRefresh:(method==='GET'||method==='HEAD')?onUnauthorizedRefresh:undefined,
+    makeRequest: (token) => authorizedFetch(fetchImpl,url, {
       method,
       headers: buildAuthHeaders({
         accessToken: token,
@@ -1848,12 +1820,12 @@ async function requestFlowApi({
       }),
       body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
       signal,
-    }),
+    },isCurrent),
   });
   if (!response.ok) {
     throw await readErrorResponse(response);
   }
-  return (await readJsonSafe(response)) || {};
+  const payload=await readJsonSafe(response);if(!current(isCurrent,signal))throw Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'});return payload||{};
 }
 
 // Resolve immutable local-storage ownership only from an authenticated v2
@@ -1911,7 +1883,7 @@ module.exports = {
   generateFlow,
   proposeControlAction,
   checkFlowGatewayStatus,
-  fetchFlowCapabilities,
+  fetchFlowCapabilities,normalizeCapabilitySnapshot,
   fetchFlowRequestStatus,
   fetchFlowRecoveryStatus,
   recoverFlowText,

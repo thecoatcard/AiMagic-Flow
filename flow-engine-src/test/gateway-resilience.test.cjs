@@ -9,7 +9,7 @@ const { processWithFallback, TAIL_WAIT_MS, CLEANUP_TIMEOUT_MS } = load('src/desk
 const html502 = () => new Response('<html>Bad Gateway</html>', { status: 502 });
 const ok = () => new Response(JSON.stringify({ text: 'done' }), { status: 200 });
 
-test('generate retries a 502 and reuses the same Idempotency-Key', async () => {
+test('generate does not repeat ambiguous 502', async () => {
   const keys = [];
   const answers = [html502, ok];
   const client = createGatewayCleanupClient({
@@ -21,8 +21,8 @@ test('generate retries a 502 and reuses the same Idempotency-Key', async () => {
       return answers[keys.length - 1]();
     },
   }, { operation: 'flow_cleanup' });
-  assert.equal(await client.generate('', 'hello'), 'done');
-  assert.deepEqual(keys, ['key-fixed', 'key-fixed']);
+  await assert.rejects(client.generate('', 'hello'),e=>e.status===502);
+  assert.deepEqual(keys,['key-fixed']);
 });
 
 test('fetchWithRetry retries network errors and 503, then gives up after 2 retries', async () => {
@@ -47,7 +47,7 @@ test('fetchWithRetry does not retry a 4xx and does not retry after the caller ab
   await assert.rejects(
     fetchWithRetry(async (_u, init) => { calls += 1; if (init.signal.aborted) throw new Error('aborted'); return ok(); }, 'https://x.test', { signal: ctl.signal }, { delaysMs: [1, 1] }),
   );
-  assert.equal(calls, 1);
+  assert.equal(calls,0);
 });
 
 test('a hung first byte times out and ends as a TIMEOUT GatewayError', async () => {

@@ -1,0 +1,106 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {createFlowLiveSession,fetchFlowCapabilities}=require('../gateway-client');
+const {load}=require('../flow-engine-src/test-support/load.cjs');
+const {createGatewayLiveConnect,createGatewayCleanupClient,checkGatewayStatus}=load('src/core/gateway.ts');
+const expiry=()=>new Date(Date.now()+60000).toISOString();
+const valid=()=>({session_id:'s1',installation_id:'install-A',ticket:'opaque-ticket-fixture',ticket_expires_at:expiry(),connect_path:'/v1/ai/live/connect',subprotocol:'aimagic-live.v1'});
+function both(fetch,ws,current=()=>true,refresh){
+ return [
+  ()=>createFlowLiveSession({gatewayUrl:'https://fixture.invalid',accessToken:'token-A',installationId:'install-A',fetchImpl:fetch,WebSocketImpl:ws,isCurrent:current,onUnauthorizedRefresh:refresh}),
+  ()=>createGatewayLiveConnect({baseUrl:'https://fixture.invalid',getAccessToken:()=> 'token-A',installationId:'install-A',fetch,createWebSocket:(...args)=>new ws(...args),isCurrent:current,onUnauthorizedRefresh:refresh},{connectTimeoutMs:100})({onmessage(){},onerror(){},onclose(){}})
+ ];
+}
+test('ambiguous live allocation does not retry on either adapter',async()=>{
+ for(const i of [0,1]){
+  let posts=0;const fetch=async(_,init)=>{if(init.method==='POST'){posts++;throw Error('network lost');}return Response.json({});};
+  await assert.rejects(both(fetch,class{})[i]());assert.equal(posts,1);
+ }
+});
+test('wrong installation, path, protocol or expired ticket never opens websocket',async()=>{
+ for(const bad of [{installation_id:'install-B'},{connect_path:'/not-live'},{subprotocol:'untrusted-v2'},{ticket_expires_at:new Date(0).toISOString()}]){
+  for(const i of [0,1]){
+   let sockets=0;const fetch=async(_,init)=>init.method==='POST'?Response.json({...valid(),...bad}):Response.json({});
+   await assert.rejects(both(fetch,class{constructor(){sockets++;throw Error('unexpected socket');}})[i]());assert.equal(sockets,0);
+  }
+ }
+});
+test('token acquisition crossing retired owner aborts before transport',async()=>{
+ let release,active=true,calls=0;
+ const pending=createGatewayCleanupClient({baseUrl:'https://fixture.invalid',getAccessToken:()=>new Promise(r=>release=r),fetch:async()=>{calls++;return Response.json({text:'wrong'});},isCurrent:()=>active}).generate('','hello');
+ active=false;release('stale-token');await assert.rejects(pending);assert.equal(calls,0);
+});
+test('capability and engine status reject credential redirects at real fetch boundary',async()=>{
+ const checks=[
+  fetch=>fetchFlowCapabilities({gatewayUrl:'https://fixture.invalid',accessToken:'token',fetchImpl:fetch}),
+  fetch=>checkGatewayStatus({baseUrl:'https://fixture.invalid',getAccessToken:()=> 'token',fetch})
+ ];
+ for(const check of checks){let redirect;await check(async(_,init)=>{redirect=init.redirect;return Response.json({policy_version:'2026-12-22.1',product:'flow',operations:[],status:'available',capabilities:{http:true,live:false}});});assert.equal(redirect,'error');}
+});
+
+test('exact server token-expired challenge refreshes same owner once, generic post-admission 401 never repeats',async()=>{
+ for(const i of [0,1]){
+  for(const error of ['token_expired','Installation session required']){
+   let posts=0,refreshes=0;const fetch=async(_,init)=>{if(init.method!=='POST')return Response.json({});posts++;return posts===1?Response.json({code:'UNAUTHORIZED',error},{status:401}):Response.json({code:'CAPABILITY_DENIED',error:'test denied'},{status:403});};
+   await assert.rejects(both(fetch,class{},()=>true,async()=>{refreshes++;return 'same-owner';})[i]());
+   assert.equal(refreshes,error==='token_expired'?1:0);assert.equal(posts,error==='token_expired'?2:1);
+  }
+ }
+});
+test('delayed challenged refresh across owner epoch never sends new bearer',async()=>{
+ for(const i of [0,1]){
+  let posts=0,epoch=1,release;
+  const request=both(async()=>{posts++;return Response.json({code:'UNAUTHORIZED',error:'token_expired'},{status:401});},class{},()=>epoch===1,()=>new Promise(r=>release=r))[i]();
+  await new Promise(setImmediate);while(!release)await new Promise(setImmediate);
+  epoch=2;epoch=3;release('other-owner-epoch');await assert.rejects(request);assert.equal(posts,1);
+ }
+});
+test('both adapters refuse mismatched ready and never expose a session',async()=>{
+ for(const i of [0,1]){
+  let closed=0;
+  class BadSocket extends EventTarget{
+   readyState=1;
+   constructor(){super();queueMicrotask(()=>{const event=new MessageEvent('message',{data:JSON.stringify({type:'ready',session_id:'foreign',expires_at:expiry(),auth_expires_at:expiry()})});if(i===0)this.dispatchEvent(event);else this.onmessage(event);});}
+   send(){}close(){closed++;this.readyState=3;}
+  }
+  const fetch=async(_,init)=>init.method==='POST'?Response.json(valid()):Response.json({});
+  await assert.rejects(both(fetch,BadSocket)[i](),e=>e.code==='OUTCOME_UNKNOWN');
+  assert.equal(closed,1);
+ }
+});
+test('validated advertised capability metadata is product-scoped, never a permission grant',async()=>{
+ const {normalizeCapabilitySnapshot}=require('../gateway-wire-contract');
+ const original={policy_version:'2026-12-22.1',product:'flow',operations:[{operation:'flow_chat',kind:'stream',enabled:true,models:['text_fast'],tools:['google_search'],limits:{max_output_tokens:null,max_input_bytes:Number.MAX_SAFE_INTEGER,max_history_turns:0}},{operation:'flow_voice',kind:'live',enabled:true,models:['live_voice'],tools:['flow_workflow'],exclusive_tools:['flow_workflow'],limits:{max_message_bytes:262144}}]};
+ const snapshot=normalizeCapabilitySnapshot(original,'flow');assert.equal(snapshot.version,1);assert.equal(snapshot.operations[0].limits.max_output_tokens,null);
+ for(const bad of [{...original,product:'web'},{...original,policy_version:'unknown'},{...original,operations:[{...original.operations[0],tools:['someUrl.invalid']}]},{...original,operations:[{...original.operations[1],exclusive_tools:['mutate']}] }]){
+  assert.equal(normalizeCapabilitySnapshot(bad,'flow'),null);
+  await assert.rejects(fetchFlowCapabilities({gatewayUrl:'https://fixture.invalid',accessToken:'tok',fetchImpl:async()=>Response.json(bad)}),e=>e.code==='INVALID_RESPONSE');
+ }
+});
+test('shared error classification strips raw provider payload and preserves exact quota/recovery semantics',async()=>{
+ const {normalizeProblem}=require('../gateway-wire-contract');
+ const privateText='api-secret@example.invalid fixture';
+ const p=normalizeProblem(503,{code:'PROVIDER_FAILED',error:privateText});
+ assert.equal(p.code,'PROVIDER_FAILED');assert.ok(!JSON.stringify(p).includes(privateText));assert.equal(p.preAdmissionStarting,false);
+ assert.equal(normalizeProblem(429,{code:'QUOTA_EXCEEDED',error:'limit',quota_reason:'concurrent'},new Headers({'Retry-After':'1'})).preAdmissionConcurrent,true);
+ assert.equal(normalizeProblem(429,{code:'QUOTA_EXCEEDED',error:'limit',quota_reason:'concurrent',request_id:'assigned'},new Headers({'Retry-After':'1'})).preAdmissionConcurrent,false);
+ const {generateFlow}=require('../gateway-client');
+ for(const doCall of [fetch=>generateFlow({gatewayUrl:'https://fixture.invalid',accessToken:'tok',text:'fixture',operation:'flow_ask',fetchImpl:fetch}),fetch=>createGatewayCleanupClient({baseUrl:'https://fixture.invalid',getAccessToken:()=> 'tok',fetch},{operation:'flow_ask'}).generate('','fixture')]){
+  let posts=0;await assert.rejects(doCall(async()=>{posts++;return Response.json({code:'OUTCOME_UNKNOWN',error:privateText,request_id:'fixture-request'},{status:409});}),e=>e.code==='OUTCOME_UNKNOWN'&&!e.message.includes(privateText)&&e.requestId==='fixture-request');assert.equal(posts,1);
+ }
+});
+
+test('oversized error body is stopped, cannot become retry authority or disclose provider text',async()=>{
+ const {boundedJson}=require('../gateway-wire-contract');
+ const tooLong=Response.json({code:'UNAUTHORIZED',error:'token_expired',padding:'x'.repeat(100000)});assert.equal(await boundedJson(tooLong.clone()),null);
+ let posts=0,refreshes=0;
+ const call=both(async()=>{posts++;return Response.json({code:'UNAUTHORIZED',error:'token_expired',padding:'x'.repeat(100000)},{status:401});},class{},()=>true,async()=>{refreshes++;return 'new';})[0];
+ await assert.rejects(call());assert.equal(posts,1);assert.equal(refreshes,0);
+});
+// No automatic challenge retry for generic non-idempotent account actions.
+const {requestFlowApi}=require('../gateway-client');
+test('generic account mutation does not replay even an exact expired-token challenge',async()=>{
+ let calls=0,refreshes=0;
+ await assert.rejects(requestFlowApi({gatewayUrl:'https://fixture.invalid',accessToken:'old',path:'/v1/example',method:'POST',body:{fixture:true},fetchImpl:async(_,init)=>{calls++;assert.equal(init.redirect,'error');return Response.json({code:'UNAUTHORIZED',error:'token_expired'},{status:401});},onUnauthorizedRefresh:async()=>{refreshes++;return 'new';}}),{status:401});
+ assert.equal(calls,1);assert.equal(refreshes,0);
+});

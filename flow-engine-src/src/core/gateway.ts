@@ -1,5 +1,6 @@
 // Rewritten for AiMagic Flow: adds the product "flow" operations (flow_cleanup, flow_ask, flow_command) to the
 // dictation set from flow-dictation. The installation product is "flow", so the dictation_* ids would be denied.
+import {normalizeProblem,validTicket,validReady,current,authorizedFetch,boundedJson,LIVE_PATH,LIVE_PROTOCOL} from '../../../gateway-wire-contract';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { CleanupClient } from './cleanup';
@@ -20,6 +21,7 @@ export interface GatewayErrorOptions {
   requestId?: string;
   outcomeUnknown?: boolean;
   cause?: unknown;
+  protocol?: ReturnType<typeof normalizeProblem>;
 }
 
 export class GatewayError extends Error {
@@ -27,6 +29,9 @@ export class GatewayError extends Error {
   readonly code?: string;
   readonly requestId?: string;
   readonly outcomeUnknown: boolean;
+  readonly protocol?: ReturnType<typeof normalizeProblem>;
+  readonly quotaReason?: string|null;
+  readonly liveLimitReason?: string|null;
 
   constructor(message: string, opts: GatewayErrorOptions = {}) {
     super(message, opts.cause !== undefined ? { cause: opts.cause } : undefined);
@@ -34,6 +39,7 @@ export class GatewayError extends Error {
     this.status = opts.status;
     this.code = opts.code;
     this.requestId = opts.requestId;
+    this.protocol=opts.protocol;this.quotaReason=opts.protocol?.quotaReason;this.liveLimitReason=opts.protocol?.liveLimitReason;
     this.outcomeUnknown =
       opts.outcomeUnknown ?? (opts.status === 409 && opts.code === 'OUTCOME_UNKNOWN');
   }
@@ -57,6 +63,9 @@ export interface GatewayClientConfig {
   getAccessToken: () => string | Promise<string>;
   /** Installation ID bound to the v2 session (required for Live `hello`). */
   installationId?: string;
+  /** Captured host owner/installation epoch, never serialized. */
+  isCurrent?:()=>boolean;
+  onUnauthorizedRefresh?:(stale:string)=>Promise<string|null>;
   /** Optional fetch implementation (defaults to globalThis.fetch). */
   fetch?: typeof fetch;
   /** Optional WebSocket factory (defaults to globalThis.WebSocket). */
@@ -135,7 +144,7 @@ export async function fetchWithRetry(
       controller.abort();
     }, timeoutMs);
     try {
-      const res = await fetchFn(url, { ...init, signal });
+      const res = await authorizedFetch(fetchFn,url,{...init,signal},opts.canDispatch);
       if (RETRYABLE_STATUSES.has(res.status) && attempt < delays.length) {
         try { await res.body?.cancel(); } catch { /* ignore */ }
       } else {
@@ -170,13 +179,14 @@ function normalizeBaseUrl(baseUrl: string): string {
       code: 'INVALID_REQUEST',
     });
   }
+  if (parsed.username||parsed.password||parsed.search||parsed.hash)throw new GatewayError('Invalid gateway base URL.',{code:'INVALID_REQUEST'});
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new GatewayError('Gateway base URL must use http or https.', {
       status: 400,
       code: 'INVALID_REQUEST',
     });
   }
-  // Strip any query string or hash so credentials/params can never leak into URLs.
+  if(parsed.protocol==='http:'&&!['localhost','127.0.0.1','[::1]'].includes(parsed.hostname))throw new GatewayError('HTTPS gateway required outside loopback.',{code:'INVALID_REQUEST'});
   return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
 }
 
@@ -187,8 +197,13 @@ function toWebSocketUrl(httpBaseUrl: string, connectPath: string): string {
   return `${wsOrigin}${pathWithSlash}`;
 }
 
-async function resolveAccessToken(config: GatewayClientConfig): Promise<string> {
+function requireCurrent(config:GatewayClientConfig,signal?:AbortSignal){
+  if(!current(config.isCurrent,signal))throw Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError',code:'REQUEST_CANCELLED'});
+}
+async function resolveAccessToken(config: GatewayClientConfig,signal?:AbortSignal): Promise<string> {
+  requireCurrent(config,signal);
   const token = (await config.getAccessToken()).trim();
+  requireCurrent(config,signal);
   if (!token) {
     throw new GatewayError('Missing gateway access token.', {
       status: 401,
@@ -209,30 +224,26 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
   }
 }
 
-function httpErrorFromBody(status: number, body: Record<string, unknown>): GatewayError {
-  const code = typeof body.code === 'string' ? body.code : undefined;
-  const message =
-    typeof body.error === 'string' && body.error
-      ? body.error
-      : code
-        ? `Gateway error ${status} (${code})`
-        : RETRYABLE_STATUSES.has(status)
-          ? 'AiMagic is temporarily unavailable. Try again soon.'
-          : `Gateway HTTP ${status}`;
-  const requestId =
-    typeof body.request_id === 'string'
-      ? body.request_id
-      : typeof body.session_id === 'string'
-        ? body.session_id
-        : undefined;
-  return new GatewayError(message, {
-    status,
-    code,
-    requestId,
-    outcomeUnknown: status === 409 && code === 'OUTCOME_UNKNOWN',
-  });
+async function parseWireResponse(res:Response):Promise<Record<string,unknown>>{
+ if(res.ok)return parseJsonSafe(res);
+ const value=await boundedJson(res);return value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
 }
-
+function httpErrorFromBody(status:number,body:Record<string,unknown>,headers?:Headers):GatewayError{
+ const protocol=normalizeProblem(status,body,headers);
+ return new GatewayError(protocol.message,{status,code:protocol.code,requestId:protocol.requestId??undefined,outcomeUnknown:protocol.outcomeUnknown,protocol});
+}
+async function executeAuthorized(config:GatewayClientConfig,token:string,send:(token:string)=>Promise<Response>,signal?:AbortSignal):Promise<{response:Response,token:string}>{
+ requireCurrent(config,signal);const response=await send(token);requireCurrent(config,signal);
+ if(response.status!==401||!config.onUnauthorizedRefresh)return {response,token};
+ const info=normalizeProblem(response.status,await parseJsonSafe(response.clone()),response.headers);
+ requireCurrent(config,signal);
+ if(!info.preAdmissionAuth)return {response,token};
+ const next=await config.onUnauthorizedRefresh(token);requireCurrent(config,signal);
+ if(typeof next!=='string'||!next.trim())return {response,token};
+ try{await response.body?.cancel();}catch{}
+ requireCurrent(config,signal);const retried=await send(next.trim());requireCurrent(config,signal);
+ return {response:retried,token:next.trim()};
+}
 function mapCloseCodeToStatus(closeCode: unknown): number | undefined {
   switch (closeCode) {
     case 1009:
@@ -315,7 +326,7 @@ export function createGatewayCleanupClient(
       signal?: AbortSignal,
       reqOptions?: { search?: boolean; canDispatch?: () => boolean },
     ): Promise<string> {
-      const token = await resolveAccessToken(config);
+      const token = await resolveAccessToken(config,signal);
       const tools =
         (operation === 'dictation_ask' || operation === 'flow_ask') && reqOptions?.search ? ['google_search'] : [];
       const input: Record<string, unknown> = {
@@ -323,19 +334,19 @@ export function createGatewayCleanupClient(
         temperature,
         ...(system ? { systemInstruction: system } : {}),
       };
-      const res = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/generate`, {
+      const key=newKey();const {response:res}=await executeAuthorized(config,token,activeToken=>fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/generate`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'Idempotency-Key': newKey(),
+          Authorization: `Bearer ${activeToken}`,
+          'Idempotency-Key': key,
         },
         body: JSON.stringify({ operation, model, input, tools }),
         signal,
-      }, { ...(operation === 'flow_cleanup' ? { delaysMs: [80, 300] } : {}), canDispatch:reqOptions?.canDispatch });
-      const body = await parseJsonSafe(res);
+      }, {delaysMs:[],canDispatch:()=>current(config.isCurrent,signal)&&reqOptions?.canDispatch?.()!==false}),signal);
+      const body=await parseWireResponse(res);requireCurrent(config,signal);
       if(reqOptions?.canDispatch?.()===false)throw Object.assign(new Error('Context no longer current'),{name:'AbortError'});
-      if (!res.ok) throw httpErrorFromBody(res.status, body);
+      if (!res.ok) throw httpErrorFromBody(res.status,body,res.headers);
       const usage = extractUsage(body.usage);
       if (usage) options.onUsage?.(usage);
       if (typeof body.text !== 'string') {
@@ -373,19 +384,19 @@ export function createGatewaySpeaker(config: GatewayClientConfig, options: Gatew
 
   return {
     async synthesize(text: string, signal?: AbortSignal): Promise<Buffer> {
-      const token = await resolveAccessToken(config);
-      const res = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/speak`, {
+      const token = await resolveAccessToken(config,signal);
+      const key=newKey();const {response:res}=await executeAuthorized(config,token,activeToken=>fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/speak`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'Idempotency-Key': newKey(),
+          Authorization: `Bearer ${activeToken}`,
+          'Idempotency-Key': key,
         },
         body: JSON.stringify({ operation, model, input: { text } }),
         signal,
-      }, { timeoutMs: 65_000, delaysMs: [] });
-      const body = await parseJsonSafe(res);
-      if (!res.ok) throw httpErrorFromBody(res.status, body);
+      }, { timeoutMs:65_000,delaysMs:[],canDispatch:()=>current(config.isCurrent,signal)}),signal);
+      const body=await parseWireResponse(res);requireCurrent(config,signal);
+      if (!res.ok) throw httpErrorFromBody(res.status,body,res.headers);
       if (body.mime_type !== 'audio/wav' || typeof body.audio !== 'string' || body.audio.length === 0 || body.audio.length > 12 * 1024 * 1024) {
         throw new GatewayError('Gateway response is missing valid audio.', { status: res.status, code: 'INVALID_RESPONSE' });
       }
@@ -409,16 +420,16 @@ export async function checkGatewayStatus(
 ): Promise<GatewayStatusResult> {
   const baseUrl = normalizeBaseUrl(config.baseUrl);
   const fetchFn = config.fetch ?? globalThis.fetch;
-  const token = await resolveAccessToken(config);
-  const res = await fetchFn(`${baseUrl}/v1/ai/status`, {
+  const token = await resolveAccessToken(config,signal);
+  const {response:res}=await executeAuthorized(config,token,activeToken=>authorizedFetch(fetchFn,`${baseUrl}/v1/ai/status`, {
     method: 'GET',
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${activeToken}`,
     },
     signal,
-  });
-  const body = await parseJsonSafe(res);
-  if (!res.ok) throw httpErrorFromBody(res.status, body);
+  },config.isCurrent),signal);
+  const body=await parseWireResponse(res);requireCurrent(config,signal);
+  if (!res.ok) throw httpErrorFromBody(res.status,body,res.headers);
   const caps =
     typeof body.capabilities === 'object' && body.capabilities !== null
       ? (body.capabilities as Record<string, unknown>)
@@ -461,39 +472,33 @@ export function createGatewayLiveConnect(
         code: 'INVALID_REQUEST',
       });
     }
-    const token = await resolveAccessToken(config);
+    const token = await resolveAccessToken(config,signal);
     signal?.throwIfAborted();
-    const sessionRes = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/live/sessions`, {
-      method: 'POST',
-      signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-        'Idempotency-Key': newKey(),
-      },
-      body: JSON.stringify({ operation, model, tools }),
-    }, { delaysMs: [100, 400] });
-    const sessionBody = await parseJsonSafe(sessionRes);
-    if (!sessionRes.ok) throw httpErrorFromBody(sessionRes.status, sessionBody);
-
-    const sessionId =
-      typeof sessionBody.session_id === 'string' ? sessionBody.session_id : '';
-    const ticket = typeof sessionBody.ticket === 'string' ? sessionBody.ticket : '';
-    const connectPath =
-      typeof sessionBody.connect_path === 'string' && sessionBody.connect_path
-        ? sessionBody.connect_path
-        : '/v1/ai/live/connect';
-    const subprotocol =
-      typeof sessionBody.subprotocol === 'string' && sessionBody.subprotocol
-        ? sessionBody.subprotocol
-        : 'aimagic-live.v1';
+    const key=newKey(),deadline=Date.now()+20000;
+    let sessionRes:Response, sessionBody:Record<string,unknown>, activeToken=token;
+    for(let waits=0;;waits++){
+      let result;try{result=await executeAuthorized(config,activeToken,t=>fetchWithRetry(fetchFn,`${baseUrl}/v1/ai/live/sessions`,{
+       method:'POST',signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${t}`,'Idempotency-Key':key},body:JSON.stringify({operation,model,tools})
+      },{delaysMs:[],canDispatch:()=>current(config.isCurrent,signal)}),signal);}catch(error){if(!current(config.isCurrent,signal)||(error as any)?.name==='AbortError')throw error;throw new GatewayError('Live reservation outcome is unknown. Check before trying again.',{status:409,code:'OUTCOME_UNKNOWN'});}
+      sessionRes=result.response;activeToken=result.token;sessionBody=await boundedJson(sessionRes,32768) as Record<string,unknown>??{};
+      if(sessionRes.ok)break;
+      requireCurrent(config,signal);
+      const info=normalizeProblem(sessionRes.status,sessionBody,sessionRes.headers),retryAfter=sessionRes.headers.get('retry-after');
+      const pause=retryAfter&&/^\d{1,6}$/.test(retryAfter)?Number(retryAfter)*1000:5000;
+      if(!info.preAdmissionStarting&&sessionRes.status>=500)throw new GatewayError('Live reservation outcome is unknown. Check before trying again.',{status:409,code:'OUTCOME_UNKNOWN'});
+      if(!info.preAdmissionStarting||waits>=3||Date.now()+pause>=deadline)throw httpErrorFromBody(sessionRes.status,sessionBody,sessionRes.headers);
+      await sleep(pause,undefined,{signal});
+    }
+    const sessionId=typeof sessionBody.session_id==='string'?sessionBody.session_id:'';
+    const ticket=typeof sessionBody.ticket==='string'?sessionBody.ticket:'';
+    const connectPath=LIVE_PATH,subprotocol=LIVE_PROTOCOL;
 
     let releaseRequested = false;
     const release = () => {
-      if (releaseRequested || !sessionId) return;
+      if (releaseRequested||!sessionId||sessionBody.installation_id!==installationId) return;
       releaseRequested = true;
       void fetchFn(`${baseUrl}/v1/ai/live/sessions/${encodeURIComponent(sessionId)}`, {
-        method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000),
+        method:'DELETE',headers:{Authorization:`Bearer ${activeToken}`},signal:AbortSignal.timeout(3000),redirect:'error',
       }).catch(() => undefined);
     };
     if (signal?.aborted) {
@@ -501,10 +506,10 @@ export function createGatewayLiveConnect(
       signal.throwIfAborted();
     }
     // An idempotent POST replay has a session_id but the ticket can only be shown once.
-    if (!sessionId || !ticket || (sessionBody.installation_id && sessionBody.installation_id !== installationId)) {
+    if(!validTicket(sessionBody,installationId)||!current(config.isCurrent,signal)){
       release();
       throw new GatewayError('Gateway live ticket unavailable.', {
-        status: sessionRes.status, code: 'INVALID_RESPONSE',
+        status:409,code:'OUTCOME_UNKNOWN',
       });
     }
     let ws: GatewayWebSocketLike;
@@ -520,7 +525,7 @@ export function createGatewayLiveConnect(
     let finishing = false;
     let settleRelease: (() => void) | undefined;
     const sendPcm = (bytes: Uint8Array) => {
-      if (closedByClient || ws.readyState !== WS_OPEN) throw new GatewayError('Speech connection closed.', { code: 'SOCKET_CLOSED' });
+      if (closedByClient || !current(config.isCurrent,signal)||ws.readyState !== WS_OPEN) throw new GatewayError('Speech connection closed.', { code: 'SOCKET_CLOSED' });
       ws.send(bytes);
     };
 
@@ -552,7 +557,7 @@ export function createGatewayLiveConnect(
         });
       },
       sendRealtimeInput(p) {
-        if (ws.readyState !== WS_OPEN) throw new GatewayError('Speech connection closed.', { code: 'SOCKET_CLOSED' });
+        if(!current(config.isCurrent,signal)||closedByClient||ws.readyState!==WS_OPEN)throw new GatewayError('Speech connection closed.', { code: 'SOCKET_CLOSED' });
         if (p.audio?.data) {
           const pcm = Buffer.from(p.audio.data, 'base64');
           sendPcm(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
@@ -587,7 +592,7 @@ export function createGatewayLiveConnect(
         if (settled) return;
         finishReject(
           new GatewayError('Timed out waiting for gateway live session ready.', {
-            code: 'CONNECT_TIMEOUT',
+            status:409,code:'OUTCOME_UNKNOWN',
           }),
         );
       }, connectTimeoutMs);
@@ -613,6 +618,7 @@ export function createGatewayLiveConnect(
 
       ws.onopen = () => {
         try {
+          requireCurrent(config,signal);
           ws.send(
             JSON.stringify({
               type: 'hello',
@@ -627,6 +633,7 @@ export function createGatewayLiveConnect(
 
       ws.onmessage = (ev) => {
         if (closedByClient) return;
+        if(!current(config.isCurrent,signal)){if(!settled)finishReject(Object.assign(new Error('Gateway request no longer current.'),{name:'AbortError'}));else adapter.close();return;}
         if (typeof ev.data !== 'string') return; // binary model audio frames are ignored for STT
         let frame: Record<string, unknown>;
         try {
@@ -637,13 +644,14 @@ export function createGatewayLiveConnect(
           return;
         }
 
+        if(!settled&&frame.type!=='ready'&&frame.type!=='closing')return;
         switch (frame.type) {
           case 'released':
             settleRelease?.();
             return;
           case 'ready':
-            if (frame.session_id !== undefined && frame.session_id !== sessionId) {
-              return finishReject(new GatewayError('Speech session mismatch.', { code: 'INVALID_RESPONSE' }));
+            if (!validReady(frame,sessionId)) {
+              return finishReject(new GatewayError('Speech session mismatch.',{status:409,code:'OUTCOME_UNKNOWN'}));
             }
             cleanupSupported = Array.isArray(frame.features) && frame.features.includes('cleanup');
             finishResolve();
@@ -684,10 +692,10 @@ export function createGatewayLiveConnect(
             handlers.onmessage(liveMessage({ turnComplete: true }));
             return;
           case 'auth_expiring': {
-            const refresh = options.onReauth ?? (() => Promise.resolve(config.getAccessToken()));
-            void Promise.resolve().then(refresh)
+            const refresh=options.onReauth??(()=>Promise.resolve(config.getAccessToken()));
+            void Promise.resolve().then(()=>current(config.isCurrent,signal)&&!closedByClient?refresh():null)
               .then((fresh) => {
-                if (fresh && ws.readyState === WS_OPEN) {
+                if (fresh && !closedByClient && current(config.isCurrent,signal) && ws.readyState === WS_OPEN) {
                   ws.send(JSON.stringify({ type: 'reauth', access_token: fresh.trim() }));
                 }
               })
@@ -695,9 +703,8 @@ export function createGatewayLiveConnect(
             return;
           }
           case 'closing': {
-            const code = typeof frame.code === 'string' ? frame.code : 'CLOSING';
-            const message =
-              typeof frame.message === 'string' && frame.message ? frame.message : code;
+            const info=normalizeProblem(mapCloseCodeToStatus(frame.close_code)??500,frame);
+            const code=info.code,message=info.message;
             const err = new GatewayError(message, {
               code,
               status: mapCloseCodeToStatus(frame.close_code),

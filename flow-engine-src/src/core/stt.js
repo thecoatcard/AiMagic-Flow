@@ -16,7 +16,7 @@ const BURST_BYTES = 6 * FRAME_BYTES; // leave headroom below the 256 KiB/s relay
 function retryable(error) {
   const status = Number(error?.status);
   return !(status >= 400 && status < 500 && status !== 408) &&
-    !["SESSION_REVOKED", "SESSION_LIMIT", "INVALID_FRAME", "FRAME_TOO_LARGE", "RATE_LIMITED", "QUOTA_EXCEEDED", "TOKEN_EXPIRED"].includes(error?.code);
+    !["SESSION_REVOKED", "SESSION_LIMIT", "INVALID_FRAME", "FRAME_TOO_LARGE", "RATE_LIMITED", "QUOTA_EXCEEDED", "TOKEN_EXPIRED", "OUTCOME_UNKNOWN"].includes(error?.code);
 }
 var SttError = class extends Error {
   constructor(message, cause) {

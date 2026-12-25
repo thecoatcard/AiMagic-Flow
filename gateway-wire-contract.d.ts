@@ -1,0 +1,10 @@
+export const VERSION: 1;
+export const LIVE_PATH: string;
+export const LIVE_PROTOCOL: string;
+export function normalizeProblem(status:number,payload:unknown,headers?:Headers):{version:1,code:string,status:number,message:string,requestId:string|null,state:string|null,quotaReason:string|null,liveLimitReason:string|null,preAdmissionStarting:boolean,preAdmissionConcurrent:boolean,preAdmissionAuth:boolean,outcomeUnknown:boolean};
+export function validTicket(value:unknown,installationId:string,now?:number):boolean;
+export function validReady(frame:unknown,sessionId:string):boolean;
+export function current(isCurrent?:(()=>boolean),signal?:AbortSignal|null):boolean;
+export function authorizedFetch(fetchFn:typeof fetch,url:URL|string,init:RequestInit,isCurrent?:()=>boolean):Promise<Response>;
+export function boundedJson(response:Response,max?:number):Promise<unknown>;
+export function normalizeCapabilitySnapshot(raw:unknown,product:string):Readonly<Record<string,unknown>>|null;

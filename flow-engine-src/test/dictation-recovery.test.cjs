@@ -151,43 +151,11 @@ test('slow inline cleanup uses original words without issuing the same HTTP requ
   assert.equal(raw.text, 'words');
 });
 
-test('ticket replay deletes the unusable admission and obtains a fresh key', async () => {
-  const calls = [], keys = [];
-  let ws;
-  const connect = createGatewayLiveConnect({
-    baseUrl: 'http://127.0.0.1:3001', installationId: 'i', getAccessToken: () => 'local',
-    fetch: async (url, init) => {
-      calls.push(init.method);
-      if (init.method === 'DELETE') {
-        assert.ok(url.endsWith('/sessions/first'));
-        return Response.json({});
-      }
-      keys.push(init.headers['Idempotency-Key']);
-      return keys.length === 1 ? Response.json({ session_id: 'first' }) :
-        Response.json({ session_id: 'second', ticket: 'once' }, { status: 201 });
-    },
-    createWebSocket: (_url, protocols) => {
-      assert.deepEqual(protocols, ['aimagic-live.v1', 'ticket.once']);
-      const receive = data => ws.onmessage({ data: JSON.stringify(data) });
-      ws = { readyState: 1, close() {}, send(s) {
-        if (typeof s !== 'string') return;
-        const f = JSON.parse(s);
-        if (f.type === 'hello') receive({ type: 'ready', session_id: 'second' });
-        if (f.type === 'audio_end') receive({ type: 'transcript', role: 'input', text: 'hi', final: true, finished: true });
-        if (f.type === 'close') receive({ type: 'released' });
-      }};
-      queueMicrotask(() => ws.onopen());
-      return ws;
-    },
-  }, { operation: 'flow_live' });
-  let released;
-  const s = new SttSession(connect, { onRelease: p => { released = p; } });
-  s.pushAudio(pcm);
-  assert.equal((await s.finish()).text, 'hi');
-  assert.ok(released);
-  await released;
-  assert.deepEqual(calls, ['POST', 'DELETE', 'POST']);
-  assert.notEqual(keys[0], keys[1]);
+const liveTicket=(id,ticket='t')=>({session_id:id,installation_id:'i',ticket,ticket_expires_at:new Date(Date.now()+60000).toISOString(),connect_path:'/v1/ai/live/connect',subprotocol:'aimagic-live.v1'});
+const liveReady=id=>({type:'ready',session_id:id,expires_at:new Date(Date.now()+60000).toISOString(),auth_expires_at:new Date(Date.now()+60000).toISOString()});
+test('state-only ticket replay remains unknown, no socket/second reservation',async()=>{
+ let calls=0;const connect=createGatewayLiveConnect({baseUrl:'http://127.0.0.1:3001',installationId:'i',getAccessToken:()=> 'local',fetch:async()=>{calls++;return Response.json({session_id:'first',state:'DISPATCHING'})},createWebSocket:assert.fail},{operation:'flow_live'});
+ const stt=new SttSession(connect);stt.pushAudio(pcm);await assert.rejects(stt.finish(),e=>e.code==='OUTCOME_UNKNOWN');assert.equal(calls,1);
 });
 
 test('a bare permanent WebSocket close is not replayed, a failed release is reclaimed', async () => {
@@ -198,14 +166,14 @@ test('a bare permanent WebSocket close is not replayed, a failed release is recl
       baseUrl: 'http://127.0.0.1:3001', installationId: 'i', getAccessToken: () => 'test',
       fetch: async (_url, init) => {
         calls.push(init.method);
-        return Response.json({ session_id: 's', ticket: 't' });
+        return Response.json(liveTicket('s'));
       },
       createWebSocket: () => {
         const frame = data => ws.onmessage({ data: JSON.stringify(data) });
         ws = { readyState: 1, close() {}, send(data) {
           if (typeof data !== 'string') return;
           const { type } = JSON.parse(data);
-          if (type === 'hello') frame({ type: 'ready', session_id: 's' });
+          if (type === 'hello') frame(liveReady('s'));
           if (type === 'audio_end') frame({ type: 'transcript', text: 'complete', role: 'input', final: true, finished: true });
           if (type === 'close') ws.onclose({ code });
         }};
@@ -234,7 +202,7 @@ test('admission cancelled while reading the response releases the ticket without
     baseUrl: 'http://127.0.0.1:3001', installationId: 'i', getAccessToken: () => 'test',
     fetch: async (_url, init) => {
       methods.push(init.method);
-      return { ok: true, json: async () => { ctl.abort(); return { session_id: 's', ticket: 't' }; } };
+      return { ok: true, json: async () => { ctl.abort(); return liveTicket('s'); } };
     },
     createWebSocket: assert.fail,
   });
@@ -248,11 +216,11 @@ test('live reauthorization uses the rotated token and ignores refreshes that out
   const receive = frame => ws.onmessage({ data: JSON.stringify(frame) });
   const connect = createGatewayLiveConnect({
     baseUrl: 'http://127.0.0.1:3001', installationId: 'i', getAccessToken: () => 'initial',
-    fetch: async () => Response.json({ session_id: 's', ticket: 't' }),
+    fetch: async () => Response.json(liveTicket('s')),
     createWebSocket: () => {
       ws = { readyState: 1, close() { ws.readyState = 3; }, send(data) {
         const f = JSON.parse(data);
-        if (f.type === 'hello') receive({ type: 'ready', session_id: 's' });
+        if (f.type === 'hello') receive(liveReady('s'));
         if (f.type === 'reauth') frames.push(f);
       }};
       queueMicrotask(() => ws.onopen());

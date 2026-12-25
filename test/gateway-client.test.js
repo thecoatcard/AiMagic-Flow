@@ -36,7 +36,7 @@ function makeSseStream(chunks) {
 }
 
 // Minimal RFC 6455 WebSocket server over node:http for real loopback testing with globalThis.WebSocket.
-function createLoopbackLiveServer(onSession) {
+function createLoopbackLiveServer(onSession,installationId='inst-flow-42') {
   const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
   function encodeFrame(opcode, payloadBuf) {
@@ -112,9 +112,9 @@ function createLoopbackLiveServer(onSession) {
       if (req.method === 'POST' && req.url === '/v1/ai/live/sessions') {
         res.writeHead(201, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({
-          session_id: 'sess-live-001',
+          session_id:'sess-live-001',installation_id:installationId,
           ticket: 'opaque-ticket-xyz',
-          ticket_expires_at: '2026-12-01T00:05:00.000Z',
+          ticket_expires_at:new Date(Date.now()+60000).toISOString(),
           connect_path: '/v1/ai/live/connect',
           subprotocol: LIVE_SUBPROTOCOL,
           limits: { max_session_ms: 600000, max_audio_frame_bytes: 65536 },
@@ -400,7 +400,7 @@ test('capability discovery and request status use the authenticated v2 endpoints
   const fetchImpl = async (url, options) => {
     calls.push({ url, options });
     if (url.endsWith('/v1/ai/models')) {
-      return jsonResponse(200, { policy_version: 'v1', product: 'flow', operations: [{ operation: 'flow_chat' }] });
+      return jsonResponse(200, { policy_version:'2026-12-22.1',product:'flow',operations:[{operation:'flow_chat',kind:'stream',enabled:true,models:['text_fast'],tools:[],limits:{max_input_bytes:49152}}] });
     }
     return jsonResponse(200, {
       request_id: '11111111-1111-4111-8111-111111111111', state: 'SUCCEEDED', operation: 'flow_solve', usage: null,
@@ -454,8 +454,8 @@ test('createFlowLiveSession completes aimagic-live.v1 session creation, WS hands
         conn.sendJson({
           type: 'ready',
           session_id: jsonMsg.session_id,
-          expires_at: '2026-12-01T00:15:00.000Z',
-          auth_expires_at: '2026-12-01T00:30:00.000Z',
+          expires_at:new Date(Date.now()+60000).toISOString(),
+          auth_expires_at:new Date(Date.now()+60000).toISOString(),
           limits: { max_session_ms: 600000, max_audio_frame_bytes: 65536 },
         });
       } else if (jsonMsg.type === 'audio_end') {
@@ -856,7 +856,7 @@ test('a replay of a pending chat returns the durable id from the JSON response',
   }), (err) => err.code === 'REQUEST_PENDING' && err.requestId === 'request');
 });
 
-test('a FAILED replay is sent again once under a new Idempotency-Key', async () => {
+test('a FAILED replay remains status-only without automatic billable retry', async () => {
   const keys = [];
   const fetchImpl = async (_url, init) => {
     keys.push(init.headers['Idempotency-Key']);
@@ -876,10 +876,8 @@ test('a FAILED replay is sent again once under a new Idempotency-Key', async () 
       ]),
     };
   };
-  const res = await streamFlowChat({ gatewayUrl: 'https://gateway.aimagic.test', accessToken: 'tok', text: 'hi', fetchImpl });
-  assert.equal(res.text, 'hello');
-  assert.equal(keys.length, 2);
-  assert.notEqual(keys[0], keys[1]);
+  await assert.rejects(streamFlowChat({gatewayUrl:'https://gateway.aimagic.test',accessToken:'tok',text:'hi',fetchImpl}),e=>e.code==='RESULT_NOT_REPLAYABLE');
+  assert.equal(keys.length,1);
 });
 
 test('a FAILED replay under a caller-chosen key is reported, not resent', async () => {
@@ -1065,7 +1063,7 @@ test('flow_voice delivers spoken audio, tool calls, interruptions and sends tool
   const { server, state } = createLoopbackLiveServer((msg, bin, conn) => {
     if (msg) received.push(msg);
     if (msg?.type === 'hello') {
-      conn.sendJson({ type: 'ready', session_id: msg.session_id, limits: { max_session_ms: 600000 } });
+      conn.sendJson({ type:'ready',session_id:msg.session_id,expires_at:new Date(Date.now()+60000).toISOString(),auth_expires_at:new Date(Date.now()+60000).toISOString(),limits: { max_session_ms: 600000 } });
       conn.sendBinary([1, 0, 2, 0]);
       conn.sendJson({ type: 'tool_call', call_id: 'call-1', name: 'flow_delegate', args: { request: 'check my calendar' } });
       conn.sendJson({ type: 'interrupted' });
@@ -1073,7 +1071,7 @@ test('flow_voice delivers spoken audio, tool calls, interruptions and sends tool
       conn.sendJson({ type: 'auth_expiring', expires_at: '2026-12-01T00:30:00.000Z', grace_ms: 10000 });
       conn.sendJson({ type: 'turn_complete' });
     }
-  });
+  },'inst-1');
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   try {
@@ -1126,11 +1124,11 @@ test('flow_voice delivers spoken audio, tool calls, interruptions and sends tool
 test('flow_live ignores spoken audio callbacks it never asked for, and binary frames do not break transcription', async () => {
   const { server } = createLoopbackLiveServer((msg, bin, conn) => {
     if (msg?.type === 'hello') {
-      conn.sendJson({ type: 'ready', session_id: msg.session_id, limits: {} });
+      conn.sendJson({ type:'ready',session_id:msg.session_id,expires_at:new Date(Date.now()+60000).toISOString(),auth_expires_at:new Date(Date.now()+60000).toISOString(),limits: {} });
       conn.sendBinary([9, 9]);
       conn.sendJson({ type: 'transcript', role: 'input', text: 'hi', final: true });
     }
-  });
+  },'i');
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   try {

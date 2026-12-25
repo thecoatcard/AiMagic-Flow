@@ -110,14 +110,14 @@ function createLiveVoiceService({
       if(shared&&!isOwnerCurrent(lease))throw Error('Protected voice account changed.');
       const rawAuth = getAuth();
       if (!rawAuth) throw Object.assign(new Error('Sign in to AiMagic first.'), { status: 401, code: 'UNAUTHORIZED' });
-      const auth=shared?{...rawAuth,onUnauthorizedRefresh:()=>refreshOwned(lease,handlers.signal)}:rawAuth;
+      const auth=shared?{...rawAuth,isCurrent:()=>currentLease(lease)&&!handlers.signal?.aborted,onUnauthorizedRefresh:()=>refreshOwned(lease,handlers.signal)}:rawAuth;
       const tools=shared?(getWorkflowTools?await getWorkflowTools(auth,handlers.signal):['flow_workflow']):delegate.enabledNames();
       if(shared&&(!isOwnerCurrent(lease)||historyLease!==lease||handlers.signal?.aborted))throw Error('Protected voice account changed.');
       return createLiveSession({
         gatewayUrl: auth.gatewayUrl,
         accessToken: auth.accessToken,
         installationId: auth.installationId,
-        onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
+        onUnauthorizedRefresh:auth.onUnauthorizedRefresh,isCurrent:auth.isCurrent,
         operation: 'flow_voice',
         model: 'live_voice',
         tools,

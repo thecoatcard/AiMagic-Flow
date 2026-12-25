@@ -17,18 +17,20 @@ const { prepareAiImagePayload, readJpegSize } = require('../image-validator');
 const GATEWAY = 'https://gateway.aimagic.test';
 const FAST = { delaysMs: [1, 1] };
 
+const liveTicket=id=>({session_id:id,installation_id:'inst',ticket:'opaque',ticket_expires_at:new Date(Date.now()+60000).toISOString(),connect_path:'/v1/ai/live/connect',subprotocol:'aimagic-live.v1'});
+const liveReady=id=>JSON.stringify({type:'ready',session_id:id,expires_at:new Date(Date.now()+60000).toISOString(),auth_expires_at:new Date(Date.now()+60000).toISOString()});
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), { status });
 }
 
-test('generateFlow retries 502 and 504 with the same Idempotency-Key', async () => {
+test('generateFlow does not retry ambiguous 502 or allocate again', async () => {
   const keys = [];
   const statuses = [502, 504, 200];
   const origSetTimeout = global.setTimeout;
   // Keep the real backoff out of the test run time.
   global.setTimeout = (fn, ms, ...rest) => origSetTimeout(fn, ms >= 400 && ms <= 1500 ? 1 : ms, ...rest);
   try {
-    const result = await generateFlow({
+    await assert.rejects(generateFlow({
       gatewayUrl: GATEWAY,
       accessToken: 'tok',
       operation: 'flow_cleanup',
@@ -38,12 +40,11 @@ test('generateFlow retries 502 and 504 with the same Idempotency-Key', async () 
         const status = statuses[keys.length - 1];
         return status === 200 ? jsonResponse({ text: 'ok' }) : new Response('<html>Bad</html>', { status });
       },
-    });
-    assert.equal(result.text, 'ok');
+    }),err=>err.status===502);
   } finally {
     global.setTimeout = origSetTimeout;
   }
-  assert.equal(keys.length, 3);
+  assert.equal(keys.length,1);
   assert.equal(new Set(keys).size, 1);
 });
 
@@ -63,7 +64,7 @@ test('an HTML 502 body becomes a fixed friendly message, not raw HTML', async ()
   );
 });
 
-test('a stream error with a JSON body keeps the server message', async () => {
+test('a stream error with a JSON body keeps typed code but not raw provider text', async () => {
   await assert.rejects(
     streamFlowChat({
       gatewayUrl: GATEWAY,
@@ -71,7 +72,7 @@ test('a stream error with a JSON body keeps the server message', async () => {
       text: 'hi',
       fetchImpl: async () => jsonResponse({ error: 'Quota gone', code: 'QUOTA_EXCEEDED' }, 429),
     }),
-    (err) => err.code === 'QUOTA_EXCEEDED' && err.message === 'Quota gone',
+    (err) => err.code === 'QUOTA_EXCEEDED' && err.message==='AiMagic request limit reached.',
   );
 });
 
@@ -90,7 +91,7 @@ test('the Live session POST has an abort signal but does not replay a potentiall
       keys.push(init.headers['Idempotency-Key']);
       throw new TypeError('fetch failed');
     },
-  }), /fetch failed/);
+  }), {code:'OUTCOME_UNKNOWN'});
   assert.equal(calls, 1);
   assert.ok(signals[0] instanceof AbortSignal);
   assert.ok(keys[0]);
@@ -127,9 +128,9 @@ test('a failed live handshake releases the reservation with the refreshed bearer
     onUnauthorizedRefresh: async () => 'new',
     fetchImpl: async (url, init) => {
       calls.push([init.method, url, init.headers.Authorization, init.signal]);
-      if (calls.length === 1) return jsonResponse({}, 401);
+      if (calls.length === 1) return jsonResponse({code:'UNAUTHORIZED',error:'token_expired'},401);
       if (init.method === 'DELETE') return jsonResponse({});
-      return jsonResponse({ session_id: 'reserved', ticket: 'opaque' }, 201);
+      return jsonResponse(liveTicket('reserved'), 201);
     },
     WebSocketImpl: class { constructor() { throw new Error('offline'); } },
   }), /offline/);
@@ -148,12 +149,12 @@ test('live timeout and caller abort both release the session exactly once', asyn
       signal: controller.signal, readyTimeoutMs: cancelAfterReady ? 1000 : 10,
       fetchImpl: async (_, init) => {
         if (init.method === 'DELETE') { releases++; return jsonResponse({}); }
-        return jsonResponse({ session_id: 'reserved', ticket: 'opaque' }, 201);
+        return jsonResponse(liveTicket('reserved'), 201);
       },
       WebSocketImpl: class extends EventTarget {
         constructor() {
           super();
-          if (cancelAfterReady) queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: '{"type":"ready"}' })));
+          if (cancelAfterReady) queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data:liveReady('reserved') })));
         }
         close() { closes++; this.dispatchEvent(new Event('close')); }
       },
@@ -163,7 +164,7 @@ test('live timeout and caller abort both release the session exactly once', asyn
       controller.abort();
       await session.cancel();
     } else {
-      await assert.rejects(pending, { code: 'READY_TIMEOUT' });
+      await assert.rejects(pending, {code:'OUTCOME_UNKNOWN'});
     }
     assert.equal(closes, 1);
     assert.equal(releases, 1);
@@ -313,7 +314,7 @@ class FakeVoiceSocket extends EventTarget {
   constructor() {
     super();
     FakeVoiceSocket.last = this;
-    queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: '{"type":"ready"}' })));
+    queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data:liveReady('voice-1') })));
   }
   send(data) { this.sent.push(data); }
   close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
@@ -322,7 +323,7 @@ class FakeVoiceSocket extends EventTarget {
 
 const voiceOptions = (over = {}) => ({
   gatewayUrl: GATEWAY, installationId: 'inst', accessToken: 'active', operation: 'flow_voice', tools: ['flow_delegate'],
-  fetchImpl: async (_, init) => (init.method === 'DELETE' ? jsonResponse({}) : jsonResponse({ session_id: 'voice-1', ticket: 'opaque' }, 201)),
+  fetchImpl: async (_, init) => (init.method === 'DELETE' ? jsonResponse({}) : jsonResponse(liveTicket('voice-1'), 201)),
   WebSocketImpl: FakeVoiceSocket,
   ...over,
 });
@@ -340,14 +341,14 @@ test('Live Voice recovers the observed ~10s deploy bootstrap using two 5s waits 
     fetchImpl:async (_url,init)=>{
       if(init.method==='DELETE'){deletes++;return jsonResponse({});}
       posts.push({key:init.headers['Idempotency-Key'],at:performance.now()});
-      return posts.length<=2?serviceStarting():jsonResponse({session_id:'voice-ready',ticket:'opaque'},201);
+      return posts.length<=2?serviceStarting():jsonResponse(liveTicket('voice-1'),201);
     }
   }));
   assert.equal(posts.length,3);
   assert.equal(new Set(posts.map(p=>p.key)).size,1);
   assert.deepEqual(waiting.map(e=>e.delayMs),[5000,5000]);
   assert.ok(posts[2].at-started>=9900);
-  assert.equal(session.sessionId,'voice-ready');
+  assert.equal(session.sessionId,'voice-1');
   await session.cancel();assert.equal(deletes,1);
 });
 
@@ -389,8 +390,8 @@ test('after readiness success a malformed allocation is released once, never pos
   let posts=0,deletes=0;
   await assert.rejects(createFlowLiveSession(voiceOptions({fetchImpl:async(_url,init)=>{
     if(init.method==='DELETE'){deletes++;return jsonResponse({});}
-    posts++;return posts===1?serviceStarting('0'):jsonResponse({session_id:'reserved'},201);
-  }})),{code:'GATEWAY_ERROR'});
+    posts++;return posts===1?serviceStarting('0'):jsonResponse({session_id:'reserved',installation_id:'inst'},201);
+  }})),{code:'OUTCOME_UNKNOWN'});
   assert.equal(posts,2);assert.equal(deletes,1);
 });
 
@@ -401,14 +402,14 @@ test('readiness wait keeps the refreshed bearer and cancellation during refresh 
     fetchImpl:async(_url,init)=>{
       if(init.method==='DELETE')return jsonResponse({});
       posts.push([init.headers.Authorization,init.headers['Idempotency-Key']]);
-      return posts.length===1?jsonResponse({},401):posts.length===2?serviceStarting('0'):jsonResponse({session_id:'ready',ticket:'opaque'},201);
+      return posts.length===1?jsonResponse({code:'UNAUTHORIZED',error:'token_expired'},401):posts.length===2?serviceStarting('0'):jsonResponse(liveTicket('voice-1'),201);
     }
   }));
   assert.deepEqual(posts.map(p=>p[0]),['Bearer old','Bearer new','Bearer new']);
   assert.equal(new Set(posts.map(p=>p[1])).size,1);await session.cancel();
   const c=new AbortController();let requests=0;
   await assert.rejects(createFlowLiveSession(voiceOptions({signal:c.signal,
-    onUnauthorizedRefresh:async()=>{c.abort();return 'new';},fetchImpl:async()=>{requests++;return jsonResponse({},401);}
+    onUnauthorizedRefresh:async()=>{c.abort();return 'new';},fetchImpl:async()=>{requests++;return jsonResponse({code:'UNAUTHORIZED',error:'token_expired'},401);}
   })),{name:'AbortError'});
   assert.equal(requests,1);
 });
@@ -439,7 +440,7 @@ test('a dropped flow_voice socket reports the close once and the reservation is 
     onClose: (info) => closes.push(info.code),
     fetchImpl: async (_, init) => {
       if (init.method === 'DELETE') { releases++; return jsonResponse({}); }
-      return jsonResponse({ session_id: 'voice-1', ticket: 'opaque' }, 201);
+      return jsonResponse(liveTicket('voice-1'), 201);
     },
   }));
   const ws = FakeVoiceSocket.last;
