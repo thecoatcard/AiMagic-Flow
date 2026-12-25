@@ -1,6 +1,6 @@
 'use strict';
 const {createHash}=require('node:crypto');
-const {parsePlan}=require('./chat-artifacts');
+const {parsePlan,renderBuffer}=require('./chat-artifacts');
 const {artifactRequirements}=require('./artifact-requirements');
 const {applyArtifactTheme,DEFAULT_THEME}=require('./chat-artifact-palettes');
 const {validateArtifactBytes,extractGeneratedPdfText}=require('./artifact-native-validation');
@@ -75,20 +75,21 @@ function proveVisible(plan,packet,format){
  }
  return true;
 }
-function proveNativeContent(bytes,format,plan){
+function proveNativeContent(bytes,format,plan,expectedPdfRuns){
  if(format==='txt'||format==='json'){
   noJsonHooks();const expected=Buffer.from(format==='txt'?plan.text:JSON.stringify(plan.data,null,2)+'\n','utf8');
   check(bytes.equals(expected),'FLOW_RESEARCH_EVIDENCE_INVALID');
  }else if(format==='pdf'){
-  const pages=extractGeneratedPdfText(bytes),compact=text=>text.replace(/\s+/gu,'');
-  const body=[];for(const [i,page] of pages.entries()){
-   // Renderer writes its reserved running header and footer at the end.
-   // All visible body glyphs must equal the exact deterministic prose plan.
-   const runs=page.map(x=>x.text);check(runs.length>=3&&compact(runs.pop())===compact((i+1)+' / '+pages.length),'FLOW_RESEARCH_EVIDENCE_INVALID');
-   check(compact(runs.pop())===compact(plan.title),'FLOW_RESEARCH_EVIDENCE_INVALID');body.push(...runs);
+  const pages=extractGeneratedPdfText(bytes);
+  // The native renderer knows the exact wrap, font-run and page boundaries.
+  // Compare extracted glyph text with its independently rendered in-memory
+  // reference, preserving every space and exact run positioning. Neither
+  // normalization nor PDF ActualText metadata can substitute for these runs.
+  check(Array.isArray(expectedPdfRuns)&&pages.length===expectedPdfRuns.length,'FLOW_RESEARCH_EVIDENCE_INVALID');
+  for(const [i,runs] of pages.entries()){
+   const expected=expectedPdfRuns[i];check(runs.length===expected.length,'FLOW_RESEARCH_EVIDENCE_INVALID');
+   for(const [j,run] of runs.entries()){const want=expected[j];check(run.text===want.text&&run.x===want.x&&run.y===want.y&&run.size===want.size,'FLOW_RESEARCH_EVIDENCE_INVALID');}
   }
-  const expected=[plan.title,...plan.sections.flatMap(s=>[s.heading,...s.paragraphs])];
-  check(compact(body.join(''))===compact(expected.join('')),'FLOW_RESEARCH_EVIDENCE_INVALID');
  }
  // Office native validation already compares actual XML/editable cells to plan.
 }
@@ -100,14 +101,30 @@ async function renderVerifiedResearchArtifact({session,packet,format,prompt='',s
  proveVisible(plan,packet,format);
  noJsonHooks();const planDigest=sha(Buffer.from(JSON.stringify(plan),'utf8'));
  proof=session.claimFormat(packet,format);check(proof&&!signal?.aborted);
- const publication=store.reservePublication();check(publication?.id&&session.verifyPacket(packet)&&!signal?.aborted);
  const targetPages=format==='pdf'&&req.length?[req.length.min,req.length.max]:undefined;
+ // The reference is bounded local computation only: no second publication,
+ // file reservation, model, or provider dispatch. Fail closed before storage
+ // if this generated PDF profile cannot be read back exactly.
+ const expectedPdfRuns=format==='pdf'?extractGeneratedPdfText(await renderBuffer(plan,format,{targetPages})):null;
+ if(expectedPdfRuns){
+  // Secondary coverage check ensures even the reference did not omit content.
+  // This is NOT text equivalence: actual runs must still compare exactly below.
+  const compact=text=>text.replace(/\s+/gu,''),body=[];
+  for(const [i,page] of expectedPdfRuns.entries()){
+   const runs=page.map(run=>run.text);
+   check(runs.length>=3&&compact(runs.pop())===compact((i+1)+' / '+expectedPdfRuns.length)&&compact(runs.pop())===compact(plan.title),'FLOW_RESEARCH_EVIDENCE_INVALID');
+   body.push(...runs);
+  }
+  check(compact(body.join(''))===compact([plan.title,...plan.sections.flatMap(section=>[section.heading,...section.paragraphs])].join('')),'FLOW_RESEARCH_EVIDENCE_INVALID');
+ }
+ check(session.verifyPacket(packet)&&!signal?.aborted);
+ const publication=store.reservePublication();check(publication?.id&&session.verifyPacket(packet)&&!signal?.aborted);
  let card;
  try{noJsonHooks();card=await store.create(JSON.stringify(plan),format,{signal,requirements:req,publication,...(targetPages&&{targetPages})});}catch(error){throw error;}
  check(card?.id===publication.id&&card.format===format&&session.verifyPacket(packet)&&!signal?.aborted,'FLOW_RESEARCH_PUBLICATION_UNCONFIRMED');
  const stored=await store.read(card.id);check(session.verifyPacket(packet)&&!signal?.aborted&&stored?.card?.id===card.id&&Buffer.isBuffer(stored.bytes)&&stored.planDigest===planDigest&&stored.requirementsDigest===req.digest,'FLOW_RESEARCH_PUBLICATION_UNCONFIRMED');
  const native=validateArtifactBytes(stored.bytes,format,plan),sha256=sha(stored.bytes);
- proveNativeContent(stored.bytes,format,plan);
+ proveNativeContent(stored.bytes,format,plan,expectedPdfRuns);
  check(native.sha256===sha256&&stored.validation?.sha256===sha256&&stored.card.bytes===stored.bytes.length,'FLOW_RESEARCH_PUBLICATION_UNCONFIRMED');
  if(format==='pdf'&&targetPages)check(native.pageCount>=targetPages[0]&&native.pageCount<=targetPages[1],'FLOW_RESEARCH_EXACT_COUNT');
  if(format==='pptx')check(native.slideCount===plan.slides.length,'FLOW_RESEARCH_PUBLICATION_UNCONFIRMED');

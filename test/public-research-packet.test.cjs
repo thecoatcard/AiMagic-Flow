@@ -26,7 +26,7 @@ const NOW=Date.parse('2026-12-24T12:00:00Z');
 function fixture(scope={kind:'news',publicTopic:'climate news',requestedCount:3,allowPartial:false},options={}){
  let identity={issuer:'https://owner-fixture.invalid',accountId:'owner-fixture',installationId:'install-fixture'},current=true,queries=0,reads=0,dns=0;
  const sourceOwner=createOwnerSession({identity:()=>identity}),lease=sourceOwner.sync(),records=new Map(),urls=['https://research-fixture.invalid/story-one','https://research-fixture.invalid/story-two','https://research-fixture.invalid/story-three'];
- const titles=['Climate rainfall measurements','Climate coastal monitoring','Climate urban heat observations'],claims=['Climate rainfall observations compare seasonal measurements and explain why local conditions influence the result.','Climate coastal monitoring records describe changes in water levels at the selected observation stations.','Climate urban heat observations distinguish shaded areas from exposed surfaces during the measurement period.'];
+ const titles=['Climate rainfall measurements','Climate coastal monitoring','Climate urban heat observations'],claims=options.claims??['Climate rainfall observations compare seasonal measurements and explain why local conditions influence the result.','Climate coastal monitoring records describe changes in water levels at the selected observation stations.','Climate urban heat observations distinguish shaded areas from exposed surfaces during the measurement period.'];
  const pages=urls.map((u,i)=>Buffer.from(`<!doctype html><html><head><title>${titles[i]}</title><meta property="og:site_name" content="Research Fixture ${i+1}"><meta property="article:published_time" content="2026-12-23T12:00:00Z"><link rel="canonical" href="${u}"></head><body><article><p>Published: 2026-12-23</p><p>${claims[i]}</p></article></body></html>`));
  const policy={id:'fixture-only',version:1,rules:urls.map((u,i)=>({origin:new URL(u).origin,exactPath:new URL(u).pathname,publisher:`Research Fixture ${i+1}`}))};
  const session=createOpenedResearchSession({lease,runId:randomUUID(),queryDigest:createHash('sha256').update(scope.publicTopic).digest('hex'),scope,policy:options.policy??policy,isCurrent:x=>current&&sourceOwner.isCurrent(x),now:()=>NOW,resolve:async()=>{dns++;return [{address:'93.184.216.34',family:4}]},request:async(u,opts)=>{reads++;assert.equal(opts.address,'93.184.216.34');const i=urls.indexOf(u.href);if(i<0||options.missing===i)return {status:404};return {status:200,type:'text/html',bytes:pages[i]};}});
@@ -155,4 +155,20 @@ test('valid native bytes with a consistent structural hash but wrong evidence do
   await assert.rejects(renderVerifiedResearchArtifact({session:f.session,packet,format,prompt:'Create '+format,store}));
   assert.equal(receipts,0,format);
  }
+});
+
+test('native PDF cannot substitute notable for not able by deleting meaningful intra-run space',async()=>{
+ const {parsePlan,renderBuffer}=require('../chat-artifacts');
+ const {validateArtifactBytes,extractGeneratedPdfText}=require('../artifact-native-validation');
+ const f=fixture(undefined,{claims:['The climate service was not able to continue its operations.','Climate coastal monitoring records describe changes in water levels at the selected observation stations.','Climate urban heat observations distinguish shaded areas from exposed surfaces during the measurement period.']});
+ const packet=(await f.session.collect({search:f.search})).packet;let wrongBytes,wrongValidation,receipts=0;
+ const store={...f.store,create:async(raw,format,opts)=>{
+  const wrongRaw=raw.replace('was not able','was notable');assert.notEqual(wrongRaw,raw);
+  const wrongPlan=parsePlan(wrongRaw,format,{trustedPalette:true});wrongBytes=await renderBuffer(wrongPlan,format);wrongValidation=validateArtifactBytes(wrongBytes,format,wrongPlan);
+  assert.ok(extractGeneratedPdfText(wrongBytes).flat().map(x=>x.text).join('').includes('was notable'));
+  return f.store.create(raw,format,opts);
+ },read:async id=>{const stored=await f.store.read(id);assert.ok(extractGeneratedPdfText(stored.bytes).flat().map(x=>x.text).join('').includes('was not able'));return {...stored,bytes:wrongBytes,validation:wrongValidation,card:{...stored.card,bytes:wrongBytes.length}};},
+ receipt:()=>{receipts++;throw Error('wrong evidence reached receipt');}};
+ await assert.rejects(renderVerifiedResearchArtifact({session:f.session,packet,format:'pdf',prompt:'Create PDF',store}));
+ assert.equal(receipts,0);
 });
