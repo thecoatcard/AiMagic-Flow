@@ -3,7 +3,7 @@ const {createHash}=require('node:crypto');
 const {parsePlan}=require('./chat-artifacts');
 const {artifactRequirements}=require('./artifact-requirements');
 const {applyArtifactTheme,DEFAULT_THEME}=require('./chat-artifact-palettes');
-const {validateArtifactBytes}=require('./artifact-native-validation');
+const {validateArtifactBytes,extractGeneratedPdfText}=require('./artifact-native-validation');
 const FORMATS=new Set(['pdf','docx','pptx','txt','json','xlsx']);
 const fail=(code='FLOW_RESEARCH_EVIDENCE_UNAVAILABLE')=>Object.assign(Error('Verified research evidence could not be published in the requested format.'),{code});
 const check=(ok,code)=>{if(!ok)throw fail(code);};
@@ -75,6 +75,23 @@ function proveVisible(plan,packet,format){
  }
  return true;
 }
+function proveNativeContent(bytes,format,plan){
+ if(format==='txt'||format==='json'){
+  noJsonHooks();const expected=Buffer.from(format==='txt'?plan.text:JSON.stringify(plan.data,null,2)+'\n','utf8');
+  check(bytes.equals(expected),'FLOW_RESEARCH_EVIDENCE_INVALID');
+ }else if(format==='pdf'){
+  const pages=extractGeneratedPdfText(bytes),compact=text=>text.replace(/\s+/gu,'');
+  const body=[];for(const [i,page] of pages.entries()){
+   // Renderer writes its reserved running header and footer at the end.
+   // All visible body glyphs must equal the exact deterministic prose plan.
+   const runs=page.map(x=>x.text);check(runs.length>=3&&compact(runs.pop())===compact((i+1)+' / '+pages.length),'FLOW_RESEARCH_EVIDENCE_INVALID');
+   check(compact(runs.pop())===compact(plan.title),'FLOW_RESEARCH_EVIDENCE_INVALID');body.push(...runs);
+  }
+  const expected=[plan.title,...plan.sections.flatMap(s=>[s.heading,...s.paragraphs])];
+  check(compact(body.join(''))===compact(expected.join('')),'FLOW_RESEARCH_EVIDENCE_INVALID');
+ }
+ // Office native validation already compares actual XML/editable cells to plan.
+}
 async function renderVerifiedResearchArtifact({session,packet,format,prompt='',store,signal}){
  check(FORMATS.has(format)&&typeof prompt==='string'&&typeof session?.verifyPacket==='function'&&typeof session.claimFormat==='function'&&typeof store?.create==='function'&&typeof store?.read==='function'&&typeof store?.receipt==='function'&&typeof store?.reservePublication==='function','FLOW_RESEARCH_FORMAT_UNSUPPORTED');
  let proof=session.verifyPacket(packet);check(proof&&!signal?.aborted);
@@ -90,6 +107,7 @@ async function renderVerifiedResearchArtifact({session,packet,format,prompt='',s
  check(card?.id===publication.id&&card.format===format&&session.verifyPacket(packet)&&!signal?.aborted,'FLOW_RESEARCH_PUBLICATION_UNCONFIRMED');
  const stored=await store.read(card.id);check(session.verifyPacket(packet)&&!signal?.aborted&&stored?.card?.id===card.id&&Buffer.isBuffer(stored.bytes)&&stored.planDigest===planDigest&&stored.requirementsDigest===req.digest,'FLOW_RESEARCH_PUBLICATION_UNCONFIRMED');
  const native=validateArtifactBytes(stored.bytes,format,plan),sha256=sha(stored.bytes);
+ proveNativeContent(stored.bytes,format,plan);
  check(native.sha256===sha256&&stored.validation?.sha256===sha256&&stored.card.bytes===stored.bytes.length,'FLOW_RESEARCH_PUBLICATION_UNCONFIRMED');
  if(format==='pdf'&&targetPages)check(native.pageCount>=targetPages[0]&&native.pageCount<=targetPages[1],'FLOW_RESEARCH_EXACT_COUNT');
  if(format==='pptx')check(native.slideCount===plan.slides.length,'FLOW_RESEARCH_PUBLICATION_UNCONFIRMED');

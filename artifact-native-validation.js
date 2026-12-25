@@ -313,7 +313,52 @@ function verifyOffice(bytes,format,plan){
  if(compiled)requireThat(formulaCount===compiled.formulas.length&&conditionalFormatCount===compiled.rules.length&&chartCount===compiled.charts.length);
  return {sheetCount:sheets.length,formulaCount,conditionalFormatCount,chartCount,editable:true};
 }
-function verifyPdf(bytes){
+// Narrow text proof for the generated PDFKit Type0/CID prose profile. Do
+// not infer text from ActualText, PDF metadata, or arbitrary stream searches.
+function generatedPageText(page,resource,content,resolve){
+ const media=/\/MediaBox\s*\[0 0 ([\d.]+) ([\d.]+)\]/.exec(page);requireThat(media);
+ const width=Number(media[1]),height=Number(media[2]);requireThat(width>0&&height>0&&width<2000&&height<2000);
+ const fontList=/\/Font\s*<<([\s\S]*?)>>/.exec(resource)?.[1];requireThat(fontList&&/^(?:\s*\/F\d+ \d+ 0 R\s*)+$/.test(fontList)&&!/\/(?:XObject|ExtGState|Pattern)\b/.test(resource));
+ const maps=new Map();
+ for(const [,name,id] of fontList.matchAll(/\/(F\d+) (\d+) 0 R/g)){
+  const font=resolve(Number(id)).header,unicode=Number(/\/ToUnicode (\d+) 0 R\b/.exec(font)?.[1]);
+  requireThat(/\/Subtype \/Type0\b/.test(font)&&/\/Encoding \/Identity-H\b/.test(font)&&unicode>0&&!maps.has(name));
+  const cmap=resolve(unicode).body?.toString('ascii');requireThat(cmap&&cmap.length<=MAX_PART&&/begincmap\b/.test(cmap)&&/endcmap\b/.test(cmap));
+  const map=new Map(),dst=h=>{requireThat(h.length>=4&&h.length%4===0&&h.length<=128);const text=Buffer.from(h,'hex').swap16().toString('utf16le');requireThat(text.isWellFormed());return text;};
+  const ranges=[...cmap.matchAll(/(\d+) beginbfrange\s*([\s\S]*?)\s*endbfrange/g)];requireThat(ranges.length>0&&!/beginbfchar|usecmap/.test(cmap));
+  for(const [,count,body] of ranges){
+   const rows=[...body.matchAll(/<([0-9a-f]{4})>\s*<([0-9a-f]{4})>\s*\[((?:\s*<[0-9a-f]+>\s*)+)\]/gi)];
+   requireThat(rows.length===Number(count)&&body.replace(/<([0-9a-f]{4})>\s*<([0-9a-f]{4})>\s*\[((?:\s*<[0-9a-f]+>\s*)+)\]/gi,'').trim()==='');
+   for(const [,lo,hi,values] of rows){const start=parseInt(lo,16),end=parseInt(hi,16),glyphs=[...values.matchAll(/<([0-9a-f]+)>/gi)];requireThat(end-start+1===glyphs.length&&map.size+glyphs.length<=8192);for(let i=0;i<glyphs.length;i++){requireThat(!map.has(start+i));map.set(start+i,dst(glyphs[i][1]));}}
+  }
+  maps.set(name,map);
+ }
+ const stream=content.toString('latin1').replace(/\((?:\\[\s\S]|[^\\)])*\)/g,'()');
+ // Reject alternate text positioning/visibility and graphic overwrites; this
+ // profile uses page flips, simple fills/rules, and fixed visible text runs.
+ requireThat(!/\b(?:Tr|Do|gs|W|BI|ID|EI|sh|Tj|TD|Td|T\*|Ts|Tc|Tw|Tz)\b/.test(stream));
+ for(const row of stream.matchAll(/^([^\n]+) cm$/gm))requireThat(row[1]==='1 0 0 -1 0 '+height);
+ const block=/\bBT\s+1 0 0 1 ([\d.]+) ([\d.]+) Tm\s+\/(F\d+) ([\d.]+) Tf\s+\[((?:\s*<[0-9a-f]+>\s*|\s*-?\d+(?:\.\d+)?\s*)+)\]\s*TJ\s+ET\b/gi;
+ const texts=[];for(const [,x,y,font,size,glyphs] of stream.matchAll(block)){
+  requireThat(Number(x)>=0&&Number(x)<width&&Number(y)>0&&Number(y)<height&&Number(size)>=5&&Number(size)<=100&&maps.has(font));
+  const map=maps.get(font);let out='';for(const [,hex] of glyphs.matchAll(/<([0-9a-f]+)>/gi)){requireThat(hex.length%4===0);for(let j=0;j<hex.length;j+=4){const cid=parseInt(hex.slice(j,j+4),16),value=map.get(cid);requireThat(cid!==0&&typeof value==='string'&&value.length>0);out+=value;}}
+  requireThat(out.length>0&&out.length<=8192);texts.push({text:out,x:Number(x),y:Number(y),size:Number(size)});
+ }
+ const leftovers=stream.replace(block,'');
+ requireThat(texts.length>0&&texts.length<=4096);
+ // Every remaining line must be from the bounded renderer's graphics grammar.
+ // No arbitrary operators, transforms, clipping, post-text filled rectangles,
+ // or unbalanced graphics state. White-space and coordinates are not evidence.
+ let depth=0;const n='-?\\d+(?:\\.\\d+)?',pair=n+' '+n;
+ for(const line of leftovers.split('\n').map(x=>x.trim()).filter(Boolean)){
+  if(line==='q'){requireThat(++depth<=2);continue;}if(line==='Q'){requireThat(--depth>=0);continue;}
+  const allowed=line==='1 0 0 -1 0 '+height+' cm'||/^(?:\/DeviceRGB (?:CS|cs)|\/Span <<|\/ActualText \(\)|>> BDC|EMC|S|f)$/.test(line)||new RegExp('^(?:'+pair+' (?:m|l)|'+n+' w|'+n+' '+n+' '+n+' (?:scn|SCN)|'+pair+' '+pair+' re)$').test(line);
+  requireThat(allowed);
+ }
+ requireThat(depth===0&&!/\b(?:re|f)\b/.test(stream.slice(stream.indexOf('BT'))));
+ return texts;
+}
+function verifyPdf(bytes,{readText=false}={}){
  // PDFKit emits a single classic xref revision with generation-zero objects,
  // explicit stream lengths and uncompressed dictionaries. Accept that profile
  // only; never search arbitrary content for page-like strings.
@@ -357,7 +402,7 @@ function verifyPdf(bytes){
  const resolve=id=>{const o=objects.get(id);requireThat(o);return o;};
  const catalog=resolve(rootId).header;requireThat(/\/Type \/Catalog\b/.test(catalog));
  const pageRoot=Number(/\/Pages (\d+) 0 R\b/.exec(catalog)?.[1]);requireThat(pageRoot>0);
- const visited=new Set();
+ const visited=new Set(),pages=[];
  function walk(id,parent,depth){
   requireThat(depth<=16&&!visited.has(id));visited.add(id);const o=resolve(id),h=o.header;
   if(parent!==null)requireThat(Number(/\/Parent (\d+) 0 R\b/.exec(h)?.[1])===parent);
@@ -369,10 +414,11 @@ function verifyPdf(bytes){
   requireThat(/\/Type \/Page\b/.test(h));
   const content=Number(/\/Contents (\d+) 0 R\b/.exec(h)?.[1]),resource=Number(/\/Resources (\d+) 0 R\b/.exec(h)?.[1]);
   requireThat(content>0&&resource>0&&resolve(content).body?.length>0&&resolve(resource).header);
+  if(readText)pages.push(generatedPageText(h,resolve(resource).header,resolve(content).body,resolve));
   return 1;
  }
  const pageCount=walk(pageRoot,null,0);requireThat(pageCount>=1&&pageCount<=150&&[...objects.values()].filter(o=>/\/Type \/Page\b/.test(o.header)).length===pageCount);
- return {pageCount};
+ return {pageCount,...(readText&&{pages})};
 }
 function validateArtifactBytes(bytes,format,plan){
  try{
@@ -383,4 +429,5 @@ function validateArtifactBytes(bytes,format,plan){
   return Object.freeze({version:VERSION,sha256:digest(bytes),bytes:bytes.length,...metrics});
  }catch(e){if(e?.code==='FLOW_ARTIFACT_NATIVE_INVALID')throw e;fail();}
 }
-module.exports={validateArtifactBytes,VERSION};
+function extractGeneratedPdfText(bytes){requireThat(Buffer.isBuffer(bytes)&&bytes.length>0&&bytes.length<=MAX_BYTES);return verifyPdf(bytes,{readText:true}).pages;}
+module.exports={validateArtifactBytes,extractGeneratedPdfText,VERSION};

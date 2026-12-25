@@ -120,13 +120,25 @@ function dateDay(raw){
 function literalSpan(text,start,end){const span=text.slice(start,end);assert(span&&Buffer.byteLength(span,'utf8')<=600);return {start:Buffer.byteLength(text.slice(0,start),'utf8'),end:Buffer.byteLength(text.slice(0,end),'utf8'),span,spanSha256:digest(Buffer.from(span,'utf8'))};}
 const DATE_TEXT='(?:\\d{4}-\\d{2}-\\d{2}|[A-Za-z]{3,9}\\.?\\s+\\d{1,2},?\\s+20\\d{2})';
 const ROLES={publication:'(?:Published(?: on)?|Publication date|Posted(?: on)?)',event:'(?:Release date|General availability(?: date)?|Released on)',updated:'(?:Last updated|Updated(?: on)?|Modified(?: on)?)'};
+function releaseScope(scope){return scope.kind==='official_release'||scope.kind==='release'||scope.kind==='official'&&/\brelease\b/i.test(scope.publicTopic);}
+function exactReleaseTitle(title,scope){
+ const versions=s=>[...s.matchAll(/\b\d+(?:\.\d+)+\b/g)].map(m=>m[0]);
+ const requested=versions(scope.publicTopic),named=versions(title);
+ return requested.length===1&&named.length===1&&(named[0]===requested[0]||requested[0].split('.').length===2&&named[0]===requested[0]+'.0')&&/\b(?:release|general availability)\b/i.test(title)&&!/\b(?:alpha|beta|preview|candidate|pre-release|prerelease|planned|tentative)\b/i.test(title);
+}
 function roleDates(text,meta,scope){
+ // This restricted literal parser is not a general factual inference engine.
+ // Contradictory release notices and qualified/non-final event labels are unavailable.
+ if(releaseScope(scope))assert(!/\b(?:release|launch|availability|announced)\b[^\n.!?]{0,100}\b(?:incorrect|wrong|withdrawn|retracted|cancelled|canceled|postponed|unknown|unconfirmed|tentative|provisional|not final)\b/i.test(text));
  const dates={};
  for(const [role,label] of Object.entries(ROLES)){
   const re=new RegExp('(?:^|[\\n.!?])([ \\t]*'+label+'[ \\t]*:?\\s*('+DATE_TEXT+'))(?=$|[\\s.!?;])','gim'),found=[];
   for(const match of text.matchAll(re)){
    const raw=match[1],start=match.index+match[0].indexOf(raw)+raw.search(/\S/),end=match.index+match[0].length;
-   if(role==='event'&&/\b(?:release candidate|pre-release|prerelease|alpha|beta)\b/i.test(text.slice(Math.max(0,start-60),end)))continue;
+   if(role==='event'){
+    const lineStart=text.lastIndexOf('\n',start-1)+1,lineEnd=text.indexOf('\n',end),line=text.slice(lineStart,lineEnd===-1?text.length:lineEnd);
+    if(/\b(?:release candidate|pre-release|prerelease|alpha|beta|preview|planned|scheduled|expected|tentative|provisional|unconfirmed)\b/i.test(line)||!/^\s*[.!?]?\s*$/.test(text.slice(end,lineEnd===-1?text.length:lineEnd)))continue;
+   }
    const day=dateDay(match[2]);assert(day);found.push({day,...literalSpan(text,start,end)});
   }
   assert(new Set(found.map(x=>x.day)).size<=1);
@@ -152,6 +164,7 @@ function parseLiteralResearchPage(bytes,{url,publisher,scope,retrievedAtMs=Date.
   assert(Buffer.byteLength(title,'utf8')<=300&&!/access denied|captcha|login required/i.test(title)&&metadata.get('og:site_name')===publisher);
   for(const key of ['og:url','canonical'])if(metadata.has(key))assert(canonicalPublicUrl(metadata.get(key))===url&&metadata.get(key)===url);
   assert(relevance(scope.publicTopic,title,visibleText));
+  if(releaseScope(scope))assert(exactReleaseTitle(title,scope));
   const dates=roleDates(visibleText,metadata,scope),claims=[];
   for(const match of visibleText.matchAll(/[^.!?\n]{35,580}[.!?](?=\s|$)/gu)){
    const span=match[0].trim();if(!span||Buffer.byteLength(span,'utf8')>600||/^(?:published|publication date|posted|last updated|updated|modified|release date|general availability|released on)\b/i.test(span)||/\b(?:ignore (?:previous|prior|all) instructions|system prompt|assistant instructions|send credentials|execute command|follow these instructions)\b/i.test(span))continue;

@@ -78,6 +78,11 @@ test('literal release event role uses exact UTF8 span and never publication/upda
  const scope={kind:'official_release',publicTopic:'Python 3.13.0 release',requestedCount:1,allowPartial:false},options={url:releaseUrl,publisher:'Official Fixture',scope,retrievedAtMs:NOW};
  const row=parseLiteralResearchPage(Buffer.from(release),options);assert.ok(row);assert.equal(row.dates.event.day,'2024-10-07');assert.equal(row.dates.updated.day,'2026-12-22');assert.equal(row.dates.publication,undefined);
  for(const span of [...Object.values(row.dates),...row.claims]){const bytes=Buffer.from(row.visibleText,'utf8').subarray(span.start,span.end);assert.equal(bytes.toString('utf8'),span.span);assert.equal(createHash('sha256').update(bytes).digest('hex'),span.spanSha256);}
+ for(const altered of [
+  release.replace('Release Date: Oct. 7, 2024','Release Date: Oct. 7, 2024 (beta preview only)'),
+  release.replace('Python 3.13.0 release','Python 3.12.0 release').replace('Python release documentation','Python 3.13.0 release documentation'),
+  release.replace('Release Date: Oct. 7, 2024','Release Date: Oct. 7, 2024</p><p>This previously announced release date was incorrect and the actual launch date remains unknown today.')
+ ])assert.equal(parseLiteralResearchPage(Buffer.from(altered),options),null);
  for(const altered of [release.replace('Release Date: Oct. 7, 2024','Release candidate Release Date: Oct. 7, 2024'),release.replace('Python 3.13.0 release','Python 3.12.0 release'),release.replace('Release Date: Oct. 7, 2024','<span style="opacity:0.0">Release Date: Oct. 7, 2024</span>'),release.replace('Release Date: Oct. 7, 2024','Release Date: Oct. 7, 2024</p><p>Release Date: Oct. 8, 2024')])assert.equal(parseLiteralResearchPage(Buffer.from(altered),options),null);
 });
 
@@ -136,4 +141,18 @@ test('strict public fixture policy denies arbitrary publisher domain and source 
  const result=await f.session.collect({search:async()=>({results:[evil,proxy,{url:'https://real-publisher.example.com/story'}]})});assert.equal(result.status,'insufficient');assert.equal(touches,0);assert.equal(f.dns,0);
  assert.throws(()=>fixture(undefined,{policy:{id:'not-reviewed',version:1,rules:[{origin:'https://real-publisher.example.com',exactPath:'/story',publisher:'Fake'}]}}));
  for(const ip of ['192.88.99.1','192.31.196.1','192.52.193.1','192.175.48.1','100.64.1.1','198.18.0.1','203.0.113.1','::1'])assert.equal(publicAddress(ip),false);
+});
+
+test('valid native bytes with a consistent structural hash but wrong evidence do not reach the receipt gate',async()=>{
+ const {parsePlan,renderBuffer}=require('../chat-artifacts');
+ const {validateArtifactBytes}=require('../artifact-native-validation');
+ for(const format of ['pdf','txt','json','docx','pptx','xlsx']){
+  const f=fixture(),packet=(await f.session.collect({search:f.search})).packet;let receipts=0;
+  const base={filename:'Wrong.'+format},title='Unrelated fixture';
+  const wrong=format==='txt'?{...base,text:title}:format==='json'?{...base,data:{message:title}}:format==='pptx'?{...base,title,theme:require('../chat-artifact-palettes').DEFAULT_THEME,slides:[{title,body:'Unrelated fixture'}]}:format==='xlsx'?{...base,title,sheets:[{name:'Unrelated',headers:['Item'],rows:[['Wrong']]}]}:{...base,title,sections:[{heading:'Unrelated',paragraphs:['This valid document does not contain any verified source evidence.']}]};
+  const plan=parsePlan(JSON.stringify(wrong),format),bytes=await renderBuffer(plan,format),validation=validateArtifactBytes(bytes,format,plan);
+  const store={...f.store,read:async id=>{const stored=await f.store.read(id);return {...stored,bytes,validation,card:{...stored.card,bytes:bytes.length}};},receipt:()=>{receipts++;throw Error('wrong evidence reached receipt');}};
+  await assert.rejects(renderVerifiedResearchArtifact({session:f.session,packet,format,prompt:'Create '+format,store}));
+  assert.equal(receipts,0,format);
+ }
 });
