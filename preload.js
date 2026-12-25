@@ -90,8 +90,8 @@ contextBridge.exposeInMainWorld('api', {
   onConsentBackdrop: (cb) => on('consent:backdrop', cb),
   onApproval: cb=>on('approval:event',evt=>{if(!evt)return;if(evt.runEnvelope&&acceptChatPacket('approval:event',evt.runEnvelope))cb(evt.runEnvelope.value,evt.runEnvelope);else if(!evt.requestId&&evt.kind==='control'&&/^(desktop|browser)\./.test(evt.operation))cb(evt);}),
   skills: {
-    list: () => ipcRenderer.invoke('skills:list'),
-    set: p => ipcRenderer.invoke('skills:set',p),
+    list: ownerRevision=>invokeArtifact('skills:list',ownerRevision),
+    set: (p,ownerRevision)=>invokeArtifact('skills:set',ownerRevision,p),
   },
   tasks: {
     preview: p=>invokeTask('tasks:preview',p,['instruction','timezone']),

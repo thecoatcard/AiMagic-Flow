@@ -20,7 +20,7 @@ if(!process.versions.electron){
   let preload=path.join(root,'preload.js');
   if(!/\bskills\s*:/.test(fs.readFileSync(preload,'utf8'))){
     const source=fs.readFileSync(preload,'utf8').replace("contextBridge.exposeInMainWorld('api', {",`contextBridge.exposeInMainWorld('api', {
-       skills:{list:()=>ipcRenderer.invoke('skills:list'),set:p=>ipcRenderer.invoke('skills:set',p)},`);
+       skills:{list:r=>ipcRenderer.invoke('skills:list',r),set:(p,r)=>ipcRenderer.invoke('skills:set',p,r)},`);
     preload=path.join(process.argv[2],'mock-skills-preload.js');fs.writeFileSync(preload,source);
   }
   const w=new BrowserWindow({show:false,width:1440,height:900,useContentSize:true,webPreferences:{preload,sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
@@ -45,8 +45,8 @@ if(!process.versions.electron){
    'auth:session-status':()=>auth,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
    'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),
    'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,enabled:false,available:true}),'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>({ok:true,items:[]}),'voice:end':()=>({ok:true}),
-   'skills:list':async()=>{const data=await (realSkills?realSkills.list():result());if(defer)await defer;if(fail)return {ok:false,error:'Skills temporarily unavailable.'};return data;},
-   'skills:set':p=>{changed.push(structuredClone(p));if(realSkills)return realSkills.set(p);const item=record().find(x=>x.id===p.id);assert.ok(item);if('installed'in p)item.installed=p.installed;if('enabled'in p)item.enabled=p.enabled;return result();}
+   'skills:list':async revision=>{assert.equal(revision,auth.privateStorageRevision);const data=await (realSkills?realSkills.list():result());if(defer)await defer;if(fail)return {ok:false,error:'Skills temporarily unavailable.'};return data;},
+   'skills:set':(p,revision)=>{assert.equal(revision,auth.privateStorageRevision);changed.push(structuredClone(p));if(realSkills)return realSkills.set(p);const item=record().find(x=>x.id===p.id);assert.ok(item);if('installed'in p)item.installed=p.installed;if('enabled'in p)item.enabled=p.enabled;return result();}
   };
   for(const [ch,fn] of Object.entries(handlers))ipcMain.handle(ch,(_e,...args)=>fn(...args));
   const run=fn=>w.webContents.executeJavaScript('('+fn.toString()+')()');

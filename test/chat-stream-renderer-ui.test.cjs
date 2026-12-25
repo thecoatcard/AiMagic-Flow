@@ -72,12 +72,12 @@ if (!process.versions.electron) {
     assert.match(await run("document.querySelector('.wl-empty').textContent"),/No tool calls or skills reported yet/);
     // Deliver through the same real request batcher + telemetry + skill registry
     // used by main; no hand-crafted skill event or inferred provider use.
-    const {createChatEventBatcher}=require('../chat-event-batcher');const {createChatPerformance}=require('../chat-performance');const {createSkills,createSkillReceiptTracker}=require('../flow-skills');
+    const {createChatEventBatcher}=require('../chat-event-batcher');const {createChatPerformance}=require('../chat-performance');const {createSkills,createSkillReceiptTracker}=require('./support/skill-fixture.cjs');
     const batch=createChatEventBatcher({emit:(channel,value)=>send(first,channel,value)});
     const telemetry=createChatPerformance({emit:batch.send,now:()=>clock});let clock=0;
     const r=createSkills({getAccount:()=> 'fixture',isSignedIn:()=>true,store:{read:()=>({})}});
     const tracker=createSkillReceiptTracker((id,name)=>telemetry.appliedSkill(id,name));const guidance=tracker.remember(r.guidanceDetails('Create a PPT about Java','pptx'));
-    tracker.observe(guidance);tracker.observe(guidance);
+    const ticket=tracker.prepare(guidance),proof={runId:require('crypto').randomUUID(),attemptId:require('crypto').randomUUID(),requestId:require('crypto').randomUUID(),mode:'chat',stage:'execution',state:'completed'};assert.equal(tracker.observe(ticket,proof),true);assert.equal(tracker.observe(ticket,proof),false);
     await wait("document.querySelector('.wl-step[data-kind=skill]')!==null&&document.querySelector('.wl-panel').getBoundingClientRect().height>0");
     assert.equal(await run("document.querySelector('.wl-empty').hidden"),true);
     assert.match(await run("Array.from(document.querySelectorAll('.wl-step[data-kind=skill]'),e=>e.textContent).join(' | ')"),/Skill selected: PowerPoint/);

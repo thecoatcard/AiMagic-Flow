@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),{createHash,randomUUID}=require('node:crypto');
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const MAX=16*1024*1024;
-const kinds=new Set(['memory','history','usage','personal','export-journal','connect-attempt-journal']);
+const kinds=new Set(['memory','history','usage','personal','export-journal','connect-attempt-journal','skill-preferences']);
 const legacyNames=new Set(['memory.json','history.json','usage.json','flow-config.json']);
 const unavailable=()=>Object.assign(Error('Secure local storage is unavailable or damaged. Existing data was preserved.'),{code:'FLOW_PRIVATE_STORAGE'});
 function directory(dir){

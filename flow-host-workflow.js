@@ -176,7 +176,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
      if(channel==='chat:task-preview'){if(schedulePreview||verifySchedulePreview(lease,value)!==true)throw unavailable();schedulePreview=structuredClone(value);return;}
      emit(channel,value);
     };
-    await runRuntime({...request,prompt:row.text,history}, {signal:transportSignal,abort,voice,runId,contextPolicy:contextData?CONTEXT_DATA_POLICY:null,guard:()=>current(),emit:observe,stream:streamAdapter,enableRecovery:()=>{routeProof=true;},invalidateRecovery:()=>{if(attemptRecord?.exclusive){attemptRecord.exclusive=false;vault.put('workflow-output',recordKey,attemptRecord);}}});
+    await runRuntime({...request,prompt:row.text,history}, {signal:transportSignal,abort,voice,runId,attemptId:ctx.attemptId,contextPolicy:contextData?CONTEXT_DATA_POLICY:null,guard:()=>current(),emit:observe,stream:streamAdapter,enableRecovery:()=>{routeProof=true;},invalidateRecovery:()=>{if(attemptRecord?.exclusive){attemptRecord.exclusive=false;vault.put('workflow-output',recordKey,attemptRecord);}}});
     if(!current())throw abortError();
    };
    if(selectedContextRef){

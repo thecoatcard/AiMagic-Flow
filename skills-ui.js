@@ -3,7 +3,7 @@
   'use strict';
   const $=id=>document.getElementById(id), page=$('page-skills');
   if(!page)return;
-  const state={authenticated:false,identity:null,epoch:0,seq:0,phase:'idle',items:[],selected:null,filter:'all',query:'',busy:false,error:''};
+  const state={authenticated:false,identity:null,ownerRevision:null,epoch:0,seq:0,phase:'idle',items:[],selected:null,filter:'all',query:'',busy:false,error:''};
   const bridge=()=>window.api?.skills;
   const visible=()=>!page.hidden&&$('settings-main').contains(page);
   const current=e=>state.authenticated&&state.epoch===e;
@@ -111,7 +111,7 @@
     if(!available())return {ok:false,error:'Skills are unavailable right now.'};
     let timer;
     try{
-      return await Promise.race([bridge()[name](arg),new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:false,error:'Skills did not respond. Refresh to check the latest state.'}),12000);})]);
+      return await Promise.race([name==='list'?bridge().list(state.ownerRevision):bridge().set(arg,state.ownerRevision),new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:false,error:'Skills did not respond. Refresh to check the latest state.'}),12000);})]);
     }catch{return {ok:false,error:'Could not reach Skills. Refresh to try again.'};}
     finally{clearTimeout(timer);}
   }
@@ -144,10 +144,10 @@
     paint();
   }
   function reset(session){
-    const authenticated=session?.authenticated===true;
-    const identity=authenticated?JSON.stringify([session.user?.id||session.user?._id||session.email||'',session.installationId||'',session.baseUrl||'']):null;
+    const authenticated=session?.authenticated===true&&typeof session.user?.accountId==='string'&&Number.isSafeInteger(session.privateStorageRevision);
+    const identity=authenticated?JSON.stringify([session.user.accountId,session.installationId||'',session.baseUrl||'',session.privateStorageRevision]):null;
     if(authenticated&&state.authenticated&&identity===state.identity)return;
-    state.epoch++;state.seq++;state.authenticated=authenticated;state.identity=identity;state.items=[];state.selected=null;state.filter='all';state.query='';state.phase='idle';state.busy=false;
+    state.epoch++;state.seq++;state.authenticated=authenticated;state.identity=identity;state.ownerRevision=authenticated?session.privateStorageRevision:null;state.items=[];state.selected=null;state.filter='all';state.query='';state.phase='idle';state.busy=false;
     $('skills-search').value='';message();paint();
     if(visible()&&available())void load();
   }
