@@ -32,6 +32,8 @@ if(!process.versions.electron){
     ipcMain.handle('quick-ask-panel:stop-speech',()=>{calls.push('stop-speech');return true});
     ipcMain.handle('quick-ask-panel:layout',(_e,request)=>{if(request.layoutRevision!==revision)return false;const size=clampSize(request);layouts.push(size);const previous=w.getBounds();if(previous.width!==size.width||previous.height!==size.height)w.setBounds({...previous,...size});return true;});
     ipcMain.handle('quick-ask-panel:close',()=>true);
+    ipcMain.handle('quick-ask-panel:draft-mode',(e,r)=>{assert.equal(e.senderFrame,w.webContents.mainFrame);assert.equal(r,revision);calls.push('draft-mode');event({type:'snapshot',kind:'working',status:'Draft mode selected. Finish speaking.',draftSelected:true});return true;});
+    ipcMain.handle('quick-ask-panel:continue-in-chat',(e,r)=>{assert.equal(e.senderFrame,w.webContents.mainFrame);assert.equal(r,revision);calls.push('continue-chat');return true;});
     w=new BrowserWindow({show:false,width:420,height:380,frame:false,transparent:true,resizable:false,webPreferences:{preload:path.join(root,'quick-ask-preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
     await w.loadFile(path.join(root,'quick-ask-panel.html'),{query:{theme:'coatcard-dark'}});
     const run=source=>w.webContents.executeJavaScript(source);
@@ -128,6 +130,17 @@ if(!process.versions.electron){
     assert.equal(await run("document.getElementById('qa-answer').textContent.includes('<script>alert(1)</script>')"),true);
     assert.equal(await run("document.getElementById('qa-answer').textContent.includes('## Key findings')"),false);
     const before=layouts.length;await delay(250);assert.equal(layouts.length,before,'adaptive layout converges instead of resizing repeatedly');
+    event({type:'snapshot',kind:'working',status:'Listening',draftOffer:true});
+    await wait("!document.getElementById('qa-draft-mode').hidden");await run("document.getElementById('qa-draft-mode').click()");
+    await wait("document.getElementById('qa-status').textContent==='Draft mode selected. Finish speaking.'");
+    assert.equal(calls.at(-1),'draft-mode');assert.equal(await run("document.getElementById('qa-draft-mode').hidden"),true);
+    event({type:'snapshot',kind:'draft',status:'Draft ready. Continue in Chat to edit and send it.',question:'Create a synthetic PDF.'});
+    await wait("!document.getElementById('qa-continue-chat').hidden");
+    assert.equal(await run("document.getElementById('qa-question').textContent"),'Create a synthetic PDF.');
+    assert.equal(await run("document.getElementById('qa-result-actions').hidden"),true);
+    await run("document.getElementById('qa-continue-chat').click()");await delay(50);
+    assert.equal(calls.at(-1),'continue-chat');
+    assert.equal(await run("document.getElementById('qa-continue-chat').disabled"),true);
     w.destroy();app.exit(0);
   }).catch(error=>{console.error(error);app.exit(1)});
 }

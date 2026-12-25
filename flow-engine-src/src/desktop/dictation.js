@@ -116,6 +116,7 @@ var Dictation = class {
     this.clearSilenceWatch();
     this.discardRetry();
     clearTimeout(this.captureTimer);
+    this.askCapture?.revoke?.();this.askCapture=null;
     this.stt?.cancel();
     this.stt = this.starting = null;
     this.lastText = "";
@@ -170,7 +171,7 @@ var Dictation = class {
     if (this.timing) this.timing.kind = "ask";
     this.probe = null;
     this.canCopy = false;
-    this.d.onAskStart?.();
+    this.askCapture=this.d.onAskStart?.()??null;
     this.d.overlay({ state: "listening", message: "Ask: listening" });
     return true;
   }
@@ -187,7 +188,7 @@ var Dictation = class {
     }
     this.discardRetry();
     this.kind = kind;
-    if (kind === "ask") this.d.onAskStart?.();
+    this.askCapture=kind === "ask"?this.d.onAskStart?.()??null:null;
     this.windowId = this.d.foregroundWindowId?.();
     this.state = "recording";
     this.handled = false;
@@ -489,14 +490,22 @@ var Dictation = class {
     const stt = this.stt;
     this.state = "cleaning";
     const t1 = this.d.now();
+    // The exact current finalized STT input may be explicitly claimed for a
+    // draft before any Ask, memory or connected adapter is invoked.
+    if(this.askCapture&&this.d.claimAskDraft){
+      const disposition=this.d.claimAskDraft(this.askCapture,question,stt?.ownerLease);
+      if(disposition==='draft')return this.finish({state:'hidden',draftReady:true});
+      if(disposition!=='ordinary')return this.finish({state:'error',message:'Draft capture changed. Nothing was sent.'});
+    }
     const answer = await this.d.ask?.(question);
     if (this.stt !== stt) return;
     this.d.log("ask", { ms: this.d.now() - t1 });
     if (answer == null) return this.finish({ state: "error", message: "Could not answer that" });
-    this.d.showAnswer?.(question, answer);
+    this.d.showAnswer?.(question, answer, this.askCapture);
     this.finish({ state: "hidden" });
   }
   finish(o) {
+    if(!o.draftReady)this.askCapture?.revoke?.();this.askCapture=null;
     if (this.timing) {
       const { releasedAt, ...metrics } = this.timing;
       if (releasedAt != null) metrics.releaseMs = this.d.now() - releasedAt;

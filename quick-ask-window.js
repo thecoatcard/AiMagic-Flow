@@ -25,9 +25,26 @@ function boundsFor(anchor, area, preferred = MAX_SIZE) {
 // Trusted, dedicated window. It exposes only decisions for the currently pending
 // Quick Ask card, cancellation, and the visible answer's Copy/Read controls.
 function createQuickAskWindow({ BrowserWindow, ipcMain, screen, anchor, theme, state, decide,
-  cancel, speak, stopSpeech, getOwnerLease=()=>null, isOwnerCurrent=()=>false, copyOwnedText=()=>false, onUnavailable = () => {} }) {
+  cancel, speak, stopSpeech, getOwnerLease=()=>null, isOwnerCurrent=()=>false, copyOwnedText=()=>false, onDraftHandoff=()=>false,onDraftRevoked=()=>{}, onUnavailable = () => {} }) {
   let win = null, ready = false, view = null, lastResult = null, suppressed = false;
-  let resultOwner=null;
+  let resultOwner=null, draftCapture=null,panelCapture=null, panelGeneration=0, draftSelected=false, draftHandoffPending=false;
+  function invalidateChatDraft({dismissOffer=false}={}){
+    const prior=draftCapture;draftCapture=null;draftSelected=false;draftHandoffPending=false;
+    if(prior){if(dismissOffer)prior.dismissOffer?.();else prior.revoke?.();onDraftRevoked();}
+  }
+  const draftOwner=lease=>!!draftCapture&&draftCapture.lease===lease&&isOwnerCurrent(lease);
+  const draftOffer=()=>draftOwner(resultOwner)&&draftCapture.offer?.()===true;
+  function readChatDraft(lease,request){
+    if(!draftOwner(lease)||view?.kind!=='draft'||request?.mode!=='continue'||request.sourceRef!==draftCapture.id)return null;
+    const ready=draftCapture.readReady?.();
+    if(!ready||ready.revision!==request.sourceRevision)return null;
+    return Object.freeze({v:1,sourceIdentity:Object.freeze([1,'quick_ask',draftCapture.id,panelGeneration,layoutRevision,ready.revision]),sourceRevision:ready.revision,disposition:'original_no_effect',text:ready.text,needsReselect:false,proof:'never_dispatched'});
+  }
+  function isChatDraftCurrent(lease,identity,mode,phase){
+    const ready=readChatDraft(lease,{sourceRef:identity?.[2],sourceRevision:identity?.[5],mode});
+    return !!ready&&identity.length===ready.sourceIdentity.length&&ready.sourceIdentity.every((v,i)=>identity[i]===v)&&
+      (phase==='target'?draftHandoffPending:!!win&&!win.isDestroyed()&&win.isVisible()&&win.isFocused());
+  }
   let focusPending = false, desiredSize = COMPACT_SIZE, layoutRevision = 0;
   const rendererOwn = e => !!win && !win.isDestroyed() && ready
     && e?.sender === win.webContents && e?.senderFrame === win.webContents.mainFrame;
@@ -35,7 +52,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, anchor, theme, s
   const send = event => { if (ready && win && !win.isDestroyed()) win.webContents.send('quick-ask-panel:event', { ...event, layoutRevision }); };
   const notify = event => { layoutRevision++; send(event); };
   const pending = () => Boolean(state()?.pending?.length);
-  const revealable = () => pending() || view?.kind === 'result' || view?.kind === 'error';
+  const revealable = () => pending() || view?.kind === 'result' || view?.kind === 'error'||view?.kind==='draft'||draftOffer()||draftSelected;
   const preferred = () => pending() ? MAX_SIZE : desiredSize;
   const hideProgress = () => {
     focusPending = false;
@@ -51,7 +68,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, anchor, theme, s
   function snapshot() {
     const current = state();
     if (current) return { ...view, type: 'snapshot', theme: theme(), layoutRevision, id: current.id, status: current.status, pending: current.pending };
-    return { ...(view || { kind: 'empty' }), type: 'snapshot', theme: theme(), layoutRevision, pending: [] };
+    return { ...(view || { kind: 'empty' }), type: 'snapshot', theme: theme(), layoutRevision, pending: [], draftOffer:draftOffer(),draftSelected };
   }
   function show(focus = false) {
     if (suppressed) return;
@@ -72,11 +89,12 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, anchor, theme, s
         const created = win;
         created.webContents.on('will-navigate', e => e.preventDefault());
         created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-        created.webContents.on('did-start-loading',()=>{if(created===win)stopSpeech?.();});
+        created.webContents.on('did-start-loading',()=>{if(created===win){stopSpeech?.();if(ready)invalidateChatDraft();}});
+        created.on('blur',()=>{if(created===win&&!draftHandoffPending&&draftCapture){invalidateChatDraft({dismissOffer:true});notify(snapshot());}});
         created.webContents.on('render-process-gone', () => { if (created === win) { close(); onUnavailable(); } });
         created.on('closed', () => {
           if (created !== win) return;
-          stopSpeech?.();
+          stopSpeech?.();invalidateChatDraft();
           ready = false; win = null;
           if (view?.kind === 'working' && pending()) { suppressed = true; cancel(); }
         });
@@ -96,6 +114,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, anchor, theme, s
     else if (!win.isVisible()) win.showInactive();
   }
   function close() {
+    invalidateChatDraft();
     suppressed = true; focusPending = false;
     if (view?.kind === 'working') cancel();
     stopSpeech?.();
@@ -103,16 +122,19 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, anchor, theme, s
     if (win && !win.isDestroyed()) win.hide();
   }
   function reset() { close(); lastResult = null; resultOwner=null; }
-  function begin() {
+  function begin(capture) {
+    invalidateChatDraft();panelCapture=capture??null;panelGeneration++;
     stopSpeech?.();
     suppressed = false; lastResult = null; resultOwner=getOwnerLease(); desiredSize = COMPACT_SIZE;
+    if(capture?.lease===resultOwner&&isOwnerCurrent(resultOwner)&&capture.offer?.()===true)draftCapture=capture;
     view = { kind:'working', status:'Listening' };
-    notify(snapshot()); hideProgress();
+    notify(snapshot()); if(draftOffer())show();else hideProgress();
   }
   function status(s) {
     if (!s || !['listening','processing','error'].includes(s.state)) return;
     if (suppressed) return;
     if (s.state === 'error') {
+      invalidateChatDraft();
       view = { kind:'error', status: String(s.message || 'Ask could not finish.') };
       notify(snapshot()); show(); return;
     }
@@ -123,6 +145,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, anchor, theme, s
   function event(event) {
     if (!event || suppressed) return;
     if (event.type === 'state') {
+      invalidateChatDraft();
       view = { kind:'working', id:event.id, status:event.status };
       notify(event); show();
     } else if (event.type === 'approval') {
@@ -134,12 +157,20 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, anchor, theme, s
       notify(snapshot()); hideProgress();
     }
   }
-  function answer(question, text) {
+  function answer(question, text,capture) {
+    if(draftCapture&&capture!==panelCapture||capture&&panelCapture!==capture)return;
+    invalidateChatDraft();
     if (suppressed || typeof text !== 'string') return;
     stopSpeech?.();
     lastResult = { kind:'result', question:String(question || '').slice(0,8000), answer:limitAnswer(text), status:'Done' };
     view = lastResult;
     notify(snapshot()); show();
+  }
+  function draftReady(capture){
+    if(suppressed||capture!==draftCapture||!draftSelected||!draftOwner(resultOwner)||state())return false;
+    const proof=capture.readReady?.();if(!proof)return false;
+    stopSpeech?.();view={kind:'draft',question:proof.text,status:'Draft ready. Continue in Chat to edit and send it.',draftRevision:proof.revision};
+    notify(snapshot());show();return true;
   }
   function review() {
     if (!lastResult || !isOwnerCurrent(resultOwner)) return false;
@@ -168,6 +199,18 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, anchor, theme, s
     return { ok: decide(action.id, action.decision, action.trust === true, active.id) === true };
   });
   ipcMain.handle('quick-ask-panel:close', e => { if (!own(e)) return false; close(); return true; });
+  ipcMain.handle('quick-ask-panel:draft-mode',(e,revision)=>{
+    if(!own(e)||revision!==layoutRevision||view?.kind!=='working'||state()||!draftOffer())return false;
+    if(!draftCapture.chooseDraft())return false;
+    draftSelected=true;view={kind:'working',status:'Draft mode selected. Finish speaking.'};notify(snapshot());return true;
+  });
+  ipcMain.handle('quick-ask-panel:continue-in-chat',async(e,revision)=>{
+    if(!own(e)||revision!==layoutRevision||view?.kind!=='draft'||draftHandoffPending||!draftOwner(resultOwner)||state())return false;
+    const lease=resultOwner,capture=draftCapture,proof=capture.readReady?.();if(!proof)return false;
+    draftHandoffPending=true;
+    try{return await onDraftHandoff(lease,{v:1,sourceRef:capture.id,sourceRevision:proof.revision,mode:'continue'})===true;}
+    finally{if(draftCapture===capture){invalidateChatDraft();close();}}
+  });
   ipcMain.handle('quick-ask-panel:copy', (e, revision) => {
     if (!own(e) || revision!==layoutRevision || view?.kind !== 'result' || !isOwnerCurrent(resultOwner)) return false;
     return copyOwnedText(view.answer,resultOwner);
@@ -178,7 +221,7 @@ function createQuickAskWindow({ BrowserWindow, ipcMain, screen, anchor, theme, s
     return !!speak?.(result.answer, error => { if (view === result && !suppressed && isOwnerCurrent(resultOwner)) send({ type:'speech-ended', ...(error==='unavailable'&&{error}) }); });
   });
   ipcMain.handle('quick-ask-panel:stop-speech', e => { if (!own(e)) return false; stopSpeech?.(); return true; });
-  return { begin, status, event, answer, focus: () => show(true), review, reset, themeChanged: () => notify({type:'theme',theme:theme()}) };
+  return { begin, status, event, answer, draftReady, readChatDraft, isChatDraftCurrent, invalidateChatDraft, focus: () => show(true), review, reset, themeChanged: () => notify({type:'theme',theme:theme()}) };
 }
 
 module.exports = { createQuickAskWindow, boundsFor, clampSize, MIN_SIZE, MAX_SIZE };

@@ -11,6 +11,7 @@
   window.addEventListener('DOMContentLoaded', () => {
     const api=window.quickAskPanel, $=id=>document.getElementById(id), cards=new Map();
     const status=$('qa-status'), content=$('qa-content'), actions=$('qa-result-actions'), answer=$('qa-answer'), question=$('qa-question');
+    const draftMode=$('qa-draft-mode'),continueChat=$('qa-continue-chat');
     const panel=document.querySelector('.qa-panel'), inner=$('qa-content-inner'), header=panel.querySelector('.qa-header');
     let activeId=null, revision=0, speaking=false, speechRevision=0, layoutRevision=null, scheduled=false, lastRequested='', copiedTimer=null;
     // Width is determined by text rather than current viewport, so height-driven
@@ -29,9 +30,9 @@
       const reviewing=$('qa-cards').childElementCount>0;
       const desiredWidth=reviewing?420:Math.ceil(Math.max(280,Math.min(420,Math.max(lineWidth(status),lineWidth(question),lineWidth(answer))+36)));
       const css=getComputedStyle(panel), px=name=>parseFloat(css[name])||0;
-      const gap=px('rowGap'), visible=[header,status,content,...(!actions.hidden?[actions]:[])];
+      const gap=px('rowGap'), visible=[header,status,...(!draftMode.hidden?[draftMode]:[]),...(!continueChat.hidden?[continueChat]:[]),content,...(!actions.hidden?[actions]:[])];
       const chrome=px('paddingTop')+px('paddingBottom')+px('borderTopWidth')+px('borderBottomWidth')+gap*(visible.length-1);
-      const intrinsic=header.getBoundingClientRect().height+status.getBoundingClientRect().height+inner.getBoundingClientRect().height+(!actions.hidden?actions.getBoundingClientRect().height:0);
+      const intrinsic=header.getBoundingClientRect().height+status.getBoundingClientRect().height+(!draftMode.hidden?draftMode.getBoundingClientRect().height:0)+(!continueChat.hidden?continueChat.getBoundingClientRect().height:0)+inner.getBoundingClientRect().height+(!actions.hidden?actions.getBoundingClientRect().height:0);
       const desiredHeight=reviewing?380:Math.ceil(Math.min(380,Math.max(144,chrome+intrinsic+3)));
       const key=layoutRevision+':'+desiredWidth+':'+desiredHeight;
       if(key===lastRequested)return;
@@ -40,7 +41,7 @@
     }
     function scheduleMeasure(){if(!scheduled){scheduled=true;requestAnimationFrame(measure);}}
     const observer=new ResizeObserver(scheduleMeasure);
-    for(const el of [inner,header,status,actions])observer.observe(el);
+    for(const el of [inner,header,status,actions,draftMode,continueChat])observer.observe(el);
     window.addEventListener('resize',scheduleMeasure);
     document.fonts?.ready.then(scheduleMeasure).catch(()=>{});
     function setIcon(button,name,label) {
@@ -123,21 +124,26 @@
       if(ev.type==='speech-ended'){speechRevision++;setSpeaking(false);if(ev.error==='unavailable'){status.textContent='Natural voice unavailable. Try again.';scheduleMeasure();}return;}
       if(ev.type==='theme'){theme(ev.theme);scheduleMeasure();return;}
       if(ev.type==='snapshot'){
+        draftMode.hidden=ev.kind!=='working'||ev.draftOffer!==true;draftMode.disabled=false;continueChat.hidden=ev.kind!=='draft';continueChat.disabled=false;
         theme(ev.theme);clearCards();activeId=null;
         if(ev.kind==='result'){
           speechRevision++;setCopied(false);setSpeaking(false);
           status.textContent='Done'; question.textContent=String(ev.question||''); renderAnswer(ev.answer);
           resultVisible(true); question.hidden=!ev.question;$('qa-close').textContent='Close';
+        }else if(ev.kind==='draft'){
+          resultVisible(false);question.textContent=String(ev.question||'');question.hidden=false;status.textContent=String(ev.status||'Draft ready');$('qa-close').textContent='Close';
         }else if(ev.kind==='error'){
           resultVisible(false);status.textContent=String(ev.status||'Ask could not finish');$('qa-close').textContent='Close';
         }else{working(ev.id,ev.status);for(const p of ev.pending||[])review({...p,type:'request'});}
-      }else if(ev.type==='state'){working(ev.id,ev.status);}
+      }else if(ev.type==='state'){draftMode.hidden=continueChat.hidden=true;working(ev.id,ev.status);}
       else if(ev.type==='approval'&&ev.id===activeId)review(ev.event);
       scheduleMeasure();
     }
     api.onEvent(ev=>{revision++;receive(ev);});
     const initial=revision;
     api.ready().then(ev=>{if(initial===revision)receive(ev);}).catch(()=>{});
+    draftMode.addEventListener('click',async()=>{const revision=layoutRevision;draftMode.disabled=true;try{if(!await api.draftMode(revision)&&layoutRevision===revision)draftMode.disabled=false;}catch{if(layoutRevision===revision)draftMode.disabled=false;}});
+    continueChat.addEventListener('click',()=>{continueChat.disabled=true;void api.continueInChat(layoutRevision).catch(()=>{});});
     $('qa-close').addEventListener('click',()=>void api.close());
     window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();void api.close();}});
     $('qa-copy').addEventListener('click',async()=>{try{if(await api.copy(layoutRevision))setCopied(true);}catch{}});

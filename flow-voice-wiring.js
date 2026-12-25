@@ -45,6 +45,7 @@ function createLiveVoiceService({
   speakWorkflow,
   workflowReviewCount,
   getWorkflowTools,
+  onDraftRevoked,
 }) {
   const engine = () => getEngine?.() || null;
   const progressSynthesizer = progressSpeech || ((phrase,signal) => synthesizeProgress(phrase,signal,{
@@ -90,6 +91,7 @@ function createLiveVoiceService({
     shouldUseWorkflow,
     speakWorkflow,
     workflowReviewCount,
+    onDraftRevoked,
     isGateOn: () => gates.isOn('liveVoice'),
     isSignedIn: () => !!hasAuth(),
     refreshToken: shared?()=>refreshOwned(historyLease):refreshToken,
@@ -177,6 +179,10 @@ function createLiveVoiceService({
     owns: (chatId) => service.owns(chatId),
     refresh: () => service.refresh(),
     playbackIdle: () => service.onPlaybackIdle(),
+    readChatDraft:(lease,request)=>currentLease(lease)&&request?.mode==='reselect'?service.readChatDraft(request):null,
+    isChatDraftCurrent:(lease,identity,mode,phase)=>currentLease(lease)&&mode==='reselect'&&service.isChatDraftCurrent(identity,phase),
+    endForChatDraft:async(lease,identity)=>currentLease(lease)&&await service.endForChatDraft(identity)&&currentLease(lease),
+
     fail: (message) => service.end('mic-failure', message || 'The microphone stopped. Live Voice ended.'),
     bindWindow,
     active: () => service.active(),

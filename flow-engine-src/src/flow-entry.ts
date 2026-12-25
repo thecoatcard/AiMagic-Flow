@@ -37,6 +37,7 @@ import { MicCapture } from './desktop/capture';
 import { createEngineOwnerState } from './desktop/owner-state';
 import { debugLog } from './desktop/debug-log';
 import { Dictation, processWithFallback } from './desktop/dictation';
+import { createAskDraftCapture } from './desktop/ask-draft-capture';
 import { createChatAwareHotkeyTarget, createHotkeyHandler, matches, parseCombo, TAP_ONLY_RECOVERY_MS } from './desktop/hotkey';
 import { Inserter } from './desktop/inserter';
 import { Overlay } from './desktop/overlay-window';
@@ -106,10 +107,11 @@ export interface FlowEngineOptions {
     /** Renews the access token, for the live socket's `auth_expiring` frame. */
     refresh?: () => Promise<string | null>;
   };
-  onQuickAskStart?: () => void;
+  onQuickAskStart?: (capture?: any) => void;
+  onQuickAskDraftReady?: (capture: any) => void;
   onPrivateClipboardUncertain?: () => void;
   onQuickAskStatus?: (status: unknown) => void;
-  onQuickAskAnswer?: (question: string, answer: string) => void;
+  onQuickAskAnswer?: (question: string, answer: string,capture?:any) => void;
   reviewQuickAsk?: () => boolean | undefined;
   quickAskToolsAvailable?: () => boolean;
   runQuickAsk?: (question: string, context: { signal: AbortSignal; onActivity: (message: string) => void }) => Promise<string | null>;
@@ -127,6 +129,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   let endMedia: (() => void) | null = null;
   const dir = app.getPath('userData');
   const {store,memory,history,usage,capture:ownerAt,requireLease,storageStatus,clearCache}=createEngineOwnerState(opts.owner,path.join(dir,'flow-device-config-v2.json'));
+  const askDraftCapture=createAskDraftCapture({isCurrent:(lease:any)=>!!opts.owner?.session.isCurrent(lease)});
   const recordUsageFor=(u:any,lease:any,identity?:{activityId:string,occurredAt:string})=>{try{return usage.add(u,lease,identity);}catch{debugLog('private-usage-unavailable',{});return false;}};
   const voiceActivityIds=new WeakMap<object,{activityId:string,occurredAt:string}>();
   const trustedFrame=(e:any)=>!!(opts.owner?.isTrustedFrame(e)||(settings&&!settings.isDestroyed()&&e.sender===settings.webContents&&e.senderFrame===settings.webContents.mainFrame));
@@ -406,9 +409,17 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
       return done.message;
       } finally { if (askAbort === askController) askAbort = null; }
     },
-    onAskStart: () => opts.onQuickAskStart?.(),
-    showAnswer: (question: string, answer: string) => {
-      if (opts.onQuickAskAnswer) opts.onQuickAskAnswer(question, answer);
+    onAskStart: () => {
+      const capture=opts.onQuickAskDraftReady?askDraftCapture.begin(ownerAt()):null;
+      opts.onQuickAskStart?.(capture);return capture;
+    },
+    claimAskDraft: (capture:any,question:string,lease:any)=>{
+      const result=askDraftCapture.claim(capture,question,lease);
+      if(result==='draft')opts.onQuickAskDraftReady?.(capture);
+      return result;
+    },
+    showAnswer: (question: string, answer: string,capture?:any) => {
+      if (opts.onQuickAskAnswer) opts.onQuickAskAnswer(question, answer,capture);
       else answers.show(question, answer);
     },
     speak: (text: string) => speak(text),
@@ -917,6 +928,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
   }
 
   const resetSession = () => {
+    askDraftCapture.revoke();
     account++;
     clearCache();watcher.reset();answers.resetOwner();inserter.resetOwner?.();overlay.refreshPending();
     if(settings&&!settings.isDestroyed()){settings.destroy();settings=null;}
@@ -938,6 +950,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     showStatus({ state: 'hidden' });
   };
   function cancelQuickAsk() {
+    askDraftCapture.revoke();
     if (dictation.kind !== 'ask' || dictation.state === 'idle') return false;
     askAbort?.abort();
     askAbort = null;
@@ -970,6 +983,7 @@ export function startFlowEngine(opts: FlowEngineOptions = {}) {
     synthesizeSpeechClip: synthesizeVoiceClip,
     stopQuickAskSpeech: () => stopSpeaking('shared'),
     cancelQuickAsk,
+    isDraftHandoffIdle:()=>dictation.state==='idle'&&!askAbort&&!chatVoice&&!liveVoice&&!debugStt,
     copyLastDictation: copyLast,
     copyOwnedText: async(text:string,lease:any)=>{try{requireLease(lease);return await inserter.copyTextOwned(text,()=>opts.owner?.session.isCurrent(lease)===true);}catch{return false;}},
     startChatVoice,

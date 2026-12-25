@@ -62,6 +62,7 @@ function createLiveVoice({
   shouldUseWorkflow = () => true,
   speakWorkflow = async () => null,
   workflowReviewCount = () => 0,
+  onDraftRevoked = () => {},
   isGateOn = () => true,
   isSignedIn = () => true,
   emit = () => {},
@@ -87,6 +88,42 @@ function createLiveVoice({
   let closing = null, closingDuringStartup = false;
   let lastEmitted = '';
   const owned = new Set();
+  let draftRevision=0, draftTransfer=null;
+  function revokeDraftTransfer(){if(draftTransfer){draftTransfer=null;onDraftRevoked();}}
+  const sameIdentity=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>v===b[i]);
+  // No retained dialogue or file metadata. A blank reselect is available only
+  // from a settled, effect-free call with no previously dispatched workflow.
+  function draftOffer(run){
+    const stage=run.fileDiscussion?'settled_file_discussion':'before_relay';
+    const eligible=sharedMode&&ownerCurrent()&&cur===run&&!run.ended&&run.session?.fileAttachment===true&&
+      !run.sharedUsed&&!run.handoffBlocked&&!run.reconnecting&&!busy(run)&&computeState(run)==='listening'&&
+      !run.attachmentPending&&!run.caption.input&&!run.caption.output&&!run.completedOutput.length&&
+      !run.inflightCalls.size&&!run.publicProofWaits.size&&!run.turnCompletePending&&!run.oldTurnBoundaryPending&&!run.workflowSpeech;
+    const key=eligible?JSON.stringify([run.chatId,run.seq,run.userRequestEpoch,stage]):null;
+    if(run.draftKey!==key){run.draftKey=key;run.draftRevision=++draftRevision;}
+    return eligible?Object.freeze({sourceRef:run.chatId,sourceRevision:run.draftRevision,stage}):null;
+  }
+  function readChatDraft(request){
+    if(draftTransfer?.settled&&!cur&&!closing&&isSignedIn()&&isOwnerScopeCurrent()&&request?.sourceRef===draftTransfer.identity[2]&&request?.sourceRevision===draftTransfer.identity[4]){
+      return Object.freeze({v:1,sourceIdentity:draftTransfer.identity,sourceRevision:draftTransfer.identity[4],disposition:'blank_reselect',text:'',needsReselect:true,proof:'blank_reselect'});
+    }
+    const run=cur,offer=run&&draftOffer(run);
+    if(!offer||request?.sourceRef!==offer.sourceRef||request?.sourceRevision!==offer.sourceRevision)return null;
+    return Object.freeze({v:1,sourceIdentity:Object.freeze([1,'voice_reselect',run.chatId,run.seq,offer.sourceRevision,offer.stage]),sourceRevision:offer.sourceRevision,disposition:'blank_reselect',text:'',needsReselect:true,proof:'blank_reselect'});
+  }
+  function isChatDraftCurrent(identity,phase){
+    if(phase==='target')return !!draftTransfer?.settled&&!cur&&!closing&&isSignedIn()&&isOwnerScopeCurrent()&&sameIdentity(draftTransfer.identity,identity);
+    if(!cur)return false;
+    const candidate=readChatDraft({sourceRef:identity?.[2],sourceRevision:identity?.[4]});
+    return !!candidate&&sameIdentity(candidate.sourceIdentity,identity);
+  }
+  async function endForChatDraft(identity){
+    if(!isChatDraftCurrent(identity,'source'))return false;
+    const run=cur,transfer={identity:Object.freeze([...identity]),settled:false};draftTransfer=transfer;
+    await finish(run);
+    if(draftTransfer!==transfer||cur||closing||!isSignedIn()||!isOwnerScopeCurrent()){if(draftTransfer===transfer)draftTransfer=null;return false;}
+    transfer.settled=true;return true;
+  }
 
   const say = (event) => { try { return emit(event); } catch { return null; } };
   const conversationIdPattern=/^(?:voice-chat-voice-)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -108,9 +145,9 @@ function createLiveVoice({
     const state = computeState(run);
     const event = {
       type: 'state', state, muted: run.muted, busy: busy(run),
-      chatId: run.chatId, conversationId:run.conversationId, fileAttachment:run.session?.fileAttachment===true, fileDiscussion:run.fileDiscussion===true, attachmentPending:!!run.attachmentPending, startupWaiting: run.startupWaiting === true && !run.session, ...extra,
+      chatId: run.chatId, conversationId:run.conversationId, fileAttachment:run.session?.fileAttachment===true, fileDiscussion:run.fileDiscussion===true, attachmentPending:!!run.attachmentPending, startupWaiting: run.startupWaiting === true && !run.session, draftHandoff:draftOffer(run), ...extra,
     };
-    const key = JSON.stringify([event.state, event.muted, event.busy, event.message || '', event.error || '', event.startupWaiting,event.fileAttachment,event.fileDiscussion,event.attachmentPending]);
+    const key = JSON.stringify([event.state, event.muted, event.busy, event.message || '', event.error || '', event.startupWaiting,event.fileAttachment,event.fileDiscussion,event.attachmentPending,event.draftHandoff]);
     if (key === lastEmitted && !extra.force) return;
     lastEmitted = key;
     say(event);
@@ -339,7 +376,7 @@ function createLiveVoice({
       if(run.pendingNativeAudio.length){run.speaking=true;publish(run);}
       run.pendingNativeAudio=[];return;
     }
-    run.pendingNativeAudio=[];safe(()=>audio.flush());run.speaking=false;run.sharedUsed=true;
+    run.pendingNativeAudio=[];safe(()=>audio.flush());run.speaking=false;run.sharedUsed=true;run.handoffBlocked=true;
     const seq=run.seq,epoch=run.userRequestEpoch,turnId=seq+':'+epoch,controller=new AbortController();
     let prepared,identity;
     try{
@@ -792,7 +829,7 @@ function createLiveVoice({
       }).finally(()=>{run.inflightCalls.delete(key);if(live(run,seq)&&run.turnCompletePending&&!run.inflightCalls.size)completeTurn(run);});
       return;
     }
-    run.hadNativeTools=true;run.artifactHistory=[];
+    run.hadNativeTools=true;run.handoffBlocked=true;run.artifactHistory=[];
     if(run.fileDiscussion){if(run.session){safe(()=>run.session.sendToolResult(frame.call_id,frame.name,{status:'not_run',outcome:'not_done',confirmed:false,message:'Tools are disabled during private file discussion. Exit file discussion to resume normal tools.'}));run.sent.add(key);}return;}
     // Tool calls during a new activity whose old model boundary has not yet
     // arrived cannot safely be attributed to the new speaker request.
@@ -920,6 +957,7 @@ function createLiveVoice({
   }
 
   async function start(conversationId,history) {
+    revokeDraftTransfer();
     if(conversationId!=null&&(typeof conversationId!=='string'||!conversationIdPattern.test(conversationId)))return {ok:false,error:'Invalid Live Voice conversation.'};
     // A regular release can be awaited; a still-pending microphone startup
     // must complete before a new capture is accepted.
@@ -1012,6 +1050,7 @@ function createLiveVoice({
   }
 
   function end(reason, message = '') {
+    revokeDraftTransfer();
     void reason;
     const run = cur;
     if (!run) return closing || Promise.resolve();
@@ -1024,7 +1063,7 @@ function createLiveVoice({
     if(!run.session||!run.audioStreamOpen)return;
     run.session.sendAudioEnd();run.audioStreamOpen=false;
   }
-  function settleAttachment(run,result){const pending=run.attachmentPending;if(!pending)return;clearTimeout(pending.timer);run.attachmentPending=null;pending.resolve(result);if(cur===run&&!run.ended)publish(run);}
+  function settleAttachment(run,result){const pending=run.attachmentPending;if(!pending)return;clearTimeout(pending.timer);run.attachmentPending=null;if(result?.ok!==true)run.handoffBlocked=true;pending.resolve(result);if(cur===run&&!run.ended)publish(run);}
   function attachFile(payload){
     const run=cur;
     if(!payload||typeof payload!=='object'||Array.isArray(payload)||Object.keys(payload).some(k=>!['chatId','item'].includes(k)))return Promise.resolve({ok:false,error:'Invalid attachment request.'});
@@ -1040,8 +1079,10 @@ function createLiveVoice({
   async function exitFileDiscussion(chatId){const run=cur;if(!run||run.ended||run.chatId!==chatId||!run.fileDiscussion||run.attachmentPending||!run.session||!isSignedIn()||(delegate.isCurrentOwner&&!delegate.isCurrentOwner()))return {ok:false,error:'File discussion is not available.'};
     const session=run.session,seq=run.seq;const task=connectionLost(run,seq,{},true);safe(()=>session.close());await task;return {ok:cur===run&&!run.ended&&!!run.session&&!run.fileDiscussion};}
   function interrupt() {
+    revokeDraftTransfer();
     const run = cur;
     if (!run || run.ended) return false;
+    run.handoffBlocked=true;
     cancelDocument(run);
     stopProgress(run);
     run.lastInputAt = now();
@@ -1096,9 +1137,9 @@ function createLiveVoice({
   const owns = (chatId) => owned.has(String(chatId));
   const active = () => !!cur && !cur.ended;
   const audioBusy = () => active() || !!closing;
-  const snapshot = () => (cur ? { state: computeState(cur), muted: cur.muted, busy: busy(cur), chatId: cur.chatId, conversationId:cur.conversationId, fileAttachment:cur.session?.fileAttachment===true, fileDiscussion:cur.fileDiscussion===true,attachmentPending:!!cur.attachmentPending } : { state: 'idle', muted: false, busy: false, chatId: '' });
+  const snapshot = () => (cur ? { state: computeState(cur), muted: cur.muted, busy: busy(cur), chatId: cur.chatId, conversationId:cur.conversationId, fileAttachment:cur.session?.fileAttachment===true, fileDiscussion:cur.fileDiscussion===true,attachmentPending:!!cur.attachmentPending,draftHandoff:draftOffer(cur) } : { state: 'idle', muted: false, busy: false, chatId: '' });
 
-  return { start, end, interrupt, setMuted, attachFile, exitFileDiscussion, confirmPublicProof, onPlaybackIdle, refresh, reportProgress, reportSkill, owns, active, audioBusy, snapshot };
+  return { start, end, interrupt, readChatDraft, isChatDraftCurrent, endForChatDraft, setMuted, attachFile, exitFileDiscussion, confirmPublicProof, onPlaybackIdle, refresh, reportProgress, reportSkill, owns, active, audioBusy, snapshot };
 }
 
 module.exports = { STATES, MSG, friendlyError, createLiveVoice };
