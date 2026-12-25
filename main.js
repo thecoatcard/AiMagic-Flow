@@ -41,7 +41,6 @@ const {
   sessionPhase,
   createSessionGuard,
   tokensUnchanged,
-  createAuthedFetch,
 } = require('./startup-auth');
 const { friendlyAuthError } = require('./auth-messages');
 const { startFlowEngine } = require('./flow-dist/flow-engine');
@@ -744,38 +743,36 @@ async function refreshGatewayAccessToken(expectedLease) {
 }
 
 function getGatewayAuth() {
+  const lease=engineOwnerSession.capture(),generation=sessionGuard.current();
+  const isCurrent=()=>!signingOut&&sessionGuard.isCurrent(generation)&&engineOwnerSession.isCurrent(lease);
+  const onUnauthorizedRefresh=async rejectedToken=>{
+    if(!isCurrent()||typeof rejectedToken!=='string'||!rejectedToken)return null;
+    if(gatewayAuth.accessToken!==rejectedToken)return isCurrent()?gatewayAuth.accessToken:null;
+    const token=await refreshGatewayAccessToken(lease);return isCurrent()?token:null;
+  };
   return {
-    gatewayUrl: gatewayAuth.baseUrl,
-    baseUrl: gatewayAuth.baseUrl,
-    email: gatewayAuth.email,
-    accessToken: gatewayAuth.accessToken,
-    refreshToken: gatewayAuth.refreshToken,
-    installationId: gatewayAuth.installationId,
-    user: gatewayAuth.user,
-    onUnauthorizedRefresh: sessionGuard.bindRefresh(() => gatewayAuth.accessToken, refreshGatewayAccessToken),
+    gatewayUrl: gatewayAuth.baseUrl,baseUrl:gatewayAuth.baseUrl,
+    email:gatewayAuth.email,accessToken:isCurrent()?gatewayAuth.accessToken:'',
+    installationId:gatewayAuth.installationId,user:gatewayAuth.user,isCurrent,onUnauthorizedRefresh,
   };
 }
 
-// Config for the Flow engine's gateway client: live token on every call, one refresh + retry on 401.
+// The engine owns its exact one-time pre-admission 401 retry. The host only
+// provides captured credentials and a guarded refresh, never a second retry.
 function getEngineGatewayConfig() {
-  const generation = sessionGuard.current();
-  const authedFetch = createAuthedFetch({
-    fetchFn: (url, init) => fetch(url, init),
-    refresh: sessionGuard.bindRefresh(() => gatewayAuth.accessToken, refreshGatewayAccessToken),
-  });
+  const auth=getGatewayAuth();
   return {
-    baseUrl: gatewayAuth.baseUrl,
-    installationId: gatewayAuth.installationId,
-    getAccessToken: () => !signingOut && sessionGuard.isCurrent(generation) ? gatewayAuth.accessToken : '',
-    fetch: authedFetch,
+    baseUrl:auth.baseUrl,installationId:auth.installationId,
+    isCurrent:auth.isCurrent,onUnauthorizedRefresh:auth.onUnauthorizedRefresh,
+    getAccessToken:()=>auth.isCurrent()?gatewayAuth.accessToken:'',
+    fetch:(url,init)=>fetch(url,init),
   };
 }
 
 function requireSignedInGatewayAuth() {
-  if (!hasGatewayAuth()) {
-    throw new Error(SIGN_IN_REQUIRED_MSG);
-  }
-  return getGatewayAuth();
+  const auth=getGatewayAuth();
+  if(!hasGatewayAuth()||!auth.isCurrent())throw new Error(SIGN_IN_REQUIRED_MSG);
+  return auth;
 }
 
 function normalizeUsage(usage) {
@@ -1284,7 +1281,7 @@ liveVoiceService = createLiveVoiceService({
     // Always surface the negotiated workflowMode explicitly instead of silently returning [].
     try{
       const metadata=await fetchFlowCapabilities({...auth,signal:AbortSignal.any([signal,AbortSignal.timeout(2500)].filter(Boolean))});
-      const operation=metadata?.operations?.find(x=>x.operation==='flow_voice'&&x.enabled===true);
+      const operation=metadata?.operations?.find(x=>x.operation==='flow_voice'&&x.enabled===true&&x.kind==='live'&&x.models?.includes('live_voice'));
       if(operation?.tools?.includes('flow_workflow')){
         sendWindowMessage('voice:event',{type:'workflow-mode',mode:'shared'});
         return ['flow_workflow'];
@@ -1368,7 +1365,7 @@ const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
   stream:streamFlowChat,lookupStatus:params=>fetchFlowRecoveryStatus({...requireSignedInGatewayAuth(),...params}),recoverText:recoverFlowText,
   getPublicModelAuth:lease=>{engineOwnerSession.requireCurrent(lease);return requireSignedInGatewayAuth();},
   recordPublicModelUsage:(usage,lease)=>{if(engineOwnerSession.isCurrent(lease)){const normalized=normalizeUsage(usage);if(normalized)flowEngine.recordUsage(normalized,lease);}},
-  publicModelCapacity:async(lease,signal)=>{engineOwnerSession.requireCurrent(lease);const auth=requireSignedInGatewayAuth();const discovery=await fetchFlowCapabilities({...auth,signal:AbortSignal.any([lease.signal,signal,AbortSignal.timeout(3000)].filter(Boolean))});engineOwnerSession.requireCurrent(lease);return artifactConcurrencyFromCapabilities(discovery);},
+  publicModelCapacity:async(lease,signal)=>{engineOwnerSession.requireCurrent(lease);const auth=requireSignedInGatewayAuth();const discovery=await fetchFlowCapabilities({...auth,signal:AbortSignal.any([lease.signal,signal,AbortSignal.timeout(3000)].filter(Boolean))});engineOwnerSession.requireCurrent(lease);const operation=discovery?.operations?.find(x=>x.operation==='flow_chat'&&x.enabled===true&&x.kind==='stream'&&x.models?.includes('text_fast'));return operation?artifactConcurrencyFromCapabilities(discovery):1;},
   startPublicRun:({lease,chatId,runId,request,signal,abort,voice})=>{
     engineOwnerSession.requireCurrent(lease);const generation=sessionGuard.current();
     const voiceCurrent=voice?.publicScope===true&&voice.lease===lease&&voice.identity?.runId===runId&&voice.identity?.conversationId===chatId&&voice.active?.()===true;
