@@ -58,7 +58,7 @@ function installProtectedGui({ipcMain,win,profile=process.argv[2],useHost=()=>fa
         // the actual main-only projector persists it before renderer delivery.
         const receipt={version:1,bindingDigest:r.bindingDigest,terminalState,text};
         privateWorkflows.bind(r.lease).put('workflow-output',r.req.historyRunId+'-fixture-terminal',receipt);
-        historyStore.projectTerminal(r.lease,{chatId:r.req.conversationId,runId:r.req.historyRunId,userMessageId:r.req.historyUserMessageId,assistantMessageId:r.req.historyAssistantMessageId,seq:2,terminalState,text,fileIds:[...new Set(r.fileIds)],...(r.sources&&{sources:r.sources}),...(r.quote&&{quote:r.quote}),...(r.artifactRecovery&&{artifactRecovery:r.artifactRecovery}),...(activity?.steps?.length||activity?.metrics?{activity}:{})});
+        historyStore.projectTerminal(r.lease,{chatId:r.req.conversationId,runId:r.req.historyRunId,userMessageId:r.req.historyUserMessageId,assistantMessageId:r.req.historyAssistantMessageId,seq:2,terminalState,text,fileIds:[...new Set(r.fileIds)],...(r.sources&&{sources:r.sources}),...(r.quote&&{quote:r.quote}),...(r.artifactRecovery&&{artifactRecovery:r.artifactRecovery}),activity});
         activeRuns.delete(requestId);
       }
     }
