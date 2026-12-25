@@ -2075,7 +2075,7 @@ app.whenReady().then(() => {
     },
   });
   createTray();
-  require('./updates').startUpdates(app, ipcMain, sendWindowMessage);
+  require('./updates').startUpdates(app, ipcMain, sendWindowMessage,{isTrusted:e=>!!win&&!win.isDestroyed()&&e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame});
 
   const checkGatewayStatus = async () => {
     if (!hasGatewayAuth()) {
