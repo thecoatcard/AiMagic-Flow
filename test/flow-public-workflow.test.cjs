@@ -167,7 +167,7 @@ test('authoritative per-model usage is recorded once on original validated steps
 });
 test('actual main public worker lifecycle reserves one original chat id and its controller, rejects concurrent work and releases only that entry',()=>{
  const vm=require('node:vm'),main=fs.readFileSync(require.resolve('../main.js'),'utf8').replace(/\r\n/g,'\n');
- const begin=main.indexOf('  startPublicRun:({lease,chatId,runId,request,signal,abort})=>{');
+ const begin=main.indexOf('  startPublicRun:({lease,chatId,runId,request,signal,abort,voice})=>{');
  const end=main.indexOf('\n  },\n});',begin);assert.ok(begin>=0&&end>begin);
  const source='({'+main.slice(begin,end+5)+'})';
  const session=createOwnerSession({identity:()=>({issuer:'https://fixture.invalid',accountId:'A',installationId:'i-A'})}),lease=session.sync(),activeRuns=new Map(),controller=new AbortController();
@@ -176,6 +176,12 @@ test('actual main public worker lifecycle reserves one original chat id and its 
  const release=startPublicRun({lease,chatId,runId,request:{requestId:'original-request'},signal:controller.signal,abort:()=>controller.abort()});
  assert.equal(typeof release,'function');assert.equal(activeRuns.get('original-request').conversationId,chatId);assert.equal(activeRuns.get('original-request').generation,8);assert.equal(startPublicRun({lease,chatId,runId,request:{requestId:'second'},signal:controller.signal,abort:()=>controller.abort()}),null);
  activeRuns.get('original-request').controller.abort();assert.equal(controller.signal.aborted,true);release();assert.equal(activeRuns.size,0);
+ env.liveVoiceService.audioBusy=()=>true;const voiceController=new AbortController(),base={lease,chatId,runId,request:{requestId:'voice-request'},signal:voiceController.signal,abort:()=>voiceController.abort()};
+ const voice={lease,identity:{runId,conversationId:chatId},publicScope:true,active:()=>true};
+ assert.equal(startPublicRun(base),null,'unrelated typed public run blocked during active voice');
+ for(const denied of [{...voice,lease:{...lease}},{...voice,identity:{runId:randomUUID(),conversationId:chatId}},{...voice,publicScope:false},{...voice,active:()=>false}])assert.equal(startPublicRun({...base,voice:denied}),null);
+ const releaseVoice=startPublicRun({...base,voice});assert.equal(typeof releaseVoice,'function');assert.equal(activeRuns.get('voice-request').source,'voice');
+ assert.equal(startPublicRun({...base,voice,request:{requestId:'duplicate'}}),null);releaseVoice();assert.equal(activeRuns.size,0);
 });
 
 const ambiguousPublicRequests=[
