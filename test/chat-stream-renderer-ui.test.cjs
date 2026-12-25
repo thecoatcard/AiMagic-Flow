@@ -194,6 +194,10 @@ if (!process.versions.electron) {
     send(third,'chat:chunk','THIRD_VISIBLE');
     await wait("chatStreamEl?.textContent.includes('THIRD_VISIBLE')");
     assert.equal(await run("document.querySelector('.wl-elapsed').checkVisibility()"),true);
+    // The renderer's transient clock includes client-side time that the
+    // authoritative main activity receipt does not. Force a clear boundary
+    // instead of relying on scheduler jitter crossing a rounded second.
+    await run("chatActivityView.model.startedAt -= 5000");
     send(third,'chat:done','THIRD_VISIBLE');
     await wait("!chatStreaming && document.getElementById('aiMagic-chat-messages').textContent.includes('THIRD_VISIBLE')");
     await delay(120);
@@ -201,6 +205,7 @@ if (!process.versions.electron) {
     assert.equal(await run("document.querySelector('.wl-tools').hidden"),false);
     const endedTimer=await run("document.querySelector('.wl-elapsed').textContent");assert.ok(endedTimer&&endedTimer!=='<1s'&&zeroTimer!=='<1s');
     assert.ok(await run("chatHistory.at(-1).activity.elapsedMs>=1000"));
+    assert.equal(endedTimer,await run("AimagicActivity.formatDuration(chatHistory.at(-1).activity.elapsedMs)"),'completed card must immediately show the authoritative main activity receipt');
     await delay(1100);assert.equal(await run("document.querySelector('.wl-elapsed').textContent"),endedTimer);
     await run("openConversation(activeConversationId)");assert.equal(await run("document.querySelector('.wl-elapsed').textContent"),endedTimer);
     assert.equal(await run("document.querySelectorAll('.wl-step').length"),0);
@@ -212,11 +217,14 @@ if (!process.versions.electron) {
     await wait("document.querySelector('.wl-elapsed').textContent !== '<1s'");
     assert.ok(await run("document.querySelector('.wl-elapsed').getBoundingClientRect().right>document.querySelector('.wl-head').getBoundingClientRect().right"));
     assert.equal(await run("document.querySelector('.wl-step[data-kind=skill] .wl-step-time').textContent"),'');
+    await run("document.querySelector('.wl-head').click()");
+    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-expanded')"),'false');
     send(fourth,'chat:chunk','FOURTH_VISIBLE');
     send(fourth,'chat:metrics',{outputTokens:45,elapsedMs:1500,tokensPerSecond:30});
     send(fourth,'chat:done','FOURTH_VISIBLE');
     await wait("!chatStreaming && document.querySelector('.wl-metric').textContent==='30 tokens/s'");
     assert.equal(await run("document.querySelector('.wl-head').hidden"),false);
+    assert.equal(await run("document.querySelector('.wl-head').getAttribute('aria-expanded')"),'false','authoritative repaint preserves deliberate collapse');
     assert.equal(await run("document.querySelectorAll('.wl-step').length"),1);
     assert.ok(await run("document.querySelector('.wl-head').getAttribute('aria-label').includes('Skill selected: PDF')&&!document.querySelector('.wl-head').getAttribute('aria-label').includes('tool call')"));
     await run("openConversation(activeConversationId)");
@@ -224,9 +232,11 @@ if (!process.versions.electron) {
     assert.equal(await run("document.querySelector('.wl-head').hidden"),false);
     await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Safe retry fixture';chatSend()");
     const safeError=await waitRequest(5);
+    await run("chatActivityView.model.startedAt -= 5000");
     send(safeError,'chat:error',{message:'No complete answer.',retrySafe:true});
     await wait("!chatStreaming && document.getElementById('aiMagic-chat-input').value==='Safe retry fixture'");
     assert.equal(await run("document.querySelector('.aiMagic-error').textContent.includes('press Enter')"),true);
+    assert.equal(await run("document.querySelector('.wl-elapsed').textContent"),await run("AimagicActivity.formatDuration(chatHistory.at(-1).activity.elapsedMs)"),'error card obeys exact main receipt');
     await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Uncertain write fixture';chatSend()");
     const riskyError=await waitRequest(6);
     send(riskyError,'chat:error',{message:'Check earlier app actions before retrying.',retrySafe:false});
@@ -251,6 +261,13 @@ if (!process.versions.electron) {
     send(resume,'chat:chunk','RESUMED_SECTION');send(resume,'chat:done','RESUMED_SECTION');
     await wait("!chatStreaming&&document.getElementById('aiMagic-chat-messages').textContent.includes('RESUMED_SECTION')");
     assert.ok(await run("document.getElementById('aiMagic-chat-messages').textContent.includes('FIRST_RELIABLE_SECTION')"));
+    await run("startNewChat();document.getElementById('aiMagic-chat-input').value='Missing activity receipt fixture';chatSend()");
+    const absent=await waitRequest(9);
+    protectedGui.activeRuns.get(absent).activity.toJSON=()=>null;
+    send(absent,'chat:chunk','NO_ACTIVITY_RECEIPT');send(absent,'chat:done','NO_ACTIVITY_RECEIPT');
+    await wait("!chatStreaming && document.getElementById('aiMagic-chat-messages').textContent.includes('NO_ACTIVITY_RECEIPT')");
+    assert.equal(await run("document.querySelector('.wl')===null"),true,'missing authoritative activity removes provisional card');
+    await run("openConversation(activeConversationId)");assert.equal(await run("document.querySelector('.wl')===null"),true);
     await run("startNewChat();chatAppendBubble('model','Legacy fixture',false,[],null,{v:1,outcome:'done',ms:2000,steps:[{label:'Preparing your request',ms:2000,status:'done'}]})");
     assert.equal(await run("document.querySelector('.wl')===null"),true);
     await win.loadFile(path.join(root,'index.html'));await wait("historyReady&&privateHistoryReadable&&document.getElementById('aiMagic-chat-input').checkVisibility()");

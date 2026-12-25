@@ -7,11 +7,12 @@ const renderer=fs.readFileSync(require.resolve('../renderer.js'),'utf8');
 const start=renderer.indexOf('async function chatStreamDone(fullText) {');
 const end=renderer.indexOf('\nasync function chatStreamError(value)',start);
 assert.ok(start>=0&&end>start);
-const implementation=renderer.slice(start,end);
+const helpers=renderer.slice(renderer.indexOf('function captureTerminalActivity('),renderer.indexOf('function flushStreamRender()'));
+const implementation=helpers+'\n'+renderer.slice(start,end);
 async function complete({fullText='',files=[],sources=[],visible=true,stopped=false,buffer='',owner='same'}={}){
  const run={id:'fixture',assistantMessageId:'main-assistant-id',owner,entry:{run:{partialPreview:'preview'}},history:[]};
  const cards=[],paint=[],states=[],titles=[],saved=[],rendered=[];
- const sandbox={chatStreaming:true,pendingChat:run,historyOwner:'same',chatStreamEl:{closest:()=>({})},chatStreamBuffer:buffer,chatStreamSources:sources,chatStreamQuote:null,generatedFiles:files,chatStopRequested:stopped,
+ const sandbox={chatStreaming:true,pendingChat:run,historyOwner:'same',chatActivityView:null,acctSession:{privateStorageRevision:1},chatStreamEl:{closest:()=>({})},chatStreamBuffer:buffer,chatStreamSources:sources,chatStreamQuote:null,generatedFiles:files,chatStopRequested:stopped,
  pendingChatVisible:()=>visible,chatViewportPinned:()=>true,cancelPendingStreamPaint:()=>{},finishChatActivity:state=>({state}),endAllApprovalCards:()=>{},settlePendingRun:(_r,state)=>states.push(state),deletePendingRun:()=>{},pendingChats:new Map(),paintChatMarkdown:(_el,t)=>paint.push(t),appendChatQuote:()=>{},appendChatSources:(_el,s)=>rendered.push(...s),appendDownload:(_el,f)=>cards.push(f.id),appendAiCopyAction:()=>{},refreshMainProjection:async r=>{saved.push(r);assert.equal(r.history.at(-1)?.id,'main-assistant-id');return true;},queueConversationTitle:c=>titles.push(c.id),conversations:[{id:'fixture'}],setStreamingState:()=>{},renderChatHistory:()=>{},scrollChatToBottom:()=>{}};
  await vm.runInNewContext(implementation+'\nchatStreamDone('+ (fullText===undefined?'undefined':JSON.stringify(fullText))+');',sandbox);
  return JSON.parse(JSON.stringify({states,history:run.history,cards,paint,titles,saved:saved.length,rendered}));

@@ -1706,6 +1706,29 @@ function finishChatActivity(outcome = 'done') {
   chatActivityView = null;
   return view ? view.finish(outcome) : null;
 }
+function captureTerminalActivity(run){
+  return {view:chatActivityView,answer:chatStreamEl,revision:acctSession?.privateStorageRevision,
+    chatId:run.id,runId:run.entry?.run?.id,userMessageId:run.entry?.id,assistantMessageId:run.assistantMessageId};
+}
+// The transient renderer timer includes UI scheduling. The committed main
+// receipt owns the finished activity, even if its elapsed time differs.
+function restoreConfirmedTerminalActivity(run,captured,confirmed){
+  const {view,answer,revision,chatId,runId,userMessageId,assistantMessageId}=captured;
+  if(!confirmed||!view?.el||!answer||pendingChat!==run||pendingChats.get(chatId)!==run||
+     !pendingChatVisible()||!historyCurrent(run.owner,revision)||run.id!==chatId||
+     run.entry?.id!==userMessageId||run.entry?.run?.id!==runId||run.assistantMessageId!==assistantMessageId||
+     !runId||!assistantMessageId||!userMessageId||!['completed','failed','stopped','interrupted','unknown'].includes(run.entry.run.state)||
+     chatStreamEl!==answer||!view.el.isConnected||!answer.isConnected||view.el.parentElement!==answer.parentElement||!answer.parentElement)return false;
+  const terminal=run.history.find(row=>row.id===assistantMessageId&&row.role==='model');
+  if(!terminal)return false;
+  const saved=AimagicActivity.ActivityView.restore(terminal.activity,'tools');
+  if(!saved){view.el.remove();return true;}
+  if(view.userChangedOpen)saved.setOpen(view.open,true);
+  const focused=view.head===document.activeElement;
+  view.el.replaceWith(saved.el);
+  if(focused&&!saved.head.disabled)saved.head.focus({preventScroll:true});
+  return true;
+}
 
 function flushStreamRender() {
   if (!chatStreamEl) return;
@@ -1837,6 +1860,7 @@ async function chatStreamDone(fullText) {
   cancelPendingStreamPaint();
   const finalText=(fullText??chatStreamBuffer)||'';
   const stopped=chatStopRequested,interrupted=!stopped&&(fullText===null||fullText===undefined||(!finalText&&!chatStreamSources.length&&!generatedFiles.length));
+  const terminalActivity=captureTerminalActivity(run);
   const activity=finishChatActivity(stopped||interrupted?'cancelled':'done');
   endAllApprovalCards('cancelled');
   settlePendingRun(run,stopped?'stopped':interrupted?'interrupted':'completed',activity);
@@ -1857,8 +1881,9 @@ async function chatStreamDone(fullText) {
     if(finalText)appendAiCopyAction(row,finalText);
   }
   run.history.push({id:run.assistantMessageId||newHistoryId(),role:'model',text:resultText,...(artifactRecovery?{artifactRecovery}:{}),...(completedFiles.length?{fileIds:completedFiles.map(f=>f.id)}:{}),sources:chatStreamSources,quote:chatStreamQuote,...(activity?{activity}:{})});
-  await refreshMainProjection(run);
+  const confirmedProjection=await refreshMainProjection(run);
   if(pendingChat!==run||run.owner!==historyOwner)return;
+  restoreConfirmedTerminalActivity(run,terminalActivity,confirmedProjection);
   if(visible&&chatStreamEl&&!completed){const saved=run.history.at(-1)?.text;if(saved&&saved!==resultText)paintChatMarkdown(chatStreamEl,saved);}
   if(completed)queueConversationTitle(conversations.find(c=>c.id===run.id));
   deletePendingRun(run.id);chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
@@ -1873,6 +1898,7 @@ async function chatStreamError(value) {
   const resumeSafe=retrySafe&&value?.resumeSafe===true&&!!chatStreamBuffer.trim();
   let message=typeof value==='string'?value:typeof value?.message==='string'?value.message:'AiMagic could not finish the answer.';
   cancelPendingStreamPaint();
+  const terminalActivity=captureTerminalActivity(run);
   const activity=finishChatActivity('failed');endAllApprovalCards('cancelled');
   settlePendingRun(run,retrySafe?'failed':'unknown',activity);
   if(run.entry.visualRepair)settleVisualRegeneration(run,'failed');
@@ -1881,8 +1907,9 @@ async function chatStreamError(value) {
   const partialText=typeof value?.partialText==='string'?value.partialText:chatStreamBuffer;
   const resultText=typeof value?.terminalText==='string'?value.terminalText:partialText?partialText+'\n\n'+message:message;
   run.history.push({id:run.assistantMessageId||newHistoryId(),role:'model',text:resultText,...(activity?{activity}:{})});
-  await refreshMainProjection(run);
+  const confirmedProjection=await refreshMainProjection(run);
   if(pendingChat!==run||run.owner!==historyOwner)return;
+  restoreConfirmedTerminalActivity(run,terminalActivity,confirmedProjection);
   const inputEl=$('aiMagic-chat-input');
   if(visible&&retrySafe&&inputEl&&chatLastPrompt&&!inputEl.value.trim()){
     inputEl.value=resumeSafe&&!chatLastHadFiles?'Continue':chatLastPrompt;resizeChatInput();
