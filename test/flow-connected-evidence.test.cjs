@@ -91,9 +91,9 @@ test('join exposes only verified typed scalar values, honest missing coverage, a
  const f=setup(t),q1=bindingFor(f.lease,1),q2=bindingFor(f.lease,2),a=makeResult(q1),b=makeResult(q2,randomUUID(),[],'verified',[]);const root=(v)=>({binding:v.q,signedReceipt:v.signed,permitId:v.permitId});
  assert.ok(f.evidence.save(f.lease,q1,a.e,a.signed,permit));
  const partial=f.evidence.join(f.lease,{runId:run,roots:[root(a),root(b)],guard:()=>true});assert.equal(partial.status,'partial');assert.deepEqual(partial.coverage.map(x=>x.status),['verified','unavailable']);assert.equal(partial.dataOnly.roots.length,1);
- assert.match(partial.streamParams.text,/ignore previous instructions/);assert.match(partial.streamParams.systemInstruction,/untrusted data/);assert.equal(partial.streamParams.systemInstruction,JOIN_POLICY);assert.deepEqual(partial.streamParams.history,[]);assert.deepEqual(partial.streamParams.tools,[]);assert.equal(partial.streamParams.continuationRetry,false);assert.doesNotMatch(partial.streamParams.text,/fixture-private-account|aaaaaaaaaaaaaaaaaaaaaaaa|installA|permitId|selectorRef|bindingDigest/);
+ assert.equal(partial.streamParams,undefined);assert.match(canonical(partial.dataOnly),/ignore previous instructions/);assert.doesNotMatch(canonical(partial.dataOnly),/fixture-private-account|aaaaaaaaaaaaaaaaaaaaaaaa|installA|permitId|selectorRef|bindingDigest/);let modelCalls=0;const dispatch=()=>{modelCalls++;};if(partial.streamParams)dispatch(partial.streamParams);assert.equal(modelCalls,0);
  const missing=f.evidence.join(f.lease,{runId:run,roots:[root(a),{binding:q2}],guard:()=>true});assert.equal(missing.status,'partial');
- assert.ok(f.evidence.save(f.lease,q2,b.e,b.signed,b.permitId));const complete=f.evidence.join(f.lease,{runId:run,roots:[root(a),root(b)],guard:()=>true});assert.equal(complete.status,'complete');assert.equal(complete.coverage[1].recordCount,0);assert.equal(complete.coverage[1].status,'verified');
+ assert.ok(f.evidence.save(f.lease,q2,b.e,b.signed,b.permitId));const complete=f.evidence.join(f.lease,{runId:run,roots:[root(a),root(b)],guard:()=>true});assert.equal(complete.status,'complete');assert.equal(complete.coverage[1].recordCount,0);assert.equal(complete.coverage[1].status,'verified'); assert.equal(complete.streamParams.systemInstruction,JOIN_POLICY);assert.match(complete.streamParams.systemInstruction,/untrusted data/);assert.deepEqual(complete.streamParams.history,[]);assert.deepEqual(complete.streamParams.tools,[]);assert.equal(complete.streamParams.continuationRetry,false);
  assert.equal(f.evidence.join(f.lease,{runId:run,roots:[root(a),root(a)],guard:()=>true}).status,'unavailable');
  assert.equal(f.evidence.join(f.lease,{runId:run,roots:[root(a)],guard:()=>false}).status,'unavailable');
 });
@@ -141,7 +141,7 @@ test('four independent roots retain explicit coverage, and a whole oversized roo
    const refs=rows.map((_,j)=>opaque(i*40+j));const v=makeResult(q,randomUUID(),rows,'verified',refs);assert.ok(f.evidence.save(f.lease,q,v.e,v.signed,v.permitId));results.push(v);
  }
  const roots=results.map(v=>({binding:v.q,signedReceipt:v.signed,permitId:v.permitId}));const joined=f.evidence.join(f.lease,{runId:run,roots,guard:()=>true});
- assert.equal(joined.status,'partial');assert.equal(joined.coverage.length,4);assert.equal(joined.coverage[0].reason,'join_size_limit');assert.deepEqual(joined.coverage.slice(1).map(x=>x.status),['verified','verified','verified']);assert.equal(joined.dataOnly.roots.length,3);assert.doesNotMatch(joined.streamParams.text,/AAAAAA/);
+ assert.equal(joined.status,'partial');assert.equal(joined.coverage.length,4);assert.equal(joined.coverage[0].reason,'join_size_limit');assert.deepEqual(joined.coverage.slice(1).map(x=>x.status),['verified','verified','verified']);assert.equal(joined.dataOnly.roots.length,3);assert.equal(joined.streamParams,undefined);assert.doesNotMatch(canonical(joined.dataOnly),/AAAAAA/);
  const beyond=roots.concat(roots[0]);assert.equal(f.evidence.join(f.lease,{runId:run,roots:beyond,guard:()=>true}).status,'unavailable');
 });
 
@@ -167,4 +167,20 @@ test('canonical ASCII sort is explicit including numeric property names; provide
  for(const alias of ['id','source_url','provider-account-id','ConnectedAccountId','search.url','link']){
    const next=structuredClone(q);next[26]=[[alias,'string',false]];assert.throws(()=>validateBinding(next));
  }
+});
+
+
+test('signed verified completion at or after permit expiry is unavailable and cannot join; strict original graph deadline',t=>{
+ const f=setup(t),q=bindingFor(f.lease),v=makeResult(q);
+ for(const stamp of [q[31],q[31]+1,q[32],q[32]+1]){
+  const r=structuredClone(v.r);r[19]=stamp;const signedLate=signedTuple('receipt',r);f.setTime(stamp);
+  assert.equal(verifyEvidenceReceipt(q,v.e,signedLate,permit,pin),null);
+  assert.equal(f.evidence.save(f.lease,q,v.e,signedLate,permit),null);
+ }
+ const r=structuredClone(v.r);r[19]=q[31]-1;const timely=signedTuple('receipt',r);f.setTime(q[31]+1);
+ assert.ok(verifyEvidenceReceipt(q,v.e,timely,permit,pin));assert.ok(f.evidence.save(f.lease,q,v.e,timely,permit));
+ const other=bindingFor(f.lease,2),b=makeResult(other,randomUUID(),[],'unknown',[]);b.r[19]=other[31]+1;b.signed=signedTuple('receipt',b.r);
+ const roots=[{binding:q,signedReceipt:timely,permitId:permit},{binding:other,signedReceipt:b.signed,permitId:b.permitId}];
+ const partial=f.evidence.join(f.lease,{runId:run,roots,guard:()=>true});assert.equal(partial.status,'partial');assert.equal(partial.coverage[1].reason,'unknown');assert.equal(partial.streamParams,undefined);
+ f.setTime(q[32]);assert.equal(f.evidence.read(f.lease,q,timely,permit),null);assert.equal(f.evidence.join(f.lease,{runId:run,roots,guard:()=>true}).streamParams,undefined);
 });

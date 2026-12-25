@@ -104,9 +104,9 @@ function verifySignedPrepare(signed,pin){
 function checkedReceipt(q,signed,permitId,pin){
   requireValid(uuid(permitId)&&verifyReceiptSignature(signed,pin));
   const r=snapshot(signed)[0];
-  requireValid(r.length===20&&r[0]===1&&r[1]===q[7]&&r[2]===q[12]&&r[3]===q[13]&&r[4]===permitId&&r[5]===hash('binding',q)&&r[6]===q[10]&&r[7]===q[11]&&r[8]===q[18]&&r[9]===q[19]&&r[10]===q[21]&&r[11]===hash('binding',q.slice(22,26))&&r[12]===q[20]&&['verified','denied_pre_dispatch','unknown','cancelled_after_dispatch'].includes(r[13])&&r[17]===VALIDATOR&&int(r[19])&&r[19]>=q[30]&&r[19]<=q[32]);
+  requireValid(r.length===20&&r[0]===1&&r[1]===q[7]&&r[2]===q[12]&&r[3]===q[13]&&r[4]===permitId&&r[5]===hash('binding',q)&&r[6]===q[10]&&r[7]===q[11]&&r[8]===q[18]&&r[9]===q[19]&&r[10]===q[21]&&r[11]===hash('binding',q.slice(22,26))&&r[12]===q[20]&&['verified','denied_pre_dispatch','unknown','cancelled_after_dispatch'].includes(r[13])&&r[17]===VALIDATOR&&int(r[19])&&r[19]>=q[30]);
   if(r[13]==='verified'){
-    requireValid(hex(r[14])&&count(r[15],0,q[27])&&count(r[16],1,q[28])&&Array.isArray(r[18])&&r[18].length===r[15]&&r[18].every(ref=>canonicalB64(ref,32))&&new Set(r[18]).size===r[18].length);
+    requireValid(r[19]<q[31]&&r[19]<q[32]&&hex(r[14])&&count(r[15],0,q[27])&&count(r[16],1,q[28])&&Array.isArray(r[18])&&r[18].length===r[15]&&r[18].every(ref=>canonicalB64(ref,32))&&new Set(r[18]).size===r[18].length);
   }else requireValid(r[14]===null&&r[15]===0&&r[16]===0&&Array.isArray(r[18])&&r[18].length===0);
   return r;
 }
@@ -136,7 +136,7 @@ function createConnectedEvidence({session,privateWorkflows,publicKey,keyId,now=D
   const pin=Object.freeze({publicKey:pinKey(publicKey,keyId),keyId});
   requireValid(typeof session?.requireCurrent==='function'&&typeof privateWorkflows?.bind==='function'&&typeof now==='function');
   function check(lease,q,guard=()=>true){
-    requireValid(session.requireCurrent(lease)===lease&&ownerMatch(lease,q)&&guard()===true&&int(now())&&now()>=q[30]&&now()<=q[32]);
+    requireValid(session.requireCurrent(lease)===lease&&ownerMatch(lease,q)&&guard()===true&&int(now())&&now()>=q[30]&&now()<q[32]);
   }
   function record(verified,permitId){
     const q=verified.binding;
@@ -176,7 +176,7 @@ function createConnectedEvidence({session,privateWorkflows,publicKey,keyId,now=D
       const coverage=[],verifiedRoots=[],sourceRefs=new Set();
       for(const {q,signedReceipt,permitId} of specs){
         check(lease,q,guard);
-        let r;try{r=checkedReceipt(q,signedReceipt,permitId,pin);}catch{}
+        let r;try{r=checkedReceipt(q,signedReceipt,permitId,pin);if(r[19]>now())r=null;}catch{}
         if(!r||r[13]!=='verified'){
           coverage.push({stepId:q[12],status:'unavailable',reason:r?.[13]||'receipt_invalid',recordCount:0});continue;
         }
@@ -192,7 +192,7 @@ function createConnectedEvidence({session,privateWorkflows,publicKey,keyId,now=D
       const status=verifiedRoots.length===specs.length?'complete':verifiedRoots.length?'partial':'unavailable';
       const dataOnly={kind:'g2-connected-evidence-v1',coverage,roots:verifiedRoots};
       const text=canonical(dataOnly);requireValid(Buffer.byteLength(text,'utf8')<=MAX_JOIN);
-      return {status,coverage:snapshot(coverage),dataOnly:snapshot(dataOnly),...(status!=='unavailable'&&{streamParams:{model:'text_fast',history:[],tools:[],systemInstruction:JOIN_POLICY,text,noAmbiguousRetry:true,freshRetry:false,continuationRetry:false}})};
+      return {status,coverage:snapshot(coverage),dataOnly:snapshot(dataOnly),...(status==='complete'&&{streamParams:{model:'text_fast',history:[],tools:[],systemInstruction:JOIN_POLICY,text,noAmbiguousRetry:true,freshRetry:false,continuationRetry:false}})};
     }catch{return {status:'unavailable',coverage:[],dataOnly:null};}
   }
   return Object.freeze({save,read,join});
