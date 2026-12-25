@@ -10,7 +10,8 @@
 
 const { lateNote } = require('./flow-voice-delegate');
 const { progressPhrase } = require('./flow-progress-policy');
-const { clipUtf8 } = require('./gateway-client');
+const {voiceIdentity,terminalChannel,UNCONFIRMED,routingHistory}=require('./flow-voice-contract');
+const {classifyRuntimeError}=require('./chat-error-policy');
 
 const STATES = Object.freeze(['idle', 'connecting', 'listening', 'speaking', 'waiting_approval', 'reconnecting']);
 const TERMINAL_CODES = new Set(['FORBIDDEN','SESSION_REVOKED','SESSION_LIMIT','TOKEN_EXPIRED','RATE_LIMITED','QUOTA_EXCEEDED','IDLE_TIMEOUT','INVALID_FRAME','FRAME_TOO_LARGE','SLOW_CONSUMER']);
@@ -32,8 +33,9 @@ const MSG = Object.freeze({
 function friendlyError(err) {
   const status = Number(err?.status) || 0;
   const code = String(err?.code || '');
-  if (status === 401 || code === 'UNAUTHORIZED') return 'Session expired. Sign in to AiMagic again.';
-  if (status === 403 || code === 'FORBIDDEN' || code === 'CAPABILITY_DENIED') return MSG.denied;
+  const failure=classifyRuntimeError(err,{potentialWrite:true});
+  if (failure.code==='AUTH'&&(status===401||['UNAUTHORIZED','TOKEN_EXPIRED'].includes(code))) return 'Session expired. Sign in to AiMagic again.';
+  if (failure.code==='AUTH'&&(status===403||['FORBIDDEN','CAPABILITY_DENIED'].includes(code))) return MSG.denied;
   if (code === 'SESSION_LIMIT') return MSG.limit;
   if (code === 'RATE_LIMITED') return 'Live Voice requests are arriving too quickly. Wait before starting again.';
   if (status === 429 && err?.liveLimitReason === 'concurrent') return 'Another session is using the available Live Voice capacity. Wait for it to finish before starting again.';
@@ -42,7 +44,8 @@ function friendlyError(err) {
   if (status === 429 || code === 'QUOTA_EXCEEDED') return 'Live Voice reached a usage limit. The service did not specify which limit. Try again later.';
   if (status === 503 && code === 'SERVICE_STARTING') return 'AiMagic is still starting. Try Live Voice again shortly.';
   if (status === 503) return 'Live Voice is temporarily unavailable. Try again shortly.';
-  if (code === 'TIMEOUT' || err instanceof TypeError) return 'Live Voice connection could not be confirmed. Wait a moment before trying again.';
+  if (failure.code==='TIMEOUT' || err instanceof TypeError) return 'Live Voice connection could not be confirmed. Wait a moment before trying again.';
+  if(['OUTCOME_UNKNOWN','REQUEST_PENDING','RESULT_NOT_REPLAYABLE','PROVIDER_INTERRUPTED','REQUEST_CANCELLED','CANCELLED'].includes(code))return failure.message;
   return MSG.start;
 }
 
@@ -52,6 +55,10 @@ function createLiveVoice({
   delegate,
   generateDocument,
   runWorkflow,
+  prepareWorkflow,
+  isPreparedCurrent=()=>false,
+  verifyWorkflowTerminal=()=>false,
+  isOwnerScopeCurrent=()=>true,
   shouldUseWorkflow = () => true,
   speakWorkflow = async () => null,
   workflowReviewCount = () => 0,
@@ -81,10 +88,10 @@ function createLiveVoice({
   let lastEmitted = '';
   const owned = new Set();
 
-  const say = (event) => { try { emit(event); } catch {} };
+  const say = (event) => { try { return emit(event); } catch { return null; } };
   const conversationIdPattern=/^(?:voice-chat-voice-)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
-  const ownerCurrent=()=>isSignedIn()&&(!delegate.isCurrentOwner||delegate.isCurrentOwner());
+  const ownerCurrent=()=>isSignedIn()&&isOwnerScopeCurrent()&&(!delegate.isCurrentOwner||delegate.isCurrentOwner());
   const sharedMode=typeof runWorkflow==='function';
   const busy=run=>!run.ended&&(delegate.pendingCount()>0||!!run.document||!!run.workflow);
 
@@ -110,6 +117,7 @@ function createLiveVoice({
   }
 
   const live = (run, seq) => cur === run && !run.ended && run.seq === seq;
+  const liveOwner=(run,seq)=>{if(!live(run,seq))return false;if(!ownerCurrent()){void finish(run,'Account changed. Live Voice ended.');return false;}return true;};
 
   function safe(fn) { try { return fn(); } catch { return undefined; } }
 
@@ -295,18 +303,7 @@ function createLiveVoice({
       publish(run);
     }
   }
-  const HISTORY_MAX_TURNS = 40;
-  const HISTORY_MAX_BYTES = 256 * 1024;
-  const HISTORY_TURN_BYTES = 48 * 1024;
-  const safeHistory = history => {
-    if (!Array.isArray(history)) return [];
-    const items = history
-      .filter(x => x && ['user','model'].includes(x.role) && typeof x.text === 'string' && x.text.trim())
-      .slice(-HISTORY_MAX_TURNS)
-      .map(x => ({ role: x.role, text: clipUtf8(x.text, HISTORY_TURN_BYTES) }));
-    while (items.length && Buffer.byteLength(JSON.stringify(items), 'utf8') > HISTORY_MAX_BYTES) items.shift();
-    return items;
-  };
+  const safeHistory=routingHistory;
   function appendSharedHistory(run,role,text){
     if(!sharedMode||run.fileDiscussion||!ownerCurrent()||typeof text!=='string'||!text.trim())return;
     run.sharedHistory=safeHistory([...run.sharedHistory,{role,text}]);
@@ -319,21 +316,15 @@ function createLiveVoice({
   function cancelWorkflow(run){
     cancelWorkflowSpeech(run);
     const pending=run.workflow;
-    if(!pending)return;
-    pending.controller.abort();
-    run.sharedSpeechSafe=false;
-    run.workflow=null;
-    delegate.cancelReviews?.();
+    if(!pending||pending.cancelRequested)return;
+    pending.cancelRequested=true;pending.controller.abort();run.sharedSpeechSafe=false;stopProgress(run,true);delegate.cancelReviews?.();
+    // Cancellation is not a terminal receipt. Keep the original binding until
+    // the host has settled its durable outcome; audio can still end immediately.
     if(ownerCurrent()&&cur===run&&!run.ended){
-      if(!pending.terminal){
-        pending.terminal=true;
-        say({type:'workflow-event',chatId:run.chatId,id:pending.id,channel:'chat:error',value:{message:'Voice request stopped. Check any earlier app action before continuing.',retrySafe:false}});
-      }
-      appendSharedHistory(run,'model','The earlier voice request was not confirmed. Do not repeat it without checking and reviewing the exact action.');
-      publish(run);
+      say({type:'workflow-cancelling',chatId:run.chatId,id:pending.identity.requestId,identity:pending.identity});publish(run);
     }
   }
-  function beginSharedWorkflow(run,text,entry){
+  function beginSharedWorkflow(run,text,entry,historyReceipt){
     if(!sharedMode||run.fileDiscussion||run.muted||!ownerCurrent()||!run.session||run.oldTurnBoundaryPending)return;
     const stop=/^(?:please )?(?:stop|cancel)(?: (?:the )?(?:file|document|presentation|pdf|generation|task|request|work))?[.!]?$/i.test(text);
     const prior=run.sharedHistory.slice();
@@ -346,58 +337,74 @@ function createLiveVoice({
     if(!useShared){
       for(const bytes of run.pendingNativeAudio)safe(()=>audio.play(bytes));
       if(run.pendingNativeAudio.length){run.speaking=true;publish(run);}
-      run.pendingNativeAudio=[];
-      return;
+      run.pendingNativeAudio=[];return;
     }
-    run.pendingNativeAudio=[];safe(()=>audio.flush());run.speaking=false;
-    run.sharedUsed=true;
-    const seq=run.seq,controller=new AbortController();
-    const id=run.chatId+':'+seq+':'+entry.id;
-    const work=run.workflow={id,controller,terminal:false,epoch:run.userRequestEpoch};
-    const active=()=>live(run,seq)&&run.workflow===work&&!controller.signal.aborted&&ownerCurrent()&&!run.fileDiscussion;
+    run.pendingNativeAudio=[];safe(()=>audio.flush());run.speaking=false;run.sharedUsed=true;
+    const seq=run.seq,epoch=run.userRequestEpoch,turnId=seq+':'+epoch,controller=new AbortController();
+    let prepared,identity;
+    try{
+      if(!historyReceipt?.row||historyReceipt.row.text!==text||historyReceipt.row.voiceCommit!==run.chatId+':input:'+entry.id)throw Error();
+      prepared=prepareWorkflow?.({conversationId:run.conversationId,voiceChatId:run.chatId,turnId,finalizedEventId:entry.id,text,historyReceipt});
+      identity=voiceIdentity(prepared?.identity,{conversationId:run.conversationId,voiceChatId:run.chatId,turnId,finalizedEventId:entry.id,userMessageId:historyReceipt.row.id});
+      if(!identity||!prepared.binding||!isPreparedCurrent(prepared)||!live(run,seq)||!ownerCurrent())throw Error();
+    }catch{
+      run.nativeDecision='blocked';run.sharedSpeechSafe=false;
+      say({type:'notice',chatId:run.chatId,message:'The finalized request could not be saved and verified. No workflow was started.'});publish(run);return;
+    }
+    const work=run.workflow={identity,prepared,controller,terminal:false,cancelRequested:false,epoch};
+    const active=()=>live(run,seq)&&run.workflow===work&&!controller.signal.aborted&&ownerCurrent()&&isPreparedCurrent(prepared)&&!run.fileDiscussion;
+    const deliver=()=>!work.terminal&&isPreparedCurrent(prepared);
+    const event=(channel,value)=>say({type:'workflow-event',chatId:identity.voiceChatId,id:identity.requestId,identity,channel,value});
     appendSharedHistory(run,'user',text);
-    say({type:'workflow-start',chatId:run.chatId,id,entryId:entry.id,text});
-    publish(run);
+    say({type:'workflow-start',chatId:run.chatId,id:identity.requestId,entryId:entry.id,text,identity});
+    reportProgress(run.chatId,'Requesting an answer');publish(run);
     let confirmedText='',speechOrdinary=false;
+    const unconfirmed=()=>{if(deliver()){work.terminal=true;say({type:'workflow-unconfirmed',chatId:identity.voiceChatId,id:identity.requestId,identity,message:UNCONFIRMED});}};
     const emit=(channel,value)=>{
-      if(!active()||work.terminal)return;
-      if(channel==='chat:done'||channel==='chat:error'){
-        work.terminal=true;
+      if(work.terminal)return;
+      if(terminalChannel(channel)){
+        if(!deliver())return;
+        let verified=false;try{verified=verifyWorkflowTerminal(prepared,channel,value)===true;}catch{}
+        if(!verified){run.sharedSpeechSafe=false;return;}
+        work.terminal=true;stopProgress(run,true);
         if(channel==='chat:done'&&typeof value==='string'&&value.trim()){
           confirmedText=value;
           const safe=require('./flow-workflow-speech').safeOrdinaryText;
-          speechOrdinary=run.sharedSpeechSafe&&speechOrdinary&&safe(text)&&safe(value);
+          speechOrdinary=prepared.ordinarySpeechSafe===true&&run.sharedSpeechSafe&&speechOrdinary&&safe(text)&&safe(value);
           run.sharedSpeechSafe=speechOrdinary;
-          appendSharedHistory(run,'model',value);
-        }else{
-          run.sharedSpeechSafe=false;
-          appendSharedHistory(run,'model','The earlier voice request was not confirmed. Do not repeat any action without a new exact request and review.');
-        }
+          if(active())appendSharedHistory(run,'model',value);
+        }else run.sharedSpeechSafe=false;
+        return event(channel,value);
       }
-      say({type:'workflow-event',chatId:run.chatId,id,channel,value});
+      if(!active())return;
+      if(channel==='chat:activity'&&value?.admissionWait===true)reportProgress(run.chatId,'Requesting an answer');
+      event(channel,value);
     };
-    void Promise.resolve().then(()=>active()?runWorkflow({prompt:text,history:prior,requestId:id,chatId:run.chatId,conversationId:run.conversationId,finalizedEventId:entry.id,controller,signal:controller.signal,active,emit,setSpeechAllowed:value=>{if(active())speechOrdinary=value===true;}}):null)
-      .catch(()=>emit('chat:error',{message:'Voice request failed. Check any earlier app action before retrying.',retrySafe:false}))
+    // A positively prebound request stopped before this microtask is still handed
+    // to the exact same host once with its aborted controller, for durable
+    // known-no-dispatch settlement only. A retired owner cannot start it.
+    void Promise.resolve().then(()=>(active()||controller.signal.aborted&&isPreparedCurrent(prepared))?runWorkflow({prepared,controller,signal:controller.signal,active,deliver:()=>isPreparedCurrent(prepared),emit,setSpeechAllowed:value=>{if(active())speechOrdinary=value===true;}}):null)
+      .catch(()=>{})
       .finally(()=>{
-        if(!active())return;
-        if(!work.terminal)emit('chat:error',{message:'Voice request ended without a confirmed result.',retrySafe:false});
-        run.workflow=null;publish(run);
-        if(!confirmedText||run.muted||run.userRequestEpoch>work.epoch+1||!live(run,seq)||!ownerCurrent())return;
+        if(!work.terminal)unconfirmed();
+        if(run.workflow===work){run.workflow=null;stopProgress(run,true);if(cur===run&&!run.ended)publish(run);}
+        if(!confirmedText||work.cancelRequested||run.muted||run.userRequestEpoch>work.epoch+1||!live(run,seq)||!ownerCurrent()||!isPreparedCurrent(prepared))return;
+        const short=require('./flow-workflow-speech').workflowSpeechText(confirmedText,{ordinary:speechOrdinary,prompt:speechOrdinary?text:''});
         const speech=run.workflowSpeech=new AbortController();
-        void Promise.resolve().then(()=>speakWorkflow(confirmedText,speech.signal,{ordinary:speechOrdinary,prompt:text})).then(bytes=>{
-          if(live(run,seq)&&ownerCurrent()&&run.workflowSpeech===speech&&!speech.signal.aborted&&!run.muted&&bytes?.byteLength){
+        void Promise.resolve().then(()=>liveOwner(run,seq)&&isPreparedCurrent(prepared)&&!speech.signal.aborted&&!run.muted?speakWorkflow(short,speech.signal,{ordinary:speechOrdinary,prompt:speechOrdinary?text:''},prepared):null).then(bytes=>{
+          if(live(run,seq)&&ownerCurrent()&&isPreparedCurrent(prepared)&&run.workflowSpeech===speech&&!speech.signal.aborted&&!run.muted&&bytes?.byteLength){
             run.workflowPlaying=true;run.speaking=true;safe(()=>audio.play(bytes));publish(run);
           }
         }).catch(()=>{}).finally(()=>{if(run.workflowSpeech===speech)run.workflowSpeech=null;});
       });
   }
-  function spokenDocument(run,text,entry){
+  function spokenDocument(run,text,entry,historyReceipt){
     if(sharedMode){
       if(run.fileDiscussion){
         say({type:'notice',chatId:run.chatId,message:'Exit file discussion first to generate files or use connected apps. Private file discussion disables tools and persistence.'});
         return;
       }
-      beginSharedWorkflow(run,text,entry);return;
+      beginSharedWorkflow(run,text,entry,historyReceipt);return;
     }
     if(!generateDocument||run.muted||!ownerCurrent()||!run.session||run.oldTurnBoundaryPending)return;
     if(/^(?:please )?(?:stop|cancel)(?: (?:the )?(?:file|document|presentation|pdf|generation))?[.!]?$/i.test(text)){
@@ -469,9 +476,9 @@ function createLiveVoice({
     if(role==='input'&&entry.finished&&!entry.interim&&!entry.overflow){
       if(sharedMode){
         const offset=run.publicActivity?.start??null,prior=run.lastSharedFinal;
-        const newActivity=offset!==null&&(prior?.offset==null||offset>prior.offset);
-        if(prior&&prior.text===text&&!newActivity&&now()-prior.at<1500){run.nativeDecision='shared';return;}
-        run.lastSharedFinal={text,offset,at:now()};
+        const newActivity=offset!==null&&(prior?.seq!==run.seq||prior?.offset==null||offset>prior.offset);
+        if(prior&&prior.text===text&&!newActivity){run.nativeDecision='blocked';return;}
+        run.lastSharedFinal={text,offset,seq:run.seq};
       }
       // During an existing workflow, new speech can stop it or receive a busy
       // notice. It must not split/rewrite the in-flight typed chat history.
@@ -484,9 +491,9 @@ function createLiveVoice({
     const key=role+':'+text;
     if(run.committedThisTurn.has(key))return;
     run.committedThisTurn.add(key);
-    say({type:'transcript-committed',chatId:run.chatId,id:entry.id,role,text,turnId:run.seq+':'+run.userRequestEpoch});
+    const historyReceipt=say({type:'transcript-committed',chatId:run.chatId,id:entry.id,role,text,turnId:run.seq+':'+run.userRequestEpoch});
     if(sharedMode&&role==='output')appendSharedHistory(run,'model',text);
-    if(role==='input'&&entry.finished&&!entry.interim&&!entry.overflow){spokenDocument(run,text,entry);if(sharedMode&&run.nativeDecision==='native')appendSharedHistory(run,'user',text);}
+    if(role==='input'&&entry.finished&&!entry.interim&&!entry.overflow){spokenDocument(run,text,entry,historyReceipt);if(sharedMode&&run.nativeDecision==='native')appendSharedHistory(run,'user',text);}
   }
   function discardUnfinishedHistory(run) {
     run.artifactHistory=[];run.artifactInput='';
@@ -560,7 +567,7 @@ function createLiveVoice({
   }
 
   function scheduleProgress(run) {
-    if (run.progressTimer != null || run.progressAbort || run.progressPlaying || !run.progressLabel || run.ended) return;
+    if (run.progressTimer != null || run.progressAbort || run.progressPlaying || !run.progressLabel || run.ended || sharedMode&&run.muted) return;
     const repeated = run.lastProgressLabel === run.progressLabel;
     if (repeated && run.progressRepeats >= 2) return;
     const elapsed = now() - run.lastProgressAt;
@@ -568,7 +575,7 @@ function createLiveVoice({
     const wait = Math.max(progressDelayMs, (repeated ? progressRepeatMs : progressIntervalMs) - elapsed, 1500 - sinceInput);
     run.progressTimer = setProgressTimer(() => {
       run.progressTimer = null;
-      if (cur !== run || run.ended || !run.session || run.reconnecting || delegate.pendingCount() === 0) return;
+      if (cur !== run || run.ended || sharedMode&&run.muted || !run.session || run.reconnecting || !busy(run)) return;
       // Never compete with a spoken model response. Wait until the shared speaker is idle.
       if (run.speaking || run.dropOutput || now() - run.lastInputAt < 1500) return scheduleProgress(run);
       const phrase = progressPhrase(run.progressLabel);
@@ -577,10 +584,10 @@ function createLiveVoice({
       run.lastProgressAt = now();
       run.progressRepeats = run.lastProgressLabel === run.progressLabel ? run.progressRepeats + 1 : 1;
       run.lastProgressLabel = run.progressLabel;
-      void Promise.resolve().then(() => synthesizeProgress(phrase,abort.signal)).then(bytes => {
+      void Promise.resolve().then(() => cur===run&&ownerCurrent()&&!run.ended&&(!sharedMode||!run.muted)&&!abort.signal.aborted?synthesizeProgress(phrase,abort.signal):null).then(bytes => {
         if (run.progressAbort !== abort) return;
         run.progressAbort = null;
-        if (abort.signal.aborted || cur !== run || run.ended || run.speaking || run.dropOutput || !run.session || delegate.pendingCount() === 0) return;
+        if (abort.signal.aborted || cur !== run || run.ended || !ownerCurrent() || sharedMode&&run.muted || run.speaking || run.dropOutput || !run.session || !busy(run)) return;
         if (bytes?.byteLength > 0 && bytes.byteLength % 2 === 0) {
           run.progressPlaying = true;
           safe(() => audio.play(bytes));
@@ -715,7 +722,7 @@ function createLiveVoice({
         }).catch(() => {});
       },
       onClose: (info) => {
-        if (!live(run, seq)) return;
+        if (!liveOwner(run, seq)) return;
         if (!attached) {
           earlyFailure = Object.assign(new Error('Live connection closed during setup.'), { code: info?.closing?.code || TERMINAL_SOCKET_CODES[info?.code] || 'LIVE_CLOSED' });
           connectionAbort.abort();
@@ -729,7 +736,7 @@ function createLiveVoice({
     // after ready, before the awaiting connect() continuation attaches the socket.
     // Keep their order and a strict capacity; never begin a tool for a closed setup.
     const wrapped = Object.fromEntries(Object.entries(handlers).map(([name,fn])=>[name,name==='onClose'?fn:(...args)=>{
-      if(!live(run,seq)||earlyFailure)return;
+      if(!liveOwner(run,seq)||earlyFailure)return;
       if(attached)return fn(...args);
       let size=0;
       try { size=ArrayBuffer.isView(args[0])?args[0].byteLength:Buffer.byteLength(JSON.stringify(args)); } catch { size=2*1024*1024; }
@@ -757,7 +764,7 @@ function createLiveVoice({
     run.sessionSeq = seq;
     run.reconnecting=false;
     attached=true;
-    for(const [fn,args] of earlyFrames){if(!live(run,seq))break;fn(...args);}
+    for(const [fn,args] of earlyFrames){if(!liveOwner(run,seq))break;fn(...args);}
     return session;
   }
 
@@ -890,7 +897,7 @@ function createLiveVoice({
         : MSG.lost;
       return void end(code.toLowerCase(), message);
     }
-    run.nativeDecision='await';run.pendingNativeAudio=[];run.lastSharedFinal=null;
+    run.nativeDecision='await';run.pendingNativeAudio=[]; // Keep duplicate-final fence across a reconnect.
     run.reconnecting = true;
     publish(run);
     for (const delay of retryDelaysMs) {
@@ -939,8 +946,9 @@ function createLiveVoice({
     let started;
     try {
       run.audioStartPending=true;
-      run.audioStartPromise=Promise.resolve().then(()=>audio.start((chunk) => {
+      run.audioStartPromise=Promise.resolve().then(()=>!ownerCurrent()?{ok:false,error:MSG.signedOut}:audio.start((chunk) => {
         if (cur !== run || run.ended || run.muted || !run.session || run.attachmentPending) return;
+        if(!ownerCurrent()){void finish(run,'Account changed. Live Voice ended.');return;}
         safe(() => { run.session.sendAudio(chunk); run.audioStreamOpen=true; });
       })).finally(()=>{run.audioStartPending=false;});
       started=await run.audioStartPromise;
@@ -964,7 +972,7 @@ function createLiveVoice({
     }
     run.tick = setTick(() => {
       if (cur !== run || !run.session) return;
-      if(!ownerCurrent()){run.artifactHistory=[];cancelDocument(run);return;}
+      if(!ownerCurrent()){void finish(run,'Account changed. Live Voice ended.');return;}
       safe(() => run.session.ping());
     }, keepAliveMs);
     run.tick?.unref?.();
@@ -1056,6 +1064,7 @@ function createLiveVoice({
     const next = muted === true;
     if (run.muted === next) return true;
     run.muted = next;
+    if(next&&sharedMode){cancelWorkflowSpeech(run);stopProgress(run);}
     safe(() => audio.setMuted(next));
     // Tell the model the user stopped talking, so words said just before muting are not left hanging.
     if (next && run.session) safe(() => endActiveAudio(run));
@@ -1070,13 +1079,13 @@ function createLiveVoice({
     run.workflowPlaying=false;
     run.speaking = false;
     publish(run);
-    if (delegate.pendingCount()) scheduleProgress(run);
+    if (busy(run)) scheduleProgress(run);
   }
 
   // Called when an approval card opens or closes, so the state line follows the review.
   function refresh() {
     if (cur && !cur.ended) {
-      if(!ownerCurrent()){cur.artifactHistory=[];cancelDocument(cur);return;}
+      if(!ownerCurrent()){void finish(cur,'Account changed. Live Voice ended.');return;}
       if (delegate.awaitingReview() > 0 || workflowReviewCount(cur.chatId)>0) reportProgress(cur.chatId, 'Waiting for your approval');
       publish(cur);
     }
