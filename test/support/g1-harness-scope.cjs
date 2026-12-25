@@ -1,0 +1,6 @@
+'use strict';
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const allow=new Set(['PATH','PATHEXT','SYSTEMROOT','SYSTEMDRIVE','WINDIR','COMSPEC','TEMP','TMP','USERPROFILE','HOME','APPDATA','LOCALAPPDATA','PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','PROGRAMW6432','COMMONPROGRAMFILES','COMMONPROGRAMFILES(X86)','COMMONPROGRAMW6432','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER','NUMBER_OF_PROCESSORS','OS','USERNAME','USERDOMAIN','COMPUTERNAME','HOMEDRIVE','HOMEPATH','PUBLIC','ALLUSERSPROFILE','LANG','LC_ALL']);
+function fixtureEnv(env){return Object.fromEntries(Object.entries(env).filter(([k])=>allow.has(k.toUpperCase())));}
+function fixtureProfile(profile,phase){if(!['pause','resume'].includes(phase)||typeof profile!=='string')throw Error('Invalid fixture phase');const root=fs.realpathSync(os.tmpdir()),resolved=path.resolve(profile);if(path.dirname(resolved)!==root||!path.basename(resolved).startsWith('flow-g1-original-'))throw Error('Fixture profile outside owned root');const stat=fs.lstatSync(resolved);if(!stat.isDirectory()||stat.isSymbolicLink()||fs.realpathSync(resolved)!==resolved)throw Error('Unsafe fixture profile');return resolved;}
+module.exports={fixtureEnv,fixtureProfile};
