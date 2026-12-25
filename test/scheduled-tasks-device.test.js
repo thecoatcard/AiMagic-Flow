@@ -3,8 +3,8 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {createScheduledTasks,operation}=require('../scheduled-tasks-device');
 const json=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
-const previewDTO=(instruction,timezone)=>({id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+5*60000).toISOString(),nextRunAt:'2026-12-23T14:30:00.000Z',instruction,timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails'}});
-const fixture=({fetch,confirm=async()=>true,gate=true,requestTimeoutMs=12000,createTimeoutMs=25000}={})=>{
+const previewDTO=(instruction,timezone)=>({id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+5*60000).toISOString(),nextRunAt:new Date(Date.now()+3600000).toISOString(),title:'Fixture email check',instruction,timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},warnings:[]});
+const fixture=({fetch,confirm=async()=>true,gate=true,requestTimeoutMs=12000,createTimeoutMs=25000,now=Date.now}={})=>{
  let active={generation:1,account:'acct-a',installationId:'install-a',accessToken:'token-a',baseUrl:'https://test.invalid',refresh:async()=> 'token-refreshed'};
  let lease={accountId:active.account,installationId:active.installationId,issuer:active.baseUrl,epoch:1,signal:new AbortController().signal};
  let allowed=gate,events=[],calls=[],notices=0,updates=0;
@@ -12,7 +12,7 @@ const fixture=({fetch,confirm=async()=>true,gate=true,requestTimeoutMs=12000,cre
  const window={isDestroyed:()=>false,webContents,isVisible:()=>true,isFocused:()=>true,isMinimized:()=>false};
  const e={sender:webContents,senderFrame:webContents.mainFrame};
  const tasks=createScheduledTasks({getSession:()=>active,isCurrent:g=>active?.generation===g,getOwnerLease:()=>lease,isOwnerCurrent:l=>l===lease&&!!active,isDeviceEnabled:()=>allowed,getWindow:()=>window,confirmReminder:confirm,delay:async()=>{},notify:()=>notices++,onUpdated:()=>updates++,
-   requestTimeoutMs,createTimeoutMs,fetchImpl:async(url,req)=>{calls.push({url,...req});return fetch?fetch(url,req,calls.length):json({ok:true});}});
+   requestTimeoutMs,createTimeoutMs,now,fetchImpl:async(url,req)=>{calls.push({url,...req});return fetch?fetch(url,req,calls.length):json({ok:true});}});
  const raw=tasks.api,review=tasks.reviewDevice,register=tasks.register;tasks.api=(n,p={})=>raw(n,{ownerRevision:lease.epoch,...p});tasks.reviewDevice=(e,p={})=>review(e,{ownerRevision:lease.epoch,...p});tasks.register=ipc=>register({handle:(n,fn)=>ipc.handle(n,(e,p={})=>fn(e,{ownerRevision:lease.epoch,...p}))});
  return {tasks,e,calls,window,session:()=>({...active,lease}),lease:()=>lease,change: v=>{active=v;if(v&&v.generation!==lease.epoch)lease={accountId:v.account,installationId:v.installationId,issuer:v.baseUrl,epoch:v.generation,signal:new AbortController().signal};},gate:v=>{allowed=v;},notices:()=>notices,updates:()=>updates};
 };
@@ -20,7 +20,7 @@ const claim={ok:true,claim:{task:{id:'t1',scope:{kind:'device',app:'device',oper
 test('allowlisted paths, bodies, strict IDs and confirmation; no arbitrary path or account fields',async()=>{
  const f=fixture();const handlers={};
  f.tasks.register({handle:(n,fn)=>handlers[n]=fn});
- assert.equal(Object.keys(handlers).length,10);
+ assert.equal(Object.keys(handlers).length,12);assert.ok(handlers['tasks:capabilities']);assert.ok(handlers['tasks:verify-preview']);
  assert.equal((await handlers['tasks:list']({sender:f.e.sender,senderFrame:{}})).ok,false);
  assert.equal((await handlers['tasks:create'](f.e,{instruction:'Remind me',timezone:'Asia/Kolkata',clientRequestId:'c1'})).ok,false);
  assert.equal((await handlers['tasks:runs'](f.e,{id:'../user'})).ok,false);
@@ -50,8 +50,10 @@ test('response after logout/account switch is discarded; never replays under new
  assert.equal((await result).ok,false);assert.equal(f.calls.length,1);
 });
 test('clear, bounded schedule guidance reaches the preview without exposing arbitrary errors',async()=>{
- const f=fixture({fetch:async()=>json({ok:false,code:'INVALID_SCHEDULE',error:'Use a daily, weekly weekday, or explicit one-time date.'},400)});
- const r=await f.tasks.api('preview',{instruction:'check emails sometimes',timezone:'Asia/Kolkata'});assert.equal(r.error,'Use a daily, weekly weekday, or explicit one-time date.');
+ const f=fixture({fetch:async()=>json({ok:false,code:'INVALID_SCHEDULE',error:'The schedule could not be previewed. Review the required details and try again.',clarification:{version:1,reason:'missing_recurrence',requiredFields:['recurrence']}},400)});
+ const r=await f.tasks.api('preview',{instruction:'check emails sometimes',timezone:'Asia/Kolkata'});assert.deepEqual(r.clarification,{version:1,reason:'missing_recurrence',requiredFields:['recurrence']});assert.match(r.error,/Specify a recurrence/);
+ const malformed=fixture({fetch:async()=>json({ok:false,code:'INVALID_SCHEDULE',error:'private arbitrary server value'},400)});
+ const bad=await malformed.tasks.api('preview',{instruction:'check emails sometimes',timezone:'Asia/Kolkata'});assert.equal(bad.clarification.reason,'unavailable');assert.doesNotMatch(bad.error,/private arbitrary/);
 });
 
 test('unavailable endpoint has graceful marker',async()=>{
@@ -133,7 +135,7 @@ test('create requires exact prepared receipt and stale preview is specific recov
  const p=(await f.tasks.api('preview',{instruction,timezone:'Asia/Kolkata'})).preview;
  assert.equal(f.tasks.verifyPreview(f.lease(),p),true);assert.equal(f.tasks.verifyPreview(f.lease(),{...p,scope:{kind:'device'}}),false);
  const params={previewId:p.id,previewDigest:p.digest,confirmed:true,clientRequestId:'same-preview'};
- const result=await f.tasks.api('create',params);assert.equal(result.previewChanged,true);assert.match(result.error,/Preview the schedule again/);
+ const result=await f.tasks.api('create',params);assert.equal(result.previewChanged,true);assert.match(result.error,/Preview the schedule again/i);
  assert.equal(JSON.parse(f.calls[1].body).previewDigest,p.digest);
  assert.equal((await f.tasks.api('create',{...params,previewDigest:'b'.repeat(64)})).ok,false);assert.equal(f.calls.length,2);
  f.change({...f.session(),generation:2,account:'acct-b',installationId:'install-b'});
@@ -163,4 +165,56 @@ test('confirmed task deletion is strictly scoped, never retried, and archive cap
  assert.equal((await handlers['tasks:delete'](f.e,{id:'task-1',confirmed:true,account:'other'})).ok,true);assert.equal(f.calls[0].url,'https://test.invalid/v1/flow/tasks/task-1/delete');assert.deepEqual(JSON.parse(f.calls[0].body),{confirmed:true});
  assert.equal((await f.tasks.api('list')).ok,true);assert.match(f.calls[1].url,/\?includeDeleted=1$/);
  const g=fixture({fetch:async()=>json({ok:false},503)});assert.equal((await g.tasks.api('deleteTask',{id:'task-1',confirmed:true})).ok,false);assert.equal(g.calls.length,1);
+});
+
+const catalogDTO=()=>({ok:true,catalog:{version:1,capabilities:[
+ ['check_job_application_emails','cloud_read',[],25,'last_day'],
+ ['check_gmail_metadata','cloud_read',['filter'],25,'last_day'],
+ ['india_daily_news','cloud_read',[],6,'today_in'],
+ ['public_topic_news','cloud_read',['topic'],6,'today_utc'],
+ ['review_reminder','device',['reminder_text'],null,null],
+ ['review_handoff','device',['device_draft'],null,null]
+ ].map(([id,scopeKind,extra,maxRecords,period])=>({id,scopeKind,requiredFields:['time','recurrence','timezone',...extra],permission:scopeKind==='device'?'manual_review':'read_only',limits:{maxRecords,period},availability:'advisory'})),recurrence:['daily','weekdays','weekly','once'],clock:'12_or_24h',timezone:'iana',dst:{fold:'earlier',gap:'forward'}}});
+test('catalog and exact cached preview are advisory/read only, stale scope or expiry never creates',async()=>{
+ let clock=Date.now();const instruction='Check my job application emails every day at 8 PM';
+ const f=fixture({now:()=>clock,fetch:async(url)=>url.endsWith('/capabilities')?json(catalogDTO()):json({ok:true,preview:previewDTO(instruction,'Asia/Kolkata')})});
+ const catalog=await f.tasks.api('capabilities');assert.deepEqual(catalog,catalogDTO());assert.equal(f.calls[0].method,'GET');
+ const p=(await f.tasks.api('preview',{instruction,timezone:'Asia/Kolkata'})).preview;assert.ok(p);
+ const query={previewId:p.id,previewDigest:p.digest};
+ assert.deepEqual(await f.tasks.api('verifyPreview',query),{ok:true,preview:p});
+ assert.equal((await f.tasks.api('verifyPreview',{...query,previewDigest:'b'.repeat(64)})).ok,false);
+ assert.equal((await f.tasks.api('verifyPreview',{...query,previewId:'other'})).ok,false);
+ assert.equal(f.calls.length,2,'cache verification must make no transport');
+ clock=Date.parse(p.expiresAt);assert.equal((await f.tasks.api('verifyPreview',query)).ok,false);
+ assert.equal((await f.tasks.api('create',{...query,confirmed:true,clientRequestId:'expired'})).ok,false);assert.equal(f.calls.length,2);
+ const bad=fixture({fetch:async()=>{const wire=catalogDTO();wire.catalog.capabilities[0].permission='write';return json(wire);}});
+ assert.equal((await bad.tasks.api('capabilities')).ok,false);
+});
+test('A to B to fresh A and cancelled host preview response cannot return or cache old receipts',async()=>{
+ const instruction='Check my job application emails every day at 8 PM',timezone='Asia/Kolkata',p=previewDTO(instruction,timezone);
+ let release;const f=fixture({fetch:()=>new Promise(r=>release=r)});
+ const old=f.tasks.preparePreview({instruction,timezone,ownerRevision:1});
+ f.change({...f.session(),generation:2,account:'acct-b',installationId:'install-b',accessToken:'token-b'});
+ f.change({...f.session(),generation:3,account:'acct-a',installationId:'install-a',accessToken:'token-a2'});
+ release(json({ok:true,preview:p}));assert.equal((await old).ok,false);
+ assert.equal((await f.tasks.api('verifyPreview',{previewId:p.id,previewDigest:p.digest})).ok,false);assert.equal(f.calls.length,1);
+ let finish;const controller=new AbortController();const c=fixture({fetch:async()=>({ok:true,status:200,json:()=>new Promise(r=>finish=r)})});
+ const pending=c.tasks.preparePreview({instruction,timezone,ownerRevision:1},{signal:controller.signal,guard:()=>true});
+ while(!finish)await new Promise(r=>setImmediate(r));controller.abort();finish({ok:true,preview:p});
+ assert.equal((await pending).ok,false);assert.equal(c.calls[0].signal.aborted,true);
+ assert.equal((await c.tasks.api('verifyPreview',{previewId:p.id,previewDigest:p.digest})).ok,false);assert.equal(c.calls.length,1);
+ let late;const k=fixture({fetch:()=>new Promise(r=>late=r)});
+ const listing=k.tasks.api('capabilities');k.change({...k.session(),generation:2,account:'acct-b',installationId:'install-b',accessToken:'token-b'});
+ late(json(catalogDTO()));assert.equal((await listing).ok,false);
+});
+test('malformed preview scope and guard rejection never enter cache or ordinary execution',async()=>{
+ const instruction='Check my job application emails every day at 8 PM',timezone='Asia/Kolkata';
+ const p=previewDTO(instruction,timezone),bad={...p,scope:{...p.scope,limit:100}};
+ const f=fixture({fetch:async()=>json({ok:true,preview:bad})});
+ assert.equal((await f.tasks.api('preview',{instruction,timezone})).ok,false);
+ assert.equal((await f.tasks.api('verifyPreview',{previewId:p.id,previewDigest:p.digest})).ok,false);
+ assert.equal((await f.tasks.api('create',{previewId:p.id,previewDigest:p.digest,confirmed:true,clientRequestId:'broaden'})).ok,false);
+ assert.equal(f.calls.length,1);
+ assert.equal((await f.tasks.preparePreview({instruction,timezone,ownerRevision:1},{guard:()=>false})).ok,false);
+ assert.equal(f.calls.length,1);
 });

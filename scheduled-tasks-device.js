@@ -1,8 +1,10 @@
 'use strict';
 const { normalizeGatewayUrl } = require('./gateway-client');
+const {decodeCatalog,decodeClarification,decodePreview,clarificationMessage,localClarification}=require('./flow-scheduled-contract');
 const ROOT = '/v1/flow/tasks';
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const ERROR = (error, extra = {}) => ({ ok: false, error, ...extra });
+const CLARIFY=(reason,fields=[],extra={})=>{const clarification=localClarification(reason,fields);return ERROR(clarificationMessage(clarification),{clarification,...extra});};
 const REQUIRED = 'Sign in to use scheduled tasks.';
 const STALE = 'Account or device changed. Please refresh.';
 const UNAVAILABLE = 'Scheduled tasks are not available yet.';
@@ -15,6 +17,7 @@ function operation(name, params = {}) {
   const schedule = bounded(instruction, 500) && bounded(timezone, 100);
   const exactPreview=isId(previewId)&&typeof previewDigest==='string'&&/^[a-f0-9]{64}$/.test(previewDigest);
   switch(name) {
+    case 'capabilities': return ['GET','/capabilities',undefined,true];
     case 'preview': return schedule ? ['POST', '/preview', { instruction, timezone }, true] : null;
     case 'create': return exactPreview && confirmed === true && requestId(clientRequestId) ? ['POST', '', {previewId,previewDigest,confirmed:true,clientRequestId}] : null;
     case 'list': return ['GET', '?includeDeleted=1', undefined, true];
@@ -100,16 +103,16 @@ function createScheduledTasks({ getSession, isCurrent, getOwnerLease=()=>null, i
         if(next){token=typeof next==='string'?next:next.accessToken; if(token){try{await response.body?.cancel?.();}catch{}continue;}}
       }
       if([502,503,504].includes(response.status) && retrySafe && attempt<2){try{await response.body?.cancel?.();}catch{}await delay(250*(attempt+1));continue;}
-      if((response.status===404 && (route==='' || route==='?includeDeleted=1' || route==='/preview' || route==='/device/heartbeat')) || response.status===501) {
+      if((response.status===404 && (route==='' || route==='?includeDeleted=1' || route==='/preview' || route==='/capabilities' || route==='/device/heartbeat')) || response.status===501) {
         return ERROR(UNAVAILABLE,{unavailable:true});
       }
       let data;
       try {data=await response.json();} catch {return ERROR('Scheduled tasks returned an invalid response.');}
       if(!guard())return ERROR(STALE);
       if(!response.ok || data?.ok!==true) {
-        if(response.status===400 && data?.code==='INVALID_SCHEDULE' && bounded(data.error,300)) return ERROR(data.error);
-        if(response.status===409 && data?.code==='PRIVATE_CONNECTION_REQUIRED') return ERROR('Connect one verified personal Gmail account before scheduling this check.');
-        if(response.status===409 && data?.code==='TASK_PREVIEW_CHANGED') return ERROR('The next run time changed. Preview the schedule again before confirming.',{previewChanged:true});
+        if(response.status===400 && data?.code==='INVALID_SCHEDULE') {const clarification=decodeClarification(data);return clarification?ERROR(clarificationMessage(clarification),{clarification}):CLARIFY('unavailable');}
+        if(response.status===409 && data?.code==='PRIVATE_CONNECTION_REQUIRED') return CLARIFY('unavailable',[],{error:'Connect one verified personal Gmail account before scheduling this check.'});
+        if(response.status===409 && data?.code==='TASK_PREVIEW_CHANGED') return CLARIFY('expired',['date','time'],{previewChanged:true});
         if(response.status===409 && data?.code==='TASK_DELETED')return ERROR('This schedule was deleted and cannot run or resume.');
         if(response.status===409 && data?.code==='DEVICE_OFFLINE') return ERROR('The scheduled device is offline. Reconnect and refresh.');
         // Backend messages may contain technical internals; expose only known status.
@@ -121,30 +124,44 @@ function createScheduledTasks({ getSession, isCurrent, getOwnerLease=()=>null, i
   }
   function currentRevision(s,revision){return !!s&&Number.isSafeInteger(revision)&&s.lease.epoch===revision&&current(s);}
   function verifyPreview(lease,preview){
-    const entry=prepared.get(preview?.id);
-    return !!entry&&entry.lease===lease&&isOwnerCurrent(lease)&&Date.parse(entry.preview.expiresAt)>now()&&JSON.stringify(entry.preview)===JSON.stringify(preview);
+    const s=session(),entry=prepared.get(preview?.id);
+    return !!s&&s.lease===lease&&current(s)&&!!entry&&entry.lease===lease&&
+     !!decodePreview(entry.preview,{instruction:entry.preview.instruction,now:now()})&&JSON.stringify(entry.preview)===JSON.stringify(preview);
   }
-  async function preparePreview(params){
+  async function preparePreview(params,{signal,guard=()=>true}={}){
     const s=session();if(!currentRevision(s,params?.ownerRevision))return ERROR(STALE);
-    const op=operation('preview',params);if(!op)return ERROR('Invalid scheduled task request.');
-    const result=await call(s,op,()=>currentRevision(s,params.ownerRevision),s.lease.signal);
-    if(!result?.ok||!currentRevision(s,params.ownerRevision))return result?.ok?ERROR(STALE):result;
-    const p=result.preview;
-    if(!p||!isId(p.id)||typeof p.digest!=='string'||!/^[a-f0-9]{64}$/.test(p.digest)||p.policyVersion!==1||!Number.isFinite(Date.parse(p.expiresAt))||Date.parse(p.expiresAt)<=now()||Date.parse(p.expiresAt)>now()+6*60000||p.instruction!==params.instruction.trim().replace(/\s+/g,' ')||typeof p.scope!=='object'||typeof p.schedule!=='object')return ERROR('The exact schedule preview could not be verified.');
+    const op=operation('preview',params);if(!op)return CLARIFY('conflict');
+    const valid=()=>{try{return !signal?.aborted&&currentRevision(s,params.ownerRevision)&&guard()===true;}catch{return false;}};
+    if(!valid())return ERROR(STALE);
+    const cancelSignal=signal?AbortSignal.any([signal,s.lease.signal]):s.lease.signal;
+    const result=await call(s,op,valid,cancelSignal);
+    if(!valid())return ERROR(STALE);
+    if(!result?.ok)return result;
+    const p=decodePreview(result.preview,{instruction:params.instruction,now:now()});
+    if(Object.keys(result).length!==2||!p||!valid())return CLARIFY('unavailable');
     for(const [id,e] of prepared)if(e.lease!==s.lease||Date.parse(e.preview.expiresAt)<=now())prepared.delete(id);
     if(prepared.size>=32)prepared.delete(prepared.keys().next().value);
-    prepared.set(p.id,{lease:s.lease,preview:structuredClone(p),requestId:null});return {ok:true,preview:structuredClone(p)};
+    prepared.set(p.id,{lease:s.lease,preview:p,requestId:null});return {ok:true,preview:structuredClone(p)};
   }
-  async function api(name, params={}) {
+  async function api(name, params={}){
     if(name==='preview')return preparePreview(params);
     const s=session();if(!currentRevision(s,params.ownerRevision))return ERROR(STALE);
+    if(name==='verifyPreview'){
+      const entry=prepared.get(params.previewId);
+      if(!isId(params.previewId)||typeof params.previewDigest!=='string'||!entry||entry.preview.digest!==params.previewDigest||
+         !verifyPreview(s.lease,entry.preview))return CLARIFY('expired',['date','time'],{previewChanged:true});
+      return {ok:true,preview:structuredClone(entry.preview)};
+    }
     const op=operation(name,params);if(!op)return ERROR('Invalid scheduled task request.');
     if(name==='create'){
       const entry=prepared.get(params.previewId);
-      if(!entry||entry.preview.digest!==params.previewDigest||!verifyPreview(s.lease,entry.preview)||entry.requestId&&entry.requestId!==params.clientRequestId)return ERROR('The exact schedule preview expired or changed. Preview again.',{previewChanged:true});
+      if(!entry||entry.preview.digest!==params.previewDigest||!verifyPreview(s.lease,entry.preview)||entry.requestId&&entry.requestId!==params.clientRequestId)return CLARIFY('expired',['date','time'],{previewChanged:true});
       entry.requestId=params.clientRequestId;
     }
-    return call(s,op,()=>currentRevision(s,params.ownerRevision),s.lease.signal);
+    const result=await call(s,op,()=>currentRevision(s,params.ownerRevision),s.lease.signal);
+    if(!currentRevision(s,params.ownerRevision))return ERROR(STALE);
+    if(name==='capabilities'&&result?.ok){const catalog=decodeCatalog(result);return catalog?{ok:true,catalog}:CLARIFY('unavailable');}
+    return result;
   }
   function trusted(e) {
     const win=getWindow();
@@ -195,8 +212,8 @@ function createScheduledTasks({ getSession, isCurrent, getOwnerLease=()=>null, i
     } finally {reviewBusy=false;}
   }
   function register(ipcMain) {
-    for(const name of ['preview','create','list','runs','pause','resume','deleteTask','runNow','markRead']) {
-      ipcMain.handle('tasks:'+({runNow:'run-now',markRead:'mark-read',deleteTask:'delete'}[name]||name),(e,p)=>trusted(e)?api(name,p):ERROR('Not allowed.'));
+    for(const name of ['capabilities','preview','verifyPreview','create','list','runs','pause','resume','deleteTask','runNow','markRead']) {
+      ipcMain.handle('tasks:'+({runNow:'run-now',markRead:'mark-read',deleteTask:'delete',verifyPreview:'verify-preview'}[name]||name),(e,p)=>trusted(e)?api(name,p):ERROR('Not allowed.'));
     }
     ipcMain.handle('tasks:review-device',reviewDevice);
   }
