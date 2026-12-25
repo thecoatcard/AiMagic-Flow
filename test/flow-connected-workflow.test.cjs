@@ -44,19 +44,19 @@ async function resultFromSse(params,text){
   return new Response(event(1,'started',{model_used:'text_fast'})+event(2,'delta',{text})+event(3,'completed',{state:'SUCCEEDED'}),{headers:{'content-type':'text/event-stream','x-request-id':rid}});
  }});
 }
-function fixture(t,{roots=3,invalidPlan=false,unknown=false,foreignPrepare=false,mutateEvidence=false,stop=false,decisionMode='approved',loseFinalEvidence=false}={}){
+function fixture(t,{roots=3,invalidPlan=false,unknown=false,foreignPrepare=false,mutateEvidence=false,stop=false,decisionMode='approved',loseFinalEvidence=false,oversize=false,modelPollution=null}={}){
  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'flow-g2-unit-'));t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
  let account='0123456789abcdef01234567';
  const session=createOwnerSession({identity:()=>({issuer:'https://fixture.invalid',accountId:account,installationId:'g2-install'})}),lease=session.sync();
  const historyStore=createHistoryStore({root:path.join(tmp,'history'),session,crypto:cryptoFixture}),privateWorkflows=createPrivateWorkflowScope({root:path.join(tmp,'workflow'),session,crypto:cryptoFixture});
- const chatId=randomUUID(),runId=randomUUID(),userMessageId=randomUUID(),assistantMessageId=randomUUID(),prompt='Compare the explicitly selected synthetic read records.';
+ const chatId=randomUUID(),runId=randomUUID(),userMessageId=randomUUID(),assistantMessageId=randomUUID(),prompt='Compare the explicitly selected synthetic read records.'+(oversize?' x'.repeat(1100):'');
  historyStore.commit(lease,{chatId,opId:randomUUID(),expectedRevision:0,metadata:{title:'Fixture',createdAt:'2026-01-01T00:00:00Z',updatedAt:'2026-01-01T00:00:00Z'},messages:[{id:userMessageId,role:'user',text:prompt,run:{id:runId,assistantMessageId,state:'running',seq:1}}]});
  const preparedChat=require('../flow-prepared-chat').createPreparedChat({session,historyStore,privateWorkflows});
  const prepared=preparedChat.consume(lease,preparedChat.prepare(lease,{conversationId:chatId,historyRunId:runId,historyUserMessageId:userMessageId,historyAssistantMessageId:assistantMessageId,prompt}));
  const preparedDigest=prepared.bindingDigest;
  const {publicKey,privateKey}=generateKeyPairSync('ed25519'),keyId=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex');
  const signed=(domain,row)=>[row,keyId,sign(null,Buffer.from('aimagic-g2/v1/'+domain+'\0'+canonical(row)),privateKey).toString('base64url')];
- const now=()=>1798185600000,requestDigest=hash('request',[1,chatId,runId,userMessageId,assistantMessageId,prompt]),deadline=now()+60000;
+ const now=()=>1798185600000,requestDigest=oversize?'a'.repeat(64):hash('request',[1,chatId,runId,userMessageId,assistantMessageId,prompt]),deadline=now()+60000;
  const scopes=Array.from({length:roots},(_,i)=>{
   const args={selector:'fixture-'+i};
   return {args,scope:[1,lease.issuer,lease.accountId,lease.installationId,'flow',lease.epoch,chatId,runId,userMessageId,assistantMessageId,requestDigest,ref(i*2+1),ref(i*2+2),'fixture','FIXTURE_READ',hash('args',args),'b'.repeat(64),'v1','c'.repeat(64),'session-'+i,'private-'+i,'2026-12-25T00:00:00Z','d'.repeat(64),[['title','string',false]],2,8192,10000,now(),deadline,deadline]};
@@ -64,7 +64,7 @@ function fixture(t,{roots=3,invalidPlan=false,unknown=false,foreignPrepare=false
  const plans=new Map(),permits=new Map(),calls=[],barrier=delay(),release=delay(),controller=new AbortController(),events=[];let active=0,max=0,joined=0;
  const authority={
   authorize:async input=>{assert.equal(input.requestDigest,requestDigest);return decisionMode==='approved'?{kind:'approved',grants:scopes}:decisionMode==='not_applicable'?{kind:'not_applicable'}:null;},
-  plan:async params=>{assert.deepEqual(params.tools,[]);assert.deepEqual(params.history,[]);const steps=params.grantRefs.map((r,i)=>({id:'step-'+i,kind:'connected_read',dependsOn:[],...r}));if(invalidPlan)steps[0].kind='write';const graph={v:1,steps:[...steps,{id:'join',kind:'model_join',dependsOn:steps.map(s=>s.id),grantRef:null,selectorRef:null}],outputId:'join'};return resultFromSse(params,JSON.stringify(graph));},
+  plan:async params=>{assert.deepEqual(params.tools,[]);assert.deepEqual(params.history,[]);const steps=params.grantRefs.map((r,i)=>({id:'step-'+i,kind:'connected_read',dependsOn:[],...r}));if(invalidPlan)steps[0].kind='write';const graph={v:1,steps:[...steps,{id:'join',kind:'model_join',dependsOn:steps.map(s=>s.id),grantRef:null,selectorRef:null}],outputId:'join'};return {...await resultFromSse(params,JSON.stringify(graph)),...modelPollution};},
   bindPlan:async x=>{plans.set(x.stepId,x);},
   prepare:async tuple=>{
    const a=plans.get(tuple[4]).scope;assert.equal(tuple[8],hash('scope',a));const pId=randomUUID();
@@ -116,4 +116,9 @@ test('only explicit trusted not_applicable may fall through; missing selected au
 test('same-owner evidence removed after coordinator completion but before terminal projection denies success',async t=>{
  const f=fixture(t,{loseFinalEvidence:true});assert.equal((await f.run(f.args)).state,'unavailable');assert.equal(f.calls.length,3);assert.equal(f.stats().joined,1);assert.equal(f.legacy(),0);assert.equal(f.events.at(-1)[0],'chat:error');
  assert.equal(f.historyStore.input(f.lease,f.args.chatId,f.args.userMessageId,f.args.runId,f.args.assistantMessageId).run.state,'unknown');
+});
+test('oversize selected request and tool/search/source model metadata fail closed before reads or legacy fallback',async t=>{
+ for(const opts of [{oversize:true},{modelPollution:{usedGoogleSearch:true}},{modelPollution:{sources:{malformed:true}}},{modelPollution:{webSources:[{url:'https://external.invalid'}]}},{modelPollution:{truncated:true}},{modelPollution:{toolCalls:[{name:'write'}]}}]){
+  const f=fixture(t,opts);assert.equal((await f.run(f.args)).state,'unavailable');assert.equal(f.calls.length,0);assert.equal(f.legacy(),0);assert.equal(f.events.at(-1)[0],'chat:error');
+ }
 });

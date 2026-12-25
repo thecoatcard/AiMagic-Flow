@@ -55,7 +55,10 @@ function modelProof(result,key){
  const p=result?.verifiedCompletion;
  return !!p&&p.version===1&&p.state==='SUCCEEDED'&&uuid(p.requestId)&&p.requestId===result.requestId&&
   p.idempotencyKey===key&&result.idempotencyKey===key&&Number.isSafeInteger(p.eventCount)&&p.eventCount>=2&&
-  result.state==='SUCCEEDED'&&Array.isArray(result.toolCalls)&&!result.toolCalls.length&&!result.aborted&&!result.recovered&&!result.truncated&&!result.sources?.length&&!result.webSources?.length&&
+  result.state==='SUCCEEDED'&&Array.isArray(result.toolCalls)&&!result.toolCalls.length&&!result.aborted&&!result.recovered&&!result.truncated&&result.recoveryProof===undefined&&
+  (result.usedGoogleSearch===undefined||result.usedGoogleSearch===false)&&
+  ['sources','webSources','searchQueries','functionCalls'].every(k=>result[k]===undefined||(Array.isArray(result[k])&&result[k].length===0))&&
+  result.groundingMetadata===undefined&&result.webSearch===undefined&&
   typeof result.text==='string'&&!!result.text.trim();
 }
 function createConnectedWorkflow({session,historyStore,privateWorkflows,authority,evidence,publicKey,keyId,now=Date.now}={}){
@@ -69,7 +72,7 @@ function createConnectedWorkflow({session,historyStore,privateWorkflows,authorit
   const bound=()=>{try{return session.isCurrent(lease)&&guard()===true&&!historyStore.isTombstoned(lease,runId,chatId);}catch{return false;}};
   const alive=()=>bound()&&!signal?.aborted;
   if(!alive()||![chatId,runId,userMessageId,assistantMessageId].every(uuid)||!hex(preparedDigest)||
-   typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>2048)return null;
+   typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>2048)return {state:'unavailable',seq:1};
   const requestDigest=hash('request',[1,chatId,runId,userMessageId,assistantMessageId,prompt]);
   const decision=await authority.authorize({lease,chatId,runId,userMessageId,assistantMessageId,prompt,preparedDigest,requestDigest,signal});
   if(!alive())throw fail();
