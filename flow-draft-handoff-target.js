@@ -22,7 +22,7 @@
   }
   function draft(packet){
    const p=pending;revoke();
-   if(!p||!exact(packet,['v','draftId','ownerRevision','targetRevision','text','needsReselect'])||packet.v!==1||!uuid(packet.draftId)||
+   if(!p||!exact(packet,['v','draftId','ownerRevision','targetRevision','text','needsReselect'])||packet.v!==1||!token(packet.draftId)||
      packet.ownerRevision!==p.ownerRevision||packet.targetRevision!==p.targetRevision||!text(packet.text)||typeof packet.needsReselect!=='boolean'||
      (p.mode==='reselect'?(packet.needsReselect!==true||packet.text!==''):(packet.needsReselect||!packet.text.trim()))||!matches(read(),p))return false;
    // No await, persistence, model call or history operation here.

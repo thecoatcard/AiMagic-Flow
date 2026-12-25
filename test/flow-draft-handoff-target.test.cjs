@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),a=require('node:assert/strict');
 const {createDraftHandoffTarget}=require('../flow-draft-handoff-target');
-const token='A'.repeat(43),draftId='11111111-1111-4111-8111-111111111111';
+const token='A'.repeat(43),draftId='B'.repeat(42)+'A';
 const probe={v:1,token,ownerRevision:7,mode:'continue'};
 const draft={v:1,draftId,ownerRevision:7,targetRevision:3,text:'Original human question',needsReselect:false};
 function fixture(){let current={empty:true,ownerRevision:7,targetRevision:3},acks=[],applied=[];const target=createDraftHandoffTarget({read:()=>current,ack:async v=>{acks.push(v);return true;},apply:v=>{applied.push(v);return true;}});return {target,acks,applied,change:v=>current={...current,...v}};}
