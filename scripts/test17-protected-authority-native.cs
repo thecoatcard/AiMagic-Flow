@@ -42,19 +42,35 @@ public static class Test17AuthorityNative {
  public static void NewRegistryKey(string sub,string s){
   SA a=Security(s);try{IntPtr key;uint disposition;int rc=RegCreateKeyExW(HKLM,sub,0,null,0,0x000f013f,ref a,out key,out disposition);if(rc!=0)throw new Win32Exception(rc);try{if(disposition!=1)throw new InvalidOperationException("Existing registry collision");}finally{RegCloseKey(key);}}finally{LocalFree(a.Security);}
  }
+ private static void WinStage(bool ok,string stage){if(!ok){int code=Marshal.GetLastWin32Error();throw new Win32Exception(code,"Test17 ACL "+stage+" Win32 "+code);}}
  public static bool StandardAllowed(string name,bool registry,bool linked,string sid,uint desired){
-  IntPtr token=IntPtr.Zero,limited=IntPtr.Zero,duplicate=IntPtr.Zero,mem=IntPtr.Zero,sd=IntPtr.Zero,priv=IntPtr.Zero;
+  IntPtr token=IntPtr.Zero,limited=IntPtr.Zero,duplicate=IntPtr.Zero,mem=IntPtr.Zero,sidMem=IntPtr.Zero,sd=IntPtr.Zero,priv=IntPtr.Zero;
   try{
-   Win(OpenProcessToken(GetCurrentProcess(),0x000a,out token));
+   WinStage(OpenProcessToken(GetCurrentProcess(),0x000a,out token),"open-token");
    mem=Marshal.AllocHGlobal(IntPtr.Size);int length;
-   if(linked){Win(GetTokenInformation(token,19,mem,IntPtr.Size,out length));limited=Marshal.ReadIntPtr(mem);}else limited=token;
-   using(WindowsIdentity id=new WindowsIdentity(limited)){if(id.User.Value!=sid)throw new InvalidOperationException("Linked owner mismatch");}
-   Win(GetTokenInformation(limited,20,mem,4,out length));if(Marshal.ReadInt32(mem)!=0)throw new InvalidOperationException("Expected ordinary owner token");
-   Win(DuplicateToken(limited,2,out duplicate));
-   IntPtr o,g,d,a;uint rc=GetNamedSecurityInfoW(name,registry?4u:1u,7,out o,out g,out d,out a,out sd);if(rc!=0)throw new Win32Exception((int)rc);
+   if(linked){WinStage(GetTokenInformation(token,19,mem,IntPtr.Size,out length),"linked-token");limited=Marshal.ReadIntPtr(mem);}else limited=token;
+   // Read TOKEN_USER directly: an identification-level linked token need
+   // not support WindowsIdentity's internal impersonation duplication.
+   bool queried=GetTokenInformation(limited,1,IntPtr.Zero,0,out length);
+   if(queried||Marshal.GetLastWin32Error()!=122||length<=IntPtr.Size||length>65536)throw new InvalidOperationException("Test17 ACL token-user size invalid");
+   sidMem=Marshal.AllocHGlobal(length);
+   WinStage(GetTokenInformation(limited,1,sidMem,length,out length),"token-user");
+   if(new SecurityIdentifier(Marshal.ReadIntPtr(sidMem)).Value!=sid)throw new InvalidOperationException("Linked owner mismatch");
+   WinStage(GetTokenInformation(limited,20,mem,4,out length),"token-elevation");if(Marshal.ReadInt32(mem)!=0)throw new InvalidOperationException("Expected ordinary owner token");
+   WinStage(GetTokenInformation(limited,8,mem,4,out length),"token-type");int type=Marshal.ReadInt32(mem);
+   IntPtr checkToken=IntPtr.Zero;
+   if(type==2){
+    WinStage(GetTokenInformation(limited,9,mem,4,out length),"token-level");int level=Marshal.ReadInt32(mem);
+    if(level<1||level>3)throw new InvalidOperationException("Test17 ACL linked identification level invalid");
+    if(level==1)checkToken=limited;
+   }else if(type!=1)throw new InvalidOperationException("Test17 ACL token type invalid");
+   // AccessCheck needs identification, not impersonating the owner for
+   // filesystem operations. Never request a higher level than required.
+   if(checkToken==IntPtr.Zero){WinStage(DuplicateToken(limited,1,out duplicate),"duplicate-identification");checkToken=duplicate;}
+   IntPtr o,g,d,a;uint rc=GetNamedSecurityInfoW(name,registry?4u:1u,7,out o,out g,out d,out a,out sd);if(rc!=0)throw new Win32Exception((int)rc,"Test17 ACL read-descriptor Win32 "+rc);
    Mapping m=new Mapping();m.Read=registry?0x20019u:0x120089u;m.Write=registry?0x20006u:0x120116u;m.Execute=registry?0x20019u:0x1200a0u;m.All=registry?0xf003fu:0x1f01ffu;
-   uint bytes=4096,granted;bool yes;priv=Marshal.AllocHGlobal((int)bytes);Win(AccessCheck(sd,duplicate,desired,ref m,priv,ref bytes,out granted,out yes));return yes&&(granted&desired)==desired;
-  }finally{if(priv!=IntPtr.Zero)Marshal.FreeHGlobal(priv);if(sd!=IntPtr.Zero)LocalFree(sd);if(duplicate!=IntPtr.Zero)CloseHandle(duplicate);if(linked&&limited!=IntPtr.Zero)CloseHandle(limited);if(token!=IntPtr.Zero)CloseHandle(token);if(mem!=IntPtr.Zero)Marshal.FreeHGlobal(mem);}
+   uint bytes=4096,granted;bool yes;priv=Marshal.AllocHGlobal((int)bytes);WinStage(AccessCheck(sd,checkToken,desired,ref m,priv,ref bytes,out granted,out yes),"access-check");return yes&&(granted&desired)==desired;
+  }finally{if(priv!=IntPtr.Zero)Marshal.FreeHGlobal(priv);if(sd!=IntPtr.Zero)LocalFree(sd);if(duplicate!=IntPtr.Zero)CloseHandle(duplicate);if(linked&&limited!=IntPtr.Zero)CloseHandle(limited);if(token!=IntPtr.Zero)CloseHandle(token);if(sidMem!=IntPtr.Zero)Marshal.FreeHGlobal(sidMem);if(mem!=IntPtr.Zero)Marshal.FreeHGlobal(mem);}
  }
  // OPEN_EXISTING only, no writes or truncation. Standard token status probe.
  public static bool ProbeFile(string p,uint desired){

@@ -5,7 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $PSModuleAutoLoadingPreference='None'
 $SystemPS='C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
-$ScriptSha='D81A562912558804E1F6F31077E85FA7EBF00FAA1538ABC57898C3C5C43F2D2D'
+$ScriptSha='F0C311F2299BADC9F0071FDC314C89A24560B59E9253DB1E6FCEEB67842E76FB'
 $PowerShellSha='95CE2ACBC6CD9D7F4A22759D39A8D40FC2A53CEEECF068EF856849F0D2076961'
 $PowerShellCert='E984867EEB6C36DF23AC5D84AF2C0CF8553D7E6BD5AF63F8CCB02DE97841F07A'
 if(-not [Environment]::Is64BitProcess -or [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName -ine $SystemPS -or $PSVersionTable.PSVersion.Major -ne 5){throw 'Exact trusted system Windows PowerShell required'}
