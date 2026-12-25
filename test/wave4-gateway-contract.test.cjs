@@ -140,3 +140,42 @@ test('malformed caller bearer, installation and refreshed bearer cannot reach tr
   assert.equal(calls,0);
  }
 });
+test('only exact ordered server completion is a verified skill-use receipt; legacy answer display is independent',async()=>{
+ const {streamFlowChat}=require('../gateway-client');
+ const ID='11111111-1111-4111-8111-111111111111',OTHER='22222222-2222-4222-8222-222222222222',KEY='33333333-3333-4333-8333-333333333333';
+ const frame=(seq,event,body)=>'id: '+seq+'\nevent: '+event+'\ndata: '+JSON.stringify({event_id:seq,request_id:ID,...body})+'\n\n';
+ const start=frame(1,'started',{}),delta=frame(2,'delta',{text:'fixture answer'}),done=frame(3,'completed',{state:'SUCCEEDED'});
+ const run=(frames,header=ID,opts={})=>streamFlowChat({gatewayUrl:'https://fixture.invalid',accessToken:'token',text:'fixture',idempotencyKey:KEY,isCurrent:()=>true,fetchImpl:async()=>new Response(frames.join(''),{headers:{'content-type':'text/event-stream','x-request-id':header}}),...opts});
+ const yes=await run([start,delta,done]);
+ assert.equal(yes.text,'fixture answer');
+ assert.deepEqual(yes.verifiedCompletion,{version:1,requestId:ID,state:'SUCCEEDED',eventCount:3,idempotencyKey:KEY});
+ for(const frames of [
+  [delta,done],[start,delta,frame(3,'completed',{request_id:OTHER,state:'SUCCEEDED'})],
+  [start,delta,frame(3,'completed',{state:null})],[start,delta,frame(3,'completed',{request_id:[ID],state:'SUCCEEDED'})],
+  [start,delta,frame(3,'completed',{event_id:4,state:'SUCCEEDED'})],[start,start,delta,done],
+  [start,delta,frame(3,'completed',{state:'FAILED'})],[start,delta,done,done],
+  [start,delta,frame(3,'completed',{state:'SUCCEEDED',truncated:true})],
+  [start,frame(2,'delta',{request_id:OTHER,text:'fixture answer'}),done]
+ ]){
+  const value=await run(frames);assert.equal(value.text,'fixture answer');assert.equal(value.verifiedCompletion,undefined);
+ }
+ assert.equal((await run([start,delta,done],OTHER)).verifiedCompletion,undefined);
+});
+test('completion proof waits for bounded clean EOF, rejects trailing duplicate and stale owner',async()=>{
+ const {streamFlowChat}=require('../gateway-client');
+ const ID='11111111-1111-4111-8111-111111111111';
+ const frame=(seq,event,body)=>'id: '+seq+'\nevent: '+event+'\ndata: '+JSON.stringify({event_id:seq,request_id:ID,...body})+'\n\n';
+ const terminal=frame(3,'completed',{state:'SUCCEEDED'}),prefix=frame(1,'started',{})+frame(2,'delta',{text:'fixture answer'}),enc=new TextEncoder();
+ for(const mode of ['good','duplicateLater','neverCloses','staleAtTerminal','noOwner']){
+  let epoch=1,step=0,cancelled=false;
+  const body=new ReadableStream({
+   pull(c){if(step++===0)c.enqueue(enc.encode(prefix+terminal));else if(mode==='duplicateLater'){c.enqueue(enc.encode(terminal));c.close();}else if(mode!=='neverCloses')c.close();else return new Promise(()=>{});},
+   cancel(){cancelled=true;}
+  });
+  const start=Date.now();
+  const value=await streamFlowChat({gatewayUrl:'https://fixture.invalid',accessToken:'token',text:'fixture',...(mode!=='noOwner'&&{isCurrent:()=>epoch===1}),onEvent:e=>{if(mode==='staleAtTerminal'&&e.event==='completed')epoch=2;},fetchImpl:async()=>new Response(body,{headers:{'content-type':'text/event-stream','x-request-id':ID}})});
+  assert.equal(value.text,'fixture answer');
+  assert.equal(!!value.verifiedCompletion,mode==='good');
+  if(mode==='neverCloses'){assert.ok(Date.now()-start<2000);assert.ok(cancelled);}
+ }
+});

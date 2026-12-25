@@ -523,7 +523,7 @@ function createRecoveryFrameVerifier(requestId){
   return {accept};
 }
 
-async function* iterateBodyChunks(body) {
+async function* iterateBodyChunks(body,{shouldDrainTail,onTailDrained}={}) {
   if (!body) return;
   if (typeof body.getReader === 'function') {
     const reader = body.getReader();
@@ -533,6 +533,17 @@ async function* iterateBodyChunks(body) {
         const { done, value } = await reader.read();
         if (done) { drained = true; break; }
         if (value) yield value;
+        // Legacy UI can stop at completed. A receipt needs the actual server
+        // terminal frame to be final, not followed by duplicate/foreign data.
+        // Bounded tail observation never requests another gateway call.
+        if(shouldDrainTail?.()){
+          let timer;
+          try{
+            const tail=await Promise.race([reader.read(),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),250);})]);
+            if(tail?.done===true){drained=true;onTailDrained?.();}
+          }catch{}finally{clearTimeout(timer);}
+          break;
+        }
       }
     } finally {
       if (!drained) void reader.cancel().catch(() => {});
@@ -707,6 +718,14 @@ async function streamFlowChat({
   let requestId = recovery?response.headers?.get?.('x-request-id'):null;
   const verifier=recovery?createRecoveryFrameVerifier(requestId):null;
   let recoveryProof=null;
+  // Model text, latest request ID and default legacy display state are not
+  // an applied-skill receipt. Only the exact current first server admission
+  // with ordered, explicit frames and bounded clean EOF can attest it.
+  const completionId=response.headers?.get?.('x-request-id');
+  let completionValid=!recovery&&!freshRetry&&!continuationRetry&&typeof isCurrent==='function'&&
+    typeof completionId==='string'&&RECOVERY_UUID.test(completionId)&&current(isCurrent,signal);
+  let completionEvents=0,completionTerminal=false,completionDrained=false;
+  const shouldDrainTail=()=>completed&&completionValid&&completionTerminal&&!buffer.trim()&&current(isCurrent,signal);
   let modelUsed = null;
   let usage = null;
   let state = null;
@@ -721,6 +740,21 @@ async function streamFlowChat({
       checkRecovery();if(frame.outputProof)recoveryProof=frame.outputProof;
     }
     const { event, data } = parsed;
+    if(completionValid){
+      const expected=completionEvents+1;
+      if(!data||typeof data!=='object'||Array.isArray(data)||data.request_id!==completionId||
+        data.event_id!==expected||parsed.id!==String(expected)||
+        (expected===1?event!=='started':!['delta','tool_call','completed'].includes(event))||
+        completionTerminal||expected>Number.MAX_SAFE_INTEGER){
+        completionValid=false;
+      }else{
+        completionEvents=expected;
+        if(event==='completed'){
+          completionTerminal=data.state==='SUCCEEDED'&&data.truncated!==true;
+          if(!completionTerminal)completionValid=false;
+        }
+      }
+    }
     if(validId(data?.request_id))requestId=data.request_id;
     onEvent?.(event==='error'?{event,data:{...normalizeProblem(500,data)}}:parsed);
 
@@ -770,7 +804,7 @@ async function streamFlowChat({
   let buffer = '';
 
   try {
-    for await (const rawChunk of iterateBodyChunks(response.body)) {
+    for await (const rawChunk of iterateBodyChunks(response.body,{shouldDrainTail,onTailDrained:()=>{completionDrained=true;}})) {
       if (signal?.aborted) break;
       const chunkStr = typeof rawChunk === 'string'
         ? rawChunk
@@ -784,7 +818,7 @@ async function streamFlowChat({
         await handleParsed(parseSseBlock(block));
         if (completed) break;
       }
-      if (completed) break;
+      if(completed&&!shouldDrainTail())break;
     }
 
     if (!completed && !signal?.aborted) {
@@ -878,6 +912,9 @@ async function streamFlowChat({
     idempotencyKey: key,
     toolCalls,
     ...(recoveryProof&&{recoveryProof}),
+    ...(completionValid&&completionTerminal&&completionDrained&&completionEvents>=2&&
+      requestId===completionId&&state==='SUCCEEDED'&&current(isCurrent,signal)&&!truncated&&
+      {verifiedCompletion:Object.freeze({version:1,requestId:completionId,state:'SUCCEEDED',eventCount:completionEvents,idempotencyKey:key})}),
   };
 }
 
