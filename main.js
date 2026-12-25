@@ -1363,13 +1363,15 @@ const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
   session:engineOwnerSession,historyStore,privateWorkflows,
   verifyArtifact:verifyArtifactReceipt,verifyArtifactCurrent:artifactReceiptCurrent,
   verifySchedulePreview:(lease,preview)=>scheduledTasks?.verifyPreview(lease,preview)===true,
-  runRuntime:async(req,host)=>{if(req.artifactResumeOnly===true){host.emit('chat:done','This older document checkpoint cannot be verified as the original protected run. No new model request or file write was started.');return;}if(host.voice&&require('./flow-schedule-intent').scheduleIntent(req.prompt)){
-    const lease=host.voice.lease;
-    if(!host.guard()||host.signal?.aborted||!engineOwnerSession.isCurrent(lease))return;
-    const result=await scheduledTasks?.preparePreview({instruction:require('./flow-schedule-intent').scheduleText(req.prompt),timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,ownerRevision:lease.epoch});
-    if(!host.guard()||host.signal?.aborted||!engineOwnerSession.isCurrent(lease))return;
+  runRuntime:async(req,host)=>{if(req.artifactResumeOnly===true){host.emit('chat:done','This older document checkpoint cannot be verified as the original protected run. No new model request or file write was started.');return;}const decision=require('./flow-schedule-intent').classifyScheduleIntent(req.prompt);if(decision.kind!=='not_schedule'){
+    const lease=host.lease;
+    const current=()=>host.guard()&&!host.signal?.aborted&&engineOwnerSession.isCurrent(lease);
+    if(!current())return;
+    if(req.attachments||req.imageData||req.visualRepair){host.emit('chat:done','Review only the schedule instruction without attachments or screenshots. Nothing was scheduled.');return;}
+    const result=await scheduledTasks?.preparePreview({instruction:require('./flow-schedule-intent').scheduleText(req.prompt),timezone:(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC').replace(/^Asia\/Calcutta$/,'Asia/Kolkata'),ownerRevision:lease.epoch},{signal:host.signal,guard:current});
+    if(!current())return;
     if(result?.ok&&scheduledTasks.verifyPreview(lease,result.preview)===true){host.emit('chat:task-preview',result.preview);host.emit('chat:done','Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');}
-    else host.emit('chat:done','A schedule could not be verified. Open Tasks to check the supported scope and time. Nothing was scheduled.');
+    else host.emit('chat:done',(typeof result?.error==='string'&&result.error.length<=300?result.error:'A schedule could not be verified. Check the supported scope and time.')+' Nothing was scheduled.');
     return;
   }return startChatRuntime(req,null,host.voice,{...host,controller:{signal:host.signal,abort:host.abort}});},
   stream:streamFlowChat,lookupStatus:params=>fetchFlowRecoveryStatus({...requireSignedInGatewayAuth(),...params}),recoverText:recoverFlowText,

@@ -70,12 +70,13 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
   const selectedRows=historyStore.select({ownerLease:lease,conversationId:chatId,limit:21});
   const position=selectedRows.findIndex(r=>r.messageId===userMessageId);if(position<0)throw unavailable();
   const recent=selectedRows.slice(0,position);
+  const selectedSchedule=require('./flow-schedule-intent').classifyScheduleIntent(row.text).kind!=='not_schedule';
   // Only the explicit, current first-turn public/text route is eligible.
   // Private history, media, artifacts and voice keep their established paths.
   // G2 B1 has no shipped authority or route. A trusted local fixture may
   // explicitly select it for a first-turn prepared request only; denial after
   // selection is terminal, never legacy tools or public-search fallback.
-  if(typeof connectedWorkflow==='function'&&requirePrepared&&preparedDigest&&!voice&&!recent.length&&
+  if(!selectedSchedule&&typeof connectedWorkflow==='function'&&requirePrepared&&preparedDigest&&!voice&&!recent.length&&
      !request.attachments&&!request.imageData&&!request.visualRepair&&!request.artifactResumeOnly&&alive()){
    let result;try{result=await connectedWorkflow({lease,chatId,runId,userMessageId,assistantMessageId,prompt:row.text,preparedDigest,signal,guard:inputCurrent});}catch{result={state:'unavailable',seq:1};}
    if(result!==null){
@@ -87,7 +88,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
     return {state:completed?'completed':'unavailable'};
    }
   }
-  const publicPlan=!signal?.aborted&&publicWorkflow&&(!voice||voice.publicScope===true&&voice.active?.()===true)&&!recent.length&&!request.attachments&&!request.imageData&&!request.visualRepair&&!request.artifactResumeOnly?planPublicWorkflow(row.text):null;
+  const publicPlan=!selectedSchedule&&!signal?.aborted&&publicWorkflow&&(!voice||voice.publicScope===true&&voice.active?.()===true)&&!recent.length&&!request.attachments&&!request.imageData&&!request.visualRepair&&!request.artifactResumeOnly?planPublicWorkflow(row.text):null;
   if(publicPlan){const release=startPublicRun({lease,chatId,runId,request,signal,abort,voice});if(typeof release!=='function')throw unavailable();try{return await publicWorkflow({lease,chatId,runId,userMessageId,assistantMessageId,requestDigest:requestHash,plan:publicPlan,signal,emit,guard:inputCurrent});}finally{release();}}
   const scoped=createScopedContext({session,adapters:{conversation_message:{
    select:opts=>historyStore.select(opts).filter(r=>recent.some(previous=>previous.messageId===r.messageId)),
@@ -193,7 +194,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
      if(channel==='chat:task-preview'){if(schedulePreview||verifySchedulePreview(lease,value)!==true)throw unavailable();schedulePreview=structuredClone(value);return;}
      emit(channel,value);
     };
-    await runRuntime({...request,prompt:row.text,history}, {signal:transportSignal,abort,voice,runId,attemptId:ctx.attemptId,contextPolicy:contextData?CONTEXT_DATA_POLICY:null,artifactOriginal,pauseArtifact:async descriptor=>{if(!artifactOriginal||!current()||artifactPaused||terminal||!await artifactResumeHost.savePause(lease,artifactOriginal,descriptor))return false;artifactPaused=true;return true;},guard:()=>current(),emit:observe,stream:streamAdapter,enableRecovery:()=>{routeProof=true;},invalidateRecovery:()=>{if(attemptRecord?.exclusive){attemptRecord.exclusive=false;vault.put('workflow-output',recordKey,attemptRecord);}}});
+    await runRuntime({...request,prompt:row.text,history}, {lease,signal:transportSignal,abort,voice,runId,attemptId:ctx.attemptId,contextPolicy:contextData?CONTEXT_DATA_POLICY:null,artifactOriginal,pauseArtifact:async descriptor=>{if(!artifactOriginal||!current()||artifactPaused||terminal||!await artifactResumeHost.savePause(lease,artifactOriginal,descriptor))return false;artifactPaused=true;return true;},guard:()=>current(),emit:observe,stream:streamAdapter,enableRecovery:()=>{routeProof=true;},invalidateRecovery:()=>{if(attemptRecord?.exclusive){attemptRecord.exclusive=false;vault.put('workflow-output',recordKey,attemptRecord);}}});
     if(!current())throw abortError();
    };
    if(selectedContextRef){

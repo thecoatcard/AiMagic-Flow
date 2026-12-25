@@ -882,30 +882,7 @@ async function chatSend(visualRepair=null) {
     artifactRecoveryDraft?.entry?.text===rawPrompt&&!chatAttachedImage&&!fileComposer.count;
   artifactRecoveryDraft=null;
   if (!rawPrompt && !chatAttachedImage && !fileComposer.count) return;
-  // Recognize an instruction with a recurrence or a dated clock. Routing
-  // only opens a preview. The user always confirms creation in Tasks.
-  const scheduled=window.FlowScheduleIntent?.scheduleIntent(rawPrompt)===true;
-  if (!chatAttachedImage && !fileComposer.count && acctSession?.authenticated &&
-      liveVoiceState === 'idle' && scheduled && window.FlowTasks?.openDraft) {
-    const draftOwner = historyOwner;
-    const draftConversation = activeConversationId;
-    const submittedDraft = inputEl.value;
-    window.FlowTasks.openDraft(window.FlowScheduleIntent?.scheduleText(rawPrompt)??rawPrompt, {ownerRevision,
-      onPreviewSettled(ok) {
-        if (!ok) return;
-        if (historyOwner === draftOwner && activeConversationId === draftConversation && inputEl.value === submittedDraft) {
-          inputEl.value = '';
-          resizeChatInput();
-        }
-        const cached = draftConversation ? composerDraftCache.get(draftConversation) : null;
-        if (cached && cached.text === submittedDraft) {
-          cached.text = '';
-          if (!cached.attachments?.length) composerDraftCache.delete(draftConversation);
-        }
-      },
-    });
-    return;
-  }
+  // Main adjudicates finalized schedule intent through the protected path.
   let attachments = null;
   let attachmentMeta = [];
   const revision = composerRevision;
@@ -1516,6 +1493,19 @@ function renderSidebarHistory() {
   list.replaceChildren(fragment);
 }
 
+function appendScheduleReview(host,assistant,entry,chatId) {
+ const preview=assistant?.schedulePreview,revision=acctSession?.privateStorageRevision,owner=historyOwner;
+ if(!host||!preview||typeof preview.id!=='string'||typeof preview.digest!=='string'||entry?.run?.state!=='completed'||
+   entry.run.assistantMessageId!==assistant.id||!historyCurrent(owner,revision)||activeConversationId!==chatId||host.querySelector('.flow-schedule-review'))return;
+ const button=document.createElement('button');button.type='button';button.className='btn quiet flow-schedule-review';button.textContent='Review in Tasks';const note=document.createElement('small');note.setAttribute('role','status');
+ button.onclick=async()=>{
+  if(button.disabled||!button.isConnected||!historyCurrent(owner,revision)||activeConversationId!==chatId||entry.run.state!=='completed'||chatStreaming)return;
+  button.disabled=true;let opened=false;
+  try{opened=await window.FlowTasks?.openPreview?.({id:preview.id,digest:preview.digest},{ownerRevision:revision,source:entry.voiceCommit?'voice-task-preview':undefined,guard:()=>button.isConnected&&historyCurrent(owner,revision)&&activeConversationId===chatId&&pageIsActive('chat')&&entry.run.state==='completed'&&!chatStreaming})===true;}catch{}
+  if(!opened&&button.isConnected&&historyCurrent(owner,revision)&&activeConversationId===chatId){button.disabled=false;note.textContent='The schedule preview is unavailable or your Tasks draft is occupied. Nothing was scheduled.';}
+ };
+ host.append(button,note);
+}
 function appendArtifactRecovery(bubble,action,entry){
   // Legacy terminal checkpoints are not original protected resumable runs.
   if(action==="resume")action="retry";
@@ -1639,6 +1629,7 @@ async function openConversation(id) {
     const bubble=chatAppendBubble(message.role, message.text, false, message.sources, message.quote, message.activity, message.fileIds, svgSource, mermaidSource);
     if(message.role==='user')appendRunMetadata(bubble,message);
     if(message.role==='model'&&message===chatHistory.at(-1))appendArtifactRecovery(bubble,message.artifactRecovery,chatHistory.at(-2));
+    if(message.role==='model'&&message.schedulePreview){const input=chatHistory.find(row=>row.role==='user'&&row.run?.assistantMessageId===message.id);appendScheduleReview(bubble,message,input,id);}
   }
   if(conversation.nextOffset!=null){const more=document.createElement('button');more.className='btn';more.textContent='Load later messages';more.onclick=()=>void loadConversationPage(conversation,false);$('aiMagic-chat-messages').append(more);}
   updatePendingComposer();
@@ -1884,6 +1875,7 @@ async function chatStreamDone(fullText) {
   const confirmedProjection=await refreshMainProjection(run);
   if(pendingChat!==run||run.owner!==historyOwner)return;
   restoreConfirmedTerminalActivity(run,terminalActivity,confirmedProjection);
+  if(confirmedProjection&&visible&&chatStreamEl&&completed&&pendingChatVisible()&&run.history.find(row=>row.id===run.assistantMessageId)?.schedulePreview)appendScheduleReview(chatStreamEl,run.history.find(row=>row.id===run.assistantMessageId),run.entry,run.id);
   if(visible&&chatStreamEl&&!completed){const saved=run.history.at(-1)?.text;if(saved&&saved!==resultText)paintChatMarkdown(chatStreamEl,saved);}
   if(completed)queueConversationTitle(conversations.find(c=>c.id===run.id));
   deletePendingRun(run.id);chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
@@ -2503,6 +2495,7 @@ window.api.onArtifactPaused?.((card,packet)=>{
 });
 window.api.onSources(onExactChat(sources=>{if(chatStreaming)chatStreamSources=Array.isArray(sources)?sources:[];}));
 window.api.onMarketQuote(onExactChat(quote=>{if(chatStreaming)chatStreamQuote=quote;}));
+window.api.onTaskPreview?.(onExactChat(()=>{})); // Consume the protected event sequence; no streamed preview authority.
 window.api.onDone(onExactChat(chatStreamDone));
 window.api.onError(onExactChat(chatStreamError));
 const rejectExactChat=(message,packet)=>{const r=exactPendingRun(packet);if(r)rejectProtectedRun(r,message);};
@@ -2907,11 +2900,7 @@ function voiceWorkflowEvent(e){
     case 'chat:quote': chatStreamQuote=v;return;
     case 'chat:task-preview': return; // Preview is projected from exact protected terminal history.
     case 'chat:error': return chatStreamError(v);
-    case 'chat:done': return (async()=>{
-      await chatStreamDone(v);
-      const preview=run.history.find(row=>row.id===run.assistantMessageId)?.schedulePreview;
-      if(preview&&typeof v==='string'&&run.entry.run.state==='completed'&&run.owner===historyOwner&&i.ownerRevision===acctSession?.privateStorageRevision&&activeConversationId===i.conversationId)window.FlowTasks?.openPreview?.(preview,{source:'voice-task-preview',ownerRevision:i.ownerRevision});
-    })();
+    case 'chat:done': return chatStreamDone(v);
   }
 }
 function clearPublicQueryReview(reviewId){

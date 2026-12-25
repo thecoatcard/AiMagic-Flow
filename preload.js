@@ -110,6 +110,8 @@ contextBridge.exposeInMainWorld('api', {
   },
   tasks: {
     preview: p=>invokeTask('tasks:preview',p,['instruction','timezone']),
+    capabilities:p=>invokeTask('tasks:capabilities',p,[]),
+    verifyPreview:p=>invokeTask('tasks:verify-preview',p,['previewId','previewDigest']),
     create: p=>invokeTask('tasks:create',p,['previewId','previewDigest','confirmed','clientRequestId']),
     list: p=>invokeTask('tasks:list',p,[]),
     runs: p=>invokeTask('tasks:runs',p,['id']),
@@ -163,6 +165,7 @@ contextBridge.exposeInMainWorld('api', {
   onChatMetrics: (cb) => onChat('chat:metrics', cb),
   onGeneratedFile: cb => onChat('chat:file', cb),
   onArtifactRecovery: cb => onChat('chat:artifact-recovery', cb),
+  onTaskPreview:cb=>onChat('chat:task-preview',cb),
   onArtifactPaused: cb => onChat('chat:artifact-paused',cb),
   fileInfo: (id,revision) => invokeArtifact('chat:file-info',revision,id),
   previewSlide: (id,index,revision) => invokeArtifact('chat:preview-slide',revision,id,index),

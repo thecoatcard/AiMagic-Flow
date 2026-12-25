@@ -10,7 +10,7 @@
   const zone = localZone === 'Asia/Calcutta' ? 'Asia/Kolkata' : localZone;
   const EXAMPLE = 'Check my job application emails every day at 8 PM';
   $('tasks-zone').textContent = zone + ' (local time)';
-  const state = { epoch:0, authenticated:false, identity:null, ownerRevision:null, listPhase:'idle', listError:'', listManual:false, seq:0, runSeq:0, list:[], deleted:[], archiveOpen:false, supportsDelete:false, selected:null, runs:[], busy:new Set(), preview:null, previewSeq:0, createRequest:null, runRequests:new Map(), draft:null };
+  const state = { epoch:0, authenticated:false, identity:null, ownerRevision:null, listPhase:'idle', listError:'', listManual:false, seq:0, runSeq:0, list:[], deleted:[], archiveOpen:false, supportsDelete:false, selected:null, runs:[], busy:new Set(), preview:null, previewSeq:0, catalogPhase:'idle',catalog:null,catalogSeq:0, createRequest:null, runRequests:new Map(), draft:null };
   const visible = () => !page.hidden && $('settings-main').contains(page);
   const active = e => e === state.epoch && state.authenticated;
   const node = (tag, cls, text) => {
@@ -45,6 +45,20 @@
       })]);
     } catch { return {ok:false,error:'Could not reach scheduled tasks. Check your connection and try again.'}; }
     finally { clearTimeout(timer); }
+  }
+  const catalogNames={check_job_application_emails:'Job application emails',check_gmail_metadata:'Gmail subject or sender metadata',india_daily_news:'India news',public_topic_news:'Public-topic news',review_reminder:'Device reminder review',review_handoff:'Device draft review'};
+  function paintCatalog(){
+    const el=$('tasks-catalog');if(!el)return;
+    el.textContent=!state.authenticated?'':state.catalogPhase==='loading'?'Checking supported schedules…':state.catalog?
+      'Supported schedule types (advisory): '+state.catalog.capabilities.map(c=>catalogNames[c.id]).join('; ')+'. Preview verifies your actual scope and next run.':
+      'Supported schedule catalog could not be verified. Preview a specific instruction before confirming.';
+  }
+  async function loadCatalog(force=false){
+    if(!state.authenticated||state.catalogPhase==='loading'||!force&&state.catalogPhase!=='idle')return;
+    const e=state.epoch,seq=++state.catalogSeq;state.catalogPhase='loading';paintCatalog();
+    const result=await call('capabilities',{});
+    if(!active(e)||seq!==state.catalogSeq)return;
+    state.catalog=window.FlowScheduledContract?.decodeCatalog(result)??null;state.catalogPhase=state.catalog?'ready':'unavailable';paintCatalog();
   }
   const when = (date, timezone=zone) => {
     if (!date || !Number.isFinite(Date.parse(date))) return 'Not scheduled';
@@ -102,6 +116,7 @@
   }
   const scope = s => scopeDisclosure(s)?.access||'Unavailable - scope could not be verified';
   function validPreview(data,instruction) {
+    if(!window.FlowScheduledContract?.decodePreview(data,{instruction,now:Date.now()}))return false;
     const s=data?.schedule;
     if(!s||typeof s.time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(s.time))return false;
     const weekly=s.kind==='weekly'&&Number.isInteger(s.dayOfWeek)&&s.dayOfWeek>=0&&s.dayOfWeek<=6;
@@ -352,30 +367,43 @@
     // A background token refresh reports the same identity. Keep the user's draft.
     if(authenticated && state.authenticated && state.identity===identity)return;
     state.epoch++;state.authenticated=authenticated;state.identity=identity;state.ownerRevision=authenticated?session.privateStorageRevision:null;state.seq++;state.runSeq++;state.previewSeq++;
-    state.listPhase='idle';state.listError='';state.listManual=false;
+    state.listPhase='idle';state.listError='';state.listManual=false;state.catalog=null;state.catalogPhase='idle';state.catalogSeq++;paintCatalog();
     state.list=[];state.deleted=[];state.archiveOpen=false;state.supportsDelete=false;state.runs=[];state.selected=null;state.draft=null;state.busy.clear();state.runRequests.clear();
     input.value='';closePreview();$('tasks-runs').replaceChildren();$('tasks-history-name').textContent='';$('tasks-history').hidden=true;paintBadge();renderList();syncControls();
     if(!state.authenticated) {message('Sign in to use scheduled tasks.');$('tasks-list').replaceChildren(node('div','tasks-empty','Sign in to see your tasks.'));}
     else if(!bridge()) {message('Scheduled tasks are not available in this version.',true);$('tasks-list').replaceChildren(node('div','tasks-empty','Tasks are currently unavailable.'));}
-    else {message();void loadList({quiet:!visible()});}
+    else {message();void loadList({quiet:!visible()});if(visible())void loadCatalog();}
   }
   input.addEventListener('input',()=>{closePreview();message();syncControls();});
   $('tasks-form').addEventListener('submit',e=>{e.preventDefault();void preview();});
   $('tasks-confirm').addEventListener('click',()=>void confirmCreate());
   $('tasks-cancel').addEventListener('click',()=>{closePreview();message('Schedule not created.');input.focus();});
   $('tasks-example').addEventListener('click',()=>{input.value=EXAMPLE;input.dispatchEvent(new Event('input'));input.focus();});
-  $('tasks-refresh').addEventListener('click',()=>{void loadList({force:true,manual:true});if(state.selected)void openHistory(state.selected,{scroll:false});});
+  $('tasks-refresh').addEventListener('click',()=>{void loadList({force:true,manual:true});void loadCatalog(true);if(state.selected)void openHistory(state.selected,{scroll:false});});
   $('tasks-history-close').addEventListener('click',()=>{state.runSeq++;state.busy.delete('history');state.selected=null;state.runs=[];state.draft=null;$('tasks-history').hidden=true;$('tasks-runs').replaceChildren();$('tasks-history-name').textContent='';});
-  document.addEventListener('flow-page-change',e=>{if(e.detail?.page==='tasks'){syncControls();renderList();void loadList();}});
+  document.addEventListener('flow-page-change',e=>{if(e.detail?.page==='tasks'){syncControls();renderList();void loadList();void loadCatalog();}});
   window.addEventListener('focus',()=>{if(state.authenticated)void loadList({quiet:true});});
   setInterval(()=>{if(state.authenticated&&!document.hidden){void loadList({quiet:true});if(visible()&&state.selected&&!state.busy.has('history'))void openHistory(state.selected,{scroll:false});}},60000);
   const startEpoch=state.epoch;
   window.api?.onSessionChanged?.(session=>reset(session));
   window.api?.getSessionStatus?.().then(session=>{if(state.epoch===startEpoch)reset(session);}).catch(()=>{if(state.epoch===startEpoch)reset(null);});
   bridge()?.onUpdated?.(()=>{void loadList({quiet:true});if(visible()&&state.selected&&!state.busy.has('history'))void openHistory(state.selected,{scroll:false});});
-  window.FlowTasks=Object.freeze({openPreview(data,options={}){
-    const source=options?.source==='voice-task-preview'?'voice-task-preview':undefined;
-    if(!state.authenticated||options.ownerRevision!==state.ownerRevision||state.busy.has('create')||!validPreview(data,data?.instruction??''))return false;
+  window.FlowTasks=Object.freeze({async openPreview(ref,options={}){
+    // A chat card is only a pointer to the current main-owned preview.
+    // Never trust its displayed scope or replace an existing Tasks draft.
+    if(!state.authenticated||options.ownerRevision!==state.ownerRevision||typeof bridge()?.verifyPreview!=='function'||
+       state.busy.has('create')||state.busy.has('preview')||state.busy.has('handoff')||state.preview||input.value!==''||
+       !ref||typeof ref.id!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(ref.id)||typeof ref.digest!=='string'||!/^[a-f0-9]{64}$/.test(ref.digest)||
+       typeof options.guard!=='function'||options.guard()!==true)return false;
+    const e=state.epoch,seq=state.previewSeq,revision=state.ownerRevision;
+    state.busy.add('handoff');
+    const result=await call('verifyPreview',{previewId:ref.id,previewDigest:ref.digest});
+    if(!active(e))return false;
+    state.busy.delete('handoff');
+    const data=result?.preview;
+    if(seq!==state.previewSeq||revision!==state.ownerRevision||state.preview||input.value!==''||state.busy.has('create')||state.busy.has('preview')||
+       options.guard()!==true||result?.ok!==true||data?.id!==ref.id||data?.digest!==ref.digest||!validPreview(data,data?.instruction??''))return false;
+    const source=options.source==='voice-task-preview'?'voice-task-preview':undefined;
     if(source)document.dispatchEvent(new CustomEvent('flow-voice-task-preview-opening',{detail:{source}}));
     try{window.navigateFlowPage?.('tasks',true);closePreview();input.value=data.instruction;showPreview(data,data.instruction);return true;}
     finally{if(source)document.dispatchEvent(new CustomEvent('flow-voice-task-preview-opened'));}
@@ -384,10 +412,9 @@
     const onPreviewSettled=typeof options?.onPreviewSettled==='function'?options.onPreviewSettled:undefined;
     if(source)document.dispatchEvent(new CustomEvent('flow-voice-task-preview-opening',{detail:{source}}));
     try{
-      if(!state.authenticated||options.ownerRevision!==state.ownerRevision||typeof bridge()?.preview!=='function'||state.busy.has('create')){window.navigateFlowPage?.('tasks',true);message('Scheduled tasks are not available right now. Your chat draft was kept.',true);onPreviewSettled?.(false);return false;}
-      window.navigateFlowPage?.('tasks',true);
+      if(!state.authenticated||options.ownerRevision!==state.ownerRevision||typeof bridge()?.preview!=='function'||state.busy.has('create')||state.busy.has('preview')||state.busy.has('handoff')||state.preview||input.value!==''){onPreviewSettled?.(false);return false;}
       if(instruction.length>500){message('Scheduled task instructions must be 500 characters or fewer. Your original chat draft was kept.',true);onPreviewSettled?.(false);return false;}
-      input.value=instruction;input.dispatchEvent(new Event('input'));input.focus();if(input.value.trim())void preview(onPreviewSettled);else onPreviewSettled?.(false);return true;
+      window.navigateFlowPage?.('tasks',true);input.value=instruction;input.dispatchEvent(new Event('input'));input.focus();if(input.value.trim())void preview(onPreviewSettled);else onPreviewSettled?.(false);return true;
     }finally{
       if(source)document.dispatchEvent(new CustomEvent('flow-voice-task-preview-opened'));
     }
