@@ -8,11 +8,11 @@ const {scheduleIntent,scheduleText}=require('../flow-schedule-intent');
 const turn=(session,text)=>{session.h.onTranscript({role:'input',text,final:true,finished:true});};
 const tick=async()=>{for(let i=0;i<12;i++)await new Promise(resolve=>setImmediate(resolve));};
 function fixture(execute,{native=()=>true,getWorkflowTools,speak=async()=>null,ownerRevisionCurrent=()=>true,trustedHistory=[],failPersist=false,prepareFailure=false,loadHistoryFailure=false,onEvent=()=>{},verifyTerminal=(_p,_channel,value)=>value!=='Unconfirmed',refreshToken,connectHook}={}){
- const events=[],sessions=[],ipc=new Map(),runs=[],plays=[],rows=trustedHistory.slice();let owner='fixture',generation=1,audioStarts=0,lease={epoch:generation},revision=0;
+ const events=[],sessions=[],ipc=new Map(),runs=[],plays=[],rows=trustedHistory.slice();const preparedRecords=new WeakMap();let owner='fixture',generation=1,audioStarts=0,lease={epoch:generation},revision=0;
  const service=createLiveVoiceService({isOwnerRevisionCurrent:ownerRevisionCurrent,captureOwner:()=>lease,isOwnerCurrent:value=>value===lease&&!!owner,
    loadVoiceHistory:()=>loadHistoryFailure?null:rows.map(row=>({role:row.role})),
    persistHistoryEvent:(_lease,scope,e)=>{if(failPersist)throw Error('Fixture persistence failed');if(e.type!=='transcript-committed')return null;const row={id:'voice-'+createHash('sha256').update(JSON.stringify([scope.chatId,e.role,e.id])).digest('hex'),voiceCommit:scope.chatId+':'+e.role+':'+e.id,voiceTurn:scope.chatId+':'+e.turnId,role:e.role==='input'?'user':'model',text:e.text};rows.push(row);return {id:scope.conversationId,revision:++revision,row};},
-   prepareWorkflow:({lease,conversationId,voiceChatId,turnId,finalizedEventId,text,historyReceipt})=>prepareFailure?null:({identity:{ownerRevision:lease.epoch,conversationId,voiceChatId,turnId,finalizedEventId,userMessageId:historyReceipt.row.id,runId:randomUUID(),assistantMessageId:randomUUID(),requestId:randomUUID()},binding:{text,history:rows.slice(0,-1).map(r=>({role:r.role,text:r.text}))},ordinarySpeechSafe:rows.length===1}),
+   prepareWorkflow:({lease,conversationId,voiceChatId,turnId,finalizedEventId,text,historyReceipt})=>{if(prepareFailure)return null;const prepared=Object.freeze({identity:Object.freeze({ownerRevision:lease.epoch,conversationId,voiceChatId,turnId,finalizedEventId,userMessageId:historyReceipt.row.id,runId:randomUUID(),assistantMessageId:randomUUID(),requestId:randomUUID()}),binding:Object.freeze({text,history:rows.slice(0,-1).map(r=>({role:r.role,text:r.text}))}),ordinarySpeechSafe:rows.length===1});preparedRecords.set(prepared,{lease,used:false});return prepared;},
    verifyWorkflowTerminal:(prepared,channel,value)=>{if(!verifyTerminal(prepared,channel,value))return false;if(channel==='chat:done'&&typeof value==='string')rows.push({role:'model',text:value});return true;},
    runWorkflow:async ctx=>{runs.push(ctx);await execute(ctx);},shouldUseWorkflow:native,getWorkflowTools,
    workflowReviewCount:()=>0,speakWorkflow:speak,
@@ -29,7 +29,7 @@ function fixture(execute,{native=()=>true,getWorkflowTools,speak=async()=>null,o
    },
    send:(_,event)=>{events.push(event);onEvent(event);},controlStart:async()=>({ok:true}),retryDelaysMs:[0],progressSpeech:async()=>null,
  });
- return {service,events,sessions,runs,plays,audioStarts:()=>audioStarts,invoke:(name,...args)=>ipc.get('voice:'+name)(true,...args),switch:(to='other')=>{owner=to;generation++;lease={epoch:generation};}};
+ return {take(prepared){const entry=preparedRecords.get(prepared);if(!entry||entry.used||entry.lease!==lease)return null;entry.used=true;return prepared.binding;},service,events,sessions,runs,plays,audioStarts:()=>audioStarts,invoke:(name,...args)=>ipc.get('voice:'+name)(true,...args),switch:(to='other')=>{owner=to;generation++;lease={epoch:generation};}};
 }
 const conversationId='39be93b1-fd64-4ea4-a366-1f4e1b46c433';
 test('private voice start rejects missing and stale owner revision before microphone or provider session',async()=>{
@@ -272,4 +272,15 @@ test('native setup refresh and delayed connection cannot attach across retired o
   resolveRefresh('other-epoch-fixture');await tick();assert.equal(refreshResult,null);
   finishConnect();const result=await pending;assert.equal(result.ok,false);assert.ok(h.sessions[0].closed);
  }finally{if(finishConnect)finishConnect();else if(resolveRefresh)resolveRefresh(null);await h.service.end();}
+});
+
+test('actual voice service passes the original one-shot opaque host object, never a forged clone',async()=>{
+ let count=0;
+ const h=fixture(async ctx=>{
+  assert.equal(h.take({...ctx.prepared}),null);
+  const binding=h.take(ctx.prepared);assert.equal(binding?.text,'Create a PDF');assert.equal(h.take(ctx.prepared),null);
+  count++;ctx.emit('chat:done','Verified result');
+ });
+ try{await h.invoke('start',conversationId);turn(h.sessions[0],'Create a PDF');await tick();assert.equal(count,1);}
+ finally{await h.service.end();}
 });

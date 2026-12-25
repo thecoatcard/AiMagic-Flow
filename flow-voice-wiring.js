@@ -81,8 +81,11 @@ function createLiveVoiceService({
       if(!isOwnerCurrent(lease)||scope.chatId!==input.voiceChatId||scope.conversationId!==input.conversationId||row?.voiceCommit!==input.voiceChatId+':input:'+input.finalizedEventId||row.voiceTurn!==input.voiceChatId+':'+input.turnId||row.text!==input.text)throw Error('Finalized voice receipt unavailable.');
       const prepared=prepareWorkflow?.({...input,lease});
       const identity=voiceIdentity(prepared?.identity,{ownerRevision:lease.epoch,conversationId:input.conversationId,voiceChatId:input.voiceChatId,turnId:input.turnId,finalizedEventId:input.finalizedEventId,userMessageId:row.id});
-      if(!identity||!prepared.binding||!isOwnerCurrent(lease))throw Error('Protected voice preparation unavailable.');
-      const bound=Object.freeze({...prepared,identity});preparedOwners.set(bound,lease);return bound;
+      if(!identity||!prepared.binding||!Object.isFrozen(prepared)||!Object.isFrozen(prepared.identity)||!Object.isFrozen(prepared.binding)||!isOwnerCurrent(lease))throw Error('Protected voice preparation unavailable.');
+      // The host registers the original opaque object in its private WeakMap.
+      // Never clone or reconstruct the one-shot capability; the checked identity
+      // is separately copied for renderer events by the voice runtime.
+      preparedOwners.set(prepared,lease);return prepared;
     },
     shouldUseWorkflow,
     speakWorkflow,
