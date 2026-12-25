@@ -7,7 +7,7 @@ function fixture(max=1){
  return {session,lease,registry,req,switchTo:id=>{session.revoke();owner={...owner,accountId:id,installationId:'device-'+id};return session.sync();}};
 }
 test('exact run slot reserved synchronously before effects, duplicate same chat rejected, abort retains until known cleanup',()=>{
- const f=fixture(),a=f.req('pure_text'),entry=f.registry.reserve(a);assert.ok(entry);assert.equal(f.registry.reserve({...a,requestId:randomUUID()}),null);assert.equal(f.registry.reserve(f.req('pure_text')),null);
+ const f=fixture(),a=f.req('pure_text');assert.equal(f.registry.reserve({...a,userMessageId:[a.userMessageId]}),null);const entry=f.registry.reserve(a);assert.ok(entry);assert.equal(f.registry.reserve({...a,requestId:randomUUID()}),null);assert.equal(f.registry.reserve(f.req('pure_text')),null);
  assert.equal(f.registry.cancel({...entry.identity,requestId:randomUUID()},f.lease),false);assert.equal(f.registry.cancel(entry.identity,f.lease),true);assert.ok(a.controller.signal.aborted);assert.equal(f.registry.reserve(f.req('pure_text')),null);
  assert.equal(f.registry.release({...entry}),false);assert.equal(f.registry.release(entry),true);assert.ok(f.registry.reserve(f.req('exclusive')));
 });

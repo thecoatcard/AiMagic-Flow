@@ -41,7 +41,7 @@ function acceptChatPacket(channel,packet){
 }
 const onChat=(channel,callback)=>on(channel,packet=>{if(acceptChatPacket(channel,packet))callback(packet.value,packet);});
 const stopChat=target=>{
- if(!target||typeof target!=='object'||target.ownerRevision!==privateRevision||!Number.isSafeInteger(target.ownerRevision)||!uuid.test(target.requestId??''))return false;
+ if(!target||typeof target!=='object'||target.ownerRevision!==privateRevision||!Number.isSafeInteger(target.ownerRevision)||typeof target.requestId!=='string'||!uuid.test(target.requestId))return false;
  const r=trackedChatRequests.get(target.requestId);
  // Voice workflow identity originates in a separate trusted event; the host
  // independently verifies exact owner/run before cancelling either source.
@@ -51,7 +51,7 @@ const stopChat=target=>{
 };
 function startTrackedChat(req,identity){
  if(!req||!identity||identity.ownerRevision!==privateRevision||req.ownerRevision!==privateRevision||trackedChatRequests.size||
-    !['chatId','runId','assistantMessageId','userMessageId'].every(k=>uuid.test(identity[k]??'')))return null;
+    !['chatId','runId','assistantMessageId','userMessageId'].every(k=>typeof identity[k]==='string'&&uuid.test(identity[k])))return null;
  const requestId=globalThis.crypto?.randomUUID?.();if(!uuid.test(requestId??''))return null;
  const bound=Object.freeze({ownerRevision:identity.ownerRevision,chatId:identity.chatId,runId:identity.runId,requestId,assistantMessageId:identity.assistantMessageId,userMessageId:identity.userMessageId});
  trackedChatRequests.set(requestId,{identity:bound,seq:0});

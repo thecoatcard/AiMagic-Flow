@@ -131,11 +131,12 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
     if(attemptRecord&&streamCount>1&&attemptRecord.exclusive){attemptRecord.exclusive=false;vault.put('workflow-output',recordKey,attemptRecord);}
     // Only a host-classified simple, first-turn, tool-free request uses bound
     // recovery. The specialized pipelines retain their scoped tool controls.
-    const authorizedFetch=(url,init)=>{if(!ctx.isCurrent()||!current())throw abortError();return (params.fetchImpl||globalThis.fetch)(url,init);};
-    if(!(kind==='model'||routeProof)||params.toolProfile||params.tools?.length||params.files?.length||params.images?.length||params.responseFormat||attemptRecord)return stream({...params,idempotencyKey:params.idempotencyKey||require('node:crypto').randomUUID(),noAmbiguousRetry:true,fetchImpl:authorizedFetch});
+    const streamIsCurrent=()=>ctx.isCurrent()&&current()&&(typeof params.isCurrent!=='function'||params.isCurrent()===true);
+    const authorizedFetch=(url,init)=>{if(!streamIsCurrent())throw abortError();return (params.fetchImpl||globalThis.fetch)(url,init);};
+    if(!(kind==='model'||routeProof)||params.toolProfile||params.tools?.length||params.files?.length||params.images?.length||params.responseFormat||attemptRecord)return stream({...params,isCurrent:streamIsCurrent,idempotencyKey:params.idempotencyKey||require('node:crypto').randomUUID(),noAmbiguousRetry:true,fetchImpl:authorizedFetch});
     attemptRecord={version:1,runId,attemptId:ctx.attemptId,installationId:lease.installationId,exclusive:streamCount===1,frames:[]};
     const save=()=>{if(!current()||!ctx.isCurrent())throw abortError();vault.put('workflow-output',recordKey,attemptRecord);return true;};
-    try{return await stream({...params,fetchImpl:authorizedFetch,idempotencyKey:ctx.idempotencyKey,recovery:{
+    try{return await stream({...params,isCurrent:streamIsCurrent,fetchImpl:authorizedFetch,idempotencyKey:ctx.idempotencyKey,recovery:{
      version:1,isCurrent:()=>ctx.isCurrent()&&current(),
      onPrepared:async metadata=>{attemptRecord={...attemptRecord,...metadata};if(!save())return false;return ctx.recordAttemptMetadata({payloadDigest:metadata.payloadDigest});},
      onFrame:async frame=>{if(attemptRecord.requestId&&attemptRecord.requestId!==frame.requestId)return false;attemptRecord.requestId=frame.requestId;attemptRecord.frames.push(frame);if(!save())return false;return ctx.recordAttemptMetadata({payloadDigest:attemptRecord.payloadDigest,requestId:frame.requestId});},

@@ -48,7 +48,7 @@ const composerDraftCache = new Map(); // conversationId -> { owner, text, attach
 let unsentAttachmentMeta = [];
 let voiceTaskPreviewNav = false;
 const supportsConcurrentRuns = () => false; // Single-run renderer buffers (chatStreamEl/Buffer/Sources/Activity) are not yet keyed by requestId.
-const MAX_CONCURRENT_CHATS = 2;
+const MAX_CONCURRENT_CHATS = 1;
 function syncPendingChatPointer() {
   pendingChat = (activeConversationId && pendingChats.get(activeConversationId)) || pendingChats.values().next().value || null;
 }

@@ -1438,7 +1438,8 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
     if(!runCurrent())throw Object.assign(Error('Private session changed.'),{name:'AbortError'});
     const ticket=skillReceipts.prepare(params.systemInstruction);
     const result=await telemetry.measureStream(host?.stream||streamFlowChat,{...params,onAdmissionWaiting:waiting=>send('chat:activity',{message:waiting?'Waiting for available AI capacity':null,admissionWait:true})});
-    if(ticket&&host?.runId&&host?.attemptId&&result?.requestId&&result.state==='SUCCEEDED'&&!result.recovered&&!result.aborted&&!params.signal?.aborted&&runCurrent())
+    const proof=result?.verifiedCompletion;
+    if(ticket&&host?.runId&&host?.attemptId&&proof?.version===1&&proof.state==='SUCCEEDED'&&proof.requestId===result.requestId&&typeof proof.idempotencyKey==='string'&&proof.idempotencyKey===result.idempotencyKey&&Number.isSafeInteger(proof.eventCount)&&proof.eventCount>1&&!result.recovered&&!result.aborted&&!params.signal?.aborted&&runCurrent())
       skillReceipts.observe(ticket,{runId:host.runId,attemptId:host.attemptId,requestId:result.requestId,mode:skillMode,stage:'execution',state:'completed'});
     return result;
   };
