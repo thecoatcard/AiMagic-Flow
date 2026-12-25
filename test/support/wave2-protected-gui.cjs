@@ -24,13 +24,18 @@ function installProtectedGui({ipcMain,win,profile=process.argv[2],useHost=()=>fa
   ipcMain.removeHandler('auth:session-status');ipcMain.handle('auth:session-status',status);
   for(const [channel,fn] of Object.entries({'approval:pending':()=>({ok:true,items:[]}),'tasks:list':()=>({ok:true,items:[]}),'chat:generate-title':()=>null,'voice:end':()=>({ok:true})}))try{ipcMain.handle(channel,fn);}catch(error){if(!String(error.message).includes('second handler'))throw error;}
   const activeRuns=new Map(),hostRuns=new Map();
+  const recoveryRegistry=require('../../flow-run-registry').createRunRegistry({session:owner,max:1});
+  const reserveArtifactRecovery=(lease,ids,requestId,controller)=>activeRuns.size?null:recoveryRegistry.reserve({lease,chatId:ids.chatId,runId:ids.runId,userMessageId:ids.userMessageId,assistantMessageId:ids.assistantMessageId,requestId,controller});
+  // Existing GUI fixtures do not have new G1 artifact checkpoints. They can
+  // still recover their actual existing protected host receipts only.
+  const artifactResumeHost={card:async()=>null,pending:()=>null};
   // Selected recovery fixtures use the actual host coordinator, with only the
   // provider runtime replaced by the deterministic events in the test.
   const protectedHostWorkflow=require('../../flow-host-workflow').createHostWorkflow({session:owner,historyStore,privateWorkflows,requirePrepared:true,verifyArtifact:async()=>null,stream:async()=>{throw Error('No network fixture expected');},lookupStatus:async()=>null,recoverText:async()=>null,
     runRuntime:async(_request,host)=>{const r=hostRuns.get(host.runId);assert.ok(r);await new Promise(resolve=>{r.push=(ch,v)=>{if(!host.guard())return resolve();host.emit(ch,v);if(ch==='chat:done'||ch==='chat:error')resolve();};for(const [ch,value]of r.queue)r.push(ch,value);r.queue=[];host.signal?.addEventListener('abort',resolve,{once:true});});}});
   const readPartial=(r)=>protectedHostWorkflow.readPartial?.({lease:r.lease,chatId:r.req.conversationId,runId:r.req.historyRunId,userMessageId:r.req.historyUserMessageId,assistantMessageId:r.req.historyAssistantMessageId})??null;
   const main=fs.readFileSync(path.resolve(__dirname,'../../main.js'),'utf8');
-  vm.runInNewContext(main.slice(main.indexOf('  const historyCall='),main.indexOf('  const privateArtifactCall=')),{ipcMain,fromMainWindow,engineOwnerSession:owner,historyStore,preparedChat,activeRuns,sessionGuard:{current:()=>owner.revision()},abortRun:()=>{},artifactStoreFor:()=>({card:()=>null}),hasActiveRun:()=>activeRuns.size>0,protectedHostWorkflow,chatTitles:require('../../chat-title'),require:name=>{assert.equal(name,'crypto');return require('node:crypto');}});
+  vm.runInNewContext(main.slice(main.indexOf('  const historyCall='),main.indexOf('  const privateArtifactCall=')),{ipcMain,fromMainWindow,engineOwnerSession:owner,historyStore,preparedChat,activeRuns,sessionGuard:{current:()=>owner.revision()},abortRun:()=>{},artifactStoreFor:()=>({card:()=>null}),artifactResumeHost,reserveArtifactRecovery,protectedRuns:recoveryRegistry,AbortController,AbortSignal,hasActiveRun:()=>activeRuns.size>0,protectedHostWorkflow,chatTitles:require('../../chat-title'),require:name=>{assert.ok(['crypto','node:crypto'].includes(name));return require('node:crypto');}});
   function wireEvent(r,channel,value){const packet={ownerRevision:r.lease.epoch,chatId:r.req.conversationId,runId:r.req.historyRunId,requestId:r.req.requestId,assistantMessageId:r.req.historyAssistantMessageId,userMessageId:r.req.historyUserMessageId,seq:++r.seq,channel,value};
     win.webContents.send(channel,channel==='approval:event'?{...value,requestId:r.req.requestId,runEnvelope:packet}:packet);}
   function accept(e,wire){
