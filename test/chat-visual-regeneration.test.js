@@ -23,7 +23,7 @@ test('real gateway payload for one repair has no history, tools, attachments or 
  const result=await runVisualRegeneration({plan:plan(),stream,auth});assert.equal(result.text,good);assert.equal(calls,1);assert.match(payload.input.systemInstruction,/VISUAL REGENERATION ONLY/);assert.match(payload.input.systemInstruction,/Do not invent missing factual data/);assert.equal(payload.input.functionDeclarations,undefined);assert.equal(payload.input.tools?.length||0,0);assert.equal(payload.input.history?.length||0,0);assert.equal(payload.input.images?.length||0,0);assert.equal(payload.input.files?.length||0,0);assert.match(JSON.stringify(payload.input),/Original label/);
  assert.equal((await runVisualRegeneration({plan:plan(),auth,stream:async()=>({text:fence('widget','<script>bad</script>')})})).text,UNRECOVERED);
  const ctl=new AbortController();ctl.abort();assert.equal((await runVisualRegeneration({plan:plan(),stream,auth,signal:ctl.signal})).aborted,true);assert.equal(calls,1);
- const main=require('node:fs').readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8');assert.match(main,/if\(visualRepair!==undefined\)[\s\S]*?quick\|\|hasActiveRun\(\{owner,generation\}\)\|\|quickAsk\?\.getState\(\)\|\|liveVoiceService\?\.audioBusy\(\)[\s\S]*?runVisualRegeneration\(/);
+ const main=require('node:fs').readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8');assert.match(main,/if\(visualRepair!==undefined\)[\s\S]*?quick\|\|hasActiveRun\(\{owner,generation,exceptRequestId:requestId\}\)\|\|quickAsk\?\.getState\(\)\|\|liveVoiceService\?\.audioBusy\(\)[\s\S]*?runVisualRegeneration\(/);
 });
 
 const qaPrompt='Draw a flowchart with four boxes Start \u2192 Validate \u2192 Ship \u2192 Done. Show it inline and provide a downloadable SVG.';
@@ -111,4 +111,14 @@ test('one completed reply repair replaces only the first failed SVG and preserve
  const stale=await repairCompletedVisual({answer,request,auth:{},scopeCurrent:()=>active,stream:async()=>{active=false;return {text:good}}});
  assert.equal(stale.recovered,false);assert.equal(stale.text,answer);
  const rejected=await repairCompletedVisual({answer,request,auth:{},stream:async()=>({text:'Could not repair'})});assert.equal(rejected.text,answer);
+});
+
+test('actual shared active-run fence excludes only the exact own visual-repair reservation, never a different request',()=>{
+ const main=require('node:fs').readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8');
+ const from=main.indexOf('function hasActiveRun('),to=main.indexOf('function activeRunList()',from),entries=[{identity:{requestId:'own'},generation:3,owner:'A',source:'repair'}],activeRuns=new Map();
+ const has=Function('protectedRuns','activeRuns',main.slice(from,to)+'\nreturn hasActiveRun;')({entries:()=>entries},activeRuns);
+ assert.equal(has({owner:'A',generation:3,exceptRequestId:'own'}),false);
+ entries.push({identity:{requestId:'other'},generation:3,owner:'A',source:'chat'});assert.equal(has({owner:'A',generation:3,exceptRequestId:'own'}),true);entries.pop();
+ activeRuns.set('legacy-other',{owner:'A',generation:3,source:'chat'});assert.equal(has({owner:'A',generation:3,exceptRequestId:'own'}),true);activeRuns.delete('legacy-other');
+ activeRuns.set('own',{owner:'A',generation:3,source:'repair'});assert.equal(has({owner:'A',generation:3,exceptRequestId:'own'}),false);assert.equal(has({owner:'A',generation:3,exceptRequestId:'different'}),true);
 });
