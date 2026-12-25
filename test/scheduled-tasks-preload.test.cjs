@@ -32,6 +32,7 @@ if(!process.versions.electron){
       getSession:()=>mockSession,isCurrent:g=>g===1,getOwnerLease:()=>lease,isOwnerCurrent:l=>l===lease,isDeviceEnabled:()=>true,getWindow:()=>trusted,confirmReminder:async()=>true,
       fetchImpl:async(url,req)=>{calls.push({url,req});return {ok:true,status:200,json:async()=>url.endsWith('/preview')?{ok:true,preview:{id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),instruction:JSON.parse(req.body).instruction,timezone:JSON.parse(req.body).timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'device',app:'device',operation:'review_reminder'}}}:url.endsWith('/device/claim')?{ok:true,claim:{task:{id:'t1',scope:{kind:'device',app:'device',operation:'review_reminder'},instruction:'Review report'},run:{id:'r1',taskId:'t1'},leaseToken:'private-lease',expiresAt:new Date(Date.now()+20000).toISOString()}}:{ok:true,items:[]}};}
     });
+    ipcMain.handle('owner:revision',e=>e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame?lease.epoch:null);
     tasks.register(ipcMain);
     const page=path.join(profile,'fixture.html');fs.writeFileSync(page,'<!doctype html><title>IPC test fixture</title>');
     await Promise.all([win.loadFile(page),other.loadFile(page)]);
