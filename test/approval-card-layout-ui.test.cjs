@@ -60,11 +60,11 @@ if(!process.versions.electron){
   await run("document.getElementById('aiMagic-chat-input').value='Review fixture action';chatSend()");
   const deadline=Date.now()+5000;while(!requests.length){assert.ok(Date.now()<deadline);await delay(15);}
   const req=requests[0].requestId;
-  w.webContents.send('approval:event',{...payload,id:'chat-card',requestId:req});
+  protectedGui.send(req,'approval:event',{...payload,id:'chat-card'});
   await check('chat','[data-approval-id="chat-card"]');
   await run("document.querySelector('[data-approval-id=chat-card] .aiMagic-approval-actions button:last-child').click()");
   await delay(30);assert.deepEqual(calls[0],{id:'chat-card',decision:'declined',trust:false});
-  w.webContents.send('approval:event',{type:'resolved',id:'chat-card',decision:'declined',requestId:req});
+  protectedGui.send(req,'approval:event',{type:'resolved',id:'chat-card',decision:'declined'});
   await wait("!document.querySelector('[data-approval-id=chat-card]')");
   // Switching chats must not implicitly stop an active request. Supply the
   // original request's actual terminal event before testing Live Voice.

@@ -83,8 +83,10 @@ test('main and preload deliver scoped metrics before terminal chat event',()=>{
   assert.match(main,/if \(!controller\.signal\.aborted && !response\.aborted\) telemetry\.publishMetrics\(\);\s*if \(\(controller\.signal\.aborted \|\| response\.aborted\) && potentialWrite\)[\s\S]*?else \{\s*if\(voice&&!controller\.signal\.aborted&&!response\.aborted\)voice\.setSpeechAllowed\?\.\([^\n]*\);\s*send\('chat:done'/);
   assert.match(preload,/onToolActivity: \(cb\) => onChat\('chat:tool-activity', cb\)/);
   assert.match(preload,/onChatMetrics: \(cb\) => onChat\('chat:metrics', cb\)/);
-  assert.match(preload,/const isTrackedChatRequestId = \(id\) => !!id && id === chatRequestId;/);
-  assert.match(preload,/const onChat = \(channel, callback\) => on\(channel, packet => \{\s*if \(!packet \|\| !isTrackedChatRequestId\(packet\.requestId\)\) return;[\s\S]*?if \(channel === 'chat:done' \|\| channel === 'chat:error'\) chatRequestId = null;\s*callback\(packet\.value\);/);
+  assert.match(preload,/const trackedChatRequests=new Map/);
+  assert.match(preload,/sameChatIdentity\(r.identity,packet\)/);
+  assert.match(preload,/packet.seq!==r.seq\+1/);
+  assert.match(preload,/if\(channel==='chat:done'\|\|channel==='chat:error'\)trackedChatRequests.delete/);
 });
 
 test('skill receipt is emitted once per request only when report invoked; no tool time',()=>{

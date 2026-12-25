@@ -17,7 +17,7 @@ test('actual main private chat/title/read-aloud IPC rejects missing or stale own
    assert.equal(handlers['chat:generate-title'](trusted,'private A text',revision),null);
    assert.equal(handlers['chat:read-aloud'](trusted,{id:'A',text:'private A text',ownerRevision:revision}),false);
  }
- assert.ok(calls.every(([kind])=>kind==='chat:error'));
+ assert.ok(calls.every(([kind])=>kind==='chat:rejected'));
  calls.length=0;
  handlers['chat:start']({}, {requestId:'wrong-frame',ownerRevision:a.epoch,preparedId:prepare(a,'wrong-frame')});
  handlers['chat:start'](trusted,{requestId:'valid-A',ownerRevision:a.epoch,preparedId:prepare(a,'valid-A')});
@@ -29,11 +29,11 @@ test('actual main private chat/title/read-aloud IPC rejects missing or stale own
  assert.equal(handlers['chat:read-aloud'](trusted,{id:'A',text:'old answer',ownerRevision:a.epoch}),false);
  handlers['chat:start'](trusted,{requestId:'valid-B',ownerRevision:b.epoch,preparedId:prepare(b,'valid-B')});
  handlers['chat:generate-title'](trusted,'B title',b.epoch);handlers['chat:read-aloud'](trusted,{id:'B',text:'B response',ownerRevision:b.epoch});
- assert.deepEqual(calls,[['chat','valid-A'],['chat:error','stale-A'],['chat:error','wrong-owner-token'],['chat','valid-B'],['title','B title'],['audio','B response']]);
+ assert.deepEqual(calls,[['chat','valid-A'],['chat:rejected','stale-A'],['chat:rejected','wrong-owner-token'],['chat','valid-B'],['title','B title'],['audio','B response']]);
  identity={...identity,accountId:'A'};const a2=session.sync();
  handlers['chat:start'](trusted,{requestId:'stale-A-again',ownerRevision:a.epoch,preparedId:stale});
  handlers['chat:start'](trusted,{requestId:'old-epoch-token',ownerRevision:a2.epoch,preparedId:stale});
- assert.equal(calls.at(-1)[0],'chat:error');assert.notEqual(a2.epoch,a.epoch);
+ assert.equal(calls.at(-1)[0],'chat:rejected');assert.notEqual(a2.epoch,a.epoch);
 });
 
 test('private clipboard IPC only forwards currently verified owner copy; no renderer permission fallback',async()=>{

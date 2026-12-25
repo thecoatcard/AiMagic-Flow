@@ -56,7 +56,7 @@ if(!process.versions.electron){
   assert.equal(requests.length,1);assert.equal(stops,0);
   assert.equal(await run("document.getElementById('aiMagic-chat-send-btn').disabled"),true);
   send(first.requestId,'chat:chunk',' BACKGROUND');
-  win.webContents.send('approval:event',{type:'request',requestId:first.requestId,id:'review1',chatId:origin,callId:'c1',kind:'composio',title:'Review fixture',app:'gmail',account:'first@example.invalid',operation:'GMAIL_SEND_EMAIL',details:{risk:'write',fields:[]}});
+  protectedGui.send(first.requestId,'approval:event',{type:'request',id:'review1',chatId:origin,callId:'c1',kind:'composio',title:'Review fixture',app:'gmail',account:'first@example.invalid',operation:'GMAIL_SEND_EMAIL',details:{risk:'write',fields:[]}});
   await delay(750);
   assert.equal(await run("document.querySelector('#aiMagic-chat-messages .aiMagic-approval-card')===null"),true);
   const stored=JSON.stringify(protectedGui.read(origin));const partial=protectedGui.readPartial(protectedGui.activeRuns.get(first.requestId));assert.ok(partial?.text.includes('FIRST PARTIAL')&&partial.text.includes('BACKGROUND')&&stored.includes('"attachmentCount":1'));assert.ok(!(await run('JSON.stringify(localStorage)')).includes('FIRST PARTIAL'));
@@ -69,7 +69,7 @@ if(!process.versions.electron){
 
   await run("startNewChat()");await say('Preserve my draft');
   send(first.requestId,'chat:tool-activity',{id:'tool1',phase:'finish',label:'Reading fixture',status:'done',durationMs:1200});
-  win.webContents.send('approval:event',{type:'resolved',requestId:first.requestId,id:'review1',decision:'declined'});
+  protectedGui.send(first.requestId,'approval:event',{type:'resolved',id:'review1',decision:'declined'});
   send(first.requestId,'chat:done','FIRST FINISHED');
   await wait("!chatStreaming&&document.getElementById('aiMagic-chat-input').value==='Preserve my draft'");
   assert.equal(await run("document.getElementById('aiMagic-chat-messages').textContent.includes('FIRST FINISHED')"),false);
@@ -83,7 +83,7 @@ if(!process.versions.electron){
   await run("startNewChat()");await say('Background cancellation fixture');const cancelled=await request(2);
   send(cancelled.requestId,'chat:chunk','STOP PARTIAL');await wait("chatStreamEl?.textContent.includes('STOP PARTIAL')");
   await run("startNewChat()");await say('Keep this other draft');
-  await run("document.getElementById('background-chat-stop').click()");await delay(25);assert.equal(stops,1);assert.equal(stopTargets.at(-1),cancelled.requestId);
+  await run("document.getElementById('background-chat-stop').click()");await delay(25);assert.equal(stops,1);assert.deepEqual(stopTargets.at(-1),{ownerRevision:protectedGui.owner.revision(),chatId:cancelled.conversationId,runId:cancelled.historyRunId,requestId:cancelled.requestId,assistantMessageId:cancelled.historyAssistantMessageId,userMessageId:cancelled.historyUserMessageId});
   await wait("!chatStreaming&&document.getElementById('aiMagic-chat-input').value==='Keep this other draft'");
   await run("openConversation("+JSON.stringify(cancelled.conversationId)+")");
   await wait("document.getElementById('aiMagic-chat-messages').textContent.includes('STOP PARTIAL')&&document.getElementById('aiMagic-chat-messages').textContent.includes('outcome unconfirmed')");
@@ -189,8 +189,8 @@ if(!process.versions.electron){
   // Repeat the sequence across a real account change before the old terminal.
   await run("startNewChat()");const oldAccIdx=requests.length+1;await say('Old account running');old=await request(oldAccIdx);
   send(old.requestId,'chat:chunk','OLD ACCOUNT PARTIAL');await wait("chatStreamEl?.textContent.includes('OLD ACCOUNT PARTIAL')");
-  account={...account,email:'first@example.invalid',user:{accountId:'fixture-first'},privateStorageRevision:(account.privateStorageRevision??0)+1};win.webContents.send('auth:session-changed',protectedGui.status());await wait("acctSession?.email==='first@example.invalid'&&!chatStreaming");
-  await delay(25);assert.equal(stopTargets.at(-1).requestId,old.requestId);
+  const stopCountBeforeOwnerSwitch=stops,retiredLease=protectedGui.activeRuns.get(old.requestId).lease;account={...account,email:'first@example.invalid',user:{accountId:'fixture-first'},privateStorageRevision:(account.privateStorageRevision??0)+1};win.webContents.send('auth:session-changed',protectedGui.status());await wait("acctSession?.email==='first@example.invalid'&&!chatStreaming");
+  await delay(25);assert.equal(stops,stopCountBeforeOwnerSwitch,'stale renderer Stop must not cross owner revision');assert.equal(retiredLease.signal.aborted,true);
   const newAccIdx=requests.length+1;await say('Current account run');const nextAcc=await request(newAccIdx);
   send(old.requestId,'chat:chunk','STALE ACCOUNT PRIVATE');send(old.requestId,'chat:file',{id:'other-owner',name:'STALE OWNER FILE',format:'pdf'});send(old.requestId,'chat:done','STALE OWNER DONE');
   send(nextAcc.requestId,'chat:chunk','CURRENT ACCOUNT');await wait("chatStreaming&&chatStreamBuffer==='CURRENT ACCOUNT'");

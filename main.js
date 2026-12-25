@@ -111,12 +111,17 @@ let toastHideTimer = null;
 let windowOpacity = 1;
 let toastOpacity = 1;
 let typingProc = null;
-const MAX_CONCURRENT_CHATS = 2;
+const MAX_CONCURRENT_CHATS = 1; // Cross-chat execution stays disabled until the separate host/renderer/quota gate.
 const activeRuns = new Map(); // requestId -> { controller, conversationId, owner, generation, source, startedAt, potentialWrite }
 let flowEngine = null;
 
-function hasActiveRun({ owner, generation, source } = {}) {
-  for (const entry of activeRuns.values()) {
+function hasActiveRun({ owner, generation, source, exceptRequestId } = {}) {
+  for(const entry of protectedRuns.entries()){
+    if(entry.identity.requestId===exceptRequestId||generation!==undefined&&entry.generation!==generation||owner!==undefined&&entry.owner!==owner||source!==undefined&&entry.source!==source)continue;
+    return true;
+  }
+  for (const [id,entry] of activeRuns) {
+    if(id===exceptRequestId)continue;
     if (generation !== undefined && entry.generation !== generation) continue;
     if (owner !== undefined && entry.owner !== owner) continue;
     if (source !== undefined && entry.source !== source) continue;
@@ -125,34 +130,22 @@ function hasActiveRun({ owner, generation, source } = {}) {
   return false;
 }
 function activeRunList() {
-  const owner = approvalAccount();
-  const generation = sessionGuard.current();
-  if (!hasGatewayAuth() || signingOut || !owner) return [];
-  const runs = [];
-  for (const [id, entry] of activeRuns) {
-    if (entry.generation !== generation || entry.owner !== owner) continue;
-    runs.push({
-      requestId: id,
-      conversationId: entry.conversationId || null,
-      source: entry.source,
-      potentialWrite: entry.potentialWrite === true,
-      startedAt: entry.startedAt,
-    });
-  }
-  return runs;
+  const lease=engineOwnerSession.capture();
+  if(!engineOwnerSession.isCurrent(lease)||signingOut)return [];
+  return protectedRuns.entries().filter(e=>e.lease===lease).map(e=>({
+    ...e.identity,conversationId:e.identity.chatId,source:e.source,potentialWrite:e.potentialWrite===true||activeRuns.get(e.identity.requestId)?.potentialWrite===true,startedAt:e.startedAt,cancelling:e.cancelling
+  }));
 }
 function abortRun(runKey) {
-  const entry = activeRuns.get(runKey);
-  if (!entry) return false;
-  activeRuns.delete(runKey);
-  entry.controller.abort();
-  return true;
+  const e=protectedRuns.get(runKey);
+  if(e)return protectedRuns.cancel(e.identity,e.lease);
+  // Only independent native/runtime shutdown callers may use a legacy entry.
+  const entry=activeRuns.get(runKey);if(!entry)return false;
+  entry.controller.abort();return true;
 }
 function abortAllRuns() {
-  for (const [id, entry] of activeRuns) {
-    activeRuns.delete(id);
-    entry.controller.abort();
-  }
+  protectedRuns.abortAll();
+  for(const entry of activeRuns.values())entry.controller.abort();
 }
 
 const DEFAULT_SHORTCUTS = {
@@ -193,6 +186,7 @@ function acceptEngineIdentity(session){
 const engineOwnerSession = createOwnerSession({
   identity:()=>hasGatewayAuth()&&isSecureStorageAvailable()&&verifiedEngineIdentity&&verifiedEngineIdentity.issuer===gatewayAuth.baseUrl&&verifiedEngineIdentity.accountId===gatewayAuth.user?.accountId&&verifiedEngineIdentity.installationId===gatewayAuth.installationId?verifiedEngineIdentity:null,
 });
+const protectedRuns=require('./flow-run-registry').createRunRegistry({session:engineOwnerSession,max:MAX_CONCURRENT_CHATS});
 const engineOwnerStore = require('./flow-owner-store').createOwnerStore({
   root:path.join(app.getPath('userData'),'private-engine-v1'),session:engineOwnerSession,crypto:safeStorage,
 });
@@ -508,7 +502,7 @@ function sendApprovalEvent(event) {
     sendWindowMessage('voice:approval',voiceId?{...event,chatId:voiceId}:event);
     liveVoiceService.refresh();
   } else {
-    sendWindowMessage('approval:event', { ...event, requestId: chatRequestIds.get(event.chatId) });
+    const entry=protectedRuns.get(chatRequestIds.get(event.chatId));const packet=entry&&protectedRuns.packet(entry,'approval:event',event);if(packet)sendWindowMessage('approval:event',{...event,requestId:entry.identity.requestId,runEnvelope:packet});
   }
 }
 // Verified reads retain preapproval; local routine-write consent is not an
@@ -1377,20 +1371,31 @@ const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
   startPublicRun:({lease,chatId,runId,request,signal,abort,voice})=>{
     engineOwnerSession.requireCurrent(lease);const generation=sessionGuard.current();
     const voiceCurrent=voice?.publicScope===true&&voice.lease===lease&&voice.identity?.runId===runId&&voice.identity?.conversationId===chatId&&voice.active?.()===true;
-    if(signingOut||hasActiveRun({generation})||quickAsk?.getState()||voice&&!voiceCurrent||!voice&&liveVoiceService?.audioBusy()||typeof abort!=='function')return null;
+    if(signingOut||hasActiveRun({generation,exceptRequestId:request.requestId})||quickAsk?.getState()||voice&&!voiceCurrent||!voice&&liveVoiceService?.audioBusy()||typeof abort!=='function')return null;
     const requestId=request.requestId||runId,entry={controller:{signal,abort},conversationId:chatId,owner:approvalAccount(),generation,source:voice?'voice':'chat',startedAt:Date.now(),potentialWrite:false};
     activeRuns.set(requestId,entry);return ()=>{if(activeRuns.get(requestId)===entry)activeRuns.delete(requestId);};
   },
 });
 async function startChat(req,quick=null,voice=null,bindingDigest=null){
-  if(quick)return startChatRuntime(req,quick,voice);
+  if(quick){if(protectedRuns.entries().length){quick.emit('chat:error','Finish the active chat first.');return;}return startChatRuntime(req,quick,voice);}
   const lease=voice?.lease??engineOwnerSession.capture(),controller=voice?.controller||new AbortController();
-  const emit=(channel,value)=>{if(!engineOwnerSession.isCurrent(lease)||historyStore.isTombstoned(lease,req.historyRunId,req.conversationId))return;if(voice){const terminal=channel==='chat:done'||channel==='chat:error';if(voice.active()||terminal&&voice.deliver?.()===true)voice.emit(channel,value);}else sendWindowMessage(channel,{requestId:req.requestId,value});};
+  const exact={ownerRevision:lease?.epoch,chatId:req.conversationId,runId:req.historyRunId,requestId:req.requestId,userMessageId:req.historyUserMessageId,assistantMessageId:req.historyAssistantMessageId};
+  let reservation;
+  const reject=message=>{if(!engineOwnerSession.isCurrent(lease))return;if(voice)return;sendWindowMessage('chat:rejected',{...exact,message});};
+  const emit=(channel,value)=>{if(!reservation||!engineOwnerSession.isCurrent(lease)||historyStore.isTombstoned(lease,req.historyRunId,req.conversationId))return;
+    if(voice){const terminal=channel==='chat:done'||channel==='chat:error';if(voice.active()||terminal&&voice.deliver?.()===true)voice.emit(channel,value);}
+    else{const packet=protectedRuns.packet(reservation,channel,value);if(packet)sendWindowMessage(channel,packet);}
+  };
   try{
     const row=historyStore.input(lease,req.conversationId,req.historyUserMessageId,req.historyRunId,req.historyAssistantMessageId);
     if(!bindingDigest||!row||row.text!==req.prompt||row.attachmentCount!==(Array.isArray(req.attachments)?Math.min(req.attachments.length,4):undefined)||Boolean(row.visualRepair)!==Boolean(req.visualRepair))throw Error('Protected request mismatch.');
+    if(quickAsk?.getState()||!voice&&liveVoiceService?.audioBusy()){reject('Another activity is still working. No request was started.');return;}
+    reservation=protectedRuns.reserve({lease,chatId:exact.chatId,runId:exact.runId,requestId:exact.requestId,userMessageId:exact.userMessageId,assistantMessageId:exact.assistantMessageId,controller,source:voice?'voice':req.visualRepair?'repair':'chat',admissionClass:'exclusive',settleOnly:voice&&controller.signal.aborted===true});
+    if(!reservation){reject('Another request is still working. No request was started.');return;}
+    reservation.owner=lease.accountId;reservation.generation=sessionGuard.current();reservation.conversationId=exact.chatId;
     await protectedHostWorkflow({lease,chatId:req.conversationId,runId:req.historyRunId,userMessageId:req.historyUserMessageId,assistantMessageId:req.historyAssistantMessageId,request:req,prompt:row.text,signal:controller.signal,emit,preparedDigest:bindingDigest,pureModel:!req.imageData&&!req.attachments&&!req.visualRepair&&isBareChatGreeting({text:row.text}),voice,abort:()=>controller.abort()});
-  }catch{emit('chat:error',{message:'Protected request or its result could not be verified. No automatic retry was attempted.',retrySafe:false});}
+  }catch{if(reservation)emit('chat:error',{message:'Protected request or its result could not be verified. No automatic retry was attempted.',retrySafe:false});else reject('Protected request could not be verified. No request was started.');}
+  finally{if(reservation)protectedRuns.release(reservation);}
 }
 async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSystemInstruction, history, imageData, attachments, requestId, conversationId, visualRepair, artifactResumeOnly }, quick = null, voice = null, host = null) {
   chatTitleGenerator.cancel();
@@ -1421,7 +1426,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
   // compete with another active chat, Quick Ask or Live Voice request.
   const owner = approvalAccount();
   if(visualRepair!==undefined){
-    if(quick||hasActiveRun({owner,generation})||quickAsk?.getState()||liveVoiceService?.audioBusy()){
+    if(quick||hasActiveRun({owner,generation,exceptRequestId:requestId})||quickAsk?.getState()||liveVoiceService?.audioBusy()){
       send('chat:error',{message:'Finish the current request before regenerating a visual.',retrySafe:false});eventBatcher?.close();return;
     }
     const plan=prepareVisualRegeneration(visualRepair);
@@ -1446,9 +1451,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
     for (const [existingId, entry] of activeRuns) {
       if (entry.generation !== generation || entry.owner !== owner) continue;
       if (convId && entry.conversationId === convId) {
-        if(voice){send('chat:error',{message:'Another request is still working in this conversation.',retrySafe:false});eventBatcher?.close();return;}
-        activeRuns.delete(existingId);
-        entry.controller.abort();
+        send('chat:error',{message:'Another request is still working in this conversation.',retrySafe:false});eventBatcher?.close();return;
       }
     }
     // Enforce advertised concurrency limit across independent conversations.
@@ -2498,34 +2501,20 @@ app.whenReady().then(() => {
   ipcMain.on('chat:start', (e, req) => {
     if (!fromMainWindow(e) || !req || typeof req !== 'object' || Array.isArray(req)) return;
     if(!engineOwnerSession.matchesRevision(req.ownerRevision)){
-      if(typeof req.requestId==='string'&&req.requestId.length<=128)sendWindowMessage('chat:error',{requestId:req.requestId,value:{message:'Account identity changed or is unverified. No request was started.',retrySafe:false}});
+      if(typeof req.requestId==='string'&&req.requestId.length<=128)sendWindowMessage('chat:rejected',{requestId:req.requestId,ownerRevision:req.ownerRevision,message:'Account identity changed or is unverified. No request was started.'});
       return;
     }
     try{
       if(Object.keys(req).some(key=>!['ownerRevision','preparedId','requestId'].includes(key)))throw Error('Prepared request token required.');
       const lease=engineOwnerSession.capture(),bound=preparedChat.consume(lease,req.preparedId);
       startChat({...bound.request,requestId:req.requestId},null,null,bound.bindingDigest);
-    }catch{if(typeof req.requestId==='string')sendWindowMessage('chat:error',{requestId:req.requestId,value:{message:'Protected request could not be verified. No request was started.',retrySafe:false}});}
+    }catch{if(typeof req.requestId==='string')sendWindowMessage('chat:rejected',{requestId:req.requestId,ownerRevision:req.ownerRevision,message:'Protected request could not be verified. No request was started.'});}
   });
-  ipcMain.on('chat:stop', (e, target) => {
-    if (!fromMainWindow(e)) return;
-    const reqId = typeof target === 'string' ? target : (target && typeof target === 'object' && typeof target.requestId === 'string' ? target.requestId : null);
-    const discardCheckpoint = !!(target && typeof target === 'object' && target.discardCheckpoint === true);
-    if (reqId) {
-      const entry = activeRuns.get(reqId);
-      abortRun(reqId);
-      if (discardCheckpoint && entry?.conversationId) {
-        toolContinuations.delete(`${entry.generation}:${entry.conversationId}`);
-      }
-      return;
-    }
-    // Legacy no-arg chat:stop stops only the most recent active run (including a stuck shared voice workflow),
-    // and never wipes global long-artifact checkpoints unconditionally.
-    const latest = [...activeRuns.entries()].at(-1);
-    if (latest) {
-      const [id] = latest;
-      abortRun(id);
-    }
+  ipcMain.on('chat:stop', (e,target) => {
+    if(!fromMainWindow(e)||!target||typeof target!=='object'||!engineOwnerSession.matchesRevision(target.ownerRevision))return;
+    const lease=engineOwnerSession.capture(),entry=protectedRuns.match(target,lease);
+    if(!entry||!protectedRuns.cancel(target,lease))return;
+    if(target.discardCheckpoint===true)toolContinuations.delete(entry.generation+':'+entry.identity.chatId);
   });
   ipcMain.handle('chat:active-runs', (e) => {
     if (!fromMainWindow(e)) return { ok: false, runs: [] };

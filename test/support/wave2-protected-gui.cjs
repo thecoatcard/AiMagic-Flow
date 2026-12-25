@@ -31,13 +31,15 @@ function installProtectedGui({ipcMain,win,profile=process.argv[2],useHost=()=>fa
   const readPartial=(r)=>protectedHostWorkflow.readPartial?.({lease:r.lease,chatId:r.req.conversationId,runId:r.req.historyRunId,userMessageId:r.req.historyUserMessageId,assistantMessageId:r.req.historyAssistantMessageId})??null;
   const main=fs.readFileSync(path.resolve(__dirname,'../../main.js'),'utf8');
   vm.runInNewContext(main.slice(main.indexOf('  const historyCall='),main.indexOf('  const privateArtifactCall=')),{ipcMain,fromMainWindow,engineOwnerSession:owner,historyStore,preparedChat,activeRuns,sessionGuard:{current:()=>owner.revision()},abortRun:()=>{},artifactStoreFor:()=>({card:()=>null}),hasActiveRun:()=>activeRuns.size>0,protectedHostWorkflow,chatTitles:require('../../chat-title'),require:name=>{assert.equal(name,'crypto');return require('node:crypto');}});
+  function wireEvent(r,channel,value){const packet={ownerRevision:r.lease.epoch,chatId:r.req.conversationId,runId:r.req.historyRunId,requestId:r.req.requestId,assistantMessageId:r.req.historyAssistantMessageId,userMessageId:r.req.historyUserMessageId,seq:++r.seq,channel,value};
+    win.webContents.send(channel,channel==='approval:event'?{...value,requestId:r.req.requestId,runEnvelope:packet}:packet);}
   function accept(e,wire){
     assert.ok(fromMainWindow(e));assert.ok(owner.matchesRevision(wire.ownerRevision));
     assert.deepEqual(Object.keys(wire).sort(),['ownerRevision','preparedId','requestId']);
     const lease=owner.capture(),{request,bindingDigest}=preparedChat.consume(lease,wire.preparedId),req={...request,requestId:wire.requestId};
     assert.equal(historyStore.input(lease,req.conversationId,req.historyUserMessageId,req.historyRunId,req.historyAssistantMessageId).text,req.prompt);
-    const r={lease,req,bindingDigest,conversationId:req.conversationId,generation:lease.epoch,text:'',fileIds:[],sources:undefined,quote:undefined,activity:new ToolActivityModel()};activeRuns.set(wire.requestId,r);
-    if(useHost(req)){r.controller=new AbortController();r.queue=[];hostRuns.set(req.historyRunId,r);r.task=protectedHostWorkflow({lease,chatId:req.conversationId,runId:req.historyRunId,userMessageId:req.historyUserMessageId,assistantMessageId:req.historyAssistantMessageId,request:req,prompt:req.prompt,signal:r.controller.signal,preparedDigest:bindingDigest,emit:(ch,value)=>win.webContents.send(ch,{requestId:req.requestId,value})}).catch(error=>{if(owner.isCurrent(lease)&&!historyStore.isTombstoned(lease,req.historyRunId,req.conversationId))console.error('Fixture host stopped:',error.message);}).finally(()=>{hostRuns.delete(req.historyRunId);activeRuns.delete(req.requestId);});}
+    const r={lease,req,bindingDigest,conversationId:req.conversationId,generation:lease.epoch,seq:0,text:'',fileIds:[],sources:undefined,quote:undefined,activity:new ToolActivityModel()};activeRuns.set(wire.requestId,r);
+    if(useHost(req)){r.controller=new AbortController();r.queue=[];hostRuns.set(req.historyRunId,r);r.task=protectedHostWorkflow({lease,chatId:req.conversationId,runId:req.historyRunId,userMessageId:req.historyUserMessageId,assistantMessageId:req.historyAssistantMessageId,request:req,prompt:req.prompt,signal:r.controller.signal,preparedDigest:bindingDigest,emit:(ch,value)=>wireEvent(r,ch,value)}).catch(error=>{if(owner.isCurrent(lease)&&!historyStore.isTombstoned(lease,req.historyRunId,req.conversationId))console.error('Fixture host stopped:',error.message);}).finally(()=>{hostRuns.delete(req.historyRunId);activeRuns.delete(req.requestId);});}
     return req;
   }
   const stop=requestId=>{const r=activeRuns.get(typeof requestId==='string'?requestId:requestId?.requestId);if(r?.controller)r.controller.abort();};
@@ -62,7 +64,7 @@ function installProtectedGui({ipcMain,win,profile=process.argv[2],useHost=()=>fa
         activeRuns.delete(requestId);
       }
     }
-    win.webContents.send(channel,{requestId,value});
+    if(r)wireEvent(r,channel,value);else win.webContents.send(channel,{requestId,value});
   }
   let voice=null;
   const nativeActivity=createNativeActivityHistory({isCurrent:lease=>owner.isCurrent(lease),persist:(lease,scope,event)=>historyStore.projectVoiceActivity(lease,{chatId:scope.conversationId,voiceChatId:scope.chatId,turnId:event.turnId,eventId:event.eventId,activity:event.activity})});

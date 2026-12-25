@@ -845,8 +845,8 @@ function abortPendingChat(state, targetId = undefined) {
   const targets = targetId === null ? [...pendingChats.values()] : targetId ? [pendingChats.get(targetId)].filter(Boolean) : pendingChat ? [pendingChat] : [];
   if (!targets.length) return;
   chatStopRequested = true;
-  window.api.stopChat({abandon:true});
   for (const run of targets) {
+    requestRunStop(run,true);
     settlePendingRun(run, state);
     if (run.entry.visualRepair) settleVisualRegeneration(run, state);
     savePendingHistory(run);
@@ -943,7 +943,9 @@ async function chatSend(visualRepair=null) {
   if(!prepared?.ok||!prepared.value||acctSession?.privateStorageRevision!==ownerRevision||activeConversationId!==submittedChat){showComposerError('Protected request could not be prepared. No request was started.');return;}
   composerDraftCache.delete(activeConversationId);
   unsentAttachmentMeta = [];
-  setPendingRun({id:activeConversationId,owner:historyOwner,history:chatHistory,entry,assistantMessageId,rows:null});
+  const runIdentity={ownerRevision,chatId:activeConversationId,runId,assistantMessageId,userMessageId:entry.id};
+  const pending={id:activeConversationId,owner:historyOwner,history:chatHistory,entry,assistantMessageId,rows:null,runIdentity};
+  setPendingRun(pending);
   renderSidebarHistory();
 
   endAllApprovalCards('cancelled');
@@ -955,7 +957,9 @@ async function chatSend(visualRepair=null) {
   chatStreamQuote = null;
   chatStreamEl = chatAppendBubble('ai', '', true, undefined, undefined, undefined, undefined, window.FlowSvgSourceIntent?.wantsSvgSource(displayText) === true, window.FlowSvgSourceIntent?.wantsMermaidSource(displayText) === true);
 
-  window.api.startChat({ownerRevision,preparedId:prepared.value});
+  const requestId=window.api.startChat({ownerRevision,preparedId:prepared.value},runIdentity);
+  if(!requestId){rejectProtectedRun(pending,'Protected request could not be admitted. No request was started.');return;}
+  pending.runIdentity=Object.freeze({...runIdentity,requestId});
   fileComposer.clear();
   unsentAttachmentMeta = [];
 
@@ -2306,11 +2310,10 @@ window.api.onChatVoiceResult(finishComposerVoice);
 
 $('aiMagic-chat-send-btn').onclick = () => chatSend();
 $('aiMagic-chat-stop-btn').onclick = () => {
-  chatStopRequested = true;
-  window.api.stopChat();
+  if(pendingChatVisible()){chatStopRequested=true;requestRunStop(pendingChat);}
 };
 $('background-chat-return').onclick=()=>{if(pendingChat)openConversation(pendingChat.id);};
-$('background-chat-stop').onclick=()=>{if(pendingChat){chatStopRequested=true;window.api.stopChat();}};
+$('background-chat-stop').onclick=()=>{if(pendingChat){chatStopRequested=true;requestRunStop(pendingChat);}};
 $('aiMagic-chat-clear-btn').onclick = () => {
   startNewChat();
 };
@@ -2389,18 +2392,38 @@ inputEl.addEventListener('input', resizeChatInput);
 window.api.onShown(() => {
   focusChatInput();
 });
-window.api.onChunk(chatChunkReceived);
-window.api.onToolActivity?.(chatToolActivity);
-window.api.onActivity?.(event=>{if(chatStreaming&&pendingChat?.owner===historyOwner&&(event?.admissionWait===true||event?.message==='Synthesizing retrieved sources'))chatActivityView?.setWorkingLabel(event.message);});
-window.api.onChatMetrics?.(metrics => { if (chatStreaming) chatActivityView?.setMetrics(metrics); });
-window.api.onGeneratedFile?.(card => { if(chatStreaming&&pendingChat?.owner===historyOwner)generatedFiles.push(card); });
-window.api.onArtifactRecovery?.(value=>{
-  if(chatStreaming&&pendingChat?.owner===historyOwner&&['resume','retry'].includes(value))pendingChat.artifactRecovery=value;
-});
-window.api.onSources((sources) => { if(chatStreaming&&pendingChat?.owner===historyOwner)chatStreamSources = Array.isArray(sources) ? sources : []; });
-window.api.onMarketQuote((quote) => { if(chatStreaming&&pendingChat?.owner===historyOwner)chatStreamQuote = quote; });
-window.api.onDone(chatStreamDone);
-window.api.onError(chatStreamError);
+function exactPendingRun(packet){
+ const r=packet&&pendingChats.get(packet.chatId),i=r?.runIdentity;
+ if(!i||r.owner!==historyOwner||i.ownerRevision!==acctSession?.privateStorageRevision||!['ownerRevision','chatId','runId','requestId','assistantMessageId','userMessageId'].every(k=>i[k]===packet[k]))return null;
+ return r;
+}
+function requestRunStop(run,abandon=false){
+ const i=run?.runIdentity||(run?.voiceIdentity&&{...run.voiceIdentity,chatId:run.voiceIdentity.conversationId,source:'voice'});
+ if(!i||!i.requestId)return false;
+ return window.api.stopChat({...i,...(abandon&&{abandon:true})});
+}
+function rejectProtectedRun(run,message){
+ if(!run||run!==pendingChat||run.owner!==historyOwner)return;
+ cancelPendingStreamPaint();finishChatActivity('failed');
+ // No fabricated terminal for a request that was never admitted. Its
+ // durable pending input remains available for explicit history recovery.
+ if(chatStreamEl&&pendingChatVisible()){const d=document.createElement('div');d.className='aiMagic-error';d.textContent=typeof message==='string'?message:'Request was not started.';chatStreamEl.append(d);}
+ deletePendingRun(run.id);chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
+ setStreamingState(pendingChats.size>0);renderChatHistory();
+}
+const onExactChat=(fn)=>(value,packet)=>{const r=exactPendingRun(packet);if(r&&r===pendingChat)fn(value);};
+window.api.onChunk(onExactChat(chatChunkReceived));
+window.api.onToolActivity?.(onExactChat(chatToolActivity));
+window.api.onActivity?.(onExactChat(event=>{if(chatStreaming&&(event?.admissionWait===true||event?.message==='Synthesizing retrieved sources'))chatActivityView?.setWorkingLabel(event.message);}));
+window.api.onChatMetrics?.(onExactChat(metrics=>{if(chatStreaming)chatActivityView?.setMetrics(metrics);}));
+window.api.onGeneratedFile?.(onExactChat(card=>{if(chatStreaming)generatedFiles.push(card);}));
+window.api.onArtifactRecovery?.(onExactChat(value=>{if(chatStreaming&&['resume','retry'].includes(value))pendingChat.artifactRecovery=value;}));
+window.api.onSources(onExactChat(sources=>{if(chatStreaming)chatStreamSources=Array.isArray(sources)?sources:[];}));
+window.api.onMarketQuote(onExactChat(quote=>{if(chatStreaming)chatStreamQuote=quote;}));
+window.api.onDone(onExactChat(chatStreamDone));
+window.api.onError(onExactChat(chatStreamError));
+const rejectExactChat=(message,packet)=>{const r=exactPendingRun(packet);if(r)rejectProtectedRun(r,message);};
+window.api.onChatRejected?.(rejectExactChat);window.api.onChatProtocolLoss?.(rejectExactChat);
 
 // Review cards for connected-app actions. Main owns the decision. This only draws and forwards clicks.
 const approvalCards = new Map();
@@ -2435,8 +2458,10 @@ function settleApproval(cards, evt) {
   }
 }
 window.api.onApproval?.(handleApprovalEvent);
-function handleApprovalEvent(evt) {
+function handleApprovalEvent(evt,packet) {
   if (!evt) return;
+  const independent=evt.kind==='control'&&/^(desktop|browser)\./.test(evt.operation||'');
+  if(!independent&&(!packet||exactPendingRun(packet)!==pendingChat))return;
   if (evt.type === 'resolved' && evt.id) {
     resolvedApprovalIds.add(evt.id);
     if (resolvedApprovalIds.size > 512) resolvedApprovalIds.delete(resolvedApprovalIds.values().next().value);

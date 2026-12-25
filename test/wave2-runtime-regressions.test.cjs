@@ -409,88 +409,34 @@ test('Bug L: main.js chat:active-runs is owner/generation-scoped and redacted; g
 
 // -------------------- Wave 4 Integration Seams --------------------
 
-test('Seam 1: preload fences every event by the one current request ID and preserves scoped stop', async () => {
-  const src = fs.readFileSync(require.resolve('../preload.js'), 'utf8');
-  const exposed = new Map();
-  const listeners = new Map();
-  const sent = [];
-  const invoked = [];
-  let seq = 0;
-  const fakeIpc = {
-    on: (ch, fn) => {
-      if (!listeners.has(ch)) listeners.set(ch, []);
-      listeners.get(ch).push(fn);
-    },
-    removeListener: () => {},
-    send: (ch, arg) => sent.push([ch, arg]),
-    invoke: async (ch, arg) => { invoked.push([ch, arg]); return ch === 'chat:active-runs' ? { ok: true, runs: [{ requestId: 'r1' }] } : null; },
-  };
-  const emit = (ch, payload) => (listeners.get(ch) || []).forEach((fn) => fn({}, payload));
-  vm.runInNewContext(src, {
-    require: (id) => {
-      if (id === 'electron') return { contextBridge: { exposeInMainWorld: (name, api) => exposed.set(name, api) }, ipcRenderer: fakeIpc };
-      throw new Error('Unexpected require: ' + id);
-    },
-    globalThis: { crypto: { randomUUID: () => `req-${++seq}` } },
-    queueMicrotask,
-  });
-  const api = exposed.get('api');
-  const chunks = [], files = [], done = [], approvals = [];
-  api.onChunk((v) => chunks.push(v));
-  api.onGeneratedFile((v) => files.push(v));
-  api.onDone((v) => done.push(v));
-  api.onApproval((v) => approvals.push(v));
-
-  api.startChat({ prompt: 'First' });
-  api.startChat({ prompt: 'Second' });
-  assert.deepEqual(sent.map((x) => x[1].requestId), ['req-1', 'req-2']);
-
-  emit('chat:chunk', { requestId: 'req-1', value: 'A1' });
-  emit('chat:chunk', { requestId: 'req-2', value: 'B1' });
-  emit('approval:event', { requestId: 'req-1', id: 'ap1' });
-  emit('approval:event', { requestId: 'req-2', id: 'ap2' });
-  emit('approval:event', { requestId: 'req-stale', id: 'ap-stale' });
-  assert.deepEqual(chunks, ['B1']);
-  assert.deepEqual(approvals.map((a) => a.id), ['ap2']);
-
-  emit('chat:done', { requestId: 'req-1', value: 'Done A' });
-  await new Promise((r) => queueMicrotask(r));
-  assert.deepEqual(done, []);
-  emit('chat:file', { requestId: 'req-1', value: { id: 'stale-file' } });
-  emit('chat:file', { requestId: 'req-2', value: { id: 'live-file' } });
-  assert.deepEqual(files.map((f) => f.id), ['live-file']);
-
-  api.stopChat('req-2');
-  api.stopChat({ requestId: 'req-2', discardCheckpoint: true });
-  assert.deepEqual(JSON.parse(JSON.stringify(sent.slice(-2))), [
-    ['chat:stop', 'req-2'],
-    ['chat:stop', { requestId: 'req-2', discardCheckpoint: true }],
-  ]);
-
-  const events=[];
-  for(const [method,channel] of [['onActivity','chat:activity'],['onToolActivity','chat:tool-activity'],['onChatMetrics','chat:metrics'],['onSources','chat:sources'],['onMarketQuote','chat:quote'],['onArtifactRecovery','chat:artifact-recovery'],['onError','chat:error']])api[method]((v)=>events.push([channel,v]));
-  for(const channel of ['chat:activity','chat:tool-activity','chat:metrics','chat:sources','chat:quote','chat:artifact-recovery','chat:error'])emit(channel,{requestId:'req-1',value:'stale'});
-  emit('approval:event',{requestId:'req-1',kind:'control',operation:'desktop.click',id:'stale-control'});
-  emit('approval:event',{kind:'control',operation:'desktop.click',id:'independent-control'});
-  assert.deepEqual(events,[]);assert.deepEqual(approvals.map(a=>a.id),['ap2','independent-control']);
-  emit('chat:metrics',{requestId:'req-2',value:'current'});
-  api.stopChat();assert.deepEqual(sent.at(-1),['chat:stop','req-2']);
-  emit('chat:done',{requestId:'req-2',value:null});
-  emit('chat:chunk',{requestId:'req-2',value:'post terminal'});
-  emit('chat:error',{requestId:'req-2',value:'duplicate terminal'});
-  assert.deepEqual(done,[null]);assert.deepEqual(chunks,['B1']);assert.deepEqual(events,[['chat:metrics','current']]);
-  api.startChat({prompt:'Third'});api.stopChat({abandon:true});
-  assert.equal(sent.at(-1)[0],'chat:stop');assert.equal(sent.at(-1)[1].requestId,'req-3');
-  emit('chat:chunk',{requestId:'req-3',value:'abandoned'});
-  api.startChat({prompt:'Fourth'});emit('chat:done',{requestId:'req-3',value:'stale termination'});
-  emit('chat:chunk',{requestId:'req-4',value:'D4'});emit('chat:error',{requestId:'req-4',value:'current error'});
-  emit('chat:file',{requestId:'req-4',value:{id:'late'}});
-  assert.deepEqual(chunks,['B1','D4']);assert.deepEqual(done,[null]);
-  assert.deepEqual(events,[['chat:metrics','current'],['chat:error','current error']]);
-  assert.deepEqual(files.map(f=>f.id),['live-file']);
-  const active = await api.getActiveRuns();
-  assert.deepEqual(active, { ok: true, runs: [{ requestId: 'r1' }] });
-  assert.deepEqual(invoked, [['chat:active-runs', undefined]]);
+test('Seam 1: actual preload requires exact owner, request/chat/run identity and ordered events; no latest Stop fallback',async()=>{
+ const src=fs.readFileSync(require.resolve('../preload.js'),'utf8'),exposed=new Map(),listeners=new Map(),sent=[],invoked=[];
+ const {randomUUID}=require('node:crypto');
+ const fakeIpc={on:(ch,fn)=>{if(!listeners.has(ch))listeners.set(ch,[]);listeners.get(ch).push(fn);},removeListener:()=>{},send:(ch,arg)=>sent.push([ch,arg]),invoke:async(ch,arg)=>{invoked.push([ch,arg]);return ch==='chat:active-runs'?{ok:true,runs:[]}:null;}};
+ const emit=(ch,payload)=>(listeners.get(ch)||[]).forEach(fn=>fn({},payload));
+ vm.runInNewContext(src,{require:id=>id==='electron'?{contextBridge:{exposeInMainWorld:(name,api)=>exposed.set(name,api)},ipcRenderer:fakeIpc}:null,globalThis:{crypto:{randomUUID}},queueMicrotask});
+ const api=exposed.get('api'),chunks=[],files=[],done=[],approvals=[],events=[],protocol=[],rejected=[];
+ api.onChunk(v=>chunks.push(v));api.onGeneratedFile(v=>files.push(v));api.onDone(v=>done.push(v));api.onApproval(v=>approvals.push(v));
+ api.onChatProtocolLoss((message,i)=>protocol.push([message,i.requestId]));api.onChatRejected((message,i)=>rejected.push([message,i.requestId]));
+ for(const [m,c]of [['onActivity','chat:activity'],['onToolActivity','chat:tool-activity'],['onChatMetrics','chat:metrics'],['onSources','chat:sources'],['onMarketQuote','chat:quote'],['onArtifactRecovery','chat:artifact-recovery'],['onError','chat:error']])api[m](v=>events.push([c,v]));
+ emit('auth:session-changed',{privateStorageRevision:1});
+ const identity=()=>({ownerRevision:1,chatId:randomUUID(),runId:randomUUID(),userMessageId:randomUUID(),assistantMessageId:randomUUID()});
+ const a=identity();a.requestId=api.startChat({ownerRevision:1,preparedId:'fixture-a'},a);assert.ok(a.requestId);
+ const b=identity();assert.equal(api.startChat({ownerRevision:1,preparedId:'fixture-b'},b),null);assert.equal(sent.length,1);
+ const packet=(i,channel,seq,value)=>({...i,channel,seq,value});
+ emit('chat:chunk',packet({...a,chatId:b.chatId},'chat:chunk',1,'wrong chat'));emit('chat:chunk',packet({...a,ownerRevision:2},'chat:chunk',1,'wrong owner'));emit('chat:chunk',packet(a,'chat:chunk',1,'A1'));emit('chat:chunk',packet(a,'chat:chunk',1,'duplicate'));
+ emit('approval:event',{runEnvelope:packet(a,'approval:event',2,{id:'ap1'})});emit('approval:event',{requestId:randomUUID(),kind:'control',operation:'desktop.click',id:'stale'});emit('approval:event',{kind:'control',operation:'desktop.click',id:'independent-control'});
+ emit('chat:file',packet(a,'chat:file',3,{id:'live-file'}));emit('chat:metrics',packet(a,'chat:metrics',4,'current'));
+ assert.deepEqual(chunks,['A1']);assert.deepEqual(files.map(f=>f.id),['live-file']);assert.deepEqual(approvals.map(v=>v.id),['ap1','independent-control']);
+ assert.equal(api.stopChat(),false);assert.equal(api.stopChat({...a,chatId:b.chatId}),false);assert.equal(api.stopChat({...a,discardCheckpoint:true}),true);
+ assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1))),['chat:stop',{...a,discardCheckpoint:true}]);
+ emit('chat:done',packet(a,'chat:done',5,null));emit('chat:chunk',packet(a,'chat:chunk',6,'late'));emit('chat:error',packet(a,'chat:error',7,'late'));assert.deepEqual(done,[null]);
+ b.requestId=api.startChat({ownerRevision:1,preparedId:'fixture-b'},b);assert.ok(b.requestId);
+ emit('chat:chunk',packet(b,'chat:chunk',2,'gap'));assert.equal(protocol.length,1);assert.equal(sent.at(-1)[1].requestId,b.requestId);
+ emit('chat:error',packet(b,'chat:error',3,'late'));assert.deepEqual(events,[['chat:metrics','current']]);
+ const c=identity();c.requestId=api.startChat({ownerRevision:1,preparedId:'fixture-c'},c);assert.equal(api.stopChat({...c,abandon:true}),true);emit('chat:chunk',packet(c,'chat:chunk',1,'abandoned'));
+ const d=identity();d.requestId=api.startChat({ownerRevision:1,preparedId:'fixture-d'},d);emit('auth:session-changed',{privateStorageRevision:2});emit('auth:session-changed',{privateStorageRevision:3});emit('chat:done',packet(d,'chat:done',1,'old owner'));assert.equal(api.stopChat(d),false);assert.deepEqual(chunks,['A1']);assert.deepEqual(done,[null]);
+ assert.deepEqual(await api.getActiveRuns(),{ok:true,runs:[]});
 });
 
 test('Seam 2: main.js treats page-target documentRecovery as resumable', () => {

@@ -39,7 +39,7 @@ if(!process.versions.electron){
     let req;ipcMain.on('chat:start',(_e,p)=>req=protectedGui.accept(_e,p));
     await call(w,()=>{const i=document.getElementById('aiMagic-chat-input');i.value='Summarize the launch checklist';i.dispatchEvent(new Event('input'));document.getElementById('aiMagic-chat-send-btn').click()});
     for(let i=0;!req&&i<200;i++)await delay(20);assert.ok(req);
-    w.webContents.send('chat:activity',{requestId:req.requestId,value:{message:'Reviewing the launch checklist'}});
+    protectedGui.send(req.requestId,'chat:activity',{message:'Reviewing the launch checklist'});
     protectedGui.send(req.requestId,'chat:done','## Launch checklist\n\nThe candidate is ready for review.\n\n- **Test** the Windows installer.\n- **Review** the permissions and contrast.\n- **Confirm** before release.');
     await wait(w,()=>document.querySelector('.aiMagic-chat-message.ai')?.textContent.includes('Launch checklist'));
     const palettes=['dark','light','system','coatcard-dark','coatcard-light','dark-modern-like','solarized-dark-like','monokai-like','high-contrast'];

@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 let privateRevision=null,privateRevisionKnown=false,privateRevisionSequence=0;
-ipcRenderer.on('auth:session-changed',(_e,status)=>{const next=status?.privateStorageRevision??null;if(!privateRevisionKnown||next!==privateRevision)privateRevisionSequence++;privateRevisionKnown=true;privateRevision=next;});
+ipcRenderer.on('auth:session-changed',(_e,status)=>{const next=status?.privateStorageRevision??null;if(!privateRevisionKnown||next!==privateRevision){privateRevisionSequence++;trackedChatRequests.clear();}privateRevisionKnown=true;privateRevision=next;});
 const initialPrivateRevision=()=>{
   if(privateRevisionKnown)return Promise.resolve(privateRevision);
   const sequence=privateRevisionSequence;
@@ -25,32 +25,38 @@ const invokeTask=async(channel,p,fields)=>{
  if(sequence!==privateRevisionSequence)throw Error('Private storage session changed.');return result;
 };
 const on = (ch, cb) => ipcRenderer.on(ch, (_e, p) => cb(p));
-// A new renderer/reload must not reuse a prior in-flight request ID.
-let chatRequestId = null;
-const nextChatRequestId=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`;
-// The renderer still owns exactly one shared stream buffer. Navigation does not
-// replace its request ID; starting a new request invalidates every older ID.
-const trackChatRequestId = (id) => { chatRequestId = id; return id; };
-const isTrackedChatRequestId = (id) => !!id && id === chatRequestId;
-const onChat = (channel, callback) => on(channel, packet => {
-  if (!packet || !isTrackedChatRequestId(packet.requestId)) return;
-  // Retire before the terminal callback (which can synchronously start a new
-  // request); no late chunk, receipt or approval can reuse this final ID.
-  if (channel === 'chat:done' || channel === 'chat:error') chatRequestId = null;
-  callback(packet.value);
-});
-const stopChat = target => {
-  const explicit = typeof target === 'string' ? target : typeof target?.requestId === 'string' ? target.requestId : null;
-  const requestId = explicit || chatRequestId;
-  // Normal Stop keeps the ID until main reports terminal cancellation. Local
-  // abandon (delete/account switch) removes the renderer run immediately.
-  if (target?.abandon === true && isTrackedChatRequestId(requestId)) chatRequestId = null;
-  // Legacy no-ID stop is retained for a renderer that reloads interrupted
-  // history without a tracked local request, and stuck shared voice recovery.
-  const payload = requestId ? (target && typeof target === 'object' ? {requestId,...(target.discardCheckpoint === true && {discardCheckpoint:true})} : requestId) : undefined;
-  ipcRenderer.send('chat:stop',payload);
+// Exact main-owned event identity. A renderer can request a local run, but
+// only a verified prepared request and host sequence can deliver its events.
+const trackedChatRequests=new Map();
+let onProtocolLoss=null;
+const chatIdentityFields=['ownerRevision','chatId','runId','requestId','assistantMessageId','userMessageId'];
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const sameChatIdentity=(a,b)=>!!a&&!!b&&chatIdentityFields.every(k=>a[k]===b[k]);
+function acceptChatPacket(channel,packet){
+ const r=trackedChatRequests.get(packet?.requestId);
+ if(!r||packet.channel!==channel||!sameChatIdentity(r.identity,packet)||packet.ownerRevision!==privateRevision||!Number.isSafeInteger(packet.seq)||packet.seq<=r.seq)return null;
+ if(packet.seq!==r.seq+1){trackedChatRequests.delete(packet.requestId);ipcRenderer.send('chat:stop',r.identity);onProtocolLoss?.('Response event sequence was incomplete. Check protected history before retrying.',r.identity);return null;}
+ r.seq=packet.seq;if(channel==='chat:done'||channel==='chat:error')trackedChatRequests.delete(packet.requestId);
+ return r;
+}
+const onChat=(channel,callback)=>on(channel,packet=>{if(acceptChatPacket(channel,packet))callback(packet.value,packet);});
+const stopChat=target=>{
+ if(!target||typeof target!=='object'||target.ownerRevision!==privateRevision||!Number.isSafeInteger(target.ownerRevision)||!uuid.test(target.requestId??''))return false;
+ const r=trackedChatRequests.get(target.requestId);
+ // Voice workflow identity originates in a separate trusted event; the host
+ // independently verifies exact owner/run before cancelling either source.
+ if(r&&!sameChatIdentity(r.identity,target)||!r&&target.source!=='voice')return false;
+ if(target.abandon===true&&r)trackedChatRequests.delete(target.requestId);
+ ipcRenderer.send('chat:stop',{...Object.fromEntries(chatIdentityFields.map(k=>[k,target[k]])),...(target.discardCheckpoint===true&&{discardCheckpoint:true})});return true;
 };
-
+function startTrackedChat(req,identity){
+ if(!req||!identity||identity.ownerRevision!==privateRevision||req.ownerRevision!==privateRevision||trackedChatRequests.size||
+    !['chatId','runId','assistantMessageId','userMessageId'].every(k=>uuid.test(identity[k]??'')))return null;
+ const requestId=globalThis.crypto?.randomUUID?.();if(!uuid.test(requestId??''))return null;
+ const bound=Object.freeze({ownerRevision:identity.ownerRevision,chatId:identity.chatId,runId:identity.runId,requestId,assistantMessageId:identity.assistantMessageId,userMessageId:identity.userMessageId});
+ trackedChatRequests.set(requestId,{identity:bound,seq:0});
+ ipcRenderer.send('chat:start',{ownerRevision:req.ownerRevision,preparedId:req.preparedId,requestId});return requestId;
+}
 contextBridge.exposeInMainWorld('api', {
   historyList:(revision,options)=>invokeArtifact('history:chat-list',revision,options),
   historyPage:(revision,id,options)=>invokeArtifact('history:chat-page',revision,id,options),
@@ -82,7 +88,7 @@ contextBridge.exposeInMainWorld('api', {
   autoApprovalSet: (enabled) => ipcRenderer.invoke('approval:auto-set', enabled === true),
   onAutoApprovalStatus: (cb) => on('approval:auto-status', cb),
   onConsentBackdrop: (cb) => on('consent:backdrop', cb),
-  onApproval: (cb) => on('approval:event', (evt) => { if (evt && (isTrackedChatRequestId(evt.requestId) || (!evt.requestId && evt.kind === 'control' && /^(desktop|browser)\./.test(evt.operation)))) cb(evt); }),
+  onApproval: cb=>on('approval:event',evt=>{if(!evt)return;if(evt.runEnvelope&&acceptChatPacket('approval:event',evt.runEnvelope))cb(evt.runEnvelope.value,evt.runEnvelope);else if(!evt.requestId&&evt.kind==='control'&&/^(desktop|browser)\./.test(evt.operation))cb(evt);}),
   skills: {
     list: () => ipcRenderer.invoke('skills:list'),
     set: p => ipcRenderer.invoke('skills:set',p),
@@ -109,7 +115,9 @@ contextBridge.exposeInMainWorld('api', {
   setToastOpacity: (pct) => ipcRenderer.send('settings:toast-opacity', pct),
   setTheme: (mode) => ipcRenderer.send('settings:theme', mode),
   capture: () => ipcRenderer.invoke('capture'),
-  startChat: (req) => ipcRenderer.send('chat:start', { ...req, requestId: trackChatRequestId(nextChatRequestId()) }),
+  startChat: startTrackedChat,
+  onChatProtocolLoss: cb=>{onProtocolLoss=cb;},
+  onChatRejected: cb=>on('chat:rejected',packet=>{const r=trackedChatRequests.get(packet?.requestId);if(!r||packet.ownerRevision!==privateRevision||packet.ownerRevision!==r.identity.ownerRevision||packet.chatId!==undefined&&!sameChatIdentity(r.identity,packet))return;trackedChatRequests.delete(packet.requestId);cb(packet.message,r.identity);}),
   generateChatTitle:(prompt,ownerRevision)=>ipcRenderer.invoke('chat:generate-title',prompt,ownerRevision),
   stopChat,
   getActiveRuns: () => ipcRenderer.invoke('chat:active-runs'),
