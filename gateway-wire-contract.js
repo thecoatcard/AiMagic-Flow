@@ -4,6 +4,9 @@
 const VERSION=1;
 const LIVE_PATH='/v1/ai/live/connect',LIVE_PROTOCOL='aimagic-live.v1';
 const ID=/^[A-Za-z0-9._:-]{1,128}$/,TOKEN=/^[A-Za-z0-9_-]{1,512}$/;
+const validId=v=>typeof v==='string'&&ID.test(v);
+const validToken=v=>typeof v==='string'&&TOKEN.test(v);
+const validBearer=v=>typeof v==='string'&&v.length>0&&v.length<=16384&&!/\s|[\x00-\x1f\x7f]/.test(v);
 const REASONS=new Set(['concurrent','quota','recovering']);
 const KNOWN=new Set(('UNAUTHORIZED CAPABILITY_DENIED QUOTA_EXCEEDED RATE_LIMITED SERVICE_STARTING GATEWAY_UNAVAILABLE GATEWAY_START_TIMEOUT GATEWAY_ERROR INVALID_REQUEST INVALID_RESPONSE INVALID_PROVIDER_RESPONSE MODEL_UNSUPPORTED NOT_FOUND OUTCOME_UNKNOWN REQUEST_CANCELLED IDEMPOTENCY_CONFLICT RECOVERY_IDENTITY_REQUIRED RECOVERY_UNAVAILABLE RESULT_NOT_REPLAYABLE PROVIDER_FAILED PROVIDER_INTERRUPTED PROVIDER_REFUSAL PROVIDER_STREAM_ERROR PROVIDER_GOING_AWAY TIMEOUT TOKEN_EXPIRED SESSION_REVOKED SESSION_LIMIT IDLE_TIMEOUT INVALID_FRAME FRAME_TOO_LARGE UPSTREAM_FAILED SLOW_CONSUMER FORBIDDEN DRAINING TOOL_NOT_ALLOWED TOOL_BUSY TOOL_INVALID_ARGS TOOL_DISABLED_FOR_ATTACHMENTS TOO_MANY_TOOL_CALLS UNEXPECTED_TOOL_CALL STREAM_ERROR STREAM_LIMIT MISSING_THOUGHT_SIGNATURE OTP_INVALID IDENTITY_UNVERIFIED IDENTITY_REAUTH_REQUIRED').split(' '));
 const fields=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>keys.includes(k));
@@ -18,18 +21,18 @@ function normalizeProblem(status,payload,headers){
  const preAdmissionAuth=status===401&&p.code==='UNAUTHORIZED'&&p.error==='token_expired'&&fields(p,['code','error']);
  const quotaReason=status===429&&p.quota_reason==='concurrent'?'concurrent':null;
  const liveLimitReason=status===429&&p.code==='QUOTA_EXCEEDED'&&REASONS.has(p.limit_reason)?p.limit_reason:null;
- const requestId=ID.test(p.request_id??'')?p.request_id:ID.test(p.session_id??'')?p.session_id:null;
+ const requestId=validId(p.request_id)?p.request_id:validId(p.session_id)?p.session_id:null;
  const state=['ADMITTED','RESERVED','DISPATCHING','STARTED','SUCCEEDED','FAILED','CANCELLED','UNRESOLVED'].includes(p.state)?p.state:null;
  const message=code==='OTP_INVALID'?'Invalid code':status===401?'Sign in to AiMagic again.':status===403?'This capability is unavailable.':status===429?'AiMagic request limit reached.':code==='OUTCOME_UNKNOWN'?'The previous request outcome is unknown.':code==='SERVICE_STARTING'?'AiMagic is still starting. Try again shortly.':status>=500?'AiMagic is temporarily unavailable. Try again soon.':'Gateway request failed.';
  return Object.freeze({version:VERSION,code,status,message,requestId,state,quotaReason,liveLimitReason,preAdmissionStarting,preAdmissionConcurrent,preAdmissionAuth,outcomeUnknown:status===409&&(code==='OUTCOME_UNKNOWN'||state==='UNRESOLVED')});
 }
 function validTicket(value,installationId,now=Date.now()){
- return !!value&&ID.test(value.session_id??'')&&value.installation_id===installationId&&!!installationId&&TOKEN.test(value.ticket??'')&&
+ return !!value&&typeof value==='object'&&!Array.isArray(value)&&validId(value.session_id)&&validId(installationId)&&value.installation_id===installationId&&validToken(value.ticket)&&
    value.connect_path===LIVE_PATH&&value.subprotocol===LIVE_PROTOCOL&&typeof value.ticket_expires_at==='string'&&Number.isFinite(Date.parse(value.ticket_expires_at))&&Date.parse(value.ticket_expires_at)>now;
 }
 function validReady(frame,sessionId,now=Date.now()){
  const future=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&Date.parse(v)>now;
- return !!frame&&frame.type==='ready'&&frame.session_id===sessionId&&ID.test(sessionId??'')&&future(frame.expires_at)&&future(frame.auth_expires_at);
+ return !!frame&&typeof frame==='object'&&!Array.isArray(frame)&&frame.type==='ready'&&validId(sessionId)&&frame.session_id===sessionId&&future(frame.expires_at)&&future(frame.auth_expires_at);
 }
 function current(isCurrent,signal){
  return !signal?.aborted&&(typeof isCurrent!=='function'||isCurrent()===true);
@@ -67,4 +70,4 @@ function normalizeCapabilitySnapshot(raw,product){
  }
  return Object.freeze({version:VERSION,policyVersion:raw.policy_version,product,operations:Object.freeze(operations)});
 }
-module.exports={VERSION,LIVE_PATH,LIVE_PROTOCOL,normalizeProblem,validTicket,validReady,current,authorizedFetch,boundedJson,normalizeCapabilitySnapshot};
+module.exports={VERSION,LIVE_PATH,LIVE_PROTOCOL,normalizeProblem,validId,validBearer,validTicket,validReady,current,authorizedFetch,boundedJson,normalizeCapabilitySnapshot};

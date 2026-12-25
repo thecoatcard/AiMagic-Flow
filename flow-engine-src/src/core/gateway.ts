@@ -1,6 +1,6 @@
 // Rewritten for AiMagic Flow: adds the product "flow" operations (flow_cleanup, flow_ask, flow_command) to the
 // dictation set from flow-dictation. The installation product is "flow", so the dictation_* ids would be denied.
-import {normalizeProblem,validTicket,validReady,current,authorizedFetch,boundedJson,LIVE_PATH,LIVE_PROTOCOL} from '../../../gateway-wire-contract';
+import {normalizeProblem,validId,validBearer,validTicket,validReady,current,authorizedFetch,boundedJson,LIVE_PATH,LIVE_PROTOCOL} from '../../../gateway-wire-contract';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { CleanupClient } from './cleanup';
@@ -202,9 +202,9 @@ function requireCurrent(config:GatewayClientConfig,signal?:AbortSignal){
 }
 async function resolveAccessToken(config: GatewayClientConfig,signal?:AbortSignal): Promise<string> {
   requireCurrent(config,signal);
-  const token = (await config.getAccessToken()).trim();
+  const raw=await config.getAccessToken(),token=typeof raw==='string'?raw.trim():'';
   requireCurrent(config,signal);
-  if (!token) {
+  if(!validBearer(token)) {
     throw new GatewayError('Missing gateway access token.', {
       status: 401,
       code: 'UNAUTHORIZED',
@@ -239,7 +239,7 @@ async function executeAuthorized(config:GatewayClientConfig,token:string,send:(t
  requireCurrent(config,signal);
  if(!info.preAdmissionAuth)return {response,token};
  const next=await config.onUnauthorizedRefresh(token);requireCurrent(config,signal);
- if(typeof next!=='string'||!next.trim())return {response,token};
+ if(typeof next!=='string'||!validBearer(next.trim()))return {response,token};
  try{await response.body?.cancel();}catch{}
  requireCurrent(config,signal);const retried=await send(next.trim());requireCurrent(config,signal);
  return {response:retried,token:next.trim()};
@@ -465,8 +465,8 @@ export function createGatewayLiveConnect(
   const connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
 
   return async (handlers: LiveHandlers, signal?: AbortSignal): Promise<LiveSessionLike> => {
-    const installationId = config.installationId?.trim();
-    if (!installationId) {
+    const installationId=typeof config.installationId==='string'?config.installationId.trim():'';
+    if(!validId(installationId)) {
       throw new GatewayError('Missing installationId for gateway live session.', {
         status: 400,
         code: 'INVALID_REQUEST',
@@ -495,7 +495,7 @@ export function createGatewayLiveConnect(
 
     let releaseRequested = false;
     const release = () => {
-      if (releaseRequested||!sessionId||sessionBody.installation_id!==installationId) return;
+      if(releaseRequested||!validId(sessionId)||sessionBody.installation_id!==installationId)return;
       releaseRequested = true;
       void fetchFn(`${baseUrl}/v1/ai/live/sessions/${encodeURIComponent(sessionId)}`, {
         method:'DELETE',headers:{Authorization:`Bearer ${activeToken}`},signal:AbortSignal.timeout(3000),redirect:'error',
@@ -695,7 +695,7 @@ export function createGatewayLiveConnect(
             const refresh=options.onReauth??(()=>Promise.resolve(config.getAccessToken()));
             void Promise.resolve().then(()=>current(config.isCurrent,signal)&&!closedByClient?refresh():null)
               .then((fresh) => {
-                if (fresh && !closedByClient && current(config.isCurrent,signal) && ws.readyState === WS_OPEN) {
+                if(typeof fresh==='string'&&validBearer(fresh.trim())&&!closedByClient&&current(config.isCurrent,signal)&&ws.readyState===WS_OPEN) {
                   ws.send(JSON.stringify({ type: 'reauth', access_token: fresh.trim() }));
                 }
               })

@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const {normalizeProblem,validTicket,validReady,current,authorizedFetch,boundedJson,normalizeCapabilitySnapshot,LIVE_PROTOCOL,LIVE_PATH}=require('./gateway-wire-contract');
+const {normalizeProblem,validId,validBearer,validTicket,validReady,current,authorizedFetch,boundedJson,normalizeCapabilitySnapshot,LIVE_PROTOCOL,LIVE_PATH}=require('./gateway-wire-contract');
 const { setTimeout: sleep } = require('node:timers/promises');
 const {interruptedVisual,prepareVisualRegeneration,runVisualRegeneration,validateRegeneratedVisual,UNRECOVERED}=require('./chat-visual-regeneration');
 const {wantsSvgSource,wantsMermaidSource}=require('./svg-source-intent');
@@ -96,8 +96,8 @@ function toWsBaseUrl(gatewayUrl) {
 }
 
 function requireAccessToken(accessToken) {
-  const token = String(accessToken || '').trim();
-  if (!token) {
+  const token=typeof accessToken==='string'?accessToken.trim():'';
+  if(!validBearer(token)){
     throw new GatewayError('Access token is required.', { status: 401, code: 'UNAUTHORIZED' });
   }
   return token;
@@ -131,7 +131,7 @@ async function fetchWithAuthRefresh({accessToken,onUnauthorizedRefresh,makeReque
   if(!readOnly){let p;try{p=await boundedJson(firstResponse.clone());}catch{}if(!normalizeProblem(401,p,firstResponse.headers).preAdmissionAuth)return {response:firstResponse,accessToken:initialToken};}
   check();const refreshed = await onUnauthorizedRefresh(initialToken);check();
   const nextToken = extractRefreshedToken(refreshed);
-  if (!nextToken) {
+  if (!validBearer(nextToken)) {
     return { response: firstResponse, accessToken: initialToken };
   }
   try { await firstResponse.body?.cancel?.(); } catch {}
@@ -369,8 +369,7 @@ async function readErrorResponse(response,{wire=false}={}) {
   const error = new GatewayError(message, {
     status: response.status,
     code,
-    requestId:wire?protocol.requestId:payload?.request_id||null,
-    state:wire?protocol.state:payload?.state||null,
+    requestId:protocol.requestId,state:protocol.state,
     quotaReason:protocol.quotaReason,
   });
   error.protocol=protocol;
@@ -562,7 +561,7 @@ function stateOnlyError(payload, status) {
       : failed ? 'The AI request failed on the server. Please try again.'
         : 'The AI request has no replayable response.',
     { status, code: pending ? 'REQUEST_PENDING' : 'RESULT_NOT_REPLAYABLE',
-      requestId: payload?.request_id || null, state: payload?.state || null },
+      requestId:validId(payload?.request_id)?payload.request_id:null,state:normalizeProblem(status,payload).state },
   );
 }
 
@@ -722,7 +721,7 @@ async function streamFlowChat({
       checkRecovery();if(frame.outputProof)recoveryProof=frame.outputProof;
     }
     const { event, data } = parsed;
-    if (data?.request_id) requestId = data.request_id;
+    if(validId(data?.request_id))requestId=data.request_id;
     onEvent?.(event==='error'?{event,data:{...normalizeProblem(500,data)}}:parsed);
 
     if (event === 'started') {
@@ -1166,8 +1165,8 @@ async function createFlowLiveSession({
   if (typeof WebSocketImpl !== 'function') {
     throw new GatewayError('WebSocket implementation is unavailable.', { code: 'INVALID_CONFIG' });
   }
-  const instId = String(installationId || '').trim();
-  if (!instId) {
+  const instId=typeof installationId==='string'?installationId.trim():'';
+  if(!validId(instId)){
     throw new GatewayError('installationId is required for Live sessions.', { code: 'INVALID_REQUEST' });
   }
 
@@ -1241,7 +1240,7 @@ async function createFlowLiveSession({
   // The POST reserved capacity even if the WebSocket handshake never reaches ready.
   let release;
   const cancelReservation = () => release ??= (async () => {
-    if (!sessionId||meta?.installation_id!==instId) return;
+    if(!validId(sessionId)||meta?.installation_id!==instId)return;
     try {
       const res = await fetchImpl(`${baseUrl}/v1/ai/live/sessions/${encodeURIComponent(sessionId)}`, {
         method: 'DELETE',

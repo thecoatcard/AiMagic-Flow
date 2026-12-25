@@ -104,3 +104,39 @@ test('generic account mutation does not replay even an exact expired-token chall
  await assert.rejects(requestFlowApi({gatewayUrl:'https://fixture.invalid',accessToken:'old',path:'/v1/example',method:'POST',body:{fixture:true},fetchImpl:async(_,init)=>{calls++;assert.equal(init.redirect,'error');return Response.json({code:'UNAUTHORIZED',error:'token_expired'},{status:401});},onUnauthorizedRefresh:async()=>{refreshes++;return 'new';}}),{status:401});
  assert.equal(calls,1);assert.equal(refreshes,0);
 });
+test('malformed array/object wire IDs or tickets never become authentic fields or open socket',async()=>{
+ const {normalizeProblem,validTicket,validReady}=require('../gateway-wire-contract');
+ for(const patch of [{session_id:['s1']},{ticket:['opaque-ticket-fixture']},{session_id:{id:'s1'}},{ticket:{id:'opaque-ticket-fixture'}},{installation_id:['install-A']}]){
+  for(const i of [0,1]){
+   let sockets=0,posts=0,deletes=0;
+   const fetch=async(_,init)=>{if(init.method==='POST'){posts++;return Response.json({...valid(),...patch});}deletes++;return Response.json({});};
+   await assert.rejects(both(fetch,class{constructor(){sockets++;throw Error('Unexpected socket');}})[i]());
+   assert.equal(sockets,0);assert.equal(posts,1);
+   if('session_id' in patch||'installation_id' in patch)assert.equal(deletes,0);
+  }
+  assert.equal(validTicket({...valid(),...patch},'install-A'),false);
+ }
+ for(const value of [['s1'],{id:'s1'},['opaque-ticket-fixture'],{ticket:'opaque-ticket-fixture'}]){
+  assert.equal(normalizeProblem(409,{code:'OUTCOME_UNKNOWN',request_id:value,session_id:value}).requestId,null);
+  assert.equal(validReady({type:'ready',session_id:value,expires_at:expiry(),auth_expires_at:expiry()},value),false);
+ }
+ assert.equal(validTicket(valid(),'install-A'),true);
+});
+test('malformed caller bearer, installation and refreshed bearer cannot reach transport',async()=>{
+ for(const value of [['token-A'],{token:'token-A'},'x\r\ny','x'.repeat(16385)]){
+  let calls=0;const mock=async()=>{calls++;return Response.json({});};
+  await assert.rejects(createFlowLiveSession({gatewayUrl:'https://fixture.invalid',accessToken:value,installationId:'install-A',fetchImpl:mock,WebSocketImpl:class{}}));
+  await assert.rejects(createGatewayLiveConnect({baseUrl:'https://fixture.invalid',getAccessToken:()=>value,installationId:'install-A',fetch:mock,createWebSocket:assert.fail})({}));
+  assert.equal(calls,0);
+ }
+ for(const i of [0,1]){
+  let calls=0;const request=both(async()=>{calls++;return Response.json({code:'UNAUTHORIZED',error:'token_expired'},{status:401});},class{},()=>true,async()=>['token-B'])[i];
+  await assert.rejects(request());assert.equal(calls,1);
+ }
+ for(const value of [['install-A'],{installation:'install-A'}]){
+  let calls=0;const mock=async()=>{calls++;return Response.json({});};
+  await assert.rejects(createFlowLiveSession({gatewayUrl:'https://fixture.invalid',accessToken:'token-A',installationId:value,fetchImpl:mock,WebSocketImpl:class{}}));
+  await assert.rejects(createGatewayLiveConnect({baseUrl:'https://fixture.invalid',getAccessToken:()=> 'token-A',installationId:value,fetch:mock,createWebSocket:assert.fail})({}));
+  assert.equal(calls,0);
+ }
+});
