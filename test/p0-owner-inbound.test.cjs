@@ -58,7 +58,7 @@ test('verified identity refresh loss synchronously aborts old model, review and 
  const calls=[],mark=name=>()=>calls.push(name),state={issuer:'https://fixture.example',accountId:'A',installationId:'fixture-install'};
  let identity=state;const session=createOwnerSession({identity:()=>identity}),a=session.sync();
  let generation=1;
- const env={verifiedEngineIdentity:state,gatewayAuth:{baseUrl:state.issuer,installationId:state.installationId,accessToken:'old',refreshToken:'refresh',user:{accountId:'A'}},signingOut:false,refreshInFlight:null,
+ const env={engineOwnerSession:session,verifiedEngineIdentity:state,gatewayAuth:{baseUrl:state.issuer,installationId:state.installationId,accessToken:'old',refreshToken:'refresh',user:{accountId:'A'}},signingOut:false,refreshInFlight:null,
   sessionGuard:{current:()=>generation,isCurrent:n=>n===generation,bump:()=>{generation++;calls.push('bump');}},refreshFlowSession:async()=>env.response,
   abortAllRuns:mark('abort'),chatTitleGenerator:{cancel:mark('title')},toolContinuations:{clear:mark('continuations')},
   resetEngineOwner:()=>{identity=null;session.revoke();calls.push('owner');},autoConsentGeneration:0,flowApprovals:{cancelAll:mark('approval')},flowApps:{clear:mark('apps')},composioTools:{clear:mark('tools')},
@@ -68,11 +68,13 @@ test('verified identity refresh loss synchronously aborts old model, review and 
  const refresh=main.slice(main.indexOf('async function refreshGatewayAccessToken('),main.indexOf('function getGatewayAuth('));
  vm.runInNewContext(reset+refresh,env);
  env.response={gatewayUrl:state.issuer,installationId:state.installationId,accessToken:'new',refreshToken:'new-refresh',user:{accountId:'A'}};
- await env.refreshGatewayAccessToken();assert.ok(session.isCurrent(a));assert.equal(generation,1);assert.ok(!calls.includes('abort'));
+ assert.equal(await env.refreshGatewayAccessToken(Object.freeze({...a})),null);assert.deepEqual(calls,[]);
+ assert.equal(await env.refreshGatewayAccessToken(a),'new');assert.equal(await env.refreshGatewayAccessToken(),'new');assert.ok(session.isCurrent(a));assert.equal(generation,1);assert.ok(!calls.includes('abort'));
  calls.length=0;env.response={...env.response,user:{email:'same@example.invalid'}};
- await env.refreshGatewayAccessToken();assert.equal(generation,2);assert.ok(!session.isCurrent(a));
+ assert.equal(await env.refreshGatewayAccessToken(),null);assert.equal(generation,2);assert.ok(!session.isCurrent(a));
  assert.deepEqual(calls.slice(0,6),['bump','abort','title','continuations','owner','approval']);
  assert.ok(calls.indexOf('apps')>calls.indexOf('owner'));assert.ok(calls.indexOf('save')>calls.indexOf('checkpoints'));assert.equal(env.refreshInFlight,null);
+ const afterLoss=calls.slice();assert.equal(await env.refreshGatewayAccessToken(a),null);assert.deepEqual(calls,afterLoss);
  const start=main.slice(main.indexOf('async function startChat('),main.indexOf("app.on('second-instance'"));
  assert.match(start,/const runCurrent=.*engineOwnerSession\.isCurrent\(usageOwner\)/);
  assert.match(start,/if\(!runCurrent\(\)\|\|ctx.signal\?\.aborted\)return/);
