@@ -46,6 +46,11 @@
     },
     "files": [
       "!test/**",
+      "!flow-note-sync.js",
+      "!flow-sync-core.js",
+      "!flow-sync-chain.js",
+      "!flow-sync-journal.js",
+      "!flow-sync-transport.js",
       "!scripts/**",
       "!docs/dictation-reliability.md",
       "!docs/chat-stream-performance.md",

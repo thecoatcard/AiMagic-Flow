@@ -20,14 +20,23 @@ function makeBuildIdentity({directory, env=process.env, now=()=>new Date(), git=
   if (!metadata) throw Error('Could not verify candidate build identity.');
   return metadata;
 }
+function assertCleanBuildIdentity(value) {
+  if (!value || value.dirty !== false || typeof value.commit !== 'string' || !SHA.test(value.commit)) throw Error('Packaging requires exact clean source identity.');
+  return value;
+}
 async function beforePack(context) {
   // Use the actual application directory, not the calling shell or environment SHA.
   const directory = context.packager?.info?.appDir || context.appDir;
   if (!directory) throw Error('Missing application directory.');
-  const metadata = makeBuildIdentity({directory});
-  fs.writeFileSync(path.join(directory,FILE),JSON.stringify(metadata)+'\n','utf8');
-  console.log('Flow build identity: '+[metadata.version, metadata.label, metadata.commit?.slice(0,12), metadata.dirty?'modified source':null, metadata.builtAt].filter(Boolean).join(' / '));
+  assertCleanBuildIdentity(makeBuildIdentity({directory}));
+  require('./release-source-evidence.cjs').sourceEvidence(directory);
+  // Production signer and independently verified paired backend release trust are absent.
+  // No Test label or ambient environment can authorize packaging under this release policy.
+  throw Error('Packaging unavailable pending separately approved release trust and isolated QA profile.');
+
 }
 module.exports = beforePack;
 module.exports.makeBuildIdentity = makeBuildIdentity;
 module.exports.readGit = readGit;
+
+module.exports.assertCleanBuildIdentity = assertCleanBuildIdentity;
