@@ -86,7 +86,7 @@ test('main and preload deliver scoped metrics before terminal chat event',()=>{
   assert.match(preload,/const trackedChatRequests=new Map/);
   assert.match(preload,/sameChatIdentity\(r.identity,packet\)/);
   assert.match(preload,/packet.seq!==r.seq\+1/);
-  assert.match(preload,/if\(channel==='chat:done'\|\|channel==='chat:error'\)trackedChatRequests.delete/);
+  assert.match(preload,/if\(channel==='chat:done'\|\|channel==='chat:error'\|\|channel==='chat:artifact-paused'\)trackedChatRequests.delete/);
 });
 
 test('skill receipt is emitted once per request only when report invoked; no tool time',()=>{

@@ -26,22 +26,23 @@ if(!process.versions.electron){require('node:test')('real Electron AI conversati
  const greeting=await start('Hello');await finish(greeting,'Hi there');await delay(60);assert.equal(titles.length,5);assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'New conversation');
  const topic=await start('Explain distributed systems with examples',false);assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Distributed systems');await finish(topic);await count(titles,6);assert.equal(titles[5].prompt,'Explain distributed systems with examples');titles[5].resolve('Distributed Systems Concepts');await wait("document.getElementById('flow-chat-title').textContent==='Distributed Systems Concepts'");
  const failed=await start('Prepare a Java roadmap with detailed examples');await finish(failed);await count(titles,7);titles[6].resolve(null);await wait("conversations.find(c=>c.id===activeConversationId)?.titleState==='fallback'");assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Java roadmap');assert.equal(await run("document.querySelector('.aiMagic-error')===null&&document.querySelectorAll('.wl-step').length===0"),true);
- // Exact reported QA shape: a checkpointed first attempt and an exact
- // retry must never leave the redaction marker or page count in the title.
+ // Legacy terminal checkpoint label is not an original G1 continuation.
+ // Explicit new Retry must preserve the clean saved title and original prompt.
  const guide='Create a downloadable 8-10 page PDF titled \u201cSoftware Testing Study Guide\u201d. Write substantive notes and include code.';
  const firstAttempt=await start(guide);const guideId=await run('activeConversationId');
  assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Software Testing Study Guide');
  send(firstAttempt,'chat:artifact-recovery','resume');
- await finish(firstAttempt,'Could not finish part 2. Retry the exact request to resume one validated group.');
- await wait("document.querySelector('.flow-artifact-retry')");
+ const firstRun=requests.at(-1).historyRunId,firstUser=requests.at(-1).historyUserMessageId,firstAssistant=requests.at(-1).historyAssistantMessageId,requestCount=requests.length;
+ await finish(firstAttempt,'Older checkpoint cannot be verified as the original protected run. No file created.');
+ await wait("document.querySelector('.flow-artifact-retry')?.textContent==='Retry document'");
  await run('startNewChat();openConversation('+JSON.stringify(guideId)+')');
  await wait("document.querySelector('.flow-artifact-retry')");
  await run("document.getElementById('aiMagic-chat-input').value='draft';document.querySelector('.flow-artifact-retry').click()");
  assert.equal(await run("document.getElementById('aiMagic-chat-input').value"),'draft');
  await run("document.getElementById('aiMagic-chat-input').value='';document.querySelector('.flow-artifact-retry').click()");
  assert.equal(await run("document.getElementById('aiMagic-chat-input').value"),guide);
- await delay(80);assert.equal(titles.length,7);
- const exactRetry=await start(guide,false);assert.equal(requests.at(-1).artifactResumeOnly,true);assert.equal(requests.at(-1).conversationId,guideId);assert.equal(requests.at(-1).prompt,guide);await finish(exactRetry,'Created completed merged PDF.');await delay(80);
+ await delay(80);assert.equal(titles.length,7);assert.equal(requests.length,requestCount);
+ const exactRetry=await start(guide,false);assert.equal(requests.at(-1).artifactResumeOnly,undefined);assert.notEqual(requests.at(-1).historyRunId,firstRun);assert.notEqual(requests.at(-1).historyUserMessageId,firstUser);assert.notEqual(requests.at(-1).historyAssistantMessageId,firstAssistant);assert.equal(requests.at(-1).conversationId,guideId);assert.equal(requests.at(-1).prompt,guide);await finish(exactRetry,'Created a new PDF.');await delay(80);
  assert.equal(await run("document.getElementById('flow-chat-title').textContent"),'Software Testing Study Guide');
  assert.equal(await run("conversations.find(c=>c.id===activeConversationId).titleState"),'fallback');
  assert.equal(titles.length,7); // No unnecessary background model call for an explicit title.
