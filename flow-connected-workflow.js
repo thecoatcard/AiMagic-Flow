@@ -44,7 +44,7 @@ function validateConnectedPlan(raw,approved){
 module.exports={validateConnectedPlan};
 // The only consumer is a private injected, synthetic fixture authority. No
 // environment, settings, renderer or ordinary provider router enables B1.
-const UUID=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const HEX=/^[0-9a-f]{64}$/;
 const uuid=v=>typeof v==='string'&&UUID.test(v);
 const hex=v=>typeof v==='string'&&HEX.test(v);
@@ -88,10 +88,10 @@ function createConnectedWorkflow({session,historyStore,privateWorkflows,authorit
    if(!Array.isArray(a)||a.length!==30||a[0]!==1||a[1]!==lease.issuer||a[2]!==lease.accountId||
    a[3]!==lease.installationId||a[4]!=='flow'||a[5]!==lease.epoch||a[6]!==chatId||a[7]!==runId||
    a[8]!==userMessageId||a[9]!==assistantMessageId||a[10]!==requestDigest||!ref(a[11])||!ref(a[12])||
-   !token(a[13])||!token(a[14])||a[15]!==hash('args',arg)||!hex(a[16])||!token(a[17])||!hex(a[18])||
+   a[13]!=='fixture'||typeof a[14]!=='string'||!/^FIXTURE_READ(?:_[A-Za-z0-9_]+)?$/.test(a[14])||a[14].length>128||a[15]!==hash('args',arg)||!hex(a[16])||!token(a[17])||!hex(a[18])||
    !safeTime(a[27])||!safeTime(a[28])||!safeTime(a[29])||a[27]>now()||a[28]<=now()||a[29]<=now()||
    a[29]>a[27]+60000||a[28]>a[29]||!Number.isSafeInteger(a[26])||a[26]<1||a[26]>10000||
-   Buffer.byteLength(canonical(arg))>8192)throw fail();
+   Buffer.byteLength(canonical(arg))>8000)throw fail();
    return {a,args:arg,scopeDigest:hash('scope',a)};
   });
   const refs=grantList.map(({a})=>({grantRef:a[11],selectorRef:a[12]}));
