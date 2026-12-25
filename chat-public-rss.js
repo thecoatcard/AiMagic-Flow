@@ -22,6 +22,8 @@ function parseBingRss(xml,{news=false,limit=12}={}){
  return {results,status:results.length?'ok':rawCount?'insufficient':'no_results'};
 }
 async function searchBingRss(query,{news=false,fetchImpl=globalThis.fetch,signal,timeoutMs=4000,limit=12,region,withStatus=true}={}){
+ // Deferred require avoids the news parser module cycle during startup.
+ if(!require('./chat-query-plan').publicQueryAllowed(query))throw Error('Only public search queries are allowed.');
  const text=String(query||'').trim().slice(0,300);if(!text)return withStatus?{results:[],status:'no_results'}:[];
  const controller=new AbortController(),abort=()=>controller.abort(signal?.reason),timer=setTimeout(()=>controller.abort(),Math.max(100,Math.min(timeoutMs,10000)));
  signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();

@@ -1876,6 +1876,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
         }, measuredStream);},
       callTool: (name, args, { signal }) => {host?.invalidateRecovery();return telemetry.trackTool(name === 'get_stock_quote' ? 'Stock quote' : 'Web search', async () => {
         if (name === 'web_search') {
+          if(!publicQueryAllowed(prompt)||!publicQueryAllowed(String(args.query||'')))throw Error('Only explicitly public search queries are allowed.');
           const {results,status,provider} = await searchPublicWeb(String(args.query || ''), { signal, region: args.region, timeFilter: args.timeFilter, limit: args.limit, exactDate:args.exactDate, withStatus:true });
           reportActivity(results.length ? `Web search found ${results.length} results` : searchStatusMessage(status));
           return { status,provider,results, sources: results.map(({ title, url }) => ({ title, url })) };

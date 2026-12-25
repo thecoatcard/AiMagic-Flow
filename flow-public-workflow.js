@@ -4,7 +4,7 @@
 const {createHash}=require('node:crypto');
 const {createWorkflowCoordinator}=require('./workflow-run');
 const {planResearchArtifact,officialDocument,safeOfficialUrl,collectResearchArtifact}=require('./chat-research-artifact');
-const {publicQueryAllowed,planPublicSearch}=require('./chat-query-plan');
+const {publicQueryAllowed,planPublicSearch,publicDocumentationScope,publicDocumentationLabel}=require('./chat-query-plan');
 const {publicUrl,planNewsSearch}=require('./chat-news-search');
 const {createPublicSearchSession,searchPublicWeb,searchDuckDuckGo}=require('./chat-web-search');
 const {searchBingRss}=require('./chat-public-rss');
@@ -17,12 +17,13 @@ const externalOutput=/\b(?:send|email|upload|share|publish|post|delete|modify|ed
 const unavailable=()=>Object.assign(Error('Protected public workflow scope or receipt unavailable.'),{code:'PUBLIC_WORKFLOW_UNAVAILABLE'});
 const isPublicGraph=plan=>Array.isArray(plan)&&plan.some(step=>step.id==='public-join');
 function planPublicWorkflow(prompt){
- const parsed=planResearchArtifact(prompt);
+ const parsed=planResearchArtifact(prompt),scope=publicDocumentationScope(String(prompt||'').trim());
+ if(!scope?.allowed||!parsed||JSON.stringify(scope.labels)!==JSON.stringify(parsed.queries))return null;
  if(!parsed||parsed.blocked||parsed.exactDate||parsed.queries.length<2||!explicitText.test(parsed.output)||externalOutput.test(parsed.output)||!publicQueryAllowed(prompt)||require('./chat-artifacts').routeFiles(prompt))return null;
  const official=parsed.queries.map(officialDocument);
  if(parsed.officialOnly&&official.some(x=>!x))return null;
  const targets=official.every(Boolean)?official.flatMap((entry,index)=>entry.pages.map(page=>({query:parsed.queries[index],url:safeOfficialUrl(page.url)}))):parsed.queries.map(query=>({query}));
- if(targets.length<2||targets.length>MAX_GROUPS||new Set(targets.map(t=>t.url||t.query.toLowerCase().trim())).size!==targets.length||targets.some(target=>!target.query||unsafePublicQuery.test(target.query)||!publicQueryAllowed(target.query)||Object.hasOwn(target,'url')&&!target.url||!target.url&&(!planPublicSearch(target.query,[],{force:true})||planNewsSearch(target.query,[]))))return null;
+ if(targets.length<2||targets.length>MAX_GROUPS||new Set(targets.map(t=>t.url||t.query.toLowerCase().trim())).size!==targets.length||targets.some(target=>!target.query||!publicDocumentationLabel(target.query)||unsafePublicQuery.test(target.query)||!publicQueryAllowed(target.query)||Object.hasOwn(target,'url')&&!target.url||!target.url&&(!planPublicSearch(target.query,[],{force:true})||planNewsSearch(target.query,[]))))return null;
  return Object.freeze({version:1,prompt,targets:Object.freeze(targets.map(t=>Object.freeze(t)))});
 }
 function makePlan(plan,requestDigest){

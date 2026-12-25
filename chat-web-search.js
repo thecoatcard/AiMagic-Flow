@@ -143,6 +143,7 @@ function isDuckDuckGoChallenge(status, html) {
 }
 
 async function searchDuckDuckGo(query, { fetchImpl = globalThis.fetch, signal, timeoutMs = 5000, timeFilter, region, limit=5, withStatus=false } = {}) {
+  if(!publicQueryAllowed(query))throw Error('Only public search queries are allowed.');
   if (typeof fetchImpl !== 'function') throw new Error('Fetch is unavailable.');
   const text = String(query || '').trim().slice(0, 300);
   if (!text) return [];

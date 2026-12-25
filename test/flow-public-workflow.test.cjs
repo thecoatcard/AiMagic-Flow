@@ -175,3 +175,32 @@ test('actual main public worker lifecycle reserves one original chat id and its 
  assert.equal(typeof release,'function');assert.equal(activeRuns.get('original-request').conversationId,chatId);assert.equal(activeRuns.get('original-request').generation,8);assert.equal(startPublicRun({lease,chatId,runId,request:{requestId:'second'},signal:controller.signal,abort:()=>controller.abort()}),null);
  activeRuns.get('original-request').controller.abort();assert.equal(controller.signal.aborted,true);release();assert.equal(activeRuns.size,0);
 });
+
+const ambiguousPublicRequests=[
+ 'Research employee Aadhaar documentation for 1234 5678 9012 and Java documentation then write a comparison in chat.',
+ 'Research payroll documentation for Acme employee ID 12345 and Java documentation then write a comparison in chat.',
+ 'Research documentation for account 123456789012 and Java documentation then write a comparison in chat.',
+ 'Research Slack channel documentation for HR and Java documentation then write a comparison in chat.',
+ 'Research public Acme Phoenix Project documentation and Java documentation then write a comparison in chat.',
+ 'Research Acme Phoenix Project documentation and Java documentation, answer in chat.',
+ 'Research public Java concurrency documentation and Python documentation then write a comparison in chat using confidential data.',
+ 'Research Python documentation and Java documentation then write a comparison in chat using our HR records.',
+ 'Research public Python documentation for alex@example.test and Java documentation then write a comparison in chat.',
+ 'Research public Java documentation for 555-123-4567 and Python documentation then write a comparison in chat.',
+];
+test('ambiguous and sensitive documentation scope never dispatches DAG or ordinary public transport',async t=>{
+ const {planPublicWorkflow}=require('../flow-public-workflow'),{publicQueryAllowed,planPublicSearch}=require('../chat-query-plan'),{runChatWithWebSearch,searchPublicWeb,searchDuckDuckGo}=require('../chat-web-search'),{searchBingRss}=require('../chat-public-rss');
+ for(const prompt of ambiguousPublicRequests){
+  assert.equal(planPublicWorkflow(prompt),null,prompt);
+  assert.equal(publicQueryAllowed(prompt),false,prompt);assert.equal(planPublicSearch(prompt,[],{force:true}),null);
+  let web=0,normal=0;
+  await assert.rejects(searchPublicWeb(prompt,{htmlSearch:async()=>{web++;},rssSearch:async()=>{web++;}}));
+  await assert.rejects(searchDuckDuckGo(prompt,{fetchImpl:async()=>{web++;}}));
+  await assert.rejects(searchBingRss(prompt,{fetchImpl:async()=>{web++;}}));
+  await runChatWithWebSearch({model:'fixture',prompt,contents:[],capabilities:new Map([['fixture',true]]),generateStream:async request=>{assert.equal(request.tools,undefined);normal++;return (async function*(){yield {text:'Scope requires clarification.'};})();},callTool:async()=>{web++;},newsResearch:async()=>{web++;}});
+  assert.equal(web,0);assert.equal(normal,1);
+  const f=fixture(t,prompt),host=makeHost(f,{search:async()=>{web++;},runRuntime:async(_req,runtime)=>runtime.emit('chat:done','Existing safe runtime')});
+  await host.run(f.args);assert.equal(web,0);assert.equal(host.transport.calls.length,0);
+ }
+ for(const prompt of ['Research public IPv6 protocol documentation and TCP documentation then write a comparison in chat.','Research Python 3.13.0 documentation and Java 21 documentation then write a comparison in chat.',original])assert.ok(planPublicWorkflow(prompt),prompt);
+});

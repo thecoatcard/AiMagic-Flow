@@ -4,8 +4,47 @@ const FRESH = /\b(?:current|currently|latest|today(?:['’]s|s)?|right now|live|
 const EXPLICIT = /^(?:(?:please|can you|could you|i want you to)\s+)*(?:research\b|search\b|look up\b|browse\b|find (?:me )?(?:information|details|sources|articles|studies|research|scientific papers|official website|official site|website|homepage|links?)|verify (?:online|on the web)|check (?:online|on the web))/i;
 const DATE_QUESTION = /\b(?:exact (?:release |launch |publication )?date|release date|launch date|publication date|date (?:of|when)|when (?:was|were|did|is|will)|(?:released|launched|published) (?:on|when)|which day)\b/i;
 const PRIVATE = /\b(?:my|our)\s+(?:gmail|outlook|email(?:s)?|mail(?:s)?|inbox|drive|files?|documents?|messages?|contacts?|drafts?|accounts?|password|api key|access token|otp|address|phone|bank account|medical record|company internal)\b|\b(?:access[_ -]?token|api[_ -]?key|password|otp|verification code|secret key)\s*[:=]|\bBearer\s+[A-Za-z0-9_-]{12,}|\b(?:sk-[A-Za-z0-9_-]{15,}|gh[pousr]_[A-Za-z0-9]{15,}|AIza[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,})|[\w.+-]+@[\w.-]+\.[a-z]{2,}/i;
+// Public documentation labels are a capability allowlist, not a model planner.
+// Unknown technology/organisation names and arbitrary qualifiers need a narrower
+// public scope. Never infer that a capitalized string is a public resource.
+const PUBLIC_DOC_FAMILY=/^(?:(?:public|official|technical)\s+)*(java(?:script)?|python|openjdk|oracle jdk|jdk|tcp|http(?:s|\/2|\/3)?|ipv[46]|udp|dns|tls|html|css|typescript|node(?:\.js)?|react|rust|go|golang|kubernetes|docker|postgresql|mysql|sqlite|linux|spring(?: boot)?|c\+\+|c#|\.net|webassembly|git|redis)\b/i;
+const PUBLIC_DOC_TOPIC=new Set('concurrency asyncio streams stream threading threads multithreading async asynchronous await synchronization collections collection generics exceptions exception operators syntax functions classes class objects object types typing modules module packages package memory garbage collector collection jvm virtual machine networking network protocol protocols sockets socket routing transport request requests response responses headers encryption certificate certificates parsing parser security authentication authorization api apis standard library reference runtime compiler performance installation setup configuration language framework release releases notes migration guide project page documentation docs specification spec manual tutorial tutorials reference version overview examples introduction basic advanced basics'.split(' '));
+const DOC_END=/(?:\b(?:documentation|docs|spec(?:ification)?|reference|manual|guide|tutorials?|release(?: notes?| page)?|project page))$/i;
+const DOC_LEAD=/^(?:(?:please|can you|could you|would you)\s+)*(?:research|search(?: the web)?(?: for)?|look up|verify online|browse(?: the web for)?)\s+/i;
+const DOC_NEXT=/(?:[,;]\s*|\s+)(?:and\s+then|then|finally|after that)\s+/i;
+const DOC_TEXT=/\b(?:in (?:this )?chat|text[- ]only|as (?:plain )?text|answer here)\b/i;
+const DOC_RESULT=/^(?:please\s+)?(?:write|give|produce|prepare|create|make|draft)\s+(?:(?:a|an|the|me)\s+)?(?:(?:concise|brief|detailed|clear|readable|short|side-by-side|structured|technical|simple|public|source-based)\s+)*(?:comparison|summary|analysis|explanation|overview|report)(?:\s+(?:with (?:citations|sources|references|links)|of (?:the )?(?:sources|documentation|results)))?\s+(?:in (?:this )?chat|text[- ]only|as (?:plain )?text)\s*[.!?]?$/i;
+const PRIVATE_VALUE=/\b(?:aadhaar|aadhar|social security|ssn|passport|employee|customer|patient|taxpayer|bank account|credit card|debit card|account|payroll|medical record|phone|mobile|contact|routing|tracking)\s*(?:number|id|no\.?|identifier|code|[:=])?\s*(?:[A-Za-z]{0,3}[- ]?)?\d{3,}\b|\b\d{4}[- ]\d{4}[- ]\d{4}\b|\b\d{3}[- ]\d{3}[- ]\d{4}\b|\b\d{8,}\b|\b(?:slack|teams|discord|notion|gmail|outlook|sharepoint|jira)\b[^\r\n]{0,80}\b(?:channel|workspace|mailbox|inbox|employee|internal|hr|record|account|messages?|project id)\b|\b(?:employee|payroll|customer|patient|personal|confidential|internal|proprietary|private)\s+(?:records?|data|id|number|documentation|files?|details?|account|database|project)\b|\b(?:our|my)\s+(?:hr|company|organisation|organization|employee|payroll|internal|private|client|customer|project|team|repository)\b|\b(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/i;
+function publicDocumentationLabel(raw){
+ if(typeof raw!=='string'||raw.length>120||!DOC_END.test(raw))return false;
+ const family=PUBLIC_DOC_FAMILY.exec(raw);if(!family)return false;
+ const rest=raw.slice(family[0].length).trim().toLowerCase();
+ if(!rest)return false;
+ const words=rest.split(/\s+/);
+ // Versions are bounded, position-specific; numbers in arbitrary qualifiers,
+ // arbitrary names, addresses and opaque identifiers cannot become topics.
+ if(/^(?:v)?\d{1,2}(?:\.\d{1,2}){0,2}$/.test(words[0]))words.shift();
+ return words.length>0&&words.length<=9&&words.every(w=>PUBLIC_DOC_TOPIC.has(w));
+}
+function publicDocumentationScope(raw){
+ const lead=DOC_LEAD.exec(raw);if(!lead||!DOC_TEXT.test(raw))return null;
+ const boundary=DOC_NEXT.exec(raw.slice(lead[0].length));
+ if(!boundary){
+  const remainder=raw.slice(lead[0].length);
+  return /\b(?:and|plus|along with)\b/i.test(remainder)&&/\b(?:documentation|docs|guide|manual|specification|release page|reference|spec)\b/i.test(remainder)?{labels:[],allowed:false}:null;
+ }
+ const research=raw.slice(lead[0].length,lead[0].length+boundary.index).trim();
+ const output=raw.slice(lead[0].length+boundary.index+boundary[0].length).trim();
+ const labels=research.split(/\s+(?:and|plus|along with)\s+/i).map(x=>x.trim());
+ // Only this composite documentation-in-chat intent is scoped here; ordinary
+ // unrelated public search still uses the original classification path.
+ if(labels.length<2||!labels.some(label=>/\b(?:documentation|docs|guide|manual|specification|release page|reference|spec)\b/i.test(label)))return null;
+ return {labels,allowed:labels.length<=3&&labels.every(publicDocumentationLabel)&&DOC_RESULT.test(output)};
+}
 function publicQueryAllowed(raw){
-  return typeof raw==='string'&&raw.trim().length>0&&raw.length<=4000&&!PRIVATE.test(raw);
+  if(typeof raw!=='string'||!raw.trim()||raw.length>4000||PRIVATE.test(raw)||PRIVATE_VALUE.test(raw))return false;
+  const scope=publicDocumentationScope(raw.trim());
+  return !scope||scope.allowed;
 }
 function stripFiller(raw){
   let text=String(raw||'').trim();
@@ -150,4 +189,4 @@ function standalonePublicDate(prompt){
  // Mixed and private requests stay with the scoped coordinator.
  return !/\b(?:my|our|internal|private|connected|gmail|mailbox|email|inbox|drive|calendar|notion|slack|github|sheets?|docs?|jira|outlook|files?|attachment|clipboard|screen|draft|share|reply|send|open|click|save|write|add|schedule|create|compare|then)\b/i.test(prompt);
 }
-module.exports={standalonePublicDate,publicQueryAllowed,planPublicSearch,rankPublicEvidence,researchPublicSearch,searchStatusMessage,exactDateExcerpt};
+module.exports={standalonePublicDate,publicQueryAllowed,publicDocumentationScope,publicDocumentationLabel,planPublicSearch,rankPublicEvidence,researchPublicSearch,searchStatusMessage,exactDateExcerpt};
