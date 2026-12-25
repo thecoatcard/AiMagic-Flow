@@ -8,16 +8,18 @@ const {canonicalPublicUrl,makeResearchEvidence,isoDay}=require('./public-researc
 function publicAddress(address){
  if(isIP(address)===4){
   const [a,b,c]=address.split('.').map(Number);
-  return a>0&&a<224&&a!==10&&a!==127&&a!==169&&!(a===172&&b>=16&&b<=31)&&!(a===192&&(b===168||b===0||b===2))&&!(a===100&&b>=64&&b<=127)&&!(a===198&&(b===18||b===19||b===51&&c===100))&&!(a===203&&b===0&&c===113);
+  return a>0&&a<224&&a!==10&&a!==127&&a!==169&&!(a===172&&b>=16&&b<=31)&&!(a===192&&(b===168||b===0||b===2||b===31&&c===196||b===52&&c===193||b===88&&c===99||b===175&&c===48))&&!(a===100&&b>=64&&b<=127)&&!(a===198&&(b===18||b===19||b===51&&c===100))&&!(a===203&&b===0&&c===113);
  }
  // IPv6 deliberately unsupported until a reviewed complete special-use policy;
  // fail closed for non-v4 rather than attempting unsafe mapped addresses.
  return false;
 }
-function permitted(url,policy){
+function permitted(url,policy,strictPublisher){
  const canonical=canonicalPublicUrl(url);if(!canonical||canonical!==url)return null;
  const u=new URL(canonical);
- return policy.some(rule=>rule.origin===u.origin&&(rule.exactPath===u.pathname||rule.path instanceof RegExp&&!rule.path.global&&!rule.path.sticky&&rule.path.test(u.pathname)))?u:null;
+ const matches=policy.filter(rule=>rule.origin===u.origin&&(rule.exactPath===u.pathname||rule.path instanceof RegExp&&!rule.path.global&&!rule.path.sticky&&rule.path.test(u.pathname)));
+ if(strictPublisher!==undefined)return matches.length===1&&matches[0].publisher===strictPublisher?u:null;
+ return matches.length?u:null;
 }
 function nativePinnedRequest(url,{address,signal,maxBytes}){
  return new Promise((resolve,reject)=>{
@@ -27,12 +29,13 @@ function nativePinnedRequest(url,{address,signal,maxBytes}){
    if(res.statusCode!==200||!/^text\/html\b/i.test(type)||length>maxBytes||res.headers['content-encoding']&&!/^identity$/i.test(res.headers['content-encoding'])){res.destroy();reject(Error('Unverified source response'));return;}
    const chunks=[];let count=0;
    res.on('data',chunk=>{count+=chunk.length;if(count>maxBytes){res.destroy(Error('Source exceeds size limit'));return;}chunks.push(chunk);});
-   res.on('error',reject);res.on('end',()=>resolve({status:200,type,body:Buffer.concat(chunks).toString('utf8')}));
+   res.on('error',reject);res.on('end',()=>{const bytes=Buffer.concat(chunks);resolve({status:200,type,body:bytes.toString('utf8'),bytes});});
   });req.on('error',reject);req.end();
  });
 }
 const denied=()=>({status:'unavailable'});
-async function openPublicPage(value,{policy=[],resolve=lookup,request=nativePinnedRequest,signal,isCurrent=()=>true,timeoutMs=4500,maxBytes=512*1024}={}){
+async function openPublicPage(value,{policy=[],resolve=lookup,request=nativePinnedRequest,signal,isCurrent=()=>true,timeoutMs=4500,maxBytes=512*1024,strictPublisher,requireRawBytes=false}={}){
+ if(requireRawBytes&&(typeof strictPublisher!=='string'||!strictPublisher))return denied();
  const deadline=AbortSignal.timeout(Math.min(9000,Math.max(100,timeoutMs)));
  const combined=signal?AbortSignal.any([signal,deadline]):deadline;
  const current=()=>!combined.aborted&&isCurrent()===true;
@@ -40,7 +43,7 @@ async function openPublicPage(value,{policy=[],resolve=lookup,request=nativePinn
  let url=value;
  try {
   for(let hop=0;hop<=2;hop++){
-   const u=permitted(url,policy);if(!u||!current())return denied();
+   const u=permitted(url,policy,strictPublisher);if(!u||!current())return denied();
    const addresses=await cancellable(resolve(u.hostname,{all:true,verbatim:true}));
    // No fallback to re-resolving hostname. Reject mixed/unsupported addresses.
    if(!current()||!Array.isArray(addresses)||!addresses.length||addresses.length>8||addresses.some(x=>!publicAddress(x.address)||x.family!==4))return denied();
@@ -52,7 +55,14 @@ async function openPublicPage(value,{policy=[],resolve=lookup,request=nativePinn
     if(next.origin!==u.origin)return denied(); // no cross-publisher redirects
     url=next.href;continue;
    }
-   if(response.status!==200||!/^text\/html\b/i.test(response.type||'')||typeof response.body!=='string'||Buffer.byteLength(response.body)>Math.min(maxBytes,512*1024))return denied();
+   if(response.status!==200||!/^text\/html\b/i.test(response.type||''))return denied();
+   if(requireRawBytes){
+    const bytes=Buffer.isBuffer(response.bytes)?Buffer.from(response.bytes):null;
+    if(!bytes||!bytes.length||bytes.length>Math.min(maxBytes,512*1024))return denied();
+    const html=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+    return {status:'opened',url:u.href,html,bytes};
+   }
+   if(typeof response.body!=='string'||Buffer.byteLength(response.body)>Math.min(maxBytes,512*1024))return denied();
    return {status:'opened',url:u.href,html:response.body};
   }
  }catch{}
