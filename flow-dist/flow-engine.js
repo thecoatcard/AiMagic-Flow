@@ -22575,6 +22575,79 @@ var require_gateway_wire_contract = __commonJS({
   }
 });
 
+// src/desktop/ask-draft-capture.js
+var require_ask_draft_capture = __commonJS({
+  "src/desktop/ask-draft-capture.js"(exports2, module2) {
+    "use strict";
+    var { randomUUID: randomUUID4 } = require("node:crypto");
+    function createAskDraftCapture2({ isCurrent }) {
+      let active = null, revision = 0;
+      function clear(entry) {
+        if (active === entry) {
+          entry.phase = "revoked";
+          entry.text = "";
+          active = null;
+          revision++;
+        }
+      }
+      function begin(lease) {
+        if (active) clear(active);
+        if (!lease || !isCurrent(lease)) return null;
+        const entry = { lease, id: randomUUID4(), phase: "listening", text: "", revision: ++revision };
+        const current4 = () => active === entry && isCurrent(lease);
+        const capture = Object.freeze({
+          id: entry.id,
+          lease,
+          offer: () => current4() && entry.phase === "listening",
+          chooseDraft: () => {
+            if (!current4() || entry.phase !== "listening") return false;
+            entry.phase = "selected";
+            entry.revision = ++revision;
+            return true;
+          },
+          dismissOffer: () => {
+            if (current4() && entry.phase === "listening") {
+              entry.phase = "ordinary_only";
+              entry.revision = ++revision;
+            } else clear(entry);
+          },
+          readReady: () => current4() && entry.phase === "ready" ? Object.freeze({ text: entry.text, revision: entry.revision }) : null,
+          revoke: () => clear(entry)
+        });
+        entry.capture = capture;
+        active = entry;
+        return capture;
+      }
+      function claim(capture, text, sttLease, origin) {
+        const entry = active;
+        if (!entry || entry.capture !== capture || entry.lease !== sttLease || !isCurrent(entry.lease)) return "denied";
+        if (entry.phase === "listening" || entry.phase === "ordinary_only") {
+          entry.phase = "admitted";
+          entry.revision = ++revision;
+          return "ordinary";
+        }
+        if (entry.phase !== "selected") return "denied";
+        if (origin !== "finalized_stt") {
+          clear(entry);
+          return "denied";
+        }
+        if (typeof text !== "string" || !text.trim() || Buffer.byteLength(text, "utf8") > 8192 || Buffer.from(text, "utf8").toString("utf8") !== text) {
+          clear(entry);
+          return "denied";
+        }
+        entry.text = text;
+        entry.phase = "ready";
+        entry.revision = ++revision;
+        return "draft";
+      }
+      return Object.freeze({ begin, claim, revoke: () => {
+        if (active) clear(active);
+      } });
+    }
+    module2.exports = { createAskDraftCapture: createAskDraftCapture2 };
+  }
+});
+
 // src/flow-entry.ts
 var flow_entry_exports = {};
 __export(flow_entry_exports, {
@@ -28271,6 +28344,8 @@ var Dictation = class {
     this.clearSilenceWatch();
     this.discardRetry();
     clearTimeout(this.captureTimer);
+    this.askCapture?.revoke?.();
+    this.askCapture = null;
     this.stt?.cancel();
     this.stt = this.starting = null;
     this.lastText = "";
@@ -28325,7 +28400,7 @@ var Dictation = class {
     if (this.timing) this.timing.kind = "ask";
     this.probe = null;
     this.canCopy = false;
-    this.d.onAskStart?.();
+    this.askCapture = this.d.onAskStart?.() ?? null;
     this.d.overlay({ state: "listening", message: "Ask: listening" });
     return true;
   }
@@ -28342,7 +28417,7 @@ var Dictation = class {
     }
     this.discardRetry();
     this.kind = kind;
-    if (kind === "ask") this.d.onAskStart?.();
+    this.askCapture = kind === "ask" ? this.d.onAskStart?.() ?? null : null;
     this.windowId = this.d.foregroundWindowId?.();
     this.state = "recording";
     this.handled = false;
@@ -28503,9 +28578,9 @@ var Dictation = class {
         return this.finish({ state: "error", message: this.micError || r2.timedOut ? "Recording interrupted. Copy partial text" : probeFailed ? "Selection unavailable. Copy last dictation" : "Window changed. Copy last dictation" });
       }
       if (selection) return await this.runCommand(selection, r2.text, t0);
-      if (this.kind === "ask") return await this.runAsk(r2.text);
+      if (this.kind === "ask") return await this.runAsk(r2.text, "finalized_stt");
       const spoken = detectAsk(r2.text);
-      if (spoken) return await this.runAsk(spoken);
+      if (spoken) return await this.runAsk(spoken, "implicit_stt");
       this.state = "cleaning";
       const t1 = this.d.now();
       const appId = await this.app;
@@ -28608,13 +28683,15 @@ var Dictation = class {
       this.d.media?.end();
       if (this.cued) this.d.cue?.("stop");
       this.cued = false;
-      await this.runAsk(selection.slice(0, MAX_ASK_SELECTION));
+      await this.runAsk(selection.slice(0, MAX_ASK_SELECTION), "clipboard_selection");
     } catch (e2) {
       if (this.stt === stt) await this.fail(this.state, "Ask failed", e2);
     }
   }
   /** Rewrites the user's selection by the spoken instruction and pastes the result over it. */
   async runCommand(selection, instruction, t0) {
+    if (this.askCapture && this.d.claimAskDraft && this.d.claimAskDraft(this.askCapture, instruction, this.stt?.ownerLease, "selection_command") !== "ordinary")
+      return this.finish({ state: "error", message: "Draft capture changed. Nothing was sent." });
     this.timing.action = "edit";
     const stt = this.stt;
     const appId = await this.app;
@@ -28659,19 +28736,26 @@ var Dictation = class {
     this.finish({ state: "done", message: "Edited" });
   }
   /** Answers the spoken question in the popup. Nothing is typed into the user's app. */
-  async runAsk(question) {
+  async runAsk(question, origin = "unverified") {
     this.timing.action = "ask";
     const stt = this.stt;
     this.state = "cleaning";
     const t1 = this.d.now();
+    if (this.askCapture && this.d.claimAskDraft) {
+      const disposition = this.d.claimAskDraft(this.askCapture, question, stt?.ownerLease, origin);
+      if (disposition === "draft") return this.finish({ state: "hidden", draftReady: true });
+      if (disposition !== "ordinary") return this.finish({ state: "error", message: "Draft capture changed. Nothing was sent." });
+    }
     const answer2 = await this.d.ask?.(question);
     if (this.stt !== stt) return;
     this.d.log("ask", { ms: this.d.now() - t1 });
     if (answer2 == null) return this.finish({ state: "error", message: "Could not answer that" });
-    this.d.showAnswer?.(question, answer2);
+    this.d.showAnswer?.(question, answer2, this.askCapture);
     this.finish({ state: "hidden" });
   }
   finish(o) {
+    if (!o.draftReady) this.askCapture?.revoke?.();
+    this.askCapture = null;
     if (this.timing) {
       const { releasedAt, ...metrics } = this.timing;
       if (releasedAt != null) metrics.releaseMs = this.d.now() - releasedAt;
@@ -28714,6 +28798,9 @@ var Dictation = class {
     this.finish({ state: "error", message });
   }
 };
+
+// src/flow-entry.ts
+var import_ask_draft_capture = __toESM(require_ask_draft_capture());
 
 // src/desktop/hotkey.js
 var TAP_MS = 250;
@@ -29578,6 +29665,7 @@ function startFlowEngine(opts = {}) {
   let endMedia = null;
   const dir = import_electron6.app.getPath("userData");
   const { store, memory, history, usage, capture: ownerAt, requireLease, storageStatus, clearCache } = createEngineOwnerState(opts.owner, path8.join(dir, "flow-device-config-v2.json"));
+  const askDraftCapture = (0, import_ask_draft_capture.createAskDraftCapture)({ isCurrent: (lease) => !!opts.owner?.session.isCurrent(lease) });
   const recordUsageFor = (u, lease, identity) => {
     try {
       return usage.add(u, lease, identity);
@@ -29912,9 +30000,18 @@ function startFlowEngine(opts = {}) {
         if (askAbort === askController) askAbort = null;
       }
     },
-    onAskStart: () => opts.onQuickAskStart?.(),
-    showAnswer: (question, answer2) => {
-      if (opts.onQuickAskAnswer) opts.onQuickAskAnswer(question, answer2);
+    onAskStart: () => {
+      const capture = opts.onQuickAskDraftReady ? askDraftCapture.begin(ownerAt()) : null;
+      opts.onQuickAskStart?.(capture);
+      return capture;
+    },
+    claimAskDraft: (capture, question, lease, origin) => {
+      const result = askDraftCapture.claim(capture, question, lease, origin);
+      if (result === "draft") opts.onQuickAskDraftReady?.(capture);
+      return result;
+    },
+    showAnswer: (question, answer2, capture) => {
+      if (opts.onQuickAskAnswer) opts.onQuickAskAnswer(question, answer2, capture);
       else answers.show(question, answer2);
     },
     speak: (text) => speak(text),
@@ -30467,6 +30564,7 @@ function startFlowEngine(opts = {}) {
     }
   }
   const resetSession = () => {
+    askDraftCapture.revoke();
     account++;
     clearCache();
     watcher.reset();
@@ -30495,6 +30593,7 @@ function startFlowEngine(opts = {}) {
     showStatus({ state: "hidden" });
   };
   function cancelQuickAsk() {
+    askDraftCapture.revoke();
     if (dictation.kind !== "ask" || dictation.state === "idle") return false;
     askAbort?.abort();
     askAbort = null;
@@ -30532,6 +30631,7 @@ function startFlowEngine(opts = {}) {
     synthesizeSpeechClip: synthesizeVoiceClip,
     stopQuickAskSpeech: () => stopSpeaking("shared"),
     cancelQuickAsk,
+    isDraftHandoffIdle: () => dictation.state === "idle" && !askAbort && !chatVoice && !liveVoice && !debugStt,
     copyLastDictation: copyLast,
     copyOwnedText: async (text, lease) => {
       try {

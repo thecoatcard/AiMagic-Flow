@@ -1,8 +1,8 @@
 {
   "shippedBundle": {
     "path": "flow-dist/flow-engine.js",
-    "bytes": 1221472,
-    "sha256": "e14050895ccb22c8d6cc740a00d4a8fc27766b42b58462fc0b56abdfa95f2b05"
+    "bytes": 1225958,
+    "sha256": "b20216422ca1e12600b456bd036057c2a9c9b05ff5526047dea2fd3e4ddb0f21"
   },
   "sdk": "@google/genai 1.52.0",
   "flowDictationRevision": "178520f (desktop 0.0.26). The shipped bundle was built from a different revision.",
@@ -150,6 +150,11 @@
       "bundleLines": "42576-42578, 42672-42955"
     },
     {
+      "file": "src/desktop/ask-draft-capture.js",
+      "sha256": "5dc2906746be906c50c6b82165c002928c0a3b33958d1fa0c702377c85d5bb15",
+      "origin": "rewritten"
+    },
+    {
       "file": "src/desktop/capture.js",
       "sha256": "08c00131ddd4417be114d59cba8114fa50b5a4de66ba0a1ec0fdfe5363484f68",
       "origin": "recovered",
@@ -170,7 +175,7 @@
     },
     {
       "file": "src/desktop/dictation.js",
-      "sha256": "072cf6bb4e8706bb1f85a349790a79264c6e9aac97229015610a89e3cbefdf50",
+      "sha256": "6eaab3536a91fb5086bacabfb4d61b4e4724b06168194874b45bd38df880422e",
       "origin": "rewritten"
     },
     {
@@ -289,7 +294,7 @@
     },
     {
       "file": "src/flow-entry.ts",
-      "sha256": "c13b040e6753a664443a55cea8214f577736fd32dfb4c9c3de53906f27c3789d",
+      "sha256": "5de36ae64b25afee2785d38594f90cbd5ccafdada8f28551332c12b4d8ec2486",
       "origin": "rewritten"
     },
     {

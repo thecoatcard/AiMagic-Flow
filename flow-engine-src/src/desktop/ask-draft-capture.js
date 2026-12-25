@@ -1,5 +1,5 @@
-'use strict';
 // Rewritten for AiMagic Flow: one-shot host-owned Quick Ask draft capture.
+'use strict';
 // No model, memory or connected adapter has been called when claim returns draft.
 const {randomUUID}=require('node:crypto');
 function createAskDraftCapture({isCurrent}){
