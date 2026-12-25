@@ -62,6 +62,12 @@ function createLiveVoiceService({
   let historyLease=null;
   const shared=typeof runWorkflow==='function',preparedOwners=new WeakMap();
   const preparedCurrent=p=>!!p&&isOwnerCurrent(preparedOwners.get(p));
+  const currentLease=lease=>!!lease&&historyLease===lease&&isOwnerCurrent(lease)&&!!hasAuth();
+  const refreshOwned=async(lease,signal)=>{
+    if(typeof refreshToken!=='function'||!currentLease(lease)||signal?.aborted)return null;
+    const refreshed=await refreshToken(lease);
+    return currentLease(lease)&&!signal?.aborted?refreshed:null;
+  };
   const nativeActivity=createNativeActivityHistory({isCurrent:isOwnerCurrent,persist:(lease,scope,event)=>persistHistoryEvent?.(lease,scope,event)});
   const service = createLiveVoice({
     delegate,
@@ -83,7 +89,7 @@ function createLiveVoiceService({
     workflowReviewCount,
     isGateOn: () => gates.isOn('liveVoice'),
     isSignedIn: () => !!hasAuth(),
-    refreshToken,
+    refreshToken: shared?()=>refreshOwned(historyLease):refreshToken,
     retryDelaysMs,
     synthesizeProgress: progressSynthesizer,
     manualPublicReview:true,
@@ -99,8 +105,9 @@ function createLiveVoiceService({
     connect: async (handlers) => {
       const lease=historyLease;
       if(shared&&!isOwnerCurrent(lease))throw Error('Protected voice account changed.');
-      const auth = getAuth();
-      if (!auth) throw Object.assign(new Error('Sign in to AiMagic first.'), { status: 401, code: 'UNAUTHORIZED' });
+      const rawAuth = getAuth();
+      if (!rawAuth) throw Object.assign(new Error('Sign in to AiMagic first.'), { status: 401, code: 'UNAUTHORIZED' });
+      const auth=shared?{...rawAuth,onUnauthorizedRefresh:()=>refreshOwned(lease,handlers.signal)}:rawAuth;
       const tools=shared?(getWorkflowTools?await getWorkflowTools(auth,handlers.signal):['flow_workflow']):delegate.enabledNames();
       if(shared&&(!isOwnerCurrent(lease)||historyLease!==lease||handlers.signal?.aborted))throw Error('Protected voice account changed.');
       return createLiveSession({

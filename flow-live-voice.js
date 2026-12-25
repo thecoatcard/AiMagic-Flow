@@ -716,9 +716,10 @@ function createLiveVoice({
         publish(run);
       },
       onAuthExpiring: () => {
-        if (!live(run, seq) || !refreshToken) return;
-        void Promise.resolve(refreshToken()).then((token) => {
-          if (token && live(run, seq) && run.session) safe(() => run.session.reauth(token));
+        if (!liveOwner(run, seq) || !refreshToken || !run.session || run.sessionSeq!==seq) return;
+        const session=run.session;
+        void Promise.resolve().then(()=>liveOwner(run,seq)&&run.session===session?refreshToken():null).then((token) => {
+          if (liveOwner(run,seq) && token && run.session===session && run.sessionSeq===seq) safe(() => session.reauth(token));
         }).catch(() => {});
       },
       onClose: (info) => {
@@ -747,13 +748,13 @@ function createLiveVoice({
     }]));
     let session;
     try { session=await connect({...wrapped,signal:connectionAbort.signal,onStartupWaiting:()=>{
-      if (!live(run,seq) || earlyFailure) return;
+      if (!liveOwner(run,seq) || earlyFailure) return;
       run.startupWaiting=true;
       publish(run);
     }}); }
     catch(err){throw earlyFailure||err;}
     finally { if(run.connectController===connectionAbort)run.connectController=null; }
-    if (run.ended || cur !== run || run.seq !== seq) {
+    if (!liveOwner(run,seq)) {
       safe(() => session.close());
       return null;
     }

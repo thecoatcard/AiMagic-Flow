@@ -7,7 +7,7 @@ const {createApprovals}=require('../flow-approvals');
 const {scheduleIntent,scheduleText}=require('../flow-schedule-intent');
 const turn=(session,text)=>{session.h.onTranscript({role:'input',text,final:true,finished:true});};
 const tick=async()=>{for(let i=0;i<12;i++)await new Promise(resolve=>setImmediate(resolve));};
-function fixture(execute,{native=()=>true,getWorkflowTools,speak=async()=>null,ownerRevisionCurrent=()=>true,trustedHistory=[],failPersist=false,prepareFailure=false,loadHistoryFailure=false,onEvent=()=>{},verifyTerminal=(_p,_channel,value)=>value!=='Unconfirmed'}={}){
+function fixture(execute,{native=()=>true,getWorkflowTools,speak=async()=>null,ownerRevisionCurrent=()=>true,trustedHistory=[],failPersist=false,prepareFailure=false,loadHistoryFailure=false,onEvent=()=>{},verifyTerminal=(_p,_channel,value)=>value!=='Unconfirmed',refreshToken,connectHook}={}){
  const events=[],sessions=[],ipc=new Map(),runs=[],plays=[],rows=trustedHistory.slice();let owner='fixture',generation=1,audioStarts=0,lease={epoch:generation},revision=0;
  const service=createLiveVoiceService({isOwnerRevisionCurrent:ownerRevisionCurrent,captureOwner:()=>lease,isOwnerCurrent:value=>value===lease&&!!owner,
    loadVoiceHistory:()=>loadHistoryFailure?null:rows.map(row=>({role:row.role})),
@@ -20,12 +20,12 @@ function fixture(execute,{native=()=>true,getWorkflowTools,speak=async()=>null,o
    getEngine:()=>({startLiveVoice:async()=>{audioStarts++;return {ok:true};},stopLiveVoice:async()=>{},playLiveVoice:b=>plays.push(b),interruptLiveVoice(){}}),
    gates:createFlowGates({initial:{liveVoice:true,apps:true}}),
    approvals:createApprovals({getAccount:()=>owner,send:()=>{}}),composioTools:{handle:async()=>{throw Error('Provider native tool must not execute');}},
-   getAuth:()=>({gatewayUrl:'https://fixture.invalid'}),hasAuth:()=>!!owner,getAccount:()=>owner,getGeneration:()=>generation,
+   getAuth:()=>({gatewayUrl:'https://fixture.invalid',onUnauthorizedRefresh:refreshToken}),refreshToken,hasAuth:()=>!!owner,getAccount:()=>owner,getGeneration:()=>generation,
    createLiveSession:async h=>{
-      const session={h,frames:[],fileAttachment:true,sendAudio(){},sendAudioEnd(){},ping(){},close(){},
+      const session={h,frames:[],reauths:[],fileAttachment:true,sendAudio(){},sendAudioEnd(){},ping(){},close(){this.closed=true;},reauth(token){this.reauths.push(token);},
       sendAttachment(id){queueMicrotask(()=>h.onAttachmentResult({id,status:'sent'}));},
       sendToolResult(id,name,response){this.frames.push({id,name,response});}};
-      sessions.push(session);return session;
+      sessions.push(session);await connectHook?.(session);return session;
    },
    send:(_,event)=>{events.push(event);onEvent(event);},controlStart:async()=>({ok:true}),retryDelaysMs:[0],progressSpeech:async()=>null,
  });
@@ -249,4 +249,27 @@ test('End between durable prebind and shared dispatch invokes exact aborted host
  let h,providerDispatch=0,settled=0;
  h=fixture(async ctx=>{assert.equal(ctx.signal.aborted,true);assert.equal(ctx.active(),false);assert.equal(ctx.deliver(),true);if(!ctx.signal.aborted)providerDispatch++;settled++;ctx.emit('chat:error',{message:'Stopped before dispatch.',retrySafe:false});},{onEvent:e=>{if(e.type==='workflow-start')void h.invoke('end');}});
  try{await h.invoke('start',conversationId);turn(h.sessions[0],'Create a PDF');await tick();assert.equal(settled,1);assert.equal(providerDispatch,0);assert.equal(h.runs.length,1);const start=h.events.find(e=>e.type==='workflow-start'),terminal=h.events.find(e=>e.type==='workflow-event'&&e.channel==='chat:error');assert.deepEqual(terminal.identity,start.identity);assert.equal(h.plays.length,0);}finally{await h.invoke('end');}
+});
+
+test('native expiry refresh never reauthenticates retired owner socket, same owner succeeds',async()=>{
+ let release,count=0,leases=[];
+ const h=fixture(async()=>{},{refreshToken:lease=>{leases.push(lease);return ++count===1?Promise.resolve('same-owner-fixture'):new Promise(r=>release=r);}});
+ try{
+  await h.invoke('start',conversationId);const s=h.sessions[0];
+  s.h.onAuthExpiring();await tick();assert.deepEqual(s.reauths,['same-owner-fixture']);
+  s.h.onAuthExpiring();await tick();
+  h.switch('B');h.switch('fixture');release('other-epoch-fixture');await tick();assert.deepEqual(s.reauths,['same-owner-fixture']);assert.ok(s.closed);assert.equal(leases[0]?.epoch,1);assert.equal(leases[1]?.epoch,1);
+ }finally{await h.service.end();}
+});
+test('native setup refresh and delayed connection cannot attach across retired owner lease',async()=>{
+ let resolveRefresh,finishConnect,refreshResult,called=0;
+ const h=fixture(async()=>{},{refreshToken:()=>{called++;return new Promise(r=>resolveRefresh=r);},connectHook:async s=>{
+  refreshResult=await s.h.onUnauthorizedRefresh('old-token-fixture');
+  await new Promise(r=>finishConnect=r);
+ }});
+ const pending=h.invoke('start',conversationId);try{
+  await tick();assert.equal(called,1);h.switch('B');h.switch('fixture');
+  resolveRefresh('other-epoch-fixture');await tick();assert.equal(refreshResult,null);
+  finishConnect();const result=await pending;assert.equal(result.ok,false);assert.ok(h.sessions[0].closed);
+ }finally{if(finishConnect)finishConnect();else if(resolveRefresh)resolveRefresh(null);await h.service.end();}
 });
