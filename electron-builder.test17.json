@@ -1,0 +1,79 @@
+{
+  "appId": "com.aimagicflow.desktop.test17",
+  "productName": "AiMagic Flow Test17",
+  "artifactName": "AiMagic-Flow-Setup-${version}-${arch}-Test17.${ext}",
+  "publish": null,
+  "beforePack": "./scripts/write-build-identity.cjs",
+  "npmRebuild": false,
+  "electronLanguages": [
+    "en-US"
+  ],
+  "files": [
+    "!test/**",
+    "!release-trust.js",
+    "!flow-note-sync.js",
+    "!flow-sync-core.js",
+    "!flow-sync-chain.js",
+    "!flow-sync-journal.js",
+    "!flow-sync-transport.js",
+    "!scripts/**",
+    "!docs/dictation-reliability.md",
+    "!docs/chat-stream-performance.md",
+    "!dist/**",
+    "!.github/**",
+    "!.agents/**",
+    "!.claude/**",
+    "!AGENTS.md",
+    "!CLAUDE.md",
+    "!.vscode/**",
+    "!typing-hook.exe",
+    "!.env*",
+    "!**/*.{pfx,p12}",
+    "!chat-markdown-renderer.mjs",
+    "!chat-rich.mjs",
+    "!chat-mermaid.mjs",
+    "!**/.cache/**",
+    "!**/*.map",
+    "!project.zip",
+    "!flow-engine-src/**"
+  ],
+  "asarUnpack": [
+    "**/*.cs"
+  ],
+  "win": {
+    "icon": "assets/icon.ico",
+    "target": "nsis",
+    "artifactName": "AiMagic-Flow-Setup-${version}-${arch}-Test17.${ext}"
+  },
+  "nsis": {
+    "guid": "d8a9cb3f-75ee-4d4a-a53a-7c1e625d8a17",
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "AiMagic Flow Test17"
+  },
+  "extraResources": [
+    {
+      "from": "browser-extension",
+      "to": "browser-extension",
+      "filter": [
+        "**/*"
+      ]
+    },
+    {
+      "from": "browser-host",
+      "to": "browser-host",
+      "filter": [
+        "**/*"
+      ]
+    },
+    {
+      "from": "build/playwright-browsers",
+      "to": "playwright-browsers",
+      "filter": [
+        "**/*"
+      ]
+    }
+  ]
+}

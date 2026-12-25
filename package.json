@@ -9,7 +9,8 @@
     "test": "node --test --test-concurrency=1 --test-timeout=120000 \"test/*.test.*\"",
     "build:renderer": "esbuild ./chat-markdown-renderer.mjs --bundle --minify --format=iife --platform=browser --global-name=ChatMarkdownRendererBundle --outfile=flow-dist/chat-markdown-renderer.js && npm run build:mermaid",
     "build:mermaid": "esbuild ./chat-mermaid.mjs --bundle --minify --format=iife --platform=browser --outfile=flow-dist/chat-mermaid.js",
-    "build:win": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --win nsis"
+    "build:win": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --win nsis",
+    "build:win:test17": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --config electron-builder.test17.json --win nsis --publish never"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
