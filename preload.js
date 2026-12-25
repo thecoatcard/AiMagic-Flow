@@ -64,6 +64,13 @@ function startTrackedArtifactResume(card){
  trackedChatRequests.set(requestId,{identity,seq:0});ipcRenderer.send('history:artifact-resume',{card,requestId});return requestId;
 }
 contextBridge.exposeInMainWorld('api', {
+  acceptDraftHandoff:packet=>{
+    if(trackedChatRequests.size||!packet||packet.ownerRevision!==privateRevision)return Promise.resolve(false);
+    return invokeArtifact('draft-handoff:accept',packet.ownerRevision,{v:packet.v,token:packet.token,ownerRevision:packet.ownerRevision,targetRevision:packet.targetRevision,empty:packet.empty});
+  },
+  requestVoiceDraftHandoff:packet=>invokeArtifact('draft-handoff:voice',packet?.ownerRevision,{v:packet?.v,sourceRef:packet?.sourceRef,sourceRevision:packet?.sourceRevision,mode:packet?.mode}),
+  onDraftHandoffProbe:cb=>on('draft-handoff:probe',packet=>{if(!trackedChatRequests.size&&packet?.ownerRevision===privateRevision)cb(packet);}),
+  onDraftHandoffDraft:cb=>on('draft-handoff:draft',packet=>{if(!trackedChatRequests.size&&packet?.ownerRevision===privateRevision)cb(packet);}),
   historyList:(revision,options)=>invokeArtifact('history:chat-list',revision,options),
   historyPage:(revision,id,options)=>invokeArtifact('history:chat-page',revision,id,options),
   historyCommit:(revision,op)=>invokeArtifact('history:chat-commit',revision,op),

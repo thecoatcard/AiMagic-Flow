@@ -100,6 +100,7 @@ app.setAppUserModelId('com.aimagicflow.desktop');
 
 let win = null;
 let winReady = false;
+let draftHandoffHost=null;
 let windowMaximized = false;
 let shouldShowWindow = false;
 let pendingWindowMessages = [];
@@ -206,7 +207,7 @@ function invalidateEngineIdentityForRefresh(){
   generatedFiles.clear();artifactOpener.clear();files.clearLongCheckpoints();
 }
 function resetEngineOwner(){
-  verifiedEngineIdentity=null;engineOwnerSession.revoke();preparedChat?.clear();
+  verifiedEngineIdentity=null;draftHandoffHost?.revoke('owner-change');engineOwnerSession.revoke();preparedChat?.clear();
   flowEngine?.resetSession();quickAsk?.cancelAll();quickAskPanel?.reset();readAloud.stop();void liveVoiceService?.end('account-change');
   clearPrivateToast();stopTypingMode();
 }
@@ -982,6 +983,7 @@ function createWindow() {
     if (shouldShowWindow) showWindow();
   });
   win.on('close', (event) => {
+    draftHandoffHost?.revoke('window-close');
     // The microphone must not stay open behind a hidden window.
     readAloud.stop('chat');
     void liveVoiceService?.end('window-close');
@@ -989,9 +991,12 @@ function createWindow() {
     event.preventDefault();
     win.hide();
   });
-  win.webContents.on('did-start-loading',()=>readAloud.stop('chat'));
-  win.webContents.on('render-process-gone',()=>readAloud.stop('chat'));
+  win.webContents.on('did-start-loading',()=>{draftHandoffHost?.revoke('window-navigation');readAloud.stop('chat');});
+  win.webContents.on('render-process-gone',()=>{draftHandoffHost?.revoke('renderer-gone');readAloud.stop('chat');});
+  win.on('blur',()=>draftHandoffHost?.revoke('target-blur'));
+  win.on('hide',()=>draftHandoffHost?.revoke('target-hidden'));
   win.on('closed', () => {
+    draftHandoffHost?.revoke('window-closed');
     readAloud.stop('chat');
     win = null;
     winReady = false;
@@ -2071,6 +2076,15 @@ app.whenReady().then(() => {
   });
   scheduledTasks.register(ipcMain);
   flowGates.subscribe((name) => { if(name==='desktop') scheduledTasks?.sync(); });
+  const draftIdle=()=>!signingOut&&!isQuitting&&!engineOwnerSession.hasEffects()&&!hasActiveRun({generation:sessionGuard.current()})&&
+    !quickAsk?.getState()&&!flowApprovals.listPending().length&&controlController.getState().state==='idle'&&
+    flowEngine?.isDraftHandoffIdle?.()===true;
+  draftHandoffHost=require('./flow-draft-handoff-host').createDraftHandoffHost({
+    session:engineOwnerSession,getWindow:()=>win,isReady:()=>winReady,showWindow,
+    quickSource:()=>quickAskPanel,voiceSource:()=>liveVoiceService,
+    globalIdle:()=>draftIdle()&&!liveVoiceService?.active()&&!liveVoiceService?.audioBusy(),
+    voiceMayEnd:()=>!signingOut&&!isQuitting&&!hasActiveRun({generation:sessionGuard.current()})&&!quickAsk?.getState()&&!flowApprovals.listPending().length&&controlController.getState().state==='idle',
+  });
   quickAsk = createQuickAsk({
     available: () => hasGatewayAuth() && !signingOut && (flowGates.isOn('apps') || controlTool.declarations().length > 0),
     getGeneration: () => sessionGuard.current(),
@@ -2083,6 +2097,7 @@ app.whenReady().then(() => {
     BrowserWindow, ipcMain, screen,
     getOwnerLease:()=>engineOwnerSession.capture(),isOwnerCurrent:lease=>engineOwnerSession.isCurrent(lease),
     copyOwnedText:(text,lease)=>flowEngine?.copyOwnedText(text,lease)??false,
+    onDraftHandoff:(lease,request)=>draftHandoffHost?.issueQuick(lease,request)===true,
     anchor: () => flowEngine?.getQuickAskAnchor(), theme: loadSavedTheme,
     state: () => quickAsk?.getState(),
     decide: (id, decision, trust, chatId) => flowApprovals.resolveFromUser(id, decision, { chatId, trust }),
@@ -2097,7 +2112,8 @@ app.whenReady().then(() => {
       isTrustedFrame:e=>!!win&&!win.isDestroyed()&&e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame,
     },
     onPrivateClipboardUncertain:()=>showToast("An interrupted copy may remain in the Windows clipboard. Review it before pasting.",5000),
-    onQuickAskStart: () => quickAskPanel?.begin(),
+    onQuickAskStart: capture => {draftHandoffHost?.revoke('new-capture');return quickAskPanel?.begin(capture);},
+    onQuickAskDraftReady: capture => quickAskPanel?.draftReady(capture),
     onQuickAskStatus: status => quickAskPanel?.status(status),
     onQuickAskAnswer: (question, answer) => quickAskPanel?.answer(question, answer),
     reviewQuickAsk: () => quickAskPanel?.review(),
@@ -2147,6 +2163,8 @@ app.whenReady().then(() => {
 
   const fromMainWindow = (e) => !!win && !win.isDestroyed() && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame;
   const fromSkillsWindow = fromMainWindow;
+  ipcMain.handle('draft-handoff:accept',(e,packet,revision)=>fromMainWindow(e)&&draftHandoffHost?.accept(e,packet,revision)===true);
+  ipcMain.handle('draft-handoff:voice',(e,packet,revision)=>fromMainWindow(e)?draftHandoffHost?.issueVoice(e,packet,revision)??false:false);
 
   ipcMain.handle('auth:status', (e) => fromMainWindow(e) ? hasGatewayAuth() : false);
   ipcMain.on('settings:theme', (event, mode) => {
@@ -2556,6 +2574,7 @@ app.whenReady().then(() => {
   });
   ipcMain.on('chat:stop', (e,target) => {
     if(!fromMainWindow(e)||!target||typeof target!=='object'||!engineOwnerSession.matchesRevision(target.ownerRevision))return;
+    draftHandoffHost?.revoke('stop');
     const lease=engineOwnerSession.capture(),entry=protectedRuns.match(target,lease);
     if(!entry||!protectedRuns.cancel(target,lease))return;
     if(target.discardCheckpoint===true)toolContinuations.delete(entry.generation+':'+entry.identity.chatId);

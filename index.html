@@ -287,6 +287,7 @@
                 <button type="button" class="btn quiet voice-file-attach" id="voice-attach" aria-label="Attach file" title="Attach file" hidden><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 11.5 12.5 20a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.5 3.5 0 0 1 5 5L9.7 17.2a1.5 1.5 0 0 1-2.1-2.1l8.5-8.5"/></svg></button>
                 <button type="button" class="btn quiet" id="voice-file-exit" hidden>Exit file discussion</button>
                 <button type="button" class="btn quiet" id="voice-mute" aria-pressed="false" hidden>Mute</button>
+                <button type="button" class="btn quiet" id="voice-draft-handoff" hidden>Use in Chat</button>
                 <button type="button" class="btn danger" id="voice-end" hidden>End</button>
               </div>
               <div id="voice-attachment-panel" class="flow-live-attachment-panel" hidden><span id="voice-attachment-name" class="flow-live-attachment-name"></span><button type="button" class="btn quiet" id="voice-attachment-remove">Remove</button><button type="button" class="btn primary" id="voice-attachment-send">Send file</button><small id="voice-attachment-note" role="status" aria-live="polite"></small></div>
@@ -1298,6 +1299,7 @@
   <script src="live-voice-attachment.js"></script>
   <script src="live-voice-attachment-ui.js"></script>
   <script src="flow-schedule-intent.js"></script>
+  <script src="flow-draft-handoff-target.js"></script>
   <script src="renderer.js"></script>
   <script src="flow-auto-approval-ui.js"></script>
   <script src="tasks-ui.js"></script>

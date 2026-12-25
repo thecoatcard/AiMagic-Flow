@@ -159,6 +159,8 @@ let chatScrollRaf = 0;
 let chatVoiceState = 'idle';
 let liveVoiceState = 'idle'; // Live Voice call state, see drawLiveVoice
 let composerRevision = 0;
+let draftTargetRevision=1,draftHandoffTarget=null,handoffScreenshotPending=false;
+function invalidateDraftTarget(){draftTargetRevision++;draftHandoffTarget?.revoke();}
 let voiceComposerRevision = 0;
 let generatedFiles = [];
 let chatStreamSources = [];
@@ -672,11 +674,13 @@ $('acct-logout').onclick = async () => {
 $('acct-u-refresh').onclick = () => void acctLoadUsage();
 
 window.api.onSessionChanged((session) => {
+  invalidateDraftTarget();
   accountSessionRevision++;
   acctApplySession(session);
   if (session?.authenticated) void acctLoadUsage();
 });
 document.addEventListener('flow-page-change', ({ detail }) => {
+  invalidateDraftTarget();
   if (detail?.page === 'account') void acctRefresh();
   if (detail?.page !== 'chat' && (chatVoiceState === 'recording' || chatVoiceState === 'starting')) void stopComposerVoice();
 });
@@ -686,7 +690,7 @@ void acctRefresh();
 
 const fileComposer = FlowChatAttachments.createComposer({
   container: document.querySelector('.aimagic-composer'), picker: $('chat-file-picker'), browse: $('chat-file-attach'),
-  list: $('chat-attachment-list'), status: $('chat-attachment-status'), onChange: updateSendAvailability,
+  list: $('chat-attachment-list'), status: $('chat-attachment-status'), onChange: ()=>{invalidateDraftTarget();updateSendAvailability();},
   canSelect: () => pageIsActive('chat') && !!acctSession?.authenticated && liveVoiceState === 'idle',
 });
 $('chat-file-picker')?.addEventListener('change', (e) => {
@@ -760,6 +764,7 @@ function updatePendingComposer() {
   updateSendAvailability();
 }
 function setStreamingState(active) {
+  if(chatStreaming!==active)invalidateDraftTarget();
   chatStreaming = active;
   updatePendingComposer();
 }
@@ -862,6 +867,7 @@ function abortPendingChat(state, targetId = undefined) {
 }
 
 async function chatSend(visualRepair=null) {
+  invalidateDraftTarget();
   if(historySendPending)return;
   if(chatStreaming && !(supportsConcurrentRuns() && pendingChats.size < MAX_CONCURRENT_CHATS && !pendingChats.has(activeConversationId))){updatePendingComposer();return;}
   if (fileComposer.preparing || liveVoiceState!=='idle') return;
@@ -1589,6 +1595,7 @@ function appendRunMetadata(bubble,message,reopened=true) {
   }
 }
 async function openConversation(id) {
+  invalidateDraftTarget();
   stopChatReadAloud();
   const conversation = conversations.find((item) => item.id === id);
   if (!conversation) return;
@@ -1642,6 +1649,7 @@ async function openConversation(id) {
 }
 
 function resetComposer() {
+  invalidateDraftTarget();
   artifactRecoveryDraft=null;
   composerRevision++;
   unsentAttachmentMeta=[];
@@ -1891,6 +1899,7 @@ async function chatStreamError(value) {
 }
 
 function attachScreenshot(payload) {
+  invalidateDraftTarget();
   const dataUrl = typeof payload === 'string' ? payload : payload?.dataUrl;
   if (!dataUrl) return;
   chatAttachedImage = dataUrl;
@@ -2185,6 +2194,7 @@ function clearChatVoiceSilenceWatch() {
 }
 
 function setVoiceUi(state) {
+  if(chatVoiceState!==state)invalidateDraftTarget();
   chatVoiceState = state;
   const btn = $('aiMagic-chat-mic-btn');
   const status = $('aiMagic-chat-mic-status');
@@ -2338,6 +2348,7 @@ $('aiMagic-chat-clear-btn').title = 'New chat (Ctrl+L)';
 $('aiMagic-chat-clear-btn').setAttribute('aria-label', 'New chat');
 $('chat-history-search').addEventListener('input', () => renderChatHistory({ sidebar: false }));
 document.addEventListener('flow-page-change', ({ detail }) => {
+  invalidateDraftTarget();
   if (detail?.page === 'chat-history') renderChatHistory({ sidebar: false });
 });
 $('chat-history-new').addEventListener('click', startNewChat);
@@ -2380,8 +2391,9 @@ window.api.onMaximized(updateMaximizeButton);
 window.api.isMaximized().then(updateMaximizeButton).catch(() => {});
 $('aiMagic-chat-camera-btn').onclick = async () => {
   if (fileComposer.preparing) return;
+  invalidateDraftTarget();handoffScreenshotPending=true;
   const revision = composerRevision;
-  const res = await window.api.capture().catch(() => null);
+  let res;try{res=await window.api.capture().catch(()=>null);}finally{handoffScreenshotPending=false;invalidateDraftTarget();}
   if (revision !== composerRevision || fileComposer.preparing) return;
   if (res && res.success && res.dataUrl) {
     attachScreenshot(res);
@@ -2403,8 +2415,33 @@ inputEl.addEventListener('keydown', (e) => {
     chatSend();
   }
 });
-inputEl.addEventListener('input', resizeChatInput);
+inputEl.addEventListener('input', ()=>{invalidateDraftTarget();resizeChatInput();});
 
+function readDraftHandoffTarget(){
+ const ownerRevision=acctSession?.privateStorageRevision;
+ const empty=historyReady&&privateHistoryReadable&&acctSession?.authenticated===true&&historyCurrent(historyOwner,ownerRevision)&&
+   !chatStreaming&&!pendingChats.size&&!historySendPending&&liveVoiceState==='idle'&&chatVoiceState==='idle'&&
+   !fileComposer.preparing&&!fileComposer.count&&!unsentAttachmentMeta.length&&!chatAttachedImage&&!handoffScreenshotPending&&
+   !artifactRecoveryDraft&&!inputEl.disabled&&inputEl.value===''&&$('dialog')?.hidden!==false;
+ return {empty:empty===true,ownerRevision,targetRevision:draftTargetRevision};
+}
+if(window.FlowDraftHandoffTarget&&window.api.acceptDraftHandoff){
+ draftHandoffTarget=window.FlowDraftHandoffTarget.createDraftHandoffTarget({
+  read:readDraftHandoffTarget,
+  reserve:()=>{draftTargetRevision++;return readDraftHandoffTarget();},
+  ack:packet=>window.api.acceptDraftHandoff(packet),
+  apply:({text,needsReselect})=>{
+   // Synchronous final blank/current check. No history, prepare, or Send here.
+   if(!readDraftHandoffTarget().empty)return false;
+   startNewChat(false);navigateToPage('chat');inputEl.value=text;resizeChatInput();inputEl.focus();
+   const status=$('chat-attachment-status');if(status){status.textContent=needsReselect?'Select the file again and enter your question. Nothing has been sent.':'Review this draft, then press Send when you are ready.';status.classList.remove('is-error');}
+   return true;
+  },
+ });
+ window.api.onDraftHandoffProbe?.(packet=>void draftHandoffTarget.probe(packet));
+ window.api.onDraftHandoffDraft?.(packet=>draftHandoffTarget.draft(packet));
+ window.addEventListener('blur',invalidateDraftTarget);
+}
 window.api.onShown(() => {
   focusChatInput();
 });
@@ -2977,9 +3014,10 @@ function voiceToolActivity(e) {
 function endVoiceCards() {
   clearApprovalCards(voiceCards);
 }
-let liveAttachmentUI=null;
+let liveAttachmentUI=null,voiceDraftHandoff=null;
 function clearPrivateVoiceCaptions(){for(const [key,row] of voiceTranscriptRows)if(row.parentElement?.classList.contains('flow-voice-file-caption')){row.parentElement.remove();voiceTranscriptRows.delete(key);}}
 function drawLiveVoice(e) {
+  invalidateDraftTarget();
   const bar = $('voice-bar');
   const btn = $('aiMagic-live-voice-btn');
   if (!bar || !btn || !e) return;
@@ -3029,9 +3067,23 @@ function drawLiveVoice(e) {
   mute.textContent = muted ? 'Unmute' : 'Mute';
   mute.setAttribute('aria-pressed', muted ? 'true' : 'false');
   $('voice-end').hidden = !on;
+  const handoff=$('voice-draft-handoff'),candidate=e.draftHandoff;
+  voiceDraftHandoff=on&&voiceBinding&&voiceBinding.owner===historyOwner&&e.chatId===liveVoiceChatId&&
+    candidate&&typeof candidate.sourceRef==='string'&&Number.isSafeInteger(candidate.sourceRevision)&&candidate.sourceRevision>0&&
+    ['before_relay','settled_file_discussion'].includes(candidate.stage)?
+    {v:1,sourceRef:candidate.sourceRef,sourceRevision:candidate.sourceRevision,mode:'reselect',ownerRevision:acctSession?.privateStorageRevision}:null;
+  if(handoff){handoff.hidden=!voiceDraftHandoff;handoff.disabled=false;}
   liveAttachmentUI?.update({...e,state:liveVoiceState,chatId:liveVoiceChatId});
   if (!on && e.message) liveVoiceHideTimer = setTimeout(() => { if (liveVoiceState === 'idle') bar.hidden = true; }, 7000);
 }
+$('voice-draft-handoff')?.addEventListener('click',async()=>{
+ const source=voiceDraftHandoff,button=$('voice-draft-handoff');
+ if(!source||button.disabled||source.ownerRevision!==acctSession?.privateStorageRevision)return;
+ // Blank handoff is an explicit same-call End-and-Continue, not ordinary End.
+ button.disabled=true;
+ let ok=false;try{ok=await window.api.requestVoiceDraftHandoff(source);}catch{}
+ if(!ok&&voiceDraftHandoff===source){button.disabled=false;voiceNotice('Chat handoff is unavailable. No file or request was sent.');}
+});
 async function syncVoiceGate() {
   const res = await window.api.getGates?.().catch(() => null);
   if (!res?.ok) return;
@@ -3137,7 +3189,8 @@ if (window.voiceApi) {
     if (detail?.page !== 'chat' && liveVoiceState !== 'idle' && !keepVoice) void window.voiceApi.end();
     void syncVoiceGate();
   });
-  window.api.onSessionChanged((session) => { if (!session?.authenticated||voiceHistoryOwner(session)!==voiceHistoryOwner(acctSession)){liveAttachmentUI?.clear();clearPrivateVoiceCaptions();} if (!session?.authenticated) endVoiceCards(); void syncVoiceGate(); });
+  window.api.onSessionChanged((session) => {
+  invalidateDraftTarget(); if (!session?.authenticated||voiceHistoryOwner(session)!==voiceHistoryOwner(acctSession)){liveAttachmentUI?.clear();clearPrivateVoiceCaptions();} if (!session?.authenticated) endVoiceCards(); void syncVoiceGate(); });
   void syncVoiceGate();
 }
 window.api.onRevoked(() => {
