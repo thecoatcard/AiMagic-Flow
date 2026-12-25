@@ -36,7 +36,7 @@ function acceptChatPacket(channel,packet){
  const r=trackedChatRequests.get(packet?.requestId);
  if(!r||packet.channel!==channel||!sameChatIdentity(r.identity,packet)||packet.ownerRevision!==privateRevision||!Number.isSafeInteger(packet.seq)||packet.seq<=r.seq)return null;
  if(packet.seq!==r.seq+1){trackedChatRequests.delete(packet.requestId);ipcRenderer.send('chat:stop',r.identity);onProtocolLoss?.('Response event sequence was incomplete. Check protected history before retrying.',r.identity);return null;}
- r.seq=packet.seq;if(channel==='chat:done'||channel==='chat:error')trackedChatRequests.delete(packet.requestId);
+ r.seq=packet.seq;if(channel==='chat:done'||channel==='chat:error'||channel==='chat:artifact-paused')trackedChatRequests.delete(packet.requestId);
  return r;
 }
 const onChat=(channel,callback)=>on(channel,packet=>{if(acceptChatPacket(channel,packet))callback(packet.value,packet);});
@@ -57,12 +57,20 @@ function startTrackedChat(req,identity){
  trackedChatRequests.set(requestId,{identity:bound,seq:0});
  ipcRenderer.send('chat:start',{ownerRevision:req.ownerRevision,preparedId:req.preparedId,requestId});return requestId;
 }
+function startTrackedArtifactResume(card){
+ if(!card||card.ownerRevision!==privateRevision||trackedChatRequests.size||!['chatId','runId','assistantMessageId','userMessageId','token'].every(k=>typeof card[k]==='string'&&uuid.test(card[k])))return null;
+ const requestId=globalThis.crypto?.randomUUID?.();if(typeof requestId!=='string'||!uuid.test(requestId))return null;
+ const identity=Object.freeze({ownerRevision:card.ownerRevision,chatId:card.chatId,runId:card.runId,requestId,assistantMessageId:card.assistantMessageId,userMessageId:card.userMessageId});
+ trackedChatRequests.set(requestId,{identity,seq:0});ipcRenderer.send('history:artifact-resume',{card,requestId});return requestId;
+}
 contextBridge.exposeInMainWorld('api', {
   historyList:(revision,options)=>invokeArtifact('history:chat-list',revision,options),
   historyPage:(revision,id,options)=>invokeArtifact('history:chat-page',revision,id,options),
   historyCommit:(revision,op)=>invokeArtifact('history:chat-commit',revision,op),
   historyPrepare:(revision,request)=>invokeArtifact('history:chat-prepare',revision,request),
   historyRecover:(revision,request)=>invokeArtifact('history:chat-recover',revision,request),
+  historyArtifactResumeCard:(revision,request)=>invokeArtifact('history:artifact-resume-card',revision,request),
+  startArtifactResume:startTrackedArtifactResume,
   status: () => ipcRenderer.invoke('auth:status'),
   gatewayStatus: () => ipcRenderer.invoke('gateway:status'),
   requestOtp: (payload) => ipcRenderer.invoke('auth:request-otp', payload),
@@ -148,6 +156,7 @@ contextBridge.exposeInMainWorld('api', {
   onChatMetrics: (cb) => onChat('chat:metrics', cb),
   onGeneratedFile: cb => onChat('chat:file', cb),
   onArtifactRecovery: cb => onChat('chat:artifact-recovery', cb),
+  onArtifactPaused: cb => onChat('chat:artifact-paused',cb),
   fileInfo: (id,revision) => invokeArtifact('chat:file-info',revision,id),
   previewSlide: (id,index,revision) => invokeArtifact('chat:preview-slide',revision,id,index),
   deleteFile: (id,revision) => invokeArtifact('chat:delete-file',revision,id),

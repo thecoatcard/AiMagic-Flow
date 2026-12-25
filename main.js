@@ -1339,8 +1339,21 @@ const voiceHostBinding=require('./flow-voice-host-binding').createVoiceHostBindi
     return current.length<MAX_CONCURRENT_CHATS&&!current.some(r=>r.conversationId===conversationId);
   },
 });
+const {createArtifactResumeHost,createCheckpointAuthority,verifiedSingleCapacity,eligibleProtectedResume}=require('./flow-artifact-resume-host');
+function g1Publication(lease,id,expected){
+  try{if(!engineOwnerSession.isCurrent(lease)||!expected?.planDigest||!expected?.requirementsDigest)return null;const store=artifactStoreFor(lease),proof=store.bundleProof(id);if(!proof||proof.id!==id||proof.planDigest!==expected.planDigest||proof.requirementsDigest!==expected.requirementsDigest||expected.sha256&&proof.sha256!==expected.sha256||expected.manifestDigest&&proof.manifestDigest!==expected.manifestDigest)return null;const receipt=store.receipt(id,{sha256:proof.sha256,planDigest:proof.planDigest,requirementsDigest:proof.requirementsDigest,manifestDigest:proof.manifestDigest});return receipt&&engineOwnerSession.isCurrent(lease)?{card:proof.card,receipt}:null;}catch{return null;}
+}
+function g1Authority(lease,original){return createCheckpointAuthority({session:engineOwnerSession,privateWorkflows,lease,original,getPublication:g1Publication});}
+async function g1Preflight(lease,signal,guard){if(!guard()||signal?.aborted||!engineOwnerSession.isCurrent(lease))return false;try{const auth=requireSignedInGatewayAuth(),profile=await fetchFlowCapabilities({...auth,signal:AbortSignal.any([lease.signal,signal,AbortSignal.timeout(3000)].filter(Boolean))});return guard()&&!signal?.aborted&&engineOwnerSession.isCurrent(lease)&&verifiedSingleCapacity(profile);}catch{return false;}}
+const artifactResumeHost=createArtifactResumeHost({session:engineOwnerSession,historyStore,privateWorkflows,verifyPublication:(lease,value)=>{const p=g1Publication(lease,value.card.id,value.receipt);return !!p&&JSON.stringify(p.receipt)===JSON.stringify(value.receipt)&&JSON.stringify(p.card)===JSON.stringify(value.card);},verifyPause:async(lease,descriptor)=>{
+  if(typeof files.inspectProtectedArtifactResume!=='function'||!engineOwnerSession.isCurrent(lease))return false;
+  const row=historyStore.input(lease,descriptor.chatId,descriptor.userMessageId,descriptor.runId,descriptor.assistantMessageId);if(!row)return false;
+  const original={owner:descriptor.owner,chatId:descriptor.chatId,runId:descriptor.runId,userMessageId:descriptor.userMessageId,assistantMessageId:descriptor.assistantMessageId,preparedBindingDigest:descriptor.preparedBindingDigest,promptDigest:descriptor.promptDigest};
+  const guard=()=>engineOwnerSession.isCurrent(lease)&&!historyStore.isTombstoned(lease,original.runId,original.chatId);
+  const verified=await files.inspectProtectedArtifactResume({original,descriptor,checkpointAuthority:g1Authority(lease,original),guard,prompt:row.text,guidance:skills.guidance(row.text,descriptor.format,{mode:'chat'}),format:descriptor.format,artifactConcurrency:1,history:[]});return !!verified&&guard();
+}});
 const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
-  requirePrepared:true,
+  requirePrepared:true,artifactResumeHost,
   session:engineOwnerSession,historyStore,privateWorkflows,
   verifyArtifact:verifyArtifactReceipt,verifyArtifactCurrent:artifactReceiptCurrent,
   verifySchedulePreview:(lease,preview)=>scheduledTasks?.verifyPreview(lease,preview)===true,
@@ -1365,6 +1378,31 @@ const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
     activeRuns.set(requestId,entry);return ()=>{if(activeRuns.get(requestId)===entry)activeRuns.delete(requestId);};
   },
 });
+function reserveArtifactRecovery(lease,ids,requestId,controller){
+ if(signingOut||!engineOwnerSession.isCurrent(lease)||hasActiveRun({generation:sessionGuard.current()})||quickAsk?.getState()||liveVoiceService?.audioBusy())return null;
+ const reservation=protectedRuns.reserve({lease,chatId:ids.chatId,runId:ids.runId,requestId,userMessageId:ids.userMessageId,assistantMessageId:ids.assistantMessageId,controller,source:'chat',admissionClass:'exclusive'});if(!reservation)return null;reservation.owner=lease.accountId;reservation.generation=sessionGuard.current();reservation.conversationId=ids.chatId;return reservation;
+}
+function originalArtifactOptions(lease,original,descriptor,signal,guard){
+ const row=historyStore.input(lease,original.chatId,original.userMessageId,original.runId,original.assistantMessageId);if(!row||!guard())throw Error('Original protected artifact unavailable');return {original,descriptor,guard,checkpointAuthority:g1Authority(lease,original),prompt:row.text,guidance:skills.guidance(row.text,descriptor.format,{mode:'chat'}),format:descriptor.format,artifactConcurrency:1,history:[],signal};
+}
+async function startArtifactResume(value){
+ const card=value?.card,requestId=value?.requestId,lease=engineOwnerSession.capture(),controller=new AbortController();
+ if(!card||!engineOwnerSession.matchesRevision(card.ownerRevision))return;
+ const exact={ownerRevision:lease.epoch,chatId:card.chatId,runId:card.runId,userMessageId:card.userMessageId,assistantMessageId:card.assistantMessageId,requestId};
+ const reject=()=>{if(engineOwnerSession.isCurrent(lease))sendWindowMessage('chat:rejected',{...exact,message:'Original document continuation unavailable or unconfirmed. No automatic repeat was started.'});};
+ const reservation=reserveArtifactRecovery(lease,exact,requestId,controller);if(!reservation){reject();return;}
+ const signal=AbortSignal.any([lease.signal,controller.signal]);const baseGuard=()=>engineOwnerSession.isCurrent(lease)&&protectedRuns.isCurrent(reservation)&&!signal.aborted&&!historyStore.isTombstoned(lease,exact.runId,exact.chatId);
+ const emit=(channel,value)=>{if(!engineOwnerSession.isCurrent(lease)||historyStore.isTombstoned(lease,exact.runId,exact.chatId))return;const packet=protectedRuns.packet(reservation,channel,value);if(packet)sendWindowMessage(channel,packet);};
+ try{await engineOwnerSession.effect(baseGuard,async()=>{
+  const claim=await artifactResumeHost.claim(lease,card);if(!claim||!baseGuard()){reject();return;}
+  const guard=()=>baseGuard()&&artifactResumeHost.current(lease,claim);if(!guard()){reject();return;}
+  const options=originalArtifactOptions(lease,claim.original,claim.descriptor,signal,guard),store=artifactStoreFor(lease);
+  const result=await files.resumeProtectedArtifact({...options,runId:exact.runId,store,auth:requireSignedInGatewayAuth(),protectedResume:{original:claim.original,descriptor:claim.descriptor,guard,checkpointAuthority:options.checkpointAuthority,admitBeforeDispatch:()=>g1Preflight(lease,signal,guard),onSafePause:d=>artifactResumeHost.savePause(lease,claim.original,d,claim)},stream:params=>{if(!guard()||params.tools?.length||params.files?.length||params.images?.length)throw Error('Original artifact model scope changed');const auth=requireSignedInGatewayAuth();return streamFlowChat({...params,...auth,signal:AbortSignal.any([signal,params.signal].filter(Boolean)),isCurrent:guard,noAmbiguousRetry:true,idempotencyKey:params.idempotencyKey||require('node:crypto').randomUUID()});}});
+  if(result?.pausedSafe&&baseGuard()){const next=await artifactResumeHost.card(lease,claim.original);if(next&&baseGuard()){emit('chat:artifact-paused',next);return;}}
+  if(!guard()||!result?.card||!result?.receipt||!artifactResumeHost.finish(lease,claim.original,result,claim)){reject();return;}
+  if(baseGuard()){emit('chat:file',result.card);emit('chat:done','Created '+result.card.name+'.');}
+ });}catch{reject();}finally{protectedRuns.release(reservation);}
+}
 async function startChat(req,quick=null,voice=null,bindingDigest=null){
   if(quick){if(protectedRuns.entries().length){quick.emit('chat:error','Finish the active chat first.');return;}return startChatRuntime(req,quick,voice);}
   const lease=voice?.lease??engineOwnerSession.capture(),controller=voice?.controller||new AbortController();
@@ -1832,18 +1870,22 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
             const raw=JSON.stringify(files.evidencePlan(ext,evidence,{prompt}));
             cards.push(await documentStore.create(raw,ext,{signal}));
           }else{
-            let artifactConcurrency=1;
-            if(initialScope&&(files.longDocumentSpec(ext,prompt)||files.longPptxSpec(ext,prompt))){
+            let artifactConcurrency=1,artifactDiscovery=null;
+            const longSupported=!!(files.longDocumentSpec(ext,prompt)||files.longPptxSpec(ext,prompt));
+            if(initialScope&&longSupported){
               // Capability metadata is only an advertised ceiling. The real
               // gateway still admits/queues every worker independently.
               try{
                 const discovery=await fetchFlowCapabilities({...auth,signal:AbortSignal.any([signal,AbortSignal.timeout(3000)])});
-                if(current())artifactConcurrency=artifactConcurrencyFromCapabilities(discovery);
+                if(current()){artifactDiscovery=discovery;artifactConcurrency=artifactConcurrencyFromCapabilities(discovery);}
               }catch{/* Old/unavailable gateway remains safely single-worker. */}
               if(!current())return {aborted:true,sources:[]};
             }
-            const result=await files.generateArtifact({artifactConcurrency,resumeOnly:artifactResumeOnly===true,resumeScope:initialScope,currentScope:resumeScope,checkpointStore,lookupRequestStatus:async({requestId,signal:lookupSignal})=>{if(host||!initialScope||resumeScope()!==initialScope)return null;const bounded=AbortSignal.any([signal,AbortSignal.timeout(3000),...(lookupSignal?[lookupSignal]:[])]);const status=await fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId,signal:bounded});return resumeScope()===initialScope&&!bounded.aborted?status:null;},format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext,{mode:skillMode})),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
+            const protectedMode=prompt===rawPrompt&&!voice&&!quick&&!images.length&&!documentAttachments&&eligibleProtectedResume({original:host?.artifactOriginal,format,longSupported,discovery:artifactDiscovery});
+            const g1=protectedMode?{original:host.artifactOriginal,guard:current,checkpointAuthority:g1Authority(usageOwner,host.artifactOriginal),admitBeforeDispatch:()=>g1Preflight(usageOwner,signal,current),onSafePause:descriptor=>host.pauseArtifact(descriptor)}:null;
+            const result=await files.generateArtifact({artifactConcurrency,...(g1&&{runId:host.runId,protectedResume:g1}),resumeOnly:artifactResumeOnly===true,resumeScope:initialScope,currentScope:resumeScope,checkpointStore,lookupRequestStatus:async({requestId,signal:lookupSignal})=>{if(host||!initialScope||resumeScope()!==initialScope)return null;const bounded=AbortSignal.any([signal,AbortSignal.timeout(3000),...(lookupSignal?[lookupSignal]:[])]);const status=await fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId,signal:bounded});return resumeScope()===initialScope&&!bounded.aborted?status:null;},format:ext,guidance:skillReceipts.remember(skills.guidanceDetails(prompt,ext,{mode:skillMode})),prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
               stream:async params=>{const output=await measuredStream(params);return current()?output:{aborted:true};}});
+            if(result?.pausedSafe&&g1)return {pausedSafe:true,sources:[]};
             if(!result||!current())return {aborted:true,sources:[]};
             const usage=normalizeUsage(result.usage);
             if(usage)recordRunUsage(usage,'artifact-'+ext);
@@ -1863,7 +1905,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
           ['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_GATEWAY_AUTH','FLOW_ARTIFACT_GATEWAY_QUOTA'].includes(error?.code);
         if(current()&&initialScope&&(recoverable||freshRetry)&&format.source==='model'&&format.formats.length===1&&
            !cards.length&&!imageData&&!attachments?.length&&!quick){
-          send('chat:artifact-recovery',recoverable?'resume':'retry');
+          send('chat:artifact-recovery','retry');
         }
         return finish((cards.length?'Created '+cards.map(c=>c.name).join(', ')+'. ':'')+
           (error?.code==='FLOW_NEWS_EXACT_COUNT'?'Verified content and visible sources do not fit exactly '+error.requestedSlides+' slides without padding or omission. No PPTX was created. Try '+error.availableSlides+' slides or adjust the requested number of stories.':files.artifactExportError(error)));
@@ -2326,11 +2368,14 @@ app.whenReady().then(() => {
     return {...page,messages,...(terminal&&{terminal})};
   }));
   ipcMain.handle('history:chat-prepare',(e,request,revision)=>historyCall(e,revision,lease=>preparedChat.prepare(lease,request)));
+  ipcMain.handle('history:artifact-resume-card',async(e,request,revision)=>{
+    if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(revision))return {ok:false};const lease=engineOwnerSession.capture();const card=await artifactResumeHost.card(lease,request);return engineOwnerSession.isCurrent(lease)&&card?{ok:true,value:card}:{ok:false};
+  });
   ipcMain.handle('history:chat-recover',async(e,request,revision)=>{
-    if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(revision)||hasActiveRun({generation:sessionGuard.current()})||!request||typeof request!=='object')return {ok:false};
-    const lease=engineOwnerSession.capture();
-    const result=await protectedHostWorkflow.resume({lease,chatId:request.chatId,runId:request.runId,userMessageId:request.userMessageId,assistantMessageId:request.assistantMessageId,signal:lease.signal});
-    return engineOwnerSession.isCurrent(lease)&&result.state==='completed'?{ok:true}:{ok:false};
+    if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(revision)||!request||typeof request!=='object')return {ok:false};
+    const lease=engineOwnerSession.capture(),controller=new AbortController(),reservation=reserveArtifactRecovery(lease,request,require('node:crypto').randomUUID(),controller);if(!reservation)return {ok:false};
+    const signal=AbortSignal.any([lease.signal,controller.signal]),guard=()=>engineOwnerSession.isCurrent(lease)&&protectedRuns.isCurrent(reservation)&&!signal.aborted&&!historyStore.isTombstoned(lease,request.runId,request.chatId);
+    try{return await engineOwnerSession.effect(guard,async()=>{const pending=artifactResumeHost.pending(lease,request);if(pending){const opts=originalArtifactOptions(lease,pending.original,pending.descriptor,signal,guard);const publication=pending.state==='completed'?pending.completion:await files.reconcileProtectedArtifactPublication(opts);return {ok:!!publication&&guard()&&artifactResumeHost.finish(lease,pending.original,publication)};}const result=await protectedHostWorkflow.resume({lease,chatId:request.chatId,runId:request.runId,userMessageId:request.userMessageId,assistantMessageId:request.assistantMessageId,signal});return {ok:guard()&&result.state==='completed'};});}catch{return {ok:false};}finally{protectedRuns.release(reservation);}
   });
   ipcMain.handle('history:chat-commit',(e,op,revision)=>historyCall(e,revision,lease=>{
     // Renderer can request a new user input or metadata/delete, but cannot
@@ -2494,6 +2539,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('chat:stop-read-aloud',(e)=>fromMainWindow(e)?readAloud.stop('chat'):false);
   ipcMain.handle('chat:generate-title',(e,prompt,ownerRevision)=>fromMainWindow(e)&&engineOwnerSession.matchesRevision(ownerRevision)?chatTitleGenerator.request(prompt,{reportDeferral:true}):null);
+  ipcMain.on('history:artifact-resume',(e,request)=>{if(fromMainWindow(e)&&request&&typeof request==='object'&&!Array.isArray(request)&&Object.keys(request).length===2)void startArtifactResume(request);});
   ipcMain.on('chat:start', (e, req) => {
     if (!fromMainWindow(e) || !req || typeof req !== 'object' || Array.isArray(req)) return;
     if(!engineOwnerSession.matchesRevision(req.ownerRevision)){

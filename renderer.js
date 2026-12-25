@@ -1511,6 +1511,8 @@ function renderSidebarHistory() {
 }
 
 function appendArtifactRecovery(bubble,action,entry){
+  // Legacy terminal checkpoints are not original protected resumable runs.
+  if(action==="resume")action="retry";
   if(!['resume','retry'].includes(action)||entry?.role!=='user'||!entry.text||entry.attachmentCount||entry.visualRepair)return;
   const owner=historyOwner,id=activeConversationId;
   const button=document.createElement('button');
@@ -1532,6 +1534,17 @@ function appendArtifactRecovery(bubble,action,entry){
     note.textContent=action==='resume'?'Press Enter to resume the saved checkpoint. If unavailable, no new generation will start.':'Press Enter to retry the original request.';
   });
   bubble.append(button,note);
+}
+async function appendOriginalArtifactResume(bubble,message,label){
+ const owner=historyOwner,chatId=activeConversationId,revision=acctSession?.privateStorageRevision;
+ const ids={chatId,runId:message.run?.id,userMessageId:message.id,assistantMessageId:message.run?.assistantMessageId};
+ if(!owner||!window.api.historyArtifactResumeCard||!ids.runId||!ids.assistantMessageId)return;
+ const still=()=>owner===historyOwner&&chatId===activeConversationId&&acctSession?.privateStorageRevision===revision&&bubble.isConnected&&chatHistory.includes(message);
+ let result;try{result=await window.api.historyArtifactResumeCard(revision,ids);}catch{return;}if(!still()||!result?.ok||!result.value)return;
+ label.textContent='Document paused safely. Original validated groups are retained.';const card=result.value,button=document.createElement('button'),note=document.createElement('div');button.type='button';button.className='flow-artifact-retry';button.textContent='Resume document';note.className='flow-attachment-sent';note.textContent='Verified saved document progress. Continue only the original missing groups.';
+ button.onclick=async()=>{if(!still()||chatStreaming||liveVoiceState!=='idle'||fileComposer.preparing||fileComposer.count||chatAttachedImage||$('aiMagic-chat-input').value.trim())return;button.disabled=true;let fresh;try{fresh=await window.api.historyArtifactResumeCard(revision,ids);}catch{}if(!still()||chatStreaming||!fresh?.ok||fresh.value?.generation!==card.generation||fresh.value?.checkpointRevision!==card.checkpointRevision){note.textContent='Saved continuation is unavailable. No work was started.';return;}
+ const runIdentity={ownerRevision:revision,...ids},pending={id:chatId,owner,history:chatHistory,entry:message,assistantMessageId:ids.assistantMessageId,rows:null,runIdentity,resumeOriginal:true};setPendingRun(pending);setStreamingState(true);chatStopRequested=false;chatStreamBuffer='';generatedFiles=[];chatStreamSources=[];chatStreamQuote=null;chatStreamEl=chatAppendBubble('ai','',true);const requestId=window.api.startArtifactResume(fresh.value);if(!requestId){rejectProtectedRun(pending,'Original continuation could not be admitted.');return;}pending.runIdentity=Object.freeze({...runIdentity,requestId});note.textContent='Resuming original document.';};
+ bubble.append(button,note);
 }
 function appendRunMetadata(bubble,message,reopened=true) {
   if(Number.isInteger(message.attachmentCount)&&message.attachmentCount>0&&message.attachmentCount<=4){
@@ -1556,6 +1569,7 @@ function appendRunMetadata(bubble,message,reopened=true) {
   label.textContent=state==='interrupted'?'Previous run interrupted; outcome unconfirmed. Check before retrying.':state==='stopped'?'Run stopped.':state==='failed'?'Run failed. Check the response before retrying.':'Run outcome unconfirmed. Check before retrying.';
   bubble.append(label);
   if(message.run.state==='running'&&message.run.assistantMessageId){
+    void appendOriginalArtifactResume(bubble,message,label);
     const button=document.createElement('button');button.type='button';button.className='flow-artifact-retry';button.textContent='Recover confirmed response';
     const owner=historyOwner,id=activeConversationId,revision=acctSession?.privateStorageRevision;
     button.onclick=async()=>{
@@ -2420,6 +2434,9 @@ window.api.onActivity?.(onExactChat(event=>{if(chatStreaming&&(event?.admissionW
 window.api.onChatMetrics?.(onExactChat(metrics=>{if(chatStreaming)chatActivityView?.setMetrics(metrics);}));
 window.api.onGeneratedFile?.(onExactChat(card=>{if(chatStreaming)generatedFiles.push(card);}));
 window.api.onArtifactRecovery?.(onExactChat(value=>{if(chatStreaming&&['resume','retry'].includes(value))pendingChat.artifactRecovery=value;}));
+window.api.onArtifactPaused?.((card,packet)=>{
+ const run=exactPendingRun(packet);if(!run||run!==pendingChat)return;const visible=pendingChatVisible();cancelPendingStreamPaint();finishChatActivity('cancelled');endAllApprovalCards('cancelled');deletePendingRun(run.id);chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];setStreamingState(pendingChats.size>0);renderChatHistory();if(visible)void openConversation(run.id);
+});
 window.api.onSources(onExactChat(sources=>{if(chatStreaming)chatStreamSources=Array.isArray(sources)?sources:[];}));
 window.api.onMarketQuote(onExactChat(quote=>{if(chatStreaming)chatStreamQuote=quote;}));
 window.api.onDone(onExactChat(chatStreamDone));

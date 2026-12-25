@@ -1,8 +1,8 @@
 'use strict';
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const USER=/^(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|voice-[a-f0-9]{64})$/i;
-const CHANNELS=new Set(['chat:chunk','chat:activity','chat:tool-activity','chat:metrics','chat:file','chat:artifact-recovery','chat:sources','chat:quote','chat:task-preview','chat:done','chat:error','approval:event']);
-const terminal=ch=>ch==='chat:done'||ch==='chat:error';
+const CHANNELS=new Set(['chat:chunk','chat:activity','chat:tool-activity','chat:metrics','chat:file','chat:artifact-recovery','chat:artifact-paused','chat:sources','chat:quote','chat:task-preview','chat:done','chat:error','approval:event']);
+const terminal=ch=>ch==='chat:done'||ch==='chat:error'||ch==='chat:artifact-paused';
 const fields=['ownerRevision','chatId','runId','requestId','assistantMessageId','userMessageId'];
 function createRunRegistry({session,max=1,now=Date.now}){
  if(![1,2].includes(max))throw Error('Invalid run limit');

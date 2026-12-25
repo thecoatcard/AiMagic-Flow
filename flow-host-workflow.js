@@ -33,7 +33,7 @@ function boundedPrefix(before,chunk){
 const sourceRef=r=>({sourceKind:r.sourceKind,sourceId:r.sourceId,conversationId:r.conversationId,messageId:r.messageId,ownerAccountId:r.ownerAccountId,sourceRevision:r.sourceRevision,consentRevision:r.consentRevision,deleteEpoch:r.deleteEpoch,role:r.role});
 const verifiedSources=s=>Array.isArray(s)&&s.some(item=>{try{const url=new URL(item?.url);return ['https:','http:'].includes(url.protocol)&&!url.username&&!url.password;}catch{return false;}});
 const abortError=()=>Object.assign(Error('Protected request scope changed.'),{name:'AbortError'});
-function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifact,verifyArtifactCurrent=()=>false,verifySchedulePreview=()=>false,runRuntime,stream,lookupStatus,recoverText,requirePrepared=false,getPublicModelAuth,publicReadOptions,publicModelCapacity,recordPublicModelUsage,startPublicRun=()=>()=>{}}){
+function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifact,verifyArtifactCurrent=()=>false,verifySchedulePreview=()=>false,artifactResumeHost=null,runRuntime,stream,lookupStatus,recoverText,requirePrepared=false,getPublicModelAuth,publicReadOptions,publicModelCapacity,recordPublicModelUsage,startPublicRun=()=>()=>{}}){
  const publicWorkflow=typeof getPublicModelAuth==='function'?createPublicWorkflow({session,historyStore,privateWorkflows,stream,lookupStatus,recoverText,getModelAuth:getPublicModelAuth,readOptions:publicReadOptions,modelCapacity:publicModelCapacity,recordModelUsage:recordPublicModelUsage}):null;
  function readPartial({lease,chatId,runId,userMessageId,assistantMessageId}){
   try{
@@ -88,7 +88,8 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
   const contextRef=selectedContextRef||(recent.length?{id:require('node:crypto').randomUUID(),digest:digest(recent.map(r=>({sourceId:r.sourceId,sourceRevision:r.sourceRevision,consentRevision:r.consentRevision,deleteEpoch:r.deleteEpoch}))),revision:1}:undefined);
   const contextInput={ownerLease:lease,runId,contextRef:selectedContextRef,signal};
   let current=scopeGuard;
-  let terminal=null, fileIds=[],sources,quote,artifactRecovery,schedulePreview;
+  let terminal=null, fileIds=[],sources,quote,artifactRecovery,schedulePreview,artifactPaused=false;
+  const artifactOriginal=artifactResumeHost&&requirePrepared&&!voice&&!recent.length&&!request.imageData&&!request.attachments&&!request.visualRepair&&!request.artifactResumeOnly?Object.freeze({chatId,runId,userMessageId,assistantMessageId,owner:Object.freeze({issuer:lease.issuer,accountId:lease.accountId,installationId:lease.installationId}),preparedBindingDigest:preparedDigest,promptDigest:digest(row.text)}):null;
   // Main-observed tool receipts only. Separate outcome snapshots avoid
   // pretending a validated model result implies successful publication.
   const completionActivity=new ToolActivityModel(),interruptedActivity=new ToolActivityModel();
@@ -177,7 +178,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
      if(channel==='chat:task-preview'){if(schedulePreview||verifySchedulePreview(lease,value)!==true)throw unavailable();schedulePreview=structuredClone(value);return;}
      emit(channel,value);
     };
-    await runRuntime({...request,prompt:row.text,history}, {signal:transportSignal,abort,voice,runId,attemptId:ctx.attemptId,contextPolicy:contextData?CONTEXT_DATA_POLICY:null,guard:()=>current(),emit:observe,stream:streamAdapter,enableRecovery:()=>{routeProof=true;},invalidateRecovery:()=>{if(attemptRecord?.exclusive){attemptRecord.exclusive=false;vault.put('workflow-output',recordKey,attemptRecord);}}});
+    await runRuntime({...request,prompt:row.text,history}, {signal:transportSignal,abort,voice,runId,attemptId:ctx.attemptId,contextPolicy:contextData?CONTEXT_DATA_POLICY:null,artifactOriginal,pauseArtifact:async descriptor=>{if(!artifactOriginal||!current()||artifactPaused||terminal||!await artifactResumeHost.savePause(lease,artifactOriginal,descriptor))return false;artifactPaused=true;return true;},guard:()=>current(),emit:observe,stream:streamAdapter,enableRecovery:()=>{routeProof=true;},invalidateRecovery:()=>{if(attemptRecord?.exclusive){attemptRecord.exclusive=false;vault.put('workflow-output',recordKey,attemptRecord);}}});
     if(!current())throw abortError();
    };
    if(selectedContextRef){
@@ -208,6 +209,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
    await coordinator.create({lease,runId,chatId,userMessageId,assistantMessageId,requestDigest:requestHash,contextRef,steps:[{id:'host-request',kind,capability:kind,dependsOn:[],inputDigest:requestHash},...['verify-terminal','verify-artifacts'].map(id=>({id,kind:'local_verify',capability:'local_verify',dependsOn:['host-request'],inputDigest:digest({id,requestHash})}))]});
    const state=await coordinator.start({lease,runId,requestDigest:requestHash,signal});
    if(!inputCurrent())return;
+   if(artifactPaused&&!signal?.aborted){const card=await artifactResumeHost.card(lease,artifactOriginal);if(card){emit("chat:artifact-paused",card);return;}}
    let result=state.state==='completed'?readOutput():null;
    const cards=[];if(result){for(const [index,id] of result.fileIds.entries()){const verified=await verifyArtifact(lease,id,result.artifactProofs?.[index]);if(!verified?.card||!result.artifactProofs?.[index]){result=null;break;}cards.push(verified.card);}}
    if(result&&(!scopeGuard()||selectedContextRef&&!scoped.isCurrent(contextInput)||!artifactsCurrent(lease,result)))result=null;
