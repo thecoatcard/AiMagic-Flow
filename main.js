@@ -1255,6 +1255,7 @@ async function* streamFlowChatChunks(params, stream = streamFlowChat) {
 
 // Live Voice (plan phase 3). Spoken app requests use the same tools and approvals as text chat. Gate: liveVoice.
 liveVoiceService = createLiveVoiceService({
+  onDraftRevoked:()=>draftHandoffHost?.revoke('voice-source-revoked'),
   // Finalized user speech enters the exact typed chat request pipeline.
   // A provider-generated tool call never grants authority.
   loadVoiceHistory:(lease,conversationId)=>voiceHostBinding.loadHistory(lease,conversationId),
@@ -2098,6 +2099,7 @@ app.whenReady().then(() => {
     getOwnerLease:()=>engineOwnerSession.capture(),isOwnerCurrent:lease=>engineOwnerSession.isCurrent(lease),
     copyOwnedText:(text,lease)=>flowEngine?.copyOwnedText(text,lease)??false,
     onDraftHandoff:(lease,request)=>draftHandoffHost?.issueQuick(lease,request)??false,
+    onDraftRevoked:()=>draftHandoffHost?.revoke('quick-source-revoked'),
     anchor: () => flowEngine?.getQuickAskAnchor(), theme: loadSavedTheme,
     state: () => quickAsk?.getState(),
     decide: (id, decision, trust, chatId) => flowApprovals.resolveFromUser(id, decision, { chatId, trust }),
@@ -2115,7 +2117,7 @@ app.whenReady().then(() => {
     onQuickAskStart: capture => {draftHandoffHost?.revoke('new-capture');return quickAskPanel?.begin(capture);},
     onQuickAskDraftReady: capture => quickAskPanel?.draftReady(capture),
     onQuickAskStatus: status => quickAskPanel?.status(status),
-    onQuickAskAnswer: (question, answer) => quickAskPanel?.answer(question, answer),
+    onQuickAskAnswer: (question, answer, capture) => quickAskPanel?.answer(question, answer, capture),
     reviewQuickAsk: () => quickAskPanel?.review(),
     quickAskToolsAvailable: () => hasGatewayAuth() && !signingOut && (flowGates.isOn('apps') || controlTool.declarations().length > 0),
     runQuickAsk: (question, context) => quickAsk.run(question, context),

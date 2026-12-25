@@ -3,7 +3,7 @@
 // queues a draft to a not-ready renderer, or sends text to a source window.
 function createDraftHandoffHost({session,getWindow,isReady,showWindow,quickSource,voiceSource,globalIdle,voiceMayEnd,createBroker=require('./flow-chat-draft-handoff').createDraftHandoffBroker}){
  let navigation=1,target=null,pendingResult=null,voiceTransition=false;
- function settle(ok){const pending=pendingResult;pendingResult=null;if(pending){clearTimeout(pending.timer);pending.resolve(ok===true);}}
+ function settle(ok){const pending=pendingResult;pendingResult=null;if(pending){clearTimeout(pending.timer);pending.lease.signal.removeEventListener('abort',pending.abort);pending.resolve(ok===true);}}
  const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
  const sourceFor=mode=>mode==='continue'?quickSource():['reselect','end-and-continue'].includes(mode)?voiceSource():null;
  const capture=()=>{
@@ -41,7 +41,7 @@ function createDraftHandoffHost({session,getWindow,isReady,showWindow,quickSourc
   // Keep the trusted source capture alive through the asynchronous target
   // readiness handshake. A boolean issue ACK alone is not delivery proof.
   return new Promise(resolve=>{
-   const timer=setTimeout(()=>revoke('target-timeout'),30000);timer.unref?.();pendingResult={resolve,timer};
+   const timer=setTimeout(()=>revoke('target-timeout'),30000);timer.unref?.();const abort=()=>revoke('owner-change');pendingResult={resolve,timer,lease,abort};lease.signal.addEventListener('abort',abort,{once:true});
    try{if(broker.issue(lease,{sourceRef:request.sourceRef,sourceRevision:request.sourceRevision,mode:request.mode})!==true)revoke('issue-denied');}catch{revoke('issue-failed');}
   });
  }
