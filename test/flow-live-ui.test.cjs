@@ -24,7 +24,10 @@ if(!process.versions.electron){
     session.defaultSession.setPermissionCheckHandler(()=>false);
     session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_d,reply)=>reply({cancel:true}));
     const root=path.resolve(__dirname,'..');
-    const w=new BrowserWindow({show:false,width:900,height:700,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true}});
+    // Exercise foreground interaction without opening a user-visible window.
+    // Hidden windows without compositor frames can defer each real canvas
+    // toBlob callback by ~1s, even with backgroundThrottling disabled.
+    const w=new BrowserWindow({show:false,width:900,height:700,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
     let callId='',conversationId='',serial=0;const calls=[];
     let account={authenticated:true,phase:'authenticated',email:'test@example.invalid',user:{accountId:'fixture-test'},baseUrl:'https://fixture.invalid'};
     const send=event=>protectedGui.sendVoice(event);
