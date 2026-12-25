@@ -337,9 +337,9 @@ test('Bug G: Live Voice routing history retains up to 40 verified role-only turn
 
 test('Bug K: scheduleIntent and validateScheduleHint mirror backend grammar and flag ambiguous clocks', () => {
   assert.equal(scheduleIntent('Each Monday at 9 AM check India news.'), true);
-  assert.equal(scheduleText('Each Monday at 9 AM check India news.'), 'every Monday at 9 AM check India news');
+  assert.equal(scheduleText('Each Monday at 9 AM check India news.'), 'Each Monday at 9 AM check India news.');
   assert.equal(scheduleIntent('On Monday at 9 AM remind me to rest!'), true);
-  assert.equal(scheduleText('On Monday at 9 AM remind me to rest!'), 'On Monday at 9 AM remind me to rest');
+  assert.equal(scheduleText('On Monday at 9 AM remind me to rest!'), 'On Monday at 9 AM remind me to rest!');
   assert.equal(scheduleIntent('Check my emails today'), false);
   assert.equal(scheduleIntent("Summarize today's news"), false);
   assert.equal(scheduleIntent('How to check email every day?'), false);

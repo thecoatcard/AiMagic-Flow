@@ -28,3 +28,22 @@ test('preview validates exact bounded known scope, schedule, expiry and original
  assert.deepEqual(decodePreview(p,{instruction:p.instruction,now}),p);
  for(const mutate of [v=>v.scope.limit=100,v=>v.scope.query='in:anywhere',v=>v.scope.write=true,v=>v.schedule.kind='hourly',v=>v.schedule.time='25:00',v=>v.expiresAt='2026-12-25T17:59:00.000Z',v=>v.instruction='Different instruction',v=>v.timezone='EST',v=>v.extra='private']){const bad=basePreview();mutate(bad);assert.equal(decodePreview(bad,{instruction:p.instruction,now}),null);}
 });
+
+test('preview rejects unapproved sensitive public topics and past next-run time',()=>{
+ const p=basePreview(),now=Date.parse('2026-12-25T18:00:00.000Z');
+ const topic={...p,scope:{kind:'cloud_read',app:'web',operation:'public_topic_news',topic:'Aadhaar 1234 5678 9012',period:'today_utc',limit:6}};
+ assert.equal(decodePreview(topic,{instruction:p.instruction,now}),null);
+ const {publicTopicAllowed}=require('../public-research-evidence');
+ for(const value of ['Java release','Python 3.13.0 release','renewable energy','artificial intelligence','Aadhaar 1234 5678 9012','employee payroll','private email','UnknownOrganization','Java account 123456']){
+  assert.equal(!!decodePreview({...topic,scope:{...topic.scope,topic:value}},{instruction:p.instruction,now}),publicTopicAllowed(value),value);
+ }
+ assert.equal(decodePreview({...p,nextRunAt:'2026-12-25T17:59:00.000Z'},{instruction:p.instruction,now}),null);
+});
+
+test('browser-compatible decoder also refuses unsafe public topic and accepts exact public fixture',()=>{
+ const vm=require('node:vm'),fs=require('node:fs'),env={};
+ const p=basePreview(),now=Date.parse('2026-12-25T18:00:00.000Z');
+ vm.runInNewContext(fs.readFileSync(require.resolve('../flow-scheduled-contract'),'utf8'),env);
+ const check=topic=>vm.runInNewContext('!!FlowScheduledContract.decodePreview('+JSON.stringify({...p,scope:{kind:'cloud_read',app:'web',operation:'public_topic_news',topic,period:'today_utc',limit:6}})+','+JSON.stringify({instruction:p.instruction,now})+')',env);
+ assert.equal(check('Java release'),true);assert.equal(check('Aadhaar 1234 5678 9012'),false);
+});

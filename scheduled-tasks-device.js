@@ -137,7 +137,9 @@ function createScheduledTasks({ getSession, isCurrent, getOwnerLease=()=>null, i
     const result=await call(s,op,valid,cancelSignal);
     if(!valid())return ERROR(STALE);
     if(!result?.ok)return result;
-    const p=decodePreview(result.preview,{instruction:params.instruction,now:now()});
+    const checkedAt=now(),next=result.preview?.nextRunAt;
+    if(typeof next==='string'&&Number.isFinite(Date.parse(next))&&new Date(next).toISOString()===next&&Date.parse(next)<=checkedAt)return CLARIFY('expired',['date','time'],{previewChanged:true});
+    const p=decodePreview(result.preview,{instruction:params.instruction,now:checkedAt});
     if(Object.keys(result).length!==2||!p||!valid())return CLARIFY('unavailable');
     for(const [id,e] of prepared)if(e.lease!==s.lease||Date.parse(e.preview.expiresAt)<=now())prepared.delete(id);
     if(prepared.size>=32)prepared.delete(prepared.keys().next().value);

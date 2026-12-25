@@ -17,17 +17,14 @@
   const ACTION_ANY=new RegExp('\\b(?:'+ACTION+')\\b','i');
   const EXTRA_WHEN_RE=new RegExp('\\b(?:(?:every|each)\\s+(?:(?:[0-9]+|other)\\s+)?(?:minutes?|hours?|days?|weeks?|months?|years?)|hourly|monthly|yearly|next (?:week|month|year|'+WEEKDAYS+'))\\b','i');
   const TEMPORAL_START_RE=new RegExp('^(?:every|each|daily|weekdays|weekly|hourly|monthly|yearly|tomorrow|today|next (?:week|month|year|'+WEEKDAYS+')|on (?:[0-9]{4}-[0-9]{2}-[0-9]{2}|'+WEEKDAYS+')|(?:at\\s+)?[0-9]{1,2}(?::[0-9]{2})?(?:\\s*(?:am|pm))?)\\b','i');
-  const NEGATION_RE=/\b(?:never|do not|don['’]t|stop (?:scheduling|checking|monitoring)|cancel (?:the |my )?(?:scheduled|recurring))\b/i;
-  const dePolite=text=>text.replace(/^(?:(?:please|could you|would you|can you|will you|I want you to|I need you to|I would like you to)\s+)+/i,'').trim();
-  function normalizeScheduleGrammar(text){
-    return String(text||'').replace(/\beach\s+(?=(?:day|weekday|morning|evening|night|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)/gi,'every ').replace(/[.!]+$/,'').trim();
-  }
+  const NEGATION_RE=/\b(?:never|do not|don['\u2019]t|stop (?:scheduling|checking|monitoring)|cancel (?:the |my )?(?:scheduled|recurring))\b/i;
+  const dePolite=text=>text.replace(/^(?:(?:please|could you|would you|can you|will you|I want you to|I need you to|I would like you to|I want to|I need to|I would like to)\s+)+/i,'').trim();
   const outcome=(kind,reason)=>reason?{kind,reason}:{kind};
   function classifyScheduleIntent(prompt){
     if(typeof prompt!=='string'||!prompt.trim())return outcome('not_schedule');
     const raw=prompt.trim(),slash=/^\/task(?:\s|$)/i.test(raw);
     const text=dePolite(raw.replace(/^\/task(?:\s+|$)/i,''));
-    const quoted=/^(?:["“'‘]|\x60)/.test(text);
+    const quoted=/^(?:["'\u2018\u201c]|\x60)/.test(text);
     const neg=NEGATION_RE.exec(text),beforeNeg=neg?text.slice(0,neg.index).trim():'';
     const wholeNegation=!!neg&&(!beforeNeg||TEMPORAL_START_RE.test(beforeNeg)&&!ACTION_ANY.test(beforeNeg));
     // Whole negative/explanatory/quoted statements are not a scheduling
@@ -58,6 +55,8 @@
     return {matched:result.kind!=='not_schedule',ambiguousClock,reason:ambiguousClock?'Use an unambiguous time with AM/PM or 24-hour format (for example, 10 AM, 10 PM, or 22:00).':null};
   }
   function scheduleIntent(prompt){return classifyScheduleIntent(prompt).kind!=='not_schedule';}
-  const scheduleText=prompt=>normalizeScheduleGrammar(String(prompt||'').trim().replace(/^\/task\s*/i,''));
+  // Do not rewrite recurrence words or punctuation inside literal scopes. The
+  // authoritative parser handles recurrence grammar itself.
+  const scheduleText=prompt=>typeof prompt==='string'?prompt.trim().replace(/^\/task(?:\s+|$)/i,'').trim():'';
   return {classifyScheduleIntent,scheduleIntent,scheduleText,validateScheduleHint};
 });

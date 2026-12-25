@@ -40,3 +40,10 @@ test('selected instructions retain mixed write or restriction text for authorita
   'Every day at 10 PM remind me not to send the report',
  ]){assert.notEqual(classifyScheduleIntent(p).kind,'not_schedule');assert.match(scheduleText(p),/send/);}
 });
+
+test('selected literal scope remains byte-exact and first-person scheduling directive stays selected',()=>{
+ const q='Check Gmail subject "each day" every day at 20:00';
+ assert.equal(scheduleText(q),q);
+ assert.equal(scheduleText('/task '+q+'.'),q+'.');
+ assert.notEqual(classifyScheduleIntent('I want to schedule a task to check Gmail daily at 20:00').kind,'not_schedule');
+});

@@ -215,6 +215,9 @@ test('malformed preview scope and guard rejection never enter cache or ordinary 
  assert.equal((await f.tasks.api('verifyPreview',{previewId:p.id,previewDigest:p.digest})).ok,false);
  assert.equal((await f.tasks.api('create',{previewId:p.id,previewDigest:p.digest,confirmed:true,clientRequestId:'broaden'})).ok,false);
  assert.equal(f.calls.length,1);
+ const past=fixture({fetch:async()=>json({ok:true,preview:{...p,nextRunAt:new Date(Date.now()-60000).toISOString()}})});
+ const expired=await past.tasks.api('preview',{instruction,timezone});assert.equal(expired.clarification.reason,'expired');
+ assert.equal((await past.tasks.api('verifyPreview',{previewId:p.id,previewDigest:p.digest})).ok,false);assert.equal(past.calls.length,1);
  assert.equal((await f.tasks.preparePreview({instruction,timezone,ownerRevision:1},{guard:()=>false})).ok,false);
  assert.equal(f.calls.length,1);
 });

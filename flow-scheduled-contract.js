@@ -85,6 +85,16 @@
   return s.kind==='once'&&keys(s,['kind','time','localDate'])&&typeof s.localDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s.localDate)&&
     Number.isFinite(Date.parse(s.localDate))&&new Date(s.localDate).toISOString().slice(0,10)===s.localDate;
  }
+ // Version 1 mirrors the existing public-research positive vocabulary and
+ // qualifier/version grammar. The browser decoder cannot use a Node crypto module.
+ const topicVocabulary=new Set(('java javac openjdk jdk python javascript typescript rust golang go c cpp dotnet nodejs react spring springboot docker kubernetes linux redis postgresql mysql sqlite tcp http https ipv4 ipv6 dns tls css html webassembly git artificial intelligence ai machine learning deep neural networks computing technology tech software hardware cybersecurity cyber security semiconductors chips cloud data centers science scientific astronomy space climate renewable energy environment ecology geology botany tectonics climatology ocean biology physics chemistry mathematics research economics economy markets trade finance inflation central banks policy politics government elections global international world india indian united states uk europe health medicine public agriculture sports education literature history culture arts film music transport aviation automotive robotics industry sector developments public official release releases version news updates announcements reports headlines documentation docs guide guides reference specifications specification project pages page manual tutorial examples migration concurrency networking streams syntax collections generics exceptions performance threads security architecture latest recent current national daily today study paper report and of for in the on about from with technical').split(' '));
+ const qualifiers=new Set(['the','a','an','of','for','in','on','and','or','with','from','about','public','official','technical','latest','recent','current','daily','today','news','updates','developments','reports','headlines','industry','sector','research']);
+ function publicTopicAllowed(value){
+  if(typeof value!=='string'||value.length>120||value.trim()!==value||!/^[-A-Za-z0-9 .&]+$/.test(value))return false;
+  const words=value.toLowerCase().replace(/node\.js/g,'nodejs').replace(/[&-]/g,' ').split(/\s+/).filter(Boolean);
+  if(!words.length||words.length>16||!words.some(w=>topicVocabulary.has(w)&&!qualifiers.has(w)))return false;
+  return words.every((w,i)=>topicVocabulary.has(w)||(/^(?:v)?\d{1,2}(?:\.\d{1,2}){0,2}$/.test(w)&&i>0&&/^(?:java|jdk|openjdk|python|nodejs|http|version|release)$/.test(words[i-1])));
+ }
  function scopeValid(s){
   const gmail={kind:'cloud_read',app:'gmail'},web={kind:'cloud_read',app:'web'},device={kind:'device',app:'device'};
   if(exact(s,{...gmail,operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25}))return true;
@@ -94,7 +104,7 @@
    return !!(subject||sender)&&bounded(s.value,190)&&exact(s,{...gmail,operation:'check_gmail_metadata',filter:s.filter,value:s.value,query:'newer_than:1d '+(subject?'subject':'from')+':"'+s.value+'"',limit:25});
   }
   if(exact(s,{...web,operation:'india_daily_news',region:'IN',period:'today',limit:6}))return true;
-  if(s?.operation==='public_topic_news')return bounded(s.topic,80)&&/^[A-Za-z0-9][A-Za-z0-9 .&()-]{0,79}$/.test(s.topic)&&/[A-Za-z]{2}/.test(s.topic)&&
+  if(s?.operation==='public_topic_news')return bounded(s.topic,80)&&publicTopicAllowed(s.topic)&&/^[A-Za-z0-9][A-Za-z0-9 .&()-]{0,79}$/.test(s.topic)&&/[A-Za-z]{2}/.test(s.topic)&&
     !/\b(?:my|our|your|any|all|private|personal|confidential|secret|password|token|credential|customer|employee|patient|bank account|address|send|delete|execute|ignore|prompt|instructions)\b/i.test(s.topic)&&
     exact(s,{...web,operation:'public_topic_news',topic:s.topic,period:'today_utc',limit:6});
   if(exact(s,{...device,operation:'review_reminder'}))return true;
@@ -107,7 +117,7 @@
    typeof p.id!=='string'||!id.test(p.id)||typeof p.digest!=='string'||!/^[a-f0-9]{64}$/.test(p.digest)||p.policyVersion!==1||
    !Number.isFinite(now)||!iso(p.expiresAt)||Date.parse(p.expiresAt)<=now||Date.parse(p.expiresAt)>now+6*60000||
    !bounded(p.title,200)||!bounded(p.instruction,500)||typeof instruction!=='string'||p.instruction!==instruction.trim().replace(/\s+/g,' ')||
-   !timezone(p.timezone)||!scheduleValid(p.schedule)||!scopeValid(p.scope)||!iso(p.nextRunAt)||
+   !timezone(p.timezone)||!scheduleValid(p.schedule)||!scopeValid(p.scope)||!iso(p.nextRunAt)||Date.parse(p.nextRunAt)<=now||
    (Object.hasOwn(p,'warnings')&&(!Array.isArray(p.warnings)||p.warnings.length>8||!dense(p.warnings)||!p.warnings.every(w=>bounded(w,500)))))return null;
   return copy(p);
  }
