@@ -21,6 +21,8 @@ function fixture() {
   const win = { webContents, isDestroyed: () => destroyed };
   const oldAccount = { baseUrl: 'https://fixture.example', email: 'previous@example.test' };
   const env = {
+    require:name=>{assert.equal(name,'./flow-private-usage-view');return require('../flow-private-usage-view');},
+    fetchFlowUsage:mark('usage.read'),fetchFlowUsageEvents:mark('usage.events'),
     ipcMain: { handle: (name, fn) => { handlers[name] = fn; }, on: (name, fn) => { handlers[name] = fn; } },
     win,
     hasGatewayAuth: () => { calls.push(['hasAuth']); return true; },

@@ -29,7 +29,7 @@ const {
   fetchFlowIdentity,
   fetchFlowUsageEvents,
   requestFlowApi,
-  summarizeFlowUsage,
+
   warmUpGateway,
   clipUtf8,
   normalizeHistory,
@@ -2229,38 +2229,19 @@ app.whenReady().then(() => {
     return { ok: true, serverRevoked, warning };
   });
 
-  ipcMain.handle('usage:summary', async (e, params) => {
-    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
-    try {
-      const auth = requireSignedInGatewayAuth();
-      const payload = await fetchFlowUsage({
-        gatewayUrl: auth.gatewayUrl,
-        accessToken: auth.accessToken,
-        from: params?.from,
-        to: params?.to,
-        onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
-      });
-      return { ok: true, usage: summarizeFlowUsage(payload) };
-    } catch (err) {
-      return { ok: false, error: formatGatewayError(err) };
-    }
-  });
-
-  ipcMain.handle('usage:events', async (e, params) => {
-    if (!fromMainWindow(e)) return { ok: false, error: 'Not allowed.' };
-    try {
-      const auth = requireSignedInGatewayAuth();
-      const payload = await fetchFlowUsageEvents({
-        gatewayUrl: auth.gatewayUrl,
-        accessToken: auth.accessToken,
-        limit: params?.limit,
-        onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
-      });
-      return { ok: true, events: Array.isArray(payload.events) ? payload.events : [] };
-    } catch (err) {
-      return { ok: false, error: formatGatewayError(err) };
-    }
-  });
+  const {summarizeBoundUsage,boundUsageEvents}=require('./flow-private-usage-view');
+  const usagePrivateCall=async(e,params,read,project,key)=>{
+    if(!fromMainWindow(e)||!engineOwnerSession.matchesRevision(params?.ownerRevision))return {ok:false,error:'Verified usage is unavailable.'};
+    const lease=engineOwnerSession.capture();
+    try{
+      const auth=requireSignedInGatewayAuth();
+      const payload=await read({...auth,from:params?.from,to:params?.to,limit:params?.limit,signal:AbortSignal.any([lease.signal,AbortSignal.timeout(10000)])});
+      if(!engineOwnerSession.isCurrent(lease))return {ok:false,error:'Verified usage is unavailable.'};
+      const value=project(payload);return value?{ok:true,[key]:value}:{ok:false,error:'Verified usage history is unavailable.'};
+    }catch{return {ok:false,error:'Verified usage history is unavailable.'};}
+  };
+  ipcMain.handle('usage:summary',(e,params)=>usagePrivateCall(e,params,fetchFlowUsage,summarizeBoundUsage,'usage'));
+  ipcMain.handle('usage:events',(e,params)=>usagePrivateCall(e,params,fetchFlowUsageEvents,boundUsageEvents,'events'));
   // Account routes the backend already has: announcements, referrals and support tickets.
   const accountApi = async (path, { method, body, pick } = {}) => {
     try {

@@ -468,14 +468,16 @@ function acctSay(text, isError = false) {
 }
 
 function acctRenderUsage(usage) {
-  $('acct-u-req').textContent = acctNumber(usage.requests ?? usage.attempts);
-  $('acct-u-count-label').textContent = usage.requests == null ? 'attempts' : 'requests';
-  $('acct-u-in').textContent = acctNumber(usage.inputTokens);
-  $('acct-u-out').textContent = acctNumber(usage.outputTokens);
-  $('acct-u-total').textContent = acctNumber(usage.totalTokens);
-  const notes = [];
-  if (usage.estimatedAttempts) notes.push(`${acctNumber(usage.estimatedAttempts)} attempts use estimated token counts`);
-  if (usage.missingAttempts) notes.push(`${acctNumber(usage.missingAttempts)} attempts have no token data`);
+  if(usage?.coverage!=='bound-receipts-only'){acctSetUsagePending('Verified usage is unavailable.');return;}
+  const display=n=>Number.isSafeInteger(n)&&n>=0?acctNumber(n):'\u2013';
+  $('acct-u-req').textContent = display(usage.requests);
+  $('acct-u-count-label').textContent = 'bound requests';
+  $('acct-u-in').textContent=display(usage.observed?.input_tokens);
+  $('acct-u-out').textContent=display(usage.observed?.output_tokens);
+  $('acct-u-total').textContent=display(usage.observed?.total_tokens);
+  const notes=['Token cards show observed counts only. Historical unbound records are excluded.'];
+  if(usage.estimated?.attempts)notes.push(`${display(usage.estimated.attempts)} estimated attempts (${display(usage.estimated.total_tokens)} estimated tokens, separate from observed)`);
+  if(usage.missingAttempts)notes.push(`${display(usage.missingAttempts)} attempts have no token data`);
   $('acct-u-note').textContent = notes.join('. ');
 }
 
@@ -507,10 +509,10 @@ function acctRenderEvents(events) {
 
     const meta = document.createElement('span');
     meta.className = 'acct-event-meta';
-    const tokens = ev.usage?.total_tokens ?? ((ev.usage?.input_tokens || 0) + (ev.usage?.output_tokens || 0));
+    const tokens = ev.usage?.total_tokens;
     if (ev.usage) {
       const tokSpan = document.createElement('span');
-      tokSpan.textContent = `${acctNumber(tokens)} tokens`;
+      tokSpan.textContent=ev.usage.source==="missing"||!Number.isSafeInteger(tokens)?"Token count unavailable":acctNumber(tokens)+" "+ev.usage.source+" tokens";
       meta.append(tokSpan);
     }
     const when = ev.occurred_at ? new Date(ev.occurred_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
@@ -548,7 +550,7 @@ async function acctLoadUsage() {
   acctSetHistoryStatus('Loading recent attempts.');
   let summaryRead = Promise.resolve();
   if (start < now) {
-    summaryRead = window.api.getUsageSummary({ from: start.toISOString(), to: now.toISOString() }).catch(() => null).then((summary) => {
+    summaryRead = window.api.getUsageSummary({ from: start.toISOString(), to: now.toISOString(), ownerRevision:acctSession.privateStorageRevision }).catch(() => null).then((summary) => {
       if (request !== usageRequest) return;
       if (summary?.ok) acctRenderUsage(summary.usage);
       else acctSetUsagePending(summary?.error || 'Could not load usage.');
@@ -556,7 +558,7 @@ async function acctLoadUsage() {
   } else {
     acctSetUsagePending('This month just started. Refresh shortly to load usage.');
   }
-  const historyRead = window.api.getUsageEvents({ limit: 10 }).catch(() => null).then((events) => {
+  const historyRead = window.api.getUsageEvents({ limit: 10,ownerRevision:acctSession.privateStorageRevision }).catch(() => null).then((events) => {
     if (request !== usageRequest) return;
     if (events?.ok) acctRenderEvents(events.events);
     else acctSetHistoryStatus('Could not load recent attempts.');
