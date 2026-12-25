@@ -28,7 +28,7 @@ if(!process.versions.electron){
    'approval:pending':()=>({ok:true,items:[]}),
    'dictation:status':()=>({state:'hidden'}),
    'tasks:list':()=>({ok:true,items:[]}),
-   'tasks:preview':(p)=>p.instruction.toLowerCase().includes('unsupported')?{ok:false,error:'Not supported yet'}:{ok:true,preview:{title:'Job check',instruction:p.instruction,timezone:p.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:'2026-12-25T14:30:00.000Z'}},
+   'tasks:preview':(p)=>p.instruction.toLowerCase().includes('unsupported')?{ok:false,error:'Not supported yet'}:{ok:true,preview:{id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),title:'Job check',instruction:p.instruction,timezone:p.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:'2026-12-25T14:30:00.000Z'}},
    'voice:start':(requested,history,ownerRevision)=>{assert.equal(requested,undefined,'legacy unowned chat must not be sent to voice');assert.equal(history,undefined,'legacy context must not escape to voice');assert.equal(ownerRevision,protectedGui.owner.revision());voiceStarts++;const id=requested||require('node:crypto').randomUUID();win.webContents.send('voice:event',{type:'state',state:'listening',chatId:'v-'+voiceStarts,conversationId:id,muted:false,busy:false});return {ok:true,chatId:'v-'+voiceStarts,conversationId:id};},
    'voice:end':()=>{voiceEnds++;win.webContents.send('voice:event',{type:'state',state:'idle',chatId:'v-'+voiceStarts,muted:false,busy:false});return {ok:true};},
   }))ipcMain.handle(ch,(_e,...args)=>fn(...args));
@@ -70,7 +70,7 @@ if(!process.versions.electron){
   assert.match(notice,/legacy or unowned.*cannot be shared/i);
 
   // 4. Bug G+K: voice-task-preview keeps Live Voice alive; manual navigation ends it.
-  await run("window.FlowTasks.openDraft('Check my job application emails every day at 8 PM',{source:'voice-task-preview'})");
+  await run("window.FlowTasks.openDraft('Check my job application emails every day at 8 PM',{source:'voice-task-preview',ownerRevision:acctSession.privateStorageRevision})");
   await wait("pageIsActive('tasks')&&document.getElementById('tasks-preview').checkVisibility()");
   assert.equal(voiceEnds,0,'voice-task-preview must not end Live Voice');
   assert.equal(await run("liveVoiceState"),'listening');

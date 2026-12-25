@@ -27,27 +27,30 @@ if(!process.versions.electron){
     const win=new BrowserWindow(options),other=new BrowserWindow(options);
     const trusted={webContents:win.webContents,isDestroyed:()=>false,isVisible:()=>true,isFocused:()=>true,isMinimized:()=>false};
     const mockSession={generation:1,account:'fixture',installationId:'fixture-install',accessToken:'fixture-token',baseUrl:'https://fixture.invalid'};
+    const lease={accountId:mockSession.account,installationId:mockSession.installationId,issuer:mockSession.baseUrl,epoch:1,signal:new AbortController().signal};
     const tasks=createScheduledTasks({
-      getSession:()=>mockSession,isCurrent:g=>g===1,isDeviceEnabled:()=>true,getWindow:()=>trusted,confirmReminder:async()=>true,
-      fetchImpl:async(url,req)=>{calls.push({url,req});return {ok:true,status:200,json:async()=>url.endsWith('/device/claim')?{ok:true,claim:{task:{id:'t1',scope:{kind:'device',app:'device',operation:'review_reminder'},instruction:'Review report'},run:{id:'r1',taskId:'t1'},leaseToken:'private-lease',expiresAt:new Date(Date.now()+20000).toISOString()}}:{ok:true,items:[]}};}
+      getSession:()=>mockSession,isCurrent:g=>g===1,getOwnerLease:()=>lease,isOwnerCurrent:l=>l===lease,isDeviceEnabled:()=>true,getWindow:()=>trusted,confirmReminder:async()=>true,
+      fetchImpl:async(url,req)=>{calls.push({url,req});return {ok:true,status:200,json:async()=>url.endsWith('/preview')?{ok:true,preview:{id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),instruction:JSON.parse(req.body).instruction,timezone:JSON.parse(req.body).timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'device',app:'device',operation:'review_reminder'}}}:url.endsWith('/device/claim')?{ok:true,claim:{task:{id:'t1',scope:{kind:'device',app:'device',operation:'review_reminder'},instruction:'Review report'},run:{id:'r1',taskId:'t1'},leaseToken:'private-lease',expiresAt:new Date(Date.now()+20000).toISOString()}}:{ok:true,items:[]}};}
     });
     tasks.register(ipcMain);
     const page=path.join(profile,'fixture.html');fs.writeFileSync(page,'<!doctype html><title>IPC test fixture</title>');
     await Promise.all([win.loadFile(page),other.loadFile(page)]);
     const run=src=>win.webContents.executeJavaScript(src);
-    assert.equal((await other.webContents.executeJavaScript('api.tasks.list()')).ok,false);assert.equal(calls.length,0);
-    assert.equal((await run('api.tasks.preview({instruction:"Remind me to review the report",timezone:"Asia/Kolkata",account:"attacker"})')).ok,true);
+    assert.equal((await other.webContents.executeJavaScript('api.tasks.list({ownerRevision:1})')).ok,false);assert.equal(calls.length,0);
+    assert.equal((await run('api.tasks.preview({ownerRevision:1,instruction:"Remind me to review the report",timezone:"Asia/Kolkata",account:"attacker"})')).ok,true);
     assert.deepEqual(JSON.parse(calls[0].req.body),{instruction:'Remind me to review the report',timezone:'Asia/Kolkata'});
-    assert.equal((await run('api.tasks.runNow({id:"t1",clientRequestId:"req1"})')).ok,true);
-    assert.equal((await run('api.tasks.markRead({id:"t1",runId:"r1"})')).ok,true);
+    assert.equal((await run('api.tasks.create({ownerRevision:0,previewId:"preview-fixture",previewDigest:"'+ 'a'.repeat(64)+'",confirmed:true,clientRequestId:"stale"})')).ok,false);assert.equal(calls.length,1);
+    assert.equal((await run('api.tasks.create({ownerRevision:1,previewId:"preview-fixture",previewDigest:"'+ 'b'.repeat(64)+'",confirmed:true,clientRequestId:"tampered"})')).ok,false);assert.equal(calls.length,1);
+    assert.equal((await run('api.tasks.runNow({ownerRevision:1,id:"t1",clientRequestId:"req1"})')).ok,true);
+    assert.equal((await run('api.tasks.markRead({ownerRevision:1,id:"t1",runId:"r1"})')).ok,true);
     assert.equal(calls[1].url,'https://fixture.invalid/v1/flow/tasks/t1/run-now');
     assert.equal(calls[2].url,'https://fixture.invalid/v1/flow/tasks/t1/runs/r1/read');
-    const review=await run('api.tasks.reviewDevice({id:"t1",runId:"r1",leaseToken:"attacker"})');
+    const review=await run('api.tasks.reviewDevice({ownerRevision:1,id:"t1",runId:"r1",leaseToken:"attacker"})');
     assert.deepEqual(review,{ok:true,manualReview:true,instruction:'Review report',status:'succeeded'});
     assert.equal(JSON.parse(calls[4].req.body).leaseToken,'private-lease');
     assert.equal(JSON.parse(calls[4].req.body).status,'succeeded');
-    const beforeDelete=calls.length;assert.equal((await other.webContents.executeJavaScript('api.tasks.deleteTask({id:"t1",confirmed:true})')).ok,false);assert.equal((await run('api.tasks.deleteTask({id:"t1"})')).ok,false);assert.equal(calls.length,beforeDelete);
-    assert.equal((await run('api.tasks.deleteTask({id:"t1",confirmed:true,account:"attacker"})')).ok,true);assert.equal(calls.at(-1).url,'https://fixture.invalid/v1/flow/tasks/t1/delete');assert.deepEqual(JSON.parse(calls.at(-1).req.body),{confirmed:true});
+    const beforeDelete=calls.length;assert.equal((await other.webContents.executeJavaScript('api.tasks.deleteTask({ownerRevision:1,id:"t1",confirmed:true})')).ok,false);assert.equal((await run('api.tasks.deleteTask({ownerRevision:1,id:"t1"})')).ok,false);assert.equal(calls.length,beforeDelete);
+    assert.equal((await run('api.tasks.deleteTask({ownerRevision:1,id:"t1",confirmed:true,account:"attacker"})')).ok,true);assert.equal(calls.at(-1).url,'https://fixture.invalid/v1/flow/tasks/t1/delete');assert.deepEqual(JSON.parse(calls.at(-1).req.body),{confirmed:true});
     win.destroy();other.destroy();app.exit(0);
   }).catch(error=>{console.error(error);app.exit(1)});
 }

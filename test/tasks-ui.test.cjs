@@ -45,7 +45,7 @@ if (!process.versions.electron) {
     const newsScope={kind:'cloud_read',app:'web',operation:'public_topic_news',topic:'Java release',period:'today_utc',limit:6};
     let offline=false,delayPreview=null,archiveSupported=true;
     function fixturePreview(p){
-      const next={...preview,instruction:p.instruction,timezone:p.timezone};
+      assert.equal(p.ownerRevision,protectedGui.owner.revision());const next={...preview,id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),instruction:p.instruction,timezone:p.timezone};
       if(p.instruction.includes('QA Report'))Object.assign(next,{title:'Check Gmail by subject',scope:subjectScope,warnings:[]});
       else if(p.instruction.includes('tester@example.invalid'))Object.assign(next,{title:'Check Gmail by sender',scope:senderScope,warnings:[]});
       else if(p.instruction.includes('Java release'))Object.assign(next,{title:'Public news: Java release',scope:newsScope,warnings:[]});
@@ -59,14 +59,14 @@ if (!process.versions.electron) {
       'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false,expiresAt:null}),'approval:pending':()=>({ok:true,items:[]}),
       'dictation:status':()=>({state:'hidden'}),'tasks:list':()=>offline?{ok:false,error:'Tasks temporarily unavailable'}:{ok:true,items:tasks,...(archiveSupported&&{deletedItems:deleted})},
       'tasks:preview':async p=>{if(delayPreview)await delayPreview;return offline?{ok:false,error:'Tasks temporarily unavailable'}:fixturePreview(p);},
-      'tasks:create':p=>{assert.equal(p.confirmed,true);assert.ok(p.clientRequestId);tasks.push({...preview,id:'task-1',status:'active',unreadCount:0});return {ok:true,item:tasks[0]};},
+      'tasks:create':p=>{assert.equal(p.confirmed,true);assert.ok(p.clientRequestId);assert.equal(p.previewId,'preview-fixture');assert.equal(p.previewDigest,'a'.repeat(64));assert.equal(p.ownerRevision,protectedGui.owner.revision());tasks.push({...preview,id:'task-1',status:'active',unreadCount:0});return {ok:true,item:tasks[0]};},
       'tasks:pause':p=>{assert.equal(p.id,'task-1');tasks[0].status='paused';return {ok:true,item:tasks[0]};},
       'tasks:resume':p=>{assert.equal(p.id,'task-1');tasks[0].status='active';return {ok:true,item:tasks[0]};},
-      'tasks:delete':p=>{assert.deepEqual(p,{id:'task-1',confirmed:true});const [item]=tasks.splice(tasks.findIndex(t=>t.id===p.id),1);item.status='deleted';item.nextRunAt=null;deleted.push(item);return {ok:true,item};},
+      'tasks:delete':p=>{assert.deepEqual(p,{id:'task-1',confirmed:true,ownerRevision:protectedGui.owner.revision()});const [item]=tasks.splice(tasks.findIndex(t=>t.id===p.id),1);item.status='deleted';item.nextRunAt=null;deleted.push(item);return {ok:true,item};},
       'tasks:runs':p=>({ok:true,items:runs.filter(r=>r.taskId===p.id)}),
       'tasks:run-now':p=>{assert.equal(p.id,'task-1');assert.ok(p.clientRequestId);runs.push({id:'run-1',taskId:'task-1',scheduledAt:preview.nextRunAt,status:'succeeded',summary:'Synthetic result: no application updates',unread:true,finishedAt:preview.nextRunAt});tasks[0].unreadCount=1;return {ok:true,run:runs[0]};},
-      'tasks:mark-read':p=>{assert.deepEqual(p,{id:'task-1',runId:'run-1'});runs[0].unread=false;tasks[0].unreadCount=0;return {ok:true};},
-      'tasks:review-device':p=>{assert.deepEqual(p,{id:'device-1',runId:'run-device'});runs.find(x=>x.id===p.runId).status='handed_off';return {ok:true,manualReview:true,instruction:'Review synthetic desktop checklist',status:'handed_off'};}
+      'tasks:mark-read':p=>{assert.deepEqual(p,{id:'task-1',runId:'run-1',ownerRevision:protectedGui.owner.revision()});runs[0].unread=false;tasks[0].unreadCount=0;return {ok:true};},
+      'tasks:review-device':p=>{assert.deepEqual(p,{id:'device-1',runId:'run-device',ownerRevision:protectedGui.owner.revision()});runs.find(x=>x.id===p.runId).status='handed_off';return {ok:true,manualReview:true,instruction:'Review synthetic desktop checklist',status:'handed_off'};}
     };
     for(const [ch,fn] of Object.entries(handlers))ipcMain.handle(ch,(_e,...args)=>{calls.push({ch,args});return fn(...args)});
     // Use exactly the protected-history and owner revision IPC used by production.

@@ -23,7 +23,7 @@ if(!process.versions.electron){
       'approval:auto-status':()=>({ok:true,available:true,enabled:false,expiresAt:null}),'dictation:status':()=>({state:'hidden'}),
       'apps:list':()=>({ok:true,items:[{slug:'gmail',name:'Gmail',connected:true,connectionState:'connected',connectionLabel:'a1b2c3',disconnectMarker:'a'.repeat(64)},{slug:'googledrive',name:'Google Drive',connected:true,connectionState:'connected',connectionLabel:'d4e5f6',disconnectMarker:'b'.repeat(64)}],cursor:null}),
       'apps:featured':()=>({ok:true,items:[{slug:'slack',name:'Slack',connected:false,connectionState:'disconnected'},{slug:'notion',name:'Notion',connected:false,connectionState:'disconnected'}]}),
-      'tasks:list':()=>({ok:true,items:tasks}),'tasks:preview':()=>({ok:true,preview:{...tasks[0],warnings:['Read only.']}}),
+      'tasks:list':()=>({ok:true,items:tasks}),'tasks:preview':()=>({ok:true,preview:{...tasks[0],id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),warnings:['Read only.']}}),
       'tasks:runs':()=>({ok:true,items:[{id:'r1',taskId:'fixture-task',status:'succeeded',scheduledAt:'2026-12-23T14:30:00Z',summary:'No new interview invitations found.',unread:true}]}),
       'quick-ask-panel:ready':()=>({type:'snapshot',kind:'working',id:'q-fixture',status:'Reviewing the answer',theme:'dark',layoutRevision:1,steps:['Searching','Preparing summary'],pending:[]}),
       'quick-ask-panel:layout':()=>true,'quick-ask-panel:close':()=>true,'approval:pending':()=>[],

@@ -19,7 +19,7 @@ if(!process.versions.electron) {
     const root=path.resolve(__dirname,'..');
     const win=new BrowserWindow({show:false,width:1100,height:800,useContentSize:true,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,offscreen:true,backgroundThrottling:false}});
     const publicSession={authenticated:true,phase:'authenticated',email:'fixture@example.invalid',user:{accountId:'fixture-fixture'},privateStorageRevision:1,baseUrl:'https://fixture.invalid',installationId:'install-fixture',baseUrl:'https://fixture.invalid'};
-    const syntheticSession={generation:1,account:'fixture-account',installationId:'install-fixture',accessToken:'fixture-token',baseUrl:'https://fixture.invalid'};
+    const syntheticSession={generation:1,account:'fixture-fixture',installationId:'install-fixture',accessToken:'fixture-token',baseUrl:'https://fixture.invalid'};
     const settings={app:{mode:'hold',hotkey:'F23',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
     const handlers={'auth:session-status':()=>publicSession,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:[]}),
       'shortcuts:get':()=>({shortcuts:{}}),'window:is-maximized':()=>false,'update:get':()=>({state:'idle'}),'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),
@@ -29,16 +29,17 @@ if(!process.versions.electron) {
     const reordered='Every day at 8 PM, check my job application emails.',displayedRun='2026-12-25T14:30:00.000Z';
     const json=data=>({ok:true,status:200,json:async()=>data});
     const {createScheduledTasks}=require('../scheduled-tasks-device');
-    const service=createScheduledTasks({getSession:()=>syntheticSession,isCurrent:g=>g===1,isDeviceEnabled:()=>false,getWindow:()=>win,
+    const lease={accountId:syntheticSession.account,installationId:syntheticSession.installationId,issuer:syntheticSession.baseUrl,epoch:1,signal:new AbortController().signal};
+    const service=createScheduledTasks({getSession:()=>syntheticSession,isCurrent:g=>g===1,getOwnerLease:()=>lease,isOwnerCurrent:l=>l===lease,isDeviceEnabled:()=>false,getWindow:()=>win,
       confirmReminder:async()=>false,requestTimeoutMs:900,fetchImpl:async(url,req)=>{
         assert.equal(req.headers.Authorization,'Bearer fixture-token');
         if(url.endsWith('/preview')) {previewCalls++;const body=JSON.parse(req.body);assert.equal(body.instruction,previewCalls===1?'Check my job application emails every day at 8 PM':reordered);
-          assert.notEqual(body.timezone,'Asia/Calcutta');return json({ok:true,preview:{title:'Email check',instruction:body.instruction,timezone:body.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:displayedRun}});}
+          assert.notEqual(body.timezone,'Asia/Calcutta');return json({ok:true,preview:{id:'receipt-'+previewCalls,digest:String(previewCalls).repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+300000).toISOString(),title:'Email check',instruction:body.instruction,timezone:body.timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails',query:'newer_than:1d {subject:application subject:interview subject:assessment subject:recruiter}',limit:25},nextRunAt:displayedRun}});}
         if(req.method==='POST'&&url.endsWith('/v1/flow/tasks')){
           rejectedConfirms++;const body=JSON.parse(req.body);
           // Synthetic stale response: prove the exact preview crosses real preload,
           // main service and JSON boundary. Never create an actual task.
-          assert.equal(body.instruction,reordered);assert.equal(body.expectedNextRunAt,displayedRun);
+          assert.equal(body.previewId,'receipt-2');assert.equal(body.previewDigest,'2'.repeat(64));assert.equal(body.instruction,undefined);
           assert.equal(body.confirmed,true);assert.equal(body.clientRequestId,req.headers['Idempotency-Key']);
           return {ok:false,status:409,json:async()=>({ok:false,code:'TASK_PREVIEW_CHANGED'})};
         }
