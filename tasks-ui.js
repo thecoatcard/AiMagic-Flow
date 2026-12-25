@@ -10,7 +10,7 @@
   const zone = localZone === 'Asia/Calcutta' ? 'Asia/Kolkata' : localZone;
   const EXAMPLE = 'Check my job application emails every day at 8 PM';
   $('tasks-zone').textContent = zone + ' (local time)';
-  const state = { epoch:0, authenticated:false, identity:null, listPhase:'idle', listError:'', listManual:false, seq:0, runSeq:0, list:[], deleted:[], archiveOpen:false, supportsDelete:false, selected:null, runs:[], busy:new Set(), preview:null, previewSeq:0, createRequest:null, runRequests:new Map(), draft:null };
+  const state = { epoch:0, authenticated:false, identity:null, ownerRevision:null, listPhase:'idle', listError:'', listManual:false, seq:0, runSeq:0, list:[], deleted:[], archiveOpen:false, supportsDelete:false, selected:null, runs:[], busy:new Set(), preview:null, previewSeq:0, createRequest:null, runRequests:new Map(), draft:null };
   const visible = () => !page.hidden && $('settings-main').contains(page);
   const active = e => e === state.epoch && state.authenticated;
   const node = (tag, cls, text) => {
@@ -38,7 +38,7 @@
     // Device review intentionally waits for a human.
     let timer;
     try {
-      const pending = bridge()[method](arg);
+      const pending = bridge()[method]({...arg,ownerRevision:state.ownerRevision});
       if (method === 'reviewDevice') return await pending;
       return await Promise.race([pending,new Promise(resolve=> {
         timer=setTimeout(()=>resolve({ok:false,error:'Scheduled tasks did not respond. Refresh to check status before trying again.'}),method==='create'?35000:20000);
@@ -55,6 +55,7 @@
     if (!s) return 'Unavailable';
     const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
     if (s.kind==='daily') return 'Every day at '+s.time;
+    if (s.kind==='weekdays') return 'Every weekday at '+s.time;
     if (s.kind==='weekly') return 'Every '+(weekdays[s.dayOfWeek]||'week')+' at '+s.time;
     if (s.kind==='once') return 'Once on '+s.localDate+' at '+s.time;
     return 'Unsupported schedule';
@@ -106,7 +107,8 @@
     const weekly=s.kind==='weekly'&&Number.isInteger(s.dayOfWeek)&&s.dayOfWeek>=0&&s.dayOfWeek<=6;
     const once=s.kind==='once'&&typeof s.localDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s.localDate)&&
       Number.isFinite(Date.parse(s.localDate))&&new Date(s.localDate).toISOString().slice(0,10)===s.localDate;
-    return (s.kind==='daily'||weekly||once)&&data.timezone===zone&&typeof data.instruction==='string'&&
+    let zoneValid=false;try{zoneValid=typeof data.timezone==='string'&&!!new Intl.DateTimeFormat('en',{timeZone:data.timezone});}catch{}
+    return (s.kind==='daily'||s.kind==='weekdays'||weekly||once)&&zoneValid&&typeof data.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(data.id)&&/^[a-f0-9]{64}$/.test(data.digest??'')&&data.policyVersion===1&&Number.isFinite(Date.parse(data.expiresAt))&&Date.parse(data.expiresAt)>Date.now()&&typeof data.instruction==='string'&&
       data.instruction===instruction.replace(/\s+/g,' ')&&typeof data.nextRunAt==='string'&&
       Number.isFinite(Date.parse(data.nextRunAt))&&new Date(data.nextRunAt).toISOString()===data.nextRunAt&&!!scopeDisclosure(data.scope);
   }
@@ -337,7 +339,7 @@
     if(!preview||preview.instruction!==input.value.trim()||!validPreview(preview.data,preview.instruction)||state.busy.has('create'))return;
     const e=state.epoch;
     state.createRequest ||= requestId();state.busy.add('create');syncControls();message('Creating the confirmed task…');
-    const r=await call('create',{instruction:preview.instruction,timezone:zone,confirmed:true,clientRequestId:state.createRequest,expectedNextRunAt:preview.data.nextRunAt});
+    const r=await call('create',{previewId:preview.data.id,previewDigest:preview.data.digest,confirmed:true,clientRequestId:state.createRequest});
     if(!active(e))return;
     state.busy.delete('create');
     if(!r?.ok){if(r?.previewChanged)closePreview();message(errorText(r,'Task creation could not be confirmed. Retry to check the same request.'),true);syncControls();return;}
@@ -345,11 +347,11 @@
     closePreview();input.value='';syncControls();message('Task created. You can manage it or view its history at any time.');await loadList({quiet:true,force:true});
   }
   function reset(session) {
-    const authenticated=session?.authenticated===true;
-    const identity=authenticated?JSON.stringify([session.user?.id||session.user?._id||session.email||'',session.installationId||'',session.baseUrl||'']):null;
+    const authenticated=session?.authenticated===true&&Number.isSafeInteger(session.privateStorageRevision);
+    const identity=authenticated?JSON.stringify([session.privateStorageRevision,session.installationId||'',session.baseUrl||'']):null;
     // A background token refresh reports the same identity. Keep the user's draft.
     if(authenticated && state.authenticated && state.identity===identity)return;
-    state.epoch++;state.authenticated=authenticated;state.identity=identity;state.seq++;state.runSeq++;state.previewSeq++;
+    state.epoch++;state.authenticated=authenticated;state.identity=identity;state.ownerRevision=authenticated?session.privateStorageRevision:null;state.seq++;state.runSeq++;state.previewSeq++;
     state.listPhase='idle';state.listError='';state.listManual=false;
     state.list=[];state.deleted=[];state.archiveOpen=false;state.supportsDelete=false;state.runs=[];state.selected=null;state.draft=null;state.busy.clear();state.runRequests.clear();
     input.value='';closePreview();$('tasks-runs').replaceChildren();$('tasks-history-name').textContent='';$('tasks-history').hidden=true;paintBadge();renderList();syncControls();
@@ -371,12 +373,18 @@
   window.api?.onSessionChanged?.(session=>reset(session));
   window.api?.getSessionStatus?.().then(session=>{if(state.epoch===startEpoch)reset(session);}).catch(()=>{if(state.epoch===startEpoch)reset(null);});
   bridge()?.onUpdated?.(()=>{void loadList({quiet:true});if(visible()&&state.selected&&!state.busy.has('history'))void openHistory(state.selected,{scroll:false});});
-  window.FlowTasks=Object.freeze({openDraft(instruction='', options={}){
+  window.FlowTasks=Object.freeze({openPreview(data,options={}){
+    const source=options?.source==='voice-task-preview'?'voice-task-preview':undefined;
+    if(!state.authenticated||options.ownerRevision!==state.ownerRevision||state.busy.has('create')||!validPreview(data,data?.instruction??''))return false;
+    if(source)document.dispatchEvent(new CustomEvent('flow-voice-task-preview-opening',{detail:{source}}));
+    try{window.navigateFlowPage?.('tasks',true);closePreview();input.value=data.instruction;showPreview(data,data.instruction);return true;}
+    finally{if(source)document.dispatchEvent(new CustomEvent('flow-voice-task-preview-opened'));}
+  },openDraft(instruction='', options={}){
     const source=options?.source==='voice-task-preview'?'voice-task-preview':undefined;
     const onPreviewSettled=typeof options?.onPreviewSettled==='function'?options.onPreviewSettled:undefined;
     if(source)document.dispatchEvent(new CustomEvent('flow-voice-task-preview-opening',{detail:{source}}));
     try{
-      if(!state.authenticated||typeof bridge()?.preview!=='function'||state.busy.has('create')){window.navigateFlowPage?.('tasks',true);message('Scheduled tasks are not available right now. Your chat draft was kept.',true);onPreviewSettled?.(false);return false;}
+      if(!state.authenticated||options.ownerRevision!==state.ownerRevision||typeof bridge()?.preview!=='function'||state.busy.has('create')){window.navigateFlowPage?.('tasks',true);message('Scheduled tasks are not available right now. Your chat draft was kept.',true);onPreviewSettled?.(false);return false;}
       window.navigateFlowPage?.('tasks',true);
       if(instruction.length>500){message('Scheduled task instructions must be 500 characters or fewer. Your original chat draft was kept.',true);onPreviewSettled?.(false);return false;}
       input.value=instruction;input.dispatchEvent(new Event('input'));input.focus();if(input.value.trim())void preview(onPreviewSettled);else onPreviewSettled?.(false);return true;

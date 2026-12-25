@@ -3,15 +3,18 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {createScheduledTasks,operation}=require('../scheduled-tasks-device');
 const json=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
+const previewDTO=(instruction,timezone)=>({id:'preview-fixture',digest:'a'.repeat(64),policyVersion:1,expiresAt:new Date(Date.now()+5*60000).toISOString(),nextRunAt:'2026-12-23T14:30:00.000Z',instruction,timezone,schedule:{kind:'daily',time:'20:00'},scope:{kind:'cloud_read',app:'gmail',operation:'check_job_application_emails'}});
 const fixture=({fetch,confirm=async()=>true,gate=true,requestTimeoutMs=12000,createTimeoutMs=25000}={})=>{
  let active={generation:1,account:'acct-a',installationId:'install-a',accessToken:'token-a',baseUrl:'https://test.invalid',refresh:async()=> 'token-refreshed'};
+ let lease={accountId:active.account,installationId:active.installationId,issuer:active.baseUrl,epoch:1,signal:new AbortController().signal};
  let allowed=gate,events=[],calls=[],notices=0,updates=0;
  const webContents={mainFrame:{}};
  const window={isDestroyed:()=>false,webContents,isVisible:()=>true,isFocused:()=>true,isMinimized:()=>false};
  const e={sender:webContents,senderFrame:webContents.mainFrame};
- const tasks=createScheduledTasks({getSession:()=>active,isCurrent:g=>active?.generation===g,isDeviceEnabled:()=>allowed,getWindow:()=>window,confirmReminder:confirm,delay:async()=>{},notify:()=>notices++,onUpdated:()=>updates++,
+ const tasks=createScheduledTasks({getSession:()=>active,isCurrent:g=>active?.generation===g,getOwnerLease:()=>lease,isOwnerCurrent:l=>l===lease&&!!active,isDeviceEnabled:()=>allowed,getWindow:()=>window,confirmReminder:confirm,delay:async()=>{},notify:()=>notices++,onUpdated:()=>updates++,
    requestTimeoutMs,createTimeoutMs,fetchImpl:async(url,req)=>{calls.push({url,...req});return fetch?fetch(url,req,calls.length):json({ok:true});}});
- return {tasks,e,calls,window,session:()=>active,change: v=>{active=v;},gate:v=>{allowed=v;},notices:()=>notices,updates:()=>updates};
+ const raw=tasks.api,review=tasks.reviewDevice,register=tasks.register;tasks.api=(n,p={})=>raw(n,{ownerRevision:lease.epoch,...p});tasks.reviewDevice=(e,p={})=>review(e,{ownerRevision:lease.epoch,...p});tasks.register=ipc=>register({handle:(n,fn)=>ipc.handle(n,(e,p={})=>fn(e,{ownerRevision:lease.epoch,...p}))});
+ return {tasks,e,calls,window,session:()=>({...active,lease}),lease:()=>lease,change: v=>{active=v;if(v&&v.generation!==lease.epoch)lease={accountId:v.account,installationId:v.installationId,issuer:v.baseUrl,epoch:v.generation,signal:new AbortController().signal};},gate:v=>{allowed=v;},notices:()=>notices,updates:()=>updates};
 };
 const claim={ok:true,claim:{task:{id:'t1',scope:{kind:'device',app:'device',operation:'review_reminder'},instruction:'Remind me to review my report'},run:{id:'r1',taskId:'t1'},leaseToken:'lease-secret',expiresAt:new Date(Date.now()+60000).toISOString()}};
 test('allowlisted paths, bodies, strict IDs and confirmation; no arbitrary path or account fields',async()=>{
@@ -21,10 +24,13 @@ test('allowlisted paths, bodies, strict IDs and confirmation; no arbitrary path 
  assert.equal((await handlers['tasks:list']({sender:f.e.sender,senderFrame:{}})).ok,false);
  assert.equal((await handlers['tasks:create'](f.e,{instruction:'Remind me',timezone:'Asia/Kolkata',clientRequestId:'c1'})).ok,false);
  assert.equal((await handlers['tasks:runs'](f.e,{id:'../user'})).ok,false);
- assert.equal((await handlers['tasks:create'](f.e,{instruction:'Remind me',timezone:'Asia/Kolkata',clientRequestId:'c1',confirmed:true,account:'bad',path:'/evil'})).ok,true);
- assert.equal(f.calls.length,1);
- const req=f.calls[0];assert.equal(req.url,'https://test.invalid/v1/flow/tasks');assert.equal(req.headers.Authorization,'Bearer token-a');assert.equal(req.headers['Idempotency-Key'],'c1');assert.equal(req.redirect,'error');
- assert.deepEqual(JSON.parse(req.body),{instruction:'Remind me',timezone:'Asia/Kolkata',confirmed:true,clientRequestId:'c1'});
+ assert.equal((await handlers['tasks:create'](f.e,{instruction:'Remind me',timezone:'Asia/Kolkata',clientRequestId:'c1',confirmed:true,account:'bad',path:'/evil'})).ok,false);
+ assert.equal(f.calls.length,0);
+ const scoped=fixture({fetch:async(url,req)=>url.endsWith('/preview')?json({ok:true,preview:previewDTO(JSON.parse(req.body).instruction,JSON.parse(req.body).timezone)}):json({ok:true})});
+ const prepared=(await scoped.tasks.api('preview',{instruction:'Remind me',timezone:'Asia/Kolkata'})).preview;
+ assert.equal((await scoped.tasks.api('create',{previewId:prepared.id,previewDigest:prepared.digest,clientRequestId:'c1',confirmed:true,account:'bad',path:'/evil'})).ok,true);
+ const req=scoped.calls[1];assert.equal(req.url,'https://test.invalid/v1/flow/tasks');assert.equal(req.headers.Authorization,'Bearer token-a');assert.equal(req.headers['Idempotency-Key'],'c1');assert.equal(req.redirect,'error');
+ assert.deepEqual(JSON.parse(req.body),{previewId:prepared.id,previewDigest:prepared.digest,confirmed:true,clientRequestId:'c1'});
  assert.deepEqual(operation('runs',{id:'abc'}),['GET','/abc/runs',undefined,true]);
 });
 test('reads retry transient errors but mutations do not retry ambiguous outcome',async()=>{
@@ -32,11 +38,11 @@ test('reads retry transient errors but mutations do not retry ambiguous outcome'
  assert.equal((await f.tasks.api('list')).ok,true);assert.equal(n,3);
  n=0;assert.equal((await f.tasks.api('pause',{id:'t1'})).ok,false);assert.equal(n,1);
 });
-test('refresh once on 401 with the same idempotency key',async()=>{
+test('401 refresh is read-only and mutation never replays',async()=>{
  const f=fixture({fetch:async(_u,_r,n)=>n===1?json({},401):json({ok:true,run:{}})});
- assert.equal((await f.tasks.api('runNow',{id:'t1',clientRequestId:'r-now'})).ok,true);
- assert.equal(f.calls.length,2);assert.equal(f.calls[1].headers.Authorization,'Bearer token-refreshed');
- assert.equal(f.calls[0].headers['Idempotency-Key'],f.calls[1].headers['Idempotency-Key']);
+ assert.equal((await f.tasks.api('runNow',{id:'t1',clientRequestId:'r-now'})).ok,false);
+ assert.equal(f.calls.length,1);
+ const read=fixture({fetch:async(_u,_r,n)=>n===1?json({},401):json({ok:true,items:[]})});assert.equal((await read.tasks.api('list')).ok,true);assert.equal(read.calls[1].headers.Authorization,'Bearer token-refreshed');
 });
 test('response after logout/account switch is discarded; never replays under new token',async()=>{
  let resolve;const f=fixture({fetch:()=>new Promise(r=>resolve=r)});
@@ -122,15 +128,16 @@ test('overall task deadline bounds a hung fetch, refresh and response body; late
  assert.match((await h.tasks.api('list')).error,/timed out/);
 });
 
-test('create preserves exact preview date; stale preview receives specific recoverable guidance',async()=>{
- const preview='2026-12-23T14:30:00.000Z';
- const f=fixture({fetch:async()=>json({ok:false,code:'TASK_PREVIEW_CHANGED'},409)});
- const params={instruction:'Check my job application emails every day at 8 PM',timezone:'Asia/Kolkata',confirmed:true,clientRequestId:'same-preview',expectedNextRunAt:preview};
- const result=await f.tasks.api('create',params);
- assert.equal(result.previewChanged,true);assert.match(result.error,/Preview the schedule again/);
- assert.equal(JSON.parse(f.calls[0].body).expectedNextRunAt,preview);
- assert.equal((await f.tasks.api('create',{...params,expectedNextRunAt:'tomorrow'})).ok,false);
- assert.equal(f.calls.length,1);
+test('create requires exact prepared receipt and stale preview is specific recoverable guidance',async()=>{
+ const instruction='Check my job application emails every day at 8 PM',f=fixture({fetch:async(url,req)=>url.endsWith('/preview')?json({ok:true,preview:previewDTO(instruction,'Asia/Kolkata')}):json({ok:false,code:'TASK_PREVIEW_CHANGED'},409)});
+ const p=(await f.tasks.api('preview',{instruction,timezone:'Asia/Kolkata'})).preview;
+ assert.equal(f.tasks.verifyPreview(f.lease(),p),true);assert.equal(f.tasks.verifyPreview(f.lease(),{...p,scope:{kind:'device'}}),false);
+ const params={previewId:p.id,previewDigest:p.digest,confirmed:true,clientRequestId:'same-preview'};
+ const result=await f.tasks.api('create',params);assert.equal(result.previewChanged,true);assert.match(result.error,/Preview the schedule again/);
+ assert.equal(JSON.parse(f.calls[1].body).previewDigest,p.digest);
+ assert.equal((await f.tasks.api('create',{...params,previewDigest:'b'.repeat(64)})).ok,false);assert.equal(f.calls.length,2);
+ f.change({...f.session(),generation:2,account:'acct-b',installationId:'install-b'});
+ assert.equal((await f.tasks.api('create',{...params,ownerRevision:1})).ok,false);assert.equal(f.calls.length,2);
 });
 test('device review modal receives an abort at the exact server lease deadline',async()=>{
  let observed=false;
@@ -141,15 +148,15 @@ test('device review modal receives an abort at the exact server lease deadline',
  finally{clearTimeout(keep);}
 });
 
-test('Gmail creation has a distinct bounded deadline for ownership verification',async()=>{
- const f=fixture({requestTimeoutMs:20,createTimeoutMs:120,fetch:()=>new Promise(resolve=>setTimeout(()=>resolve(json({ok:true,item:{id:'t1'}})),45))});
- const r=await f.tasks.api('create',{instruction:'Check my job application emails every day at 8 PM',timezone:'Asia/Kolkata',confirmed:true,clientRequestId:'slow-verified'});
- assert.equal(r.ok,true);
- const h=fixture({requestTimeoutMs:20,createTimeoutMs:30,fetch:()=>new Promise(()=>{})});
- assert.match((await h.tasks.api('create',{instruction:'Check my Gmail',timezone:'Asia/Kolkata',confirmed:true,clientRequestId:'timeout'})).error,/timed out/);
- assert.equal(h.calls.length,1);
+test('Gmail creation has a distinct bounded deadline after exact preview',async()=>{
+ const instruction='Check my job application emails every day at 8 PM';const prepare=(url,req)=>url.endsWith('/preview')?json({ok:true,preview:previewDTO(instruction,'Asia/Kolkata')}):null;
+ const f=fixture({requestTimeoutMs:20,createTimeoutMs:120,fetch:(url,req)=>prepare(url,req)||new Promise(resolve=>setTimeout(()=>resolve(json({ok:true,item:{id:'t1'}})),45))});
+ const p=(await f.tasks.api('preview',{instruction,timezone:'Asia/Kolkata'})).preview;
+ const params={previewId:p.id,previewDigest:p.digest,confirmed:true,clientRequestId:'slow-verified'};
+ assert.equal((await f.tasks.api('create',params)).ok,true);
+ const h=fixture({requestTimeoutMs:20,createTimeoutMs:30,fetch:(url,req)=>prepare(url,req)||new Promise(()=>{})});const hp=(await h.tasks.api('preview',{instruction,timezone:'Asia/Kolkata'})).preview;
+ assert.match((await h.tasks.api('create',{...params,previewId:hp.id,previewDigest:hp.digest})).error,/timed out/);assert.equal(h.calls.length,2);
 });
-
 test('confirmed task deletion is strictly scoped, never retried, and archive capability is explicit',async()=>{
  const f=fixture();const handlers={};f.tasks.register({handle:(n,fn)=>handlers[n]=fn});
  assert.equal((await handlers['tasks:delete'](f.e,{id:'task-1'})).ok,false);assert.equal((await handlers['tasks:delete'](f.e,{id:'../bad',confirmed:true})).ok,false);assert.equal((await handlers['tasks:delete']({sender:f.e.sender,senderFrame:{}},{id:'task-1',confirmed:true})).ok,false);assert.equal(f.calls.length,0);

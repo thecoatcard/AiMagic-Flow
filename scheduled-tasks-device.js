@@ -10,13 +10,13 @@ const isId = v => typeof v === 'string' && ID.test(v);
 const bounded = (v, max) => typeof v === 'string' && v.trim() && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v);
 const requestId = v => typeof v === 'string' && /^[A-Za-z0-9._:-]{1,100}$/.test(v) ? v : null;
 function operation(name, params = {}) {
-  const { id, runId, instruction, timezone, confirmed, clientRequestId, expectedNextRunAt } = params || {};
+  const { id, runId, instruction, timezone, confirmed, clientRequestId, previewId, previewDigest } = params || {};
   const item = isId(id) ? '/' + id : null;
   const schedule = bounded(instruction, 500) && bounded(timezone, 100);
-  const previewTime = expectedNextRunAt===undefined||(typeof expectedNextRunAt==='string'&&Number.isFinite(Date.parse(expectedNextRunAt))&&new Date(expectedNextRunAt).toISOString()===expectedNextRunAt);
+  const exactPreview=isId(previewId)&&typeof previewDigest==='string'&&/^[a-f0-9]{64}$/.test(previewDigest);
   switch(name) {
     case 'preview': return schedule ? ['POST', '/preview', { instruction, timezone }, true] : null;
-    case 'create': return schedule && previewTime && confirmed === true && requestId(clientRequestId) ? ['POST', '', { instruction, timezone, confirmed:true, clientRequestId, ...(expectedNextRunAt!==undefined&&{expectedNextRunAt}) }] : null;
+    case 'create': return exactPreview && confirmed === true && requestId(clientRequestId) ? ['POST', '', {previewId,previewDigest,confirmed:true,clientRequestId}] : null;
     case 'list': return ['GET', '?includeDeleted=1', undefined, true];
     case 'runs': return item && ['GET', item+'/runs', undefined, true];
     case 'pause': case 'resume': return item && ['POST', item+'/'+name, {}];
@@ -28,19 +28,20 @@ function operation(name, params = {}) {
 }
 // An authenticated installation is captured before any network request. No route,
 // account ID, installation ID, lease token or arbitrary body comes from renderer.
-function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindow,
+function createScheduledTasks({ getSession, isCurrent, getOwnerLease=()=>null, isOwnerCurrent=()=>false, isDeviceEnabled, getWindow,
   confirmReminder, notify = () => {}, onUpdated = () => {}, fetchImpl=globalThis.fetch,
   delay = ms => new Promise(resolve => setTimeout(resolve,ms)), now=Date.now, heartbeatMs=30000, requestTimeoutMs=12000, createTimeoutMs=25000 }) {
   let active = false, timer = null, epoch = 0, reviewBusy = false;
   let deviceAbort = new AbortController();
   let seen=new Set(), unavailableGeneration=null, watchingGeneration=null;
+  const prepared=new Map();
   function session() {
-    const s=getSession();
-    return s && s.accessToken && s.installationId && s.account && s.baseUrl ? s : null;
+    const s=getSession(),lease=getOwnerLease();
+    return s && lease && isOwnerCurrent(lease) && s.accessToken && s.installationId===lease.installationId && s.account===lease.accountId && s.baseUrl && normalizeGatewayUrl(s.baseUrl)===normalizeGatewayUrl(lease.issuer) ? {...s,lease} : null;
   }
   function current(s) {
     const live=session();
-    return !!live && isCurrent(s.generation) && live.account===s.account && live.installationId===s.installationId && live.baseUrl===s.baseUrl;
+    return !!live && s.lease===live.lease && isOwnerCurrent(s.lease) && isCurrent(s.generation) && live.account===s.account && live.installationId===s.installationId && live.baseUrl===s.baseUrl;
   }
   const enabled = (s, watchEpoch) => current(s) && isDeviceEnabled() && (watchEpoch===undefined || watchEpoch===epoch);
   async function call(s, op, guard=()=>current(s), cancelSignal) {
@@ -80,7 +81,7 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
         return ERROR('Could not reach scheduled tasks. Refresh to check status before retrying.');
       }
       if(!guard()) return ERROR(STALE);
-      if(response.status===401 && !refreshed && typeof s.refresh==='function') {
+      if(retrySafe && response.status===401 && !refreshed && typeof s.refresh==='function') {
         refreshed=true;
         const next=await s.refresh(token).catch(()=>null);
         if(!guard())return ERROR(STALE);
@@ -106,12 +107,32 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
     }
     return ERROR('Scheduled tasks are temporarily unavailable.');
   }
-  async function api(name, params) {
-    const s=session();
-    if(!s)return ERROR(REQUIRED);
-    const op=operation(name,params);
-    if(!op)return ERROR('Invalid scheduled task request.');
-    return call(s,op);
+  function currentRevision(s,revision){return !!s&&Number.isSafeInteger(revision)&&s.lease.epoch===revision&&current(s);}
+  function verifyPreview(lease,preview){
+    const entry=prepared.get(preview?.id);
+    return !!entry&&entry.lease===lease&&isOwnerCurrent(lease)&&Date.parse(entry.preview.expiresAt)>now()&&JSON.stringify(entry.preview)===JSON.stringify(preview);
+  }
+  async function preparePreview(params){
+    const s=session();if(!currentRevision(s,params?.ownerRevision))return ERROR(STALE);
+    const op=operation('preview',params);if(!op)return ERROR('Invalid scheduled task request.');
+    const result=await call(s,op,()=>currentRevision(s,params.ownerRevision),s.lease.signal);
+    if(!result?.ok||!currentRevision(s,params.ownerRevision))return result?.ok?ERROR(STALE):result;
+    const p=result.preview;
+    if(!p||!isId(p.id)||typeof p.digest!=='string'||!/^[a-f0-9]{64}$/.test(p.digest)||p.policyVersion!==1||!Number.isFinite(Date.parse(p.expiresAt))||Date.parse(p.expiresAt)<=now()||Date.parse(p.expiresAt)>now()+6*60000||p.instruction!==params.instruction.trim().replace(/\s+/g,' ')||typeof p.scope!=='object'||typeof p.schedule!=='object')return ERROR('The exact schedule preview could not be verified.');
+    for(const [id,e] of prepared)if(e.lease!==s.lease||Date.parse(e.preview.expiresAt)<=now())prepared.delete(id);
+    if(prepared.size>=32)prepared.delete(prepared.keys().next().value);
+    prepared.set(p.id,{lease:s.lease,preview:structuredClone(p),requestId:null});return {ok:true,preview:structuredClone(p)};
+  }
+  async function api(name, params={}) {
+    if(name==='preview')return preparePreview(params);
+    const s=session();if(!currentRevision(s,params.ownerRevision))return ERROR(STALE);
+    const op=operation(name,params);if(!op)return ERROR('Invalid scheduled task request.');
+    if(name==='create'){
+      const entry=prepared.get(params.previewId);
+      if(!entry||entry.preview.digest!==params.previewDigest||!verifyPreview(s.lease,entry.preview)||entry.requestId&&entry.requestId!==params.clientRequestId)return ERROR('The exact schedule preview expired or changed. Preview again.',{previewChanged:true});
+      entry.requestId=params.clientRequestId;
+    }
+    return call(s,op,()=>currentRevision(s,params.ownerRevision),s.lease.signal);
   }
   function trusted(e) {
     const win=getWindow();
@@ -124,7 +145,7 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
   async function reviewDevice(e, params) {
     if(!visible(e))return ERROR('Open AiMagic Flow to review this reminder.');
     const s=session(), id=params?.id, runId=params?.runId;
-    if(!s || !isDeviceEnabled())return ERROR('Sign in and enable computer access to review device tasks.');
+    if(!currentRevision(s,params?.ownerRevision)||!isDeviceEnabled())return ERROR('Sign in and enable computer access to review device tasks.');
     if(!isId(id)||!isId(runId)||reviewBusy)return ERROR('Select a valid waiting reminder.');
     reviewBusy=true;
     const startEpoch=epoch, cancelSignal=deviceAbort.signal;
@@ -186,7 +207,7 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
     }
     if(changed&&valid()){notify();onUpdated();}
   }
-  function stop(){active=false;epoch++;deviceAbort.abort();deviceAbort=new AbortController();if(timer)clearTimeout(timer);timer=null;seen.clear();watchingGeneration=null;}
+  function stop(){active=false;prepared.clear();epoch++;deviceAbort.abort();deviceAbort=new AbortController();if(timer)clearTimeout(timer);timer=null;seen.clear();watchingGeneration=null;}
   function sync() {
     const s=session();
     if(!s||!isDeviceEnabled()){if(active||reviewBusy)stop();return;}
@@ -205,6 +226,6 @@ function createScheduledTasks({ getSession, isCurrent, isDeviceEnabled, getWindo
     };
     void tick();
   }
-  return {api,register,reviewDevice,sync,stop,heartbeat};
+  return {api,preparePreview,verifyPreview,register,reviewDevice,sync,stop,heartbeat};
 }
 module.exports={createScheduledTasks,operation};
