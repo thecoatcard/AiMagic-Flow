@@ -37,10 +37,10 @@ if(!process.versions.electron){
     const page=path.join(profile,'fixture.html');fs.writeFileSync(page,'<!doctype html><title>IPC test fixture</title>');
     await Promise.all([win.loadFile(page),other.loadFile(page)]);
     const run=src=>win.webContents.executeJavaScript(src);
-    assert.equal((await other.webContents.executeJavaScript('api.tasks.list({ownerRevision:1})')).ok,false);assert.equal(calls.length,0);
+    await assert.rejects(other.webContents.executeJavaScript('api.tasks.list({ownerRevision:1})'),/Private storage session changed/);assert.equal(calls.length,0);
     assert.equal((await run('api.tasks.preview({ownerRevision:1,instruction:"Remind me to review the report",timezone:"Asia/Kolkata",account:"attacker"})')).ok,true);
     assert.deepEqual(JSON.parse(calls[0].req.body),{instruction:'Remind me to review the report',timezone:'Asia/Kolkata'});
-    assert.equal((await run('api.tasks.create({ownerRevision:0,previewId:"preview-fixture",previewDigest:"'+ 'a'.repeat(64)+'",confirmed:true,clientRequestId:"stale"})')).ok,false);assert.equal(calls.length,1);
+    await assert.rejects(run('api.tasks.create({ownerRevision:0,previewId:"preview-fixture",previewDigest:"'+ 'a'.repeat(64)+'",confirmed:true,clientRequestId:"stale"})'),/Private storage session changed/);assert.equal(calls.length,1);
     assert.equal((await run('api.tasks.create({ownerRevision:1,previewId:"preview-fixture",previewDigest:"'+ 'b'.repeat(64)+'",confirmed:true,clientRequestId:"tampered"})')).ok,false);assert.equal(calls.length,1);
     assert.equal((await run('api.tasks.runNow({ownerRevision:1,id:"t1",clientRequestId:"req1"})')).ok,true);
     assert.equal((await run('api.tasks.markRead({ownerRevision:1,id:"t1",runId:"r1"})')).ok,true);
@@ -50,7 +50,7 @@ if(!process.versions.electron){
     assert.deepEqual(review,{ok:true,manualReview:true,instruction:'Review report',status:'succeeded'});
     assert.equal(JSON.parse(calls[4].req.body).leaseToken,'private-lease');
     assert.equal(JSON.parse(calls[4].req.body).status,'succeeded');
-    const beforeDelete=calls.length;assert.equal((await other.webContents.executeJavaScript('api.tasks.deleteTask({ownerRevision:1,id:"t1",confirmed:true})')).ok,false);assert.equal((await run('api.tasks.deleteTask({ownerRevision:1,id:"t1"})')).ok,false);assert.equal(calls.length,beforeDelete);
+    const beforeDelete=calls.length;await assert.rejects(other.webContents.executeJavaScript('api.tasks.deleteTask({ownerRevision:1,id:"t1",confirmed:true})'),/Private storage session changed/);assert.equal((await run('api.tasks.deleteTask({ownerRevision:1,id:"t1"})')).ok,false);assert.equal(calls.length,beforeDelete);
     assert.equal((await run('api.tasks.deleteTask({ownerRevision:1,id:"t1",confirmed:true,account:"attacker"})')).ok,true);assert.equal(calls.at(-1).url,'https://fixture.invalid/v1/flow/tasks/t1/delete');assert.deepEqual(JSON.parse(calls.at(-1).req.body),{confirmed:true});
     win.destroy();other.destroy();app.exit(0);
   }).catch(error=>{console.error(error);app.exit(1)});
