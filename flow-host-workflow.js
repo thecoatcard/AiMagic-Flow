@@ -5,6 +5,7 @@ const {createHash}=require('node:crypto');
 const {createWorkflowCoordinator}=require('./workflow-run');
 const {createScopedContext,CONTEXT_DATA_POLICY}=require('./flow-scoped-context');
 const {ToolActivityModel}=require('./chat-activity');
+const {planPublicWorkflow,createPublicWorkflow,isPublicGraph}=require('./flow-public-workflow');
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const unavailable=()=>Object.assign(Error('Protected request could not be verified. No new request was started.'),{code:'WORKFLOW_UNVERIFIED'});
@@ -32,7 +33,8 @@ function boundedPrefix(before,chunk){
 const sourceRef=r=>({sourceKind:r.sourceKind,sourceId:r.sourceId,conversationId:r.conversationId,messageId:r.messageId,ownerAccountId:r.ownerAccountId,sourceRevision:r.sourceRevision,consentRevision:r.consentRevision,deleteEpoch:r.deleteEpoch,role:r.role});
 const verifiedSources=s=>Array.isArray(s)&&s.some(item=>{try{const url=new URL(item?.url);return ['https:','http:'].includes(url.protocol)&&!url.username&&!url.password;}catch{return false;}});
 const abortError=()=>Object.assign(Error('Protected request scope changed.'),{name:'AbortError'});
-function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifact,verifyArtifactCurrent=()=>false,runRuntime,stream,lookupStatus,recoverText,requirePrepared=false}){
+function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifact,verifyArtifactCurrent=()=>false,runRuntime,stream,lookupStatus,recoverText,requirePrepared=false,getPublicModelAuth,publicReadOptions,publicModelCapacity,recordPublicModelUsage,startPublicRun=()=>()=>{}}){
+ const publicWorkflow=typeof getPublicModelAuth==='function'?createPublicWorkflow({session,historyStore,privateWorkflows,stream,lookupStatus,recoverText,getModelAuth:getPublicModelAuth,readOptions:publicReadOptions,modelCapacity:publicModelCapacity,recordModelUsage:recordPublicModelUsage}):null;
  function readPartial({lease,chatId,runId,userMessageId,assistantMessageId}){
   try{
    session.requireCurrent(lease);
@@ -68,6 +70,10 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
   const selectedRows=historyStore.select({ownerLease:lease,conversationId:chatId,limit:21});
   const position=selectedRows.findIndex(r=>r.messageId===userMessageId);if(position<0)throw unavailable();
   const recent=selectedRows.slice(0,position);
+  // Only the explicit, current first-turn public/text route is eligible.
+  // Private history, media, artifacts and voice keep their established paths.
+  const publicPlan=publicWorkflow&&!voice&&!recent.length&&!request.attachments&&!request.imageData&&!request.visualRepair&&!request.artifactResumeOnly?planPublicWorkflow(row.text):null;
+  if(publicPlan){const release=startPublicRun({lease,chatId,runId,request,signal,abort});if(typeof release!=='function')throw unavailable();try{return await publicWorkflow({lease,chatId,runId,userMessageId,assistantMessageId,requestDigest:requestHash,plan:publicPlan,signal,emit,guard:inputCurrent});}finally{release();}}
   const scoped=createScopedContext({session,adapters:{conversation_message:{
    select:opts=>historyStore.select(opts).filter(r=>recent.some(previous=>previous.messageId===r.messageId)),
    validate:({ownerLease,refs,signal})=>historyStore.validate({ownerLease,refs:refs.map(r=>({...r,ownerAccountId:ownerLease.accountId})),signal}),
@@ -233,6 +239,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
   if(requirePrepared&&(!prepared||prepared.runId!==runId||prepared.chatId!==chatId||prepared.userMessageId!==userMessageId||prepared.assistantMessageId!==assistantMessageId||prepared.installationId!==lease.installationId||prepared.promptDigest!==digest(row.text)))return {state:'unavailable'};
   if(prepared){const {bindingDigest,...meta}=prepared;if(digest(meta)!==bindingDigest)return {state:'unavailable'};}
   if(!saved||saved.chatId!==chatId||saved.userMessageId!==userMessageId||saved.assistantMessageId!==assistantMessageId||saved.owner?.installationId!==lease.installationId||saved.owner?.accountId!==lease.accountId||saved.owner?.issuer!==lease.issuer||saved.requestDigest!==inputDigest(row,prepared?.bindingDigest)||saved.contextRef)return {state:'unavailable'};
+  if(isPublicGraph(saved.plan)){const publicPlan=publicWorkflow&&planPublicWorkflow(row.text);if(!publicPlan)return {state:'unavailable'};return publicWorkflow({lease,chatId,runId,userMessageId,assistantMessageId,requestDigest:saved.requestDigest,plan:publicPlan,signal,guard:current,resume:true});}
   const key=runId+'-terminal',read=()=>vault.get('workflow-output',key);
   async function verifyLocalResume(step,value){
    if(!current()||!value||value.runId!==runId||value.userMessageId!==userMessageId||value.assistantMessageId!==assistantMessageId||value.installationId!==lease.installationId||value.terminalState!=='completed')return false;

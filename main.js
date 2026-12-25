@@ -1366,6 +1366,15 @@ const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
   verifyArtifact:verifyArtifactReceipt,verifyArtifactCurrent:artifactReceiptCurrent,
   runRuntime:(req,host)=>{if(req.artifactResumeOnly===true){host.emit('chat:done','This older document checkpoint cannot be verified as the original protected run. No new model request or file write was started.');return;}if(host.voice&&require('./flow-schedule-intent').scheduleIntent(req.prompt)){const hint=require('./flow-schedule-intent').validateScheduleHint(req.prompt);if(!hint.ambiguousClock)host.emit('chat:task-preview',require('./flow-schedule-intent').scheduleText(req.prompt));host.emit('chat:done',hint.ambiguousClock?hint.reason:'Review the proposed schedule in Tasks. Nothing is scheduled until you confirm it.');return;}return startChatRuntime(req,null,host.voice,{...host,controller:{signal:host.signal,abort:host.abort}});},
   stream:streamFlowChat,lookupStatus:params=>fetchFlowRecoveryStatus({...requireSignedInGatewayAuth(),...params}),recoverText:recoverFlowText,
+  getPublicModelAuth:lease=>{engineOwnerSession.requireCurrent(lease);return requireSignedInGatewayAuth();},
+  recordPublicModelUsage:(usage,lease)=>{if(engineOwnerSession.isCurrent(lease)){const normalized=normalizeUsage(usage);if(normalized)flowEngine.recordUsage(normalized,lease);}},
+  publicModelCapacity:async(lease,signal)=>{engineOwnerSession.requireCurrent(lease);const auth=requireSignedInGatewayAuth();const discovery=await fetchFlowCapabilities({...auth,signal:AbortSignal.any([lease.signal,signal,AbortSignal.timeout(3000)].filter(Boolean))});engineOwnerSession.requireCurrent(lease);return artifactConcurrencyFromCapabilities(discovery);},
+  startPublicRun:({lease,chatId,runId,request,signal,abort})=>{
+    engineOwnerSession.requireCurrent(lease);const generation=sessionGuard.current();
+    if(signingOut||hasActiveRun({generation})||quickAsk?.getState()||liveVoiceService?.audioBusy()||typeof abort!=='function')return null;
+    const requestId=request.requestId||runId,entry={controller:{signal,abort},conversationId:chatId,owner:approvalAccount(),generation,source:'chat',startedAt:Date.now(),potentialWrite:false};
+    activeRuns.set(requestId,entry);return ()=>{if(activeRuns.get(requestId)===entry)activeRuns.delete(requestId);};
+  },
 });
 async function startChat(req,quick=null,voice=null,bindingDigest=null){
   if(quick)return startChatRuntime(req,quick,voice);
