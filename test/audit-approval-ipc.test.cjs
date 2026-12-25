@@ -17,22 +17,22 @@ function handlers({state={taskId:'task-1',step:2,state:'awaiting_approval'},item
  const protectedRuns=createRunRegistry({session:engineOwnerSession});const controller=new AbortController();controller.signal.addEventListener('abort',()=>calls.push(['abort','run-1']));
  const entry=lease&&protectedRuns.reserve({lease,chatId:randomUUID(),runId:randomUUID(),requestId:randomUUID(),userMessageId:randomUUID(),assistantMessageId:randomUUID(),controller,source:voiceActive?'voice':'chat'});
  const preparedChat={consume:(current,id)=>{if(current!==lease||id!=='fixture-prepared'||used)throw Error('Invalid prepared request.');used=true;return {request:{prompt:'ok'},bindingDigest:'fixture-digest'};}};
- const env={engineOwnerSession,protectedRuns,ipcMain:{on:(k,fn)=>map[k]=fn,handle:(k,fn)=>map[k]=fn},fromMainWindow:e=>e?.sender==='main'&&e?.frame==='top',hasGatewayAuth:()=>signedIn,signingOut,liveVoiceService:{active:()=>voiceActive},controlController:{getState:()=>state},flowApprovals:{listPending:()=>items},preparedChat,startChat:(req,quick,voice,binding)=>calls.push(['start',JSON.parse(JSON.stringify(req)),binding]),sendWindowMessage:(channel,payload)=>calls.push([channel,payload.requestId]),files:{clearLongCheckpoints:()=>calls.push(['clear'])},activeRuns:runs,activeRunList:()=>[...runs.entries()].map(([requestId,r])=>({requestId,conversationId:r.conversationId,source:r.source,potentialWrite:r.potentialWrite,startedAt:r.startedAt})),abortRun:id=>{const e=runs.get(id);if(!e)return false;runs.delete(id);e.controller.abort();return true;},toolContinuations:new Map()};
+ const env={engineOwnerSession,protectedRuns,draftHandoffHost:{revoke:reason=>calls.push(['draft-revoke',reason])},ipcMain:{on:(k,fn)=>map[k]=fn,handle:(k,fn)=>map[k]=fn},fromMainWindow:e=>e?.sender==='main'&&e?.frame==='top',hasGatewayAuth:()=>signedIn,signingOut,liveVoiceService:{active:()=>voiceActive},controlController:{getState:()=>state},flowApprovals:{listPending:()=>items},preparedChat,startChat:(req,quick,voice,binding)=>calls.push(['start',JSON.parse(JSON.stringify(req)),binding]),sendWindowMessage:(channel,payload)=>calls.push([channel,payload.requestId]),files:{clearLongCheckpoints:()=>calls.push(['clear'])},activeRuns:runs,activeRunList:()=>[...runs.entries()].map(([requestId,r])=>({requestId,conversationId:r.conversationId,source:r.source,potentialWrite:r.potentialWrite,startedAt:r.startedAt})),abortRun:id=>{const e=runs.get(id);if(!e)return false;runs.delete(id);e.controller.abort();return true;},toolContinuations:new Map()};
  vm.runInNewContext(pending+chat,env);return{map,calls,runs,identity:entry?.identity,ownerRevision:engineOwnerSession.revision()};
 }
 const top={sender:'main',frame:'top'};
 test('only main top frame can start or cancel a chat; malformed payload does nothing',()=>{
- const{map,calls,ownerRevision,identity}=handlers();for(const e of [{sender:'other',frame:'top'},{sender:'main',frame:'subframe'}]){map['chat:start'](e,{prompt:'x',ownerRevision});map['chat:stop'](e);}
+ const{map,calls,ownerRevision,identity}=handlers();for(const e of [{sender:'other',frame:'top'},{sender:'main',frame:'subframe'}]){map['chat:start'](e,{prompt:'x',ownerRevision});map['chat:stop'](e,identity);}
  for(const req of [null,[],42,'bad'])map['chat:start'](top,req);assert.deepEqual(calls,[]);
  for(const revision of [undefined,null,ownerRevision+1])map['chat:start'](top,{prompt:'private stale',ownerRevision:revision});assert.deepEqual(calls,[]);
  map['chat:start'](top,{requestId:'raw',prompt:'ignored',ownerRevision,preparedId:'fixture-prepared'});
  assert.deepEqual(calls,[['chat:rejected','raw']]);calls.length=0;
- map['chat:start'](top,{requestId:'valid',preparedId:'fixture-prepared',ownerRevision});map['chat:stop'](top);map['chat:stop'](top,{...identity,ownerRevision:ownerRevision+1});map['chat:stop'](top,identity);assert.deepEqual(calls,[['start',{prompt:'ok',requestId:'valid'},'fixture-digest'],['abort','run-1']]);
+ map['chat:start'](top,{requestId:'valid',preparedId:'fixture-prepared',ownerRevision});map['chat:stop'](top);map['chat:stop'](top,{...identity,ownerRevision:ownerRevision+1});map['chat:stop'](top,identity);assert.deepEqual(calls,[['start',{prompt:'ok',requestId:'valid'},'fixture-digest'],['draft-revoke','stop'],['abort','run-1']]);
  map['chat:start'](top,{requestId:'replay',preparedId:'fixture-prepared',ownerRevision});assert.deepEqual(calls.at(-1),['chat:rejected','replay']);
  assert.equal(map['chat:active-runs']({sender:'main',frame:'subframe'}).ok,false);
 });
 test('chat:stop can stop a stuck shared voice workflow and never wipes global checkpoints',()=>{
- const{map,calls,identity}=handlers({voiceActive:true});map['chat:stop'](top,'run-1');assert.deepEqual(calls,[]);map['chat:stop'](top,identity);assert.deepEqual(calls,[['abort','run-1']]);
+ const{map,calls,identity}=handlers({voiceActive:true});map['chat:stop'](top,'run-1');assert.deepEqual(calls,[]);map['chat:stop'](top,identity);assert.deepEqual(calls,[['draft-revoke','stop'],['abort','run-1']]);
 });
 test('pending snapshot exposes the exact awaiting independent control step only',()=>{
  const exact=control(),items=[exact,control('old',1),{...control('voice'),chatId:'voice-call'},{...control('app'),kind:'composio',operation:'GMAIL_SEND_EMAIL'}, {...control('other'),callId:'task-2:2'}];
