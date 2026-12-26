@@ -52,7 +52,16 @@
     const panel=$('skills-detail');
     panel.hidden=!item;
     $('skills-custom-editor').hidden=!item?.custom;
-    if(!item)return;
+    if(!item?.custom){
+      for(const id of ['skills-custom-name','skills-custom-description','skills-custom-steps','skills-custom-checks'])$(id).value='';
+      $('skills-custom-save-edit').disabled=true;
+    }
+    if(!item){
+      for(const id of ['skills-detail-icon','skills-detail-title','skills-detail-meta','skills-detail-description','skills-detail-state','skills-detail-version','skills-required-app','skills-permissions'])$(id).replaceChildren();
+      $('skills-manage-apps').hidden=true;
+      const action=$('skills-action');action.textContent='';action.disabled=true;
+      return;
+    }
     const app=appFor(item);
     $('skills-detail-icon').textContent=app.glyph;
     $('skills-detail-title').textContent=item.name;

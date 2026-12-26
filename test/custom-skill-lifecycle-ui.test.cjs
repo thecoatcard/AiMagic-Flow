@@ -68,8 +68,18 @@ if(!process.versions.electron){
    await run(()=>document.querySelector('[data-skill-id^="custom-"] .skill-toggle').click());
    await wait(()=>document.querySelector('[data-skill-id^="custom-"] .skill-toggle')?.textContent==='Enable');
    assert.ok(!skills.semanticCandidates().some(x=>x.id===item.id));
+   // A custom selection also must not leak its values into a curated preview.
+   await run(()=>document.querySelector('[data-skill-id^="custom-"] button[aria-label^="Preview"]').click());
+   await wait(()=>document.getElementById('skills-custom-name').value==='Fixture Study Coach');
+   await run(()=>document.querySelector('[data-skill-id="aimagic-prompt-authoring"] button[aria-label^="Preview"]').click());
+   await wait(()=>document.getElementById('skills-custom-editor').hidden&&['name','description','steps','checks'].every(k=>document.getElementById('skills-custom-'+k).value===''));
+   await run(()=>document.querySelector('[data-skill-id^="custom-"] button[aria-label^="Preview"]').click());
+   await wait(()=>document.getElementById('skills-custom-name').value==='Fixture Study Coach');
+   assert.ok(await run(()=>document.getElementById('skills-detail-title').textContent==='Fixture Study Coach'));
    account='fixture-b';win.webContents.send('auth:session-changed',gui.status());
    await wait(()=>document.querySelectorAll('.skill-card').length===46&&!document.querySelector('[data-skill-id^="custom-"]'));
+   assert.ok(await run(()=>document.getElementById('skills-detail').hidden&&document.getElementById('skills-custom-editor').hidden&&['name','description','steps','checks'].every(k=>document.getElementById('skills-custom-'+k).value==='')&&['skills-detail-icon','skills-detail-title','skills-detail-meta','skills-detail-description','skills-detail-state','skills-detail-version','skills-required-app','skills-permissions'].every(id=>document.getElementById(id).textContent==='')));
+   assert.ok(await run(()=>!document.getElementById('page-skills').textContent.includes('Fixture Study Coach')));
    assert.equal(skills.set({id:item.id,enabled:true},gui.owner.revision()).ok,false);
    account='fixture-a';win.webContents.send('auth:session-changed',gui.status());
    await wait(()=>document.querySelector('[data-skill-id^="custom-"] .skill-toggle')?.textContent==='Enable');
