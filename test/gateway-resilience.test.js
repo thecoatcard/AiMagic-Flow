@@ -19,6 +19,51 @@ const FAST = { delaysMs: [1, 1] };
 
 const liveTicket=id=>({session_id:id,installation_id:'inst',ticket:'opaque',ticket_expires_at:new Date(Date.now()+60000).toISOString(),connect_path:'/v1/ai/live/connect',subprotocol:'aimagic-live.v1'});
 const liveReady=id=>JSON.stringify({type:'ready',session_id:id,expires_at:new Date(Date.now()+60000).toISOString(),auth_expires_at:new Date(Date.now()+60000).toISOString()});
+test('a stalled error body cannot block retry, and a late cancellation error is handled', async () => {
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  const response = await fetchWithRetry(async () => ++calls === 1
+    ? { status: 503, body: { cancel: () => pending.promise } }
+    : { status: 200 }, GATEWAY, {}, FAST);
+  pending.reject(new Error('late cancellation'));
+  assert.equal(response.status, 200);
+  assert.equal(calls, 2);
+});
+
+test('shared retry rejects stale owner context and forbids redirects for both guard aliases', async () => {
+  for (const guard of ['isCurrent','canDispatch']) {
+    let active = true, calls = 0;
+    const opts = {delaysMs:[1,1],[guard]:()=>active};
+    await assert.rejects(fetchWithRetry(async (_url,init) => {
+      calls++;
+      assert.equal(init.redirect,'error');
+      active=false;
+      return new Response('private',{status:503});
+    }, GATEWAY, {}, opts), err=>err.name==='AbortError');
+    assert.equal(calls,1);
+    await assert.rejects(fetchWithRetry(async ()=>{calls++;return new Response('ok');},GATEWAY,{},opts),err=>err.name==='AbortError');
+    assert.equal(calls,1);
+  }
+});
+
+test('gateway timings distinguish first text from completion without logging payloads', async t => {
+  const previous = process.env.FLOW_GATEWAY_TIMING;
+  process.env.FLOW_GATEWAY_TIMING = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.FLOW_GATEWAY_TIMING;
+    else process.env.FLOW_GATEWAY_TIMING = previous;
+  });
+  const logs = t.mock.method(console, 'info', () => {});
+  const stream = ['started', 'delta', 'delta', 'completed'].map(event =>
+    'event: ' + event + '\ndata: ' + JSON.stringify({ request_id: 'req-1', text: 'private' }) + '\n\n').join('');
+  await streamFlowChat({ gatewayUrl: GATEWAY, accessToken: 'secret', text: 'private',
+    fetchImpl: async () => new Response(stream) });
+  const rows = logs.mock.calls.map(call => call.arguments[1]);
+  assert.deepEqual(rows.map(row => row.stage), ['firstText', 'streamComplete']);
+  assert.ok(rows.every(row => row.requestId === 'req-1' && row.elapsedMs >= 0));
+  assert.doesNotMatch(JSON.stringify(rows), /secret|private/);
+});
+
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), { status });
 }

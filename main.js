@@ -2383,17 +2383,36 @@ app.whenReady().then(() => {
   ipcMain.handle('usage:summary',(e,params)=>usagePrivateCall(e,params,fetchFlowUsage,summarizeBoundUsage,'usage'));
   ipcMain.handle('usage:events',(e,params)=>usagePrivateCall(e,params,fetchFlowUsageEvents,boundUsageEvents,'events'));
   // Account routes the backend already has: announcements, referrals and support tickets.
+  const accountReads = new Map();
   const accountApi = async (path, { method, body, pick } = {}) => {
+    const read = method === undefined && body === undefined;
     try {
       const auth = requireSignedInGatewayAuth();
-      const payload = await requestFlowApi({
+      const generation = sessionGuard.current();
+      const send = () => requestFlowApi({
         gatewayUrl: auth.gatewayUrl,
         accessToken: auth.accessToken,
         path,
         method,
         body,
         onUnauthorizedRefresh: auth.onUnauthorizedRefresh,
+        isCurrent: auth.isCurrent,
       });
+      // A write invalidates both earlier reads and any started while it was pending.
+      if (!read) accountReads.clear();
+      let entry = accountReads.get(path);
+      if (!entry || entry.generation !== generation || entry.token !== auth.accessToken || entry.url !== auth.gatewayUrl) {
+        entry = { generation, token: auth.accessToken, url: auth.gatewayUrl, request: send() };
+        if (read) accountReads.set(path, entry);
+      }
+      let payload;
+      try {
+        payload = await entry.request;
+      } finally {
+        if (!read) accountReads.clear();
+        else if (accountReads.get(path) === entry) accountReads.delete(path);
+      }
+      if (!sessionGuard.isCurrent(generation) || !auth.isCurrent()) throw new Error(SIGN_IN_REQUIRED_MSG);
       return { ok: true, ...(pick ? pick(payload) : { data: payload }) };
     } catch (err) {
       return { ok: false, error: formatGatewayError(err) };

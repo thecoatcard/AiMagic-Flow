@@ -155,6 +155,7 @@ const chatStreamScheduler = FlowChatRenderScheduler.create({
   render: flushStreamRender,
   getLength: () => chatStreamBuffer.length,
 });
+const chatSendTimes = new WeakMap();
 let chatScrollRaf = 0;
 let chatVoiceState = 'idle';
 let liveVoiceState = 'idle'; // Live Voice call state, see drawLiveVoice
@@ -882,6 +883,7 @@ async function chatSend(visualRepair=null) {
     artifactRecoveryDraft?.entry?.text===rawPrompt&&!chatAttachedImage&&!fileComposer.count;
   artifactRecoveryDraft=null;
   if (!rawPrompt && !chatAttachedImage && !fileComposer.count) return;
+  const sendTime = window.performance.now();
   // Main adjudicates finalized schedule intent through the protected path.
   let attachments = null;
   let attachmentMeta = [];
@@ -945,6 +947,7 @@ async function chatSend(visualRepair=null) {
   const requestId=window.api.startChat({ownerRevision,preparedId:prepared.value},runIdentity);
   if(!requestId){rejectProtectedRun(pending,'Protected request could not be admitted. No request was started.');return;}
   pending.runIdentity=Object.freeze({...runIdentity,requestId});
+  chatSendTimes.set(chatStreamEl, sendTime);
   fileComposer.clear();
   unsentAttachmentMeta = [];
 
@@ -2030,6 +2033,17 @@ function enhanceRenderedContent(container, engine, streaming) {
   });
 }
 
+// Measure the first real, nonempty response text on that exact reply host; no content is recorded.
+function measureFirstChatText(host, view) {
+  const start = chatSendTimes.get(host);
+  if (start === undefined || host !== chatStreamEl || !view.textContent.trim()) return;
+  if (view.classList.contains('is-plain') && view.textContent === 'Rendering visual…') return;
+  chatSendTimes.delete(host);
+  const timing = window.performance;
+  timing.clearMeasures?.('flow.chat.send-to-first-text');
+  timing.measure?.('flow.chat.send-to-first-text', { start });
+}
+
 function paintChatMarkdown(host, text, streaming = false) {
   let state = chatMarkdownSlots.get(host);
   if (!state) {
@@ -2073,6 +2087,7 @@ function paintChatMarkdown(host, text, streaming = false) {
       view.classList.add('is-plain');
       view.textContent = window.FlowSvgSourceIntent?.mayContainVector(state.text) ? 'Rendering visual…' : state.text;
     }
+    measureFirstChatText(host, view);
     if (state.streaming) {
       const cursor = document.createElement('span');
       cursor.className = 'aiMagic-chat-cursor';

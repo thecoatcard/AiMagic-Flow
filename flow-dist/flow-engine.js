@@ -22575,6 +22575,80 @@ var require_gateway_wire_contract = __commonJS({
   }
 });
 
+// ../gateway-transport.js
+var require_gateway_transport = __commonJS({
+  "../gateway-transport.js"(exports2, module2) {
+    "use strict";
+    var { setTimeout: sleep3 } = require("node:timers/promises");
+    var { authorizedFetch: authorizedFetch2, current: current4 } = require_gateway_wire_contract();
+    var FIRST_BYTE_TIMEOUT_MS2 = 2e4;
+    var RETRY_DELAYS_MS2 = Object.freeze([400, 1500]);
+    var RETRYABLE_STATUSES = /* @__PURE__ */ new Set([502, 503, 504]);
+    function startTiming2() {
+      if (process.env.FLOW_GATEWAY_TIMING !== "1") return;
+      const started = performance.now();
+      const seen = /* @__PURE__ */ new Set();
+      return (stage, requestId) => {
+        if (!["firstText", "firstToolCall", "cancelled", "streamError", "streamComplete", "generateComplete", "speechComplete", "liveSession", "liveReady", "firstAudioReceived"].includes(stage) || seen.has(stage)) return;
+        seen.add(stage);
+        const id = typeof requestId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(requestId) ? requestId : void 0;
+        console.info("[flow] gateway timing", { stage, requestId: id, elapsedMs: Math.round(performance.now() - started) });
+      };
+    }
+    function createRetryFetch2(GatewayError2) {
+      return async function fetchWithRetry2(fetchImpl, url, init = {}, {
+        timeoutMs = FIRST_BYTE_TIMEOUT_MS2,
+        delaysMs = RETRY_DELAYS_MS2,
+        totalTimeoutMs = Infinity,
+        retryTimeout = true,
+        retryJsonErrors = true,
+        canDispatch,
+        isCurrent = canDispatch
+      } = {}) {
+        const outer = init.signal;
+        const deadline = performance.now() + totalTimeoutMs;
+        const timeoutError = (cause) => new GatewayError2("The AiMagic server did not respond in time.", { code: "TIMEOUT", ...cause && { cause } });
+        for (let attempt = 0; ; attempt += 1) {
+          if (!current4(isCurrent, outer)) throw Object.assign(new Error("Gateway request no longer current."), { name: "AbortError", code: "REQUEST_CANCELLED" });
+          const remaining = Math.min(timeoutMs, deadline - performance.now());
+          if (remaining <= 0) throw timeoutError();
+          const controller = new AbortController();
+          let timedOut = false;
+          const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
+          const timer = Number.isFinite(remaining) ? setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, remaining) : null;
+          try {
+            const response = await authorizedFetch2(fetchImpl, url, { ...init, signal }, isCurrent);
+            if (RETRYABLE_STATUSES.has(response.status) && attempt < delaysMs.length && (retryJsonErrors || !response.headers?.get?.("content-type")?.includes("application/json"))) {
+              try {
+                void Promise.resolve(response.body?.cancel?.()).catch(() => {
+                });
+              } catch {
+              }
+            } else {
+              return response;
+            }
+          } catch (err) {
+            if (!current4(isCurrent, outer)) throw err;
+            if (timedOut && !retryTimeout) throw timeoutError();
+            if (attempt >= delaysMs.length) {
+              if (timedOut) throw timeoutError(err);
+              throw err;
+            }
+          } finally {
+            clearTimeout(timer);
+          }
+          if (deadline - performance.now() <= delaysMs[attempt]) throw timeoutError();
+          await sleep3(delaysMs[attempt], void 0, { signal: outer ?? void 0 });
+        }
+      };
+    }
+    module2.exports = { FIRST_BYTE_TIMEOUT_MS: FIRST_BYTE_TIMEOUT_MS2, RETRY_DELAYS_MS: RETRY_DELAYS_MS2, RETRYABLE_STATUSES, createRetryFetch: createRetryFetch2, startTiming: startTiming2 };
+  }
+});
+
 // src/desktop/ask-draft-capture.js
 var require_ask_draft_capture = __commonJS({
   "src/desktop/ask-draft-capture.js"(exports2, module2) {
@@ -25863,6 +25937,7 @@ var monthKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,
 var import_gateway_wire_contract = __toESM(require_gateway_wire_contract());
 var import_node_crypto = require("node:crypto");
 var import_promises = require("node:timers/promises");
+var import_gateway_transport = __toESM(require_gateway_transport());
 var GatewayError = class extends Error {
   status;
   code;
@@ -25888,49 +25963,7 @@ function liveMessage(serverContent) {
 }
 var WS_OPEN = 1;
 var WS_CONNECTING = 0;
-var GATEWAY_FIRST_BYTE_TIMEOUT_MS = 2e4;
-var GATEWAY_RETRY_DELAYS_MS = [400, 1500];
-var RETRYABLE_STATUSES = /* @__PURE__ */ new Set([502, 503, 504]);
-async function fetchWithRetry(fetchFn, url, init, opts = {}) {
-  const timeoutMs = opts.timeoutMs ?? GATEWAY_FIRST_BYTE_TIMEOUT_MS;
-  const delays = opts.delaysMs ?? GATEWAY_RETRY_DELAYS_MS;
-  const outer = init.signal ?? void 0;
-  for (let attempt = 0; ; attempt++) {
-    if (opts.canDispatch?.() === false) throw Object.assign(new Error("Context no longer current"), { name: "AbortError" });
-    const controller = new AbortController();
-    let timedOut = false;
-    const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    try {
-      const res = await (0, import_gateway_wire_contract.authorizedFetch)(fetchFn, url, { ...init, signal }, opts.canDispatch);
-      if (RETRYABLE_STATUSES.has(res.status) && attempt < delays.length) {
-        try {
-          await res.body?.cancel();
-        } catch {
-        }
-      } else {
-        return res;
-      }
-    } catch (err) {
-      if (outer?.aborted) throw err;
-      if (attempt >= delays.length) {
-        if (timedOut) {
-          throw new GatewayError("The AiMagic server did not respond in time.", {
-            code: "TIMEOUT",
-            cause: err
-          });
-        }
-        throw err;
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-    await (0, import_promises.setTimeout)(delays[attempt], void 0, { signal: outer });
-  }
-}
+var fetchWithRetry = (0, import_gateway_transport.createRetryFetch)(GatewayError);
 function normalizeBaseUrl(baseUrl) {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   let parsed;
@@ -26058,6 +26091,7 @@ function createGatewayCleanupClient(config, options = {}) {
   return {
     handlesRetries: true,
     async generate(system, user, signal, reqOptions) {
+      const timing = (0, import_gateway_transport.startTiming)();
       const token = await resolveAccessToken(config, signal);
       const tools = (operation === "dictation_ask" || operation === "flow_ask") && reqOptions?.search ? ["google_search"] : [];
       const input = {
@@ -26092,6 +26126,7 @@ function createGatewayCleanupClient(config, options = {}) {
           }
         );
       }
+      timing?.("generateComplete", body.request_id);
       return body.text;
     }
   };
@@ -26104,6 +26139,7 @@ function createGatewaySpeaker(config, options = {}) {
   const model = options.model ?? "tts_default";
   return {
     async synthesize(text, signal) {
+      const timing = (0, import_gateway_transport.startTiming)();
       const token = await resolveAccessToken(config, signal);
       const key = newKey();
       const { response: res } = await executeAuthorized(config, token, (activeToken) => fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/speak`, {
@@ -26126,6 +26162,7 @@ function createGatewaySpeaker(config, options = {}) {
       if (clip2.length < 44 || clip2.length > 8 * 1024 * 1024 || clip2.toString("ascii", 0, 4) !== "RIFF" || clip2.toString("ascii", 8, 12) !== "WAVE" || clip2.readUInt32LE(4) + 8 !== clip2.length) {
         throw new GatewayError("Gateway response is missing valid audio.", { status: res.status, code: "INVALID_RESPONSE" });
       }
+      timing?.("speechComplete", body.request_id);
       return clip2;
     }
   };
@@ -26147,6 +26184,7 @@ function createGatewayLiveConnect(config, options = {}) {
         code: "INVALID_REQUEST"
       });
     }
+    const timing = (0, import_gateway_transport.startTiming)();
     const token = await resolveAccessToken(config, signal);
     signal?.throwIfAborted();
     const key = newKey(), deadline = Date.now() + 2e4;
@@ -26176,6 +26214,7 @@ function createGatewayLiveConnect(config, options = {}) {
       await (0, import_promises.setTimeout)(pause, void 0, { signal });
     }
     const sessionId = typeof sessionBody.session_id === "string" ? sessionBody.session_id : "";
+    timing?.("liveSession", sessionId);
     const ticket = typeof sessionBody.ticket === "string" ? sessionBody.ticket : "";
     const connectPath = import_gateway_wire_contract.LIVE_PATH, subprotocol2 = import_gateway_wire_contract.LIVE_PROTOCOL;
     let releaseRequested = false;
@@ -26293,6 +26332,7 @@ function createGatewayLiveConnect(config, options = {}) {
         settled = true;
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
+        timing?.("liveReady", sessionId);
         resolve2(adapter);
       };
       const finishReject = (err) => {

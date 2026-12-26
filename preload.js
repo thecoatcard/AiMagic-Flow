@@ -25,6 +25,17 @@ const invokeTask=async(channel,p,fields)=>{
  if(sequence!==privateRevisionSequence)throw Error('Private storage session changed.');return result;
 };
 const on = (ch, cb) => ipcRenderer.on(ch, (_e, p) => cb(p));
+// Control, voice and connected apps share only identical pending device gate snapshots.
+let pendingGates;
+on('auth:session-changed', () => { pendingGates = null; });
+function getGates() {
+  if (pendingGates) return pendingGates;
+  const read = ipcRenderer.invoke('gates:get').finally(() => {
+    if (pendingGates === read) pendingGates = null;
+  });
+  pendingGates = read;
+  return read;
+}
 // Exact main-owned event identity. A renderer can request a local run, but
 // only a verified prepared request and host sequence can deliver its events.
 const trackedChatRequests=new Map();
@@ -127,8 +138,12 @@ contextBridge.exposeInMainWorld('api', {
     reviewDevice: p=>invokeTask('tasks:review-device',p,['id','runId']),
     onUpdated: (cb) => on('tasks:updated',cb),
   },
-  getGates: () => ipcRenderer.invoke('gates:get'),
-  setGate: (name, on) => ipcRenderer.invoke('gates:set', name, on === true),
+  getGates,
+  setGate: (name, on) => {
+    pendingGates = null;
+    const write = ipcRenderer.invoke('gates:set', name, on === true);
+    return write.finally(() => { pendingGates = null; });
+  },
   listFeedback: () => ipcRenderer.invoke('feedback:list'),
   sendFeedback: (params) => ipcRenderer.invoke('feedback:send', params),
   onSessionChanged: (cb) => on('auth:session-changed', cb),

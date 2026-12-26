@@ -5,6 +5,7 @@
   "publish": null,
   "files": [
     "!flow-test20-normal-qa.json",
+    "!flow-test21-normal-qa.json",
     "!flow-test18-normal-qa.json",
     "!flow-test17-normal-qa.json",
     "!test/**",
