@@ -548,9 +548,9 @@
     },
     {
       "id": "aimagic-learning-coach",
-      "revision": "1.0.0",
+      "revision": "1.1.0",
       "source": "flow-curated",
-      "digest": "a1dd7c47ca7de781de9f13a5c6c045da7c24f956f1ca404237b02efe99587db7",
+      "digest": "c8d5f94efa147a5007e856e8bc9cb01ca1d4bab42d9bafbf1512f79c1a26bf8e",
       "anyRoles": [],
       "modes": [
         "chat",
