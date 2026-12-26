@@ -92,8 +92,8 @@ const NUMBER_WORDS=Object.freeze({zero:0,one:1,two:2,three:3,four:4,five:5,six:6
 const NUMBER_TERM='(?:\\d+|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)';
 // A user who only wants subject/date metadata is not asking to fetch bodies.
 // Keep this Gmail-specific; it grants no authority on its own.
-const GMAIL_SUBJECT_DATE_ONLY=/\b(?:only (?:the )?subjects? (?:and|&) dates?|subjects? (?:and|&) dates? only|no (?:message|email) bod(?:y|ies)|(?:do not|don['\u2019]t|never) (?:read|fetch|retrieve|include|show|return) (?:the )?(?:message |email )?bod(?:y|ies))\b/i;
-function gmailSubjectDateOnly(text){return typeof text==='string'&&APP_TERMS.gmail.test(text)&&GMAIL_SUBJECT_DATE_ONLY.test(text);}
+const GMAIL_SUBJECT_DATE_ONLY=/\b(?:only (?:the )?subjects? (?:and|&) dates?|subjects? (?:and|&) dates? only|no (?:message|email) (?:bod(?:y|ies)|contents?)|(?:do not|don['\u2019]t|never) (?:read|fetch|retrieve|include|show|return) (?:the )?(?:(?:message |email )?bod(?:y|ies)|(?:message |email )contents?))\b/i;
+function gmailSubjectDateOnly(text){return typeof text==='string'&&APP_TERMS.gmail.test(text)&&(GMAIL_SUBJECT_DATE_ONLY.test(text)||!!exactGmailSubjectCountRequest(text));}
 function metadataOnlyFor(operation,text){return METADATA_ONLY.test(text)||GMAIL_SELF_READS.has(operation)&&gmailSubjectDateOnly(text);}
 // An exact provider query must retain the literal from-address and quoted
 // subject phrase. Do not split operators into unrelated word matches. Only
@@ -107,6 +107,27 @@ function exactGmailMetadataRequest(text){
  const limit=explicitReadLimit(text);if(!Number.isSafeInteger(limit)||limit<1||limit>10)return null;
  const literal=match[2];const query=match[1]&&!/\sin:inbox$/i.test(literal)?literal+' in:inbox':literal;
  return {literal,query,limit};
+}
+// A current, affirmative self-mailbox search for one quoted subject is a
+// separate bounded metadata read. Do not remove arbitrary negations: parse
+// the complete positive request and only an exact terminal no-content/no-write
+// list. A different subject, selector, recipient, or second action stays manual.
+const GMAIL_NO_CONTENT_MUTATION='(?:(?:show|read|fetch|retrieve|include|display|return)\\s+(?:the\\s+)?(?:email|message)\\s+(?:contents?|bodies)|(?:send|reply|forward|modify|edit|change|delete|archive|mark|move|share)(?:\\s+(?:anything|(?:the\\s+)?(?:emails?|messages?)))?)';
+const GMAIL_COUNT_PROHIBITION=new RegExp('\\.\\s*(?:read[ -]only\\s*:\\s*)?(?:do not|don[\\\'\\u2019]t|never)\\s+'+GMAIL_NO_CONTENT_MUTATION+'(?:\\s*(?:,\\s*(?:(?:and|or)\\s+)?|\\s+(?:and|or)\\s+)'+GMAIL_NO_CONTENT_MUTATION+')*[.!]?\\s*$','i');
+const GMAIL_EXACT_SUBJECT_COUNT=/^(?:(?:(?:qa|test|diagnostic|verification)\s+)?read[ -]only\s*:\s*)?(?:please\s+)?(?:search|find|check|look\s+up)\s+(?:my\s+)?(?:connected\s+)?gmail(?:\s+(inbox|account))?\s+(?:for|with)\s+(?:(?:emails?|messages?)\s+with\s+)?(?:the\s+)?(?:exact\s+)?subject\s+(?:"([a-z0-9][a-z0-9 ._:@%+?!,-]{0,119})"|\u201c([a-z0-9][a-z0-9 ._:@%+?!,-]{0,119})\u201d)(?:[.!?]\s+|,\s*|\s+and\s+)(?:return|report|show|give me)\s+(?:only\s+)?(?:the\s+)?(?:match(?:ing)? count|count of (?:matching )?(?:emails?|messages?|matches)|number of (?:matching )?(?:emails?|messages?|matches))(?:\s+only)?(?:\s+and\s+whether\s+(?:the\s+)?(?:real\s+)?(?:gmail\s+)?search\s+succeeded)?[.!?]*$/i;
+function exactGmailSubjectCountRequest(text){
+ if(typeof text!=='string'||text.length>1000||EXTERNAL_CONTENT.test(text)||SENSITIVE_TEXT.test(text))return null;
+ const source=text.trim(),tail=GMAIL_COUNT_PROHIBITION.exec(source);
+ const core=tail?source.slice(0,tail.index).trim():source;
+ const match=GMAIL_EXACT_SUBJECT_COUNT.exec(core);
+ if(!match)return null;
+ const subject=match[2]??match[3];
+ if(!subject||subject!==subject.trim()||subject.length<2)return null;
+ const literal='subject:"'+subject+'"';
+ return {subject,literal,query:literal+(match[1]?.toLowerCase()==='inbox'?' in:inbox':''),limit:10};
+}
+function looksLikeExactSubjectCount(text){
+ return typeof text==='string'&&/\b(?:exact\s+subject|subject\s*["\u201c])/i.test(text)&&METADATA_ONLY.test(text);
 }
 function gmailExactMetadataArgs(args,request,{project=false}={}){
  if(!args||typeof args!=='object'||Array.isArray(args)||hasSensitiveValue(args,'GMAIL_FETCH_EMAILS')||!Object.keys(args).every(key=>['query','max_results','include_payload','user_id','verbose'].includes(key)))return false;
@@ -275,7 +296,8 @@ function withinUserRequest(operation, args, text, risk, previousUserRequest='') 
     if (!safeReadName(operation)) return false;
     if(operation===GITHUB_CONTENT)return !hasSensitiveValue(args,operation)&&githubContentScope(args,text,previousUserRequest);
     if(operation==='GMAIL_FETCH_EMAILS'){
-      const exact=exactGmailMetadataRequest(text);if(exact)return gmailExactMetadataArgs(args,exact);
+      const exact=exactGmailMetadataRequest(text)||exactGmailSubjectCountRequest(text);if(exact)return gmailExactMetadataArgs(args,exact);
+      if(looksLikeExactSubjectCount(text))return false;
       if(gmailSubjectDateOnly(text)&&/\bexact query\b/i.test(text))return false;
     }
     if(!safeRequestText(text)||hasSensitiveValue(args,operation))return false;
@@ -335,9 +357,9 @@ function withinUserRequest(operation, args, text, risk, previousUserRequest='') 
 // original selectors and numeric ceilings must independently match the user.
 function gmailMetadataProjection(operation,args,text){
  if(operation==='GMAIL_FETCH_EMAILS'){
-   const exact=exactGmailMetadataRequest(text);
+   const exact=exactGmailMetadataRequest(text)||exactGmailSubjectCountRequest(text);
    if(exact)return gmailExactMetadataArgs(args,exact,{project:true})?{...args,query:exact.query,include_payload:false}:args;
-   if(gmailSubjectDateOnly(text)&&/\bexact query\b/i.test(text))return args;
+   if(looksLikeExactSubjectCount(text)||gmailSubjectDateOnly(text)&&/\bexact query\b/i.test(text))return args;
  }
  if(operation!=='GMAIL_FETCH_EMAILS'||!safeRequestText(text)||!metadataOnlyFor(operation,text)||!APP_TERMS.gmail.test(text)||!READ_INTENT.test(text)||WRITE_INTENT.test(text)||OTHER_APP.test(text)||!args||typeof args!=='object'||Array.isArray(args))return args;
  if(Object.hasOwn(args,'include_payload')&&typeof args.include_payload!=='boolean')return args;
@@ -409,4 +431,4 @@ function createAutoApprovalPolicy({ getAccount, isAvailable = () => true, getCon
   }
   return { status, enable, disable, shouldApprove };
 }
-module.exports = { createAutoApprovalPolicy, withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection, gmailSubjectDateOnly, gmailSubjectDateLimit, exactGmailMetadataRequest, githubSafeContentArgs, GITHUB_READS, safeRequestText };
+module.exports = { createAutoApprovalPolicy, withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection, gmailSubjectDateOnly, gmailSubjectDateLimit, exactGmailMetadataRequest, exactGmailSubjectCountRequest, githubSafeContentArgs, GITHUB_READS, safeRequestText };

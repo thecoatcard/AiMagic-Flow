@@ -10,7 +10,7 @@ const { hashArgs } = require('./flow-approvals');
 const { randomUUID, createHash } = require('node:crypto');
 const { scopedComparisonRead } = require('./chat-app-comparison');
 const { createReadProvenance, SEARCH: PROVENANCE_SEARCH, BLOCKS: PROVENANCE_BLOCKS, PROOF_REQUIRED, hasDetail: hasProvenanceDetail } = require('./flow-read-provenance');
-const { withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection, gmailSubjectDateOnly, gmailSubjectDateLimit } = require('./flow-auto-approval');
+const { withinUserRequest, preApprovalKind, safeReadName, gmailMetadataProjection, gmailSubjectDateOnly, gmailSubjectDateLimit, exactGmailSubjectCountRequest } = require('./flow-auto-approval');
 
 const MAX_TOOL_ROUNDS = 16;
 const MAX_TOTAL_TOOL_CALLS = 24;
@@ -218,6 +218,24 @@ function gmailSubjectDateResult(value,limit){
  }
  return {messages,metadataOnly:true,...(omittedSensitive&&{omittedSensitive}),...(value.messages.length>size&&{limited:true})};
 }
+
+// Return only count evidence from the bounded result, not even subject or
+// sender metadata. Gmail's quoted search is a phrase search; independently
+// compare each returned subject and never claim a total when the page cap
+// or provider pagination leaves further matches possible.
+function gmailExactSubjectCountResult(value,subject,limit){
+ if(!isPlainObject(value)||!Array.isArray(value.messages)||!Number.isSafeInteger(limit)||limit<1||limit>10||value.messages.length>limit)return null;
+ let matchCount=0;
+ for(const row of value.messages){
+  if(!isPlainObject(row)||typeof row.subject!=='string')return null;
+  if(row.subject===subject)matchCount++;
+ }
+ const hasMore=['nextPageToken','next_page_token','nextCursor','next_cursor'].some(k=>value[k]!=null&&value[k]!=='')||
+  [value.hasMore,value.has_more,value.hasNextPage,value.truncated].some(x=>x===true)||
+  [value.resultSizeEstimate,value.result_size_estimate,value.totalCount,value.total_count].some(n=>Number.isSafeInteger(n)&&n>value.messages.length);
+ return {searchSucceeded:true,matchCount,countComplete:!hasMore&&value.messages.length<limit};
+}
+
 
 // Pull action slugs and optional input schemas out of the /search response (compact or legacy shape).
 function parseSearch(response) {
@@ -990,6 +1008,7 @@ function createComposioTools({
       // The continuation ledger never grants approval or dispatch authority.
       try { ctx.onContinuationRead?.(meta.verifiedRead===true); } catch {}
       const schema = meta.inputSchema || found.schema;
+      const subjectCount=isUserRequestCurrent()&&tool.startsWith('GMAIL_')?exactGmailSubjectCountRequest(userRequest):null;
       const subjectDateOnly=isUserRequestCurrent()&&tool.startsWith('GMAIL_')&&gmailSubjectDateOnly(userRequest);
       // The current user authorized these exact bounded email records. Only
       // known provider self/boolean projection fields may be added to the
@@ -1220,6 +1239,13 @@ function createComposioTools({
           const receipt=comparisonRead.complete(res.data,readConnectionMarker);
           if(!receipt)return finish(envelope({status:'error',reason:'comparison_evidence_invalid',message:'The requested records or unique spreadsheet could not be verified.'}),'comparison_evidence_invalid',toolkit);
           return finish(envelope({status:'done',result:receipt}),'done',toolkit);
+        }
+        if(subjectCount&&tool==='GMAIL_FETCH_EMAILS'){
+          if(!isUserRequestCurrent()||!readConnectionMarker||res?.resultType!=='completed'||res?.readConnectionMarker!==readConnectionMarker||exactArgs.query!==subjectCount.query)
+            return finish(envelope({status:'error',reason:'metadata_unverified',message:'The exact personal Gmail search could not be verified. No email content was passed to the assistant.'}),'metadata_unverified',toolkit);
+          const data=gmailExactSubjectCountResult(res.data,subjectCount.subject,exactArgs.max_results);
+          if(!data)return finish(envelope({status:'error',reason:'metadata_unverified',message:'Gmail did not return verifiable count metadata. No email content was passed to the assistant.'}),'metadata_unverified',toolkit);
+          return finish(envelope({status:'done',result:data}),'done',toolkit);
         }
         if(subjectDateOnly&&tool==='GMAIL_FETCH_EMAILS'){
           const data=gmailSubjectDateResult(res?.data,exactArgs.max_results);

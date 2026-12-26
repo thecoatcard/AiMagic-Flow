@@ -1533,3 +1533,35 @@ test('explicit no-send clause blocks a direct Gmail send even with an available 
   assert.equal(t.cards().length,0);assert.equal(t.executes().length,0);
  }
 });
+
+
+test('signed-in exact Gmail subject count uses fresh verified connection and passes only count evidence',async()=>{
+ const subject='AiMagic QA nonsecret check 20261226 X7Q9',query='subject:"'+subject+'"';
+ const prompt='QA read-only: Search my connected Gmail for the exact subject "'+subject+'". Return only the match count and whether the real Gmail search succeeded. Do not show email contents, send or modify anything.';
+ const marker='e'.repeat(64),args={query,max_results:1,include_payload:false};
+ const schema={type:'object',properties:{query:{type:'string'},max_results:{type:'integer'},include_payload:{type:'boolean'},user_id:{type:'string'},verbose:{type:'boolean'}},required:['query']};
+ const fixture=(data,over={})=>setup({auto:true,userRequest:prompt,search:{results:[{primaryToolSlugs:[READ]}],toolSchemas:{[READ]:{inputSchema:schema}}},meta:{[READ]:{version:'v1',readOnly:true,inputSchema:schema}},
+  statusFn:async()=>({toolkit:'gmail',connectionState:'connected',readConnectionMarker:marker}),executeFn:()=>({resultType:'completed',successful:true,readConnectionMarker:marker,data}),...over});
+ for(const [kind,data,expected,proposal] of [
+  ['zero',{messages:[]},{searchSucceeded:true,matchCount:0,countComplete:true},args],
+  ['partial',{messages:[{subject,messageId:'private-id',sender:'private@example.invalid',body:'DO NOT LEAK',snippet:'secret snippet'}],nextPageToken:'hidden-token'}, {searchSucceeded:true,matchCount:1,countComplete:false},{query,max_results:1}],
+  ['phrase-only',{messages:[{subject:subject+' followup',body:'DO NOT LEAK'}]}, {searchSucceeded:true,matchCount:0,countComplete:true},{...args,max_results:2}]
+ ]){
+  const t=fixture(data);await search(t,'Gmail metadata search');const p=propose(t,'count-'+kind,READ,proposal);await t.flush();if(t.cards().length)t.click('declined');
+  const out=await p;assert.equal(out.status,'done',kind);assert.deepEqual(out.result,expected,kind);assert.equal(t.cards().length,0,kind);
+  assert.equal(t.executes().length,1);assert.deepEqual(t.executes()[0].body,{tool:READ,arguments:{...proposal,include_payload:false},readConnectionMarker:marker});
+  assert.ok(t.calls.some(c=>c.path.includes('toolkit=gmail&readProof=1')));
+  assert.doesNotMatch(JSON.stringify(out),/DO NOT LEAK|private-id|private@example|secret snippet|hidden-token|AiMagic QA/);
+ }
+ for(const [kind,proposal,over] of [
+  ['broaden',{...args,query:'in:inbox'},{}],['recipient',{...args,query:query+' to:other@example.invalid'},{}],
+  ['foreign-user',{...args,user_id:'other@example.invalid'},{}],['verbose',{...args,verbose:true},{}],
+  ['missing-proof',args,{statusFn:async()=>({toolkit:'gmail',connectionState:'connected'})}]
+ ]){
+  const t=fixture({messages:[]},over);await search(t,'Gmail metadata search');const p=propose(t,kind,READ,proposal);await t.flush();
+  if(t.cards().length)t.click('declined');const out=await p;assert.notEqual(out.status,'done',kind);assert.equal(t.executes().length,0,kind);
+ }
+ const mismatch=fixture({messages:[]},{executeFn:()=>({resultType:'completed',successful:true,readConnectionMarker:'f'.repeat(64),data:{messages:[]}})});
+ await search(mismatch);const bad=await propose(mismatch,'wrong-marker',READ,args);
+ assert.equal(bad.status,'error');assert.equal(bad.reason,'metadata_unverified');
+});
