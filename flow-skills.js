@@ -7,6 +7,7 @@ const {validateManifest,capabilityAvailable,knownRoles}=require('./flow-skill-ma
 const NOTION_BASE='Resolve the exact destination with a focused named search; if no unique parent is specified or identifiable, ask for one parent/page. Discover exact actions and verified schemas rather than guessing IDs or properties. Read only the intended page/blocks. For writing, plan the requested sections, create one titled page after review, reuse its confirmed ID, and append in non-overlapping ordered batches (argument JSON below 8 KiB, at most 95 children per batch, text items at most 1,900 characters). Use native headings 1–3, structured paragraphs, lists, and labeled code blocks when helpful. Keep review requirements intact. Never recreate or repeat already confirmed content; stop at declined/failed/unknown writes and report confirmed and remaining sections. Verify the exact destination and receipt, including returned page ID/link when available.';
 const STUDY=' For explicitly requested educational/study/interview notes, explain foundations before advanced concepts, use a practical example, define unfamiliar terms, and add useful comparisons, misconceptions, or revision questions. For coding problems, compare brute force, improved and optimized approaches only if meaningful; include complexity, a dry run, and the requested language. Match requested length and depth; do not turn ordinary meeting/task notes into a textbook or invent source facts.';
 const {anthropicSkills}=require('./anthropic-skills');
+const {generalSkills}=require('./flow-general-skills');
 const {wantsSvgSource,wantsMermaidSource}=require('./svg-source-intent');
 const {VISUAL_FORMAT_GUIDANCE}=require('./flow-visual-format-guide');
 const visualPresentationTrigger=/\b(?:pptx?|powerpoint|slide deck|presentation)\b/i;
@@ -42,6 +43,7 @@ const SKILLS=Object.freeze([
  ...localFileSkills,
  evidenceSkill,
  ...anthropicSkills,
+ ...generalSkills,
 ]);
 const known=new Map(SKILLS.map(s=>[s.id,s]));
 const manifests=validateManifest(SKILLS,require('./flow-skill-manifest.json'));
@@ -59,7 +61,7 @@ function skillMention(s,text) {
  if(s.toolkit==='notion')return /\bnotion\b/i.test(text);
  if(s.toolkit==='gmail')return /\b(?:gmail|google mail)\b/i.test(text);
  if(s.toolkit==='googlesheets')return /\b(?:google\s+sheets?|googlesheets)\b/i.test(text);
- return s.trigger.test(text)||explicitSkill(s,text);
+ return !!s.trigger?.test(text)||explicitSkill(s,text);
 }
 function explicitSkill(s,text){
  const slug=s.id.replace(/^(?:anthropic|aimagic)-/,'').replace(/-/g,' ');
@@ -124,6 +126,7 @@ function allSkillsExcluded(text){return /\b(?:without (?:using )?(?:any )?|(?:do
 function matches(s,text,{verifiedToolkits=[]}={}){
  if(excluded(s,text)||allSkillsExcluded(text)||inputOnlyDocument(s,text))return false;
  if(verifiedToolkit(s,text,verifiedToolkits)&&/\b(?:do not|don't|dont|never|avoid|without)\s+(?:use|read|access|retrieve|search|open|look at|check)\b[^.;!?\n]{0,50}\b(?:spreadsheet|sheet|tracker)\b/i.test(text))return false;
+ if(generalSkills.includes(s))return explicitSkill(s,text);
  if(s.id===evidenceSkill.id)return skillMention(s,text)&&!/^(?:what is|define|meaning of)\b/i.test(text);
  if(localFileSkills.includes(s))return (skillMention(s,text)||explicitSkill(s,text))&&(/\b(?:create|make|write|export|generate|save|download|prepare|produce|convert|give|deliver|build)\b/i.test(text)||/\b(?:csv|txt|json)\s+file\s*[.!]*$/i.test(text)||explicitSkill(s,text))&&!/\b(?:write|create|build|implement|design)\b[^.!?]{0,80}\b(?:program|script|function|parser|library|app|utility)\b[^.!?]{0,80}\b(?:read|parse|open|process|convert|generate|create|write)\b/i.test(text)&&!/^(?:what is|define|meaning of|explain how)\b/i.test(text);
  if(s.id===visualExplanationsSkill.id){
@@ -157,6 +160,23 @@ function matches(s,text,{verifiedToolkits=[]}={}){
  if(s.toolkit==='gmail')return /\b(?:gmail|google mail)\b/i.test(text)&&/\b(?:my|our|inbox|emails?|threads?|drafts?|repl(?:y|ies)|send|check|find|search|read|open|review|summari[sz]e|compare|match|retrieve|look)\b/i.test(text)&&!/^\s*(?:what is|define|explain)\s+(?:the\s+)?gmail\b/i.test(text);
  return (verifiedToolkit(s,text,verifiedToolkits)||/\b(?:google\s+sheets?|googlesheets)\b/i.test(text)&&/\b(?:my|our|spreadsheet|cells?|rows?|range|tab|check|find|search|read|open|update|edit|add|count|analy[sz]e|compare|match|retrieve|look)\b/i.test(text))&&!/^\s*(?:what is|define|explain)\s+(?:the\s+)?google\s+sheets?\b/i.test(text);
 }
+ // Model selection is advisory; only exact known catalog IDs survive.
+function selectedIds(value){
+ if(value===undefined)return null;
+ if(!Array.isArray(value)||value.length>4||value.some(id=>typeof id!=='string'||!known.has(id))||new Set(value).size!==value.length)return new Set();
+ return new Set(value);
+}
+function selectedMatch(s,text,options){
+ const ids=selectedIds(options.selectedSkillIds);
+ if(ids===null)return matches(s,text,options);
+ if(allSkillsExcluded(text)||excluded(s,text)||inputOnlyDocument(s,text))return false;
+ // The model cannot select a native output format merely mentioned in input.
+ const nativeFormat=s.format||(s.toolkit==='anthropic'&&s.category==='Documents'?s.id.slice('anthropic-'.length):null);
+ if(nativeFormat&&nativeFormat!==options.format)return explicitSkill(s,text);
+ if(s.id===visualPresentationSkill.id&&options.format!=='pptx')return explicitSkill(s,text);
+ if(s===visualExplanationsSkill&&(options.format||options.mode==='quick'||wantsSvgSource(text)||wantsMermaidSource(text)))return false;
+ return explicitSkill(s,text)||ids.has(s.id);
+}
 function educationalNotes(text){
  const work=/\b(?:meeting|working session|standup|client|project|incident|task|call|release|product|team|sprint|customer|interview feedback)\s+(?:notes?|recap|summary)\b|\bnotes?\s+(?:on|about|for|of|from)\s+(?:the\s+)?(?:meeting|working session|standup|client|project|incident|task|call|release|team|sprint|customer)\b/i;
  if(work.test(text))return false;
@@ -187,7 +207,12 @@ function createSkills({session,store,capabilities=()=>null}={}){
     if(!session.isCurrent(key))throw Error("Skill owner changed");store.write(key,next);if(!session.isCurrent(key))throw Error("Skill owner changed");return {ok:true,skills:view(next)};
   }catch{return {ok:false,error:'Could not save skill preferences.'};}
  }
- function select(text,options={}){const key=account();if(!key)return [];try{const t=intentText(text),saved=states(key),scope=snapshot(key,options);return SKILLS.filter(s=>state(s,saved).enabled&&compatible(s,scope)&&matches(s,t,options)).map(s=>({id:s.id,name:s.name,toolkit:s.toolkit,note:noteFor(s,t)}));}catch{return [];}}
+ function select(text,options={}){const key=account();if(!key)return [];try{const t=intentText(text),saved=states(key),scope=snapshot(key,options);return SKILLS.filter(s=>state(s,saved).enabled&&compatible(s,scope)&&selectedMatch(s,t,options)).map(s=>({id:s.id,name:s.name,toolkit:s.toolkit,note:noteFor(s,t)}));}catch{return [];}}
+ // Expose descriptors, not arbitrary prompts or capabilities, to a trusted host selector.
+ function semanticCandidates(options={}){
+  const key=account();if(!key)return [];
+  try{const saved=states(key),scope=snapshot(key,options);const rows=SKILLS.filter(s=>state(s,saved).enabled&&compatible(s,scope)).map(s=>Object.freeze({id:s.id,name:s.name,description:s.description,category:s.category,...(s.format&&{format:s.format})}));return session.isCurrent(key)?rows.slice(0,64):[];}catch{return [];}
+ }
  function systemNoteDetails(text, mandatoryNotionNote='',appOnly=false,options={}){
    const lease=account();if(!lease)return {text:'',entries:[],unavailable:[]};
    const active=select(text,options).filter(s=>!appOnly||!['anthropic','aimagic'].includes(s.toolkit));
@@ -201,23 +226,24 @@ function createSkills({session,store,capabilities=()=>null}={}){
    return details([...entries.map(s=>s.fragment),fallback].filter(Boolean).join('\n\n'),entries,[],{mode:options.mode||'chat',stage:options.stage||'execution',isCurrent:()=>session.isCurrent(lease)});
  }
  function systemNote(...args){return systemNoteDetails(...args).text;}
- function guidanceDetails(text,format,{mode='chat',stage='execution',verifiedToolkits=[]}={}){
+ function guidanceDetails(text,format,{mode='chat',stage='execution',verifiedToolkits=[],selectedSkillIds}={}){
    const key=account();if(!key)return {text:'',entries:[]};
    try{
      const saved=states(key),t=intentText(text),entries=[],unavailable=[],scope=snapshot(key,{mode,stage,format,verifiedToolkits});
      let size=0;
      const required=s=>!!format&&(s.format===format||s.id==='anthropic-'+format);
-     const supportingIds=new Set(['anthropic-doc-coauthoring','anthropic-internal-comms','anthropic-discernment-nudge','anthropic-theme-factory','anthropic-brand-guidelines','anthropic-canvas-design',evidenceSkill.id]);
-     const guidanceSkills=[visualPresentationSkill,...(format||mode==='quick'?[]:[visualExplanationsSkill]),...localFileSkills,evidenceSkill,...anthropicSkills];
+     const matchingOptions={mode,stage,format,verifiedToolkits,selectedSkillIds};
+     const supportingIds=new Set([...generalSkills.map(s=>s.id),'anthropic-doc-coauthoring','anthropic-internal-comms','anthropic-discernment-nudge','anthropic-theme-factory','anthropic-brand-guidelines','anthropic-canvas-design',evidenceSkill.id]);
+     const guidanceSkills=[visualPresentationSkill,...(format||mode==='quick'?[]:[visualExplanationsSkill]),...localFileSkills,evidenceSkill,...anthropicSkills,...generalSkills];
      const candidates=guidanceSkills.filter(s=>{
        if(!state(s,saved).enabled||excluded(s,t)||allSkillsExcluded(t))return false;
-       if(!compatible(s,scope)){if(required(s)||matches(s,t))unavailable.push(s.id);return false;}
-       if(!format)return matches(s,t);
+       if(!compatible(s,scope)){if(required(s)||selectedMatch(s,t,matchingOptions))unavailable.push(s.id);return false;}
+       if(!format)return selectedMatch(s,t,matchingOptions);
        if(required(s))return true;
-       if(s.category==='Documents'||!supportingIds.has(s.id))return false;
+       if((s.category==='Documents'&&!generalSkills.includes(s))||!supportingIds.has(s.id))return false;
        // Only explicitly matched supporting guidance for this output.
        if(['anthropic-brand-guidelines','anthropic-theme-factory','anthropic-canvas-design'].includes(s.id)&&!['pdf','docx','pptx','xlsx'].includes(format))return false;
-       return matches(s,t);
+       return selectedMatch(s,t,matchingOptions);
      }).sort((a,b)=>{
        const priority=s=>(required(s)?100:0)+(explicitSkill(s,t)?20:0)+(s.id===evidenceSkill.id?12:0)+(['anthropic-brand-guidelines','anthropic-theme-factory'].includes(s.id)?8:0)+(['anthropic-doc-coauthoring','anthropic-internal-comms'].includes(s.id)?5:0);
        return priority(b)-priority(a);
@@ -242,8 +268,8 @@ function createSkills({session,store,capabilities=()=>null}={}){
    const lease=account(),result=lease?list(lease.epoch):{ok:false};if(!result.ok)return 'Skill settings unavailable. Do not guess what is enabled.';
    return result.skills.map(s=>s.name+' ('+(!s.installed?'not installed':s.enabled?'enabled':'disabled')+')').join('; ')+'. Skills provide guidance only; enable or disable them in Skills settings.';
  }
- function voiceHint(text,{toolkit,discoveredToolkit}={}){
-   const active=select(text,{mode:'voice',verifiedToolkits:discoveredToolkit?[discoveredToolkit]:[]}).filter(s=>!toolkit||s.toolkit===toolkit);
+ function voiceHint(text,{toolkit,discoveredToolkit,selectedSkillIds}={}){
+   const active=select(text,{mode:'voice',verifiedToolkits:discoveredToolkit?[discoveredToolkit]:[],selectedSkillIds}).filter(s=>!toolkit||s.toolkit===toolkit);
    // A generic inbox request does not itself establish Gmail. Add this local
    // workflow only after the native adapter returned an exact Gmail schema.
    const t=intentText(text),gmail=known.get('gmail-workflow'),key=account();
@@ -254,7 +280,7 @@ function createSkills({session,store,capabilities=()=>null}={}){
    }
    return active.length?active.map(s=>({id:s.id,guidance:s.note})):undefined;
  }
- return {list,set,select,systemNote,systemNoteDetails,voiceHint,guidance,guidanceDetails,catalogNote};
+ return {list,set,select,semanticCandidates,systemNote,systemNoteDetails,voiceHint,guidance,guidanceDetails,catalogNote};
 }
 // Receipt authority is host admission, never prompt selection or generated text.
 // The details object is branded by the trusted registry and cannot be supplied

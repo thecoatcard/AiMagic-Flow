@@ -1,6 +1,6 @@
 'use strict';
 const {createHash}=require('node:crypto');
-const manifestPin="b50eceddd5e1fb338760c8e83961818802a2c560df1bab7654341bfe2a6d6442";
+const manifestPin="4d2af8890d60c84eed32bc3b22bf3e66ee1689fa99656f008289f733f6ab53ba";
 const knownRoles=Object.freeze(['artifact:pdf','artifact:docx','artifact:pptx','artifact:xlsx','artifact:csv','artifact:txt','artifact:json','visual:render','public:research','connected:gmail:read','connected:notion:read','connected:googlesheets:read','connected:evidence:read']);
 const modes=Object.freeze(['chat','voice','quick']);
 const stages=Object.freeze(['planning','execution','synthesis']);

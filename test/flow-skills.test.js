@@ -12,7 +12,7 @@ test('curated catalog is private, fixed, informational and per-account',()=>{
  const h=fixture(), r=h.registry;const first=r.list().skills;
  assert.deepEqual(first.slice(0,3).map(x=>[x.id,x.installed,x.enabled]),[['notion-notes',true,true],['gmail-workflow',true,true],['sheets-workflow',true,true]]);
  assert.ok(first.every(x=>!Object.hasOwn(x,'note')&&/^1\.[01]\.0$/.test(x.version)&&x.permissions.length));
- assert.equal(first.length,28);assert.equal(first.find(x=>x.id==='anthropic-pptx').version,'1.1.0');
+ assert.equal(first.length,46);assert.equal(first.find(x=>x.id==='anthropic-pptx').version,'1.1.0');
  assert.equal(r.set({id:'gmail-workflow',installed:false}).ok,true);
  assert.equal(r.set({id:'gmail-workflow',enabled:true}).ok,false);
  assert.equal(r.set({id:'gmail-workflow',installed:true,enabled:false}).ok,true);

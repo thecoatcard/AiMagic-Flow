@@ -11,8 +11,8 @@ function fixture(){
 }
 test('curated manifest is pinned and missing verified capability cannot become permission',()=>{
  const h=fixture(),r=h.registry,re=()=>h.session.revision();
- const list=r.list(re());assert.equal(list.skills.filter(x=>x.compatible).length,28);
- const manifest=require('../flow-skill-manifest.json'),modified=structuredClone(manifest);modified.entries[0].anyRoles=[];assert.equal(validateManifest(new Array(28),modified).size,0);
+ const list=r.list(re());assert.equal(list.skills.filter(x=>x.compatible).length,46);
+ const manifest=require('../flow-skill-manifest.json'),modified=structuredClone(manifest);modified.entries[0].anyRoles=[];assert.equal(validateManifest(new Array(46),modified).size,0);
  assert.equal(r.select('Read my Gmail inbox').length,0);
  assert.equal(r.systemNoteDetails('Read my Gmail inbox','',true).entries.length,0);
  assert.ok(r.guidanceDetails('Make a PDF','pdf').entries.some(x=>x.id==='anthropic-pdf'));

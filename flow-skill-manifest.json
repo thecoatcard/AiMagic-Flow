@@ -494,6 +494,312 @@
         "execution",
         "synthesis"
       ]
+    },
+    {
+      "id": "aimagic-prompt-authoring",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "acc3a04bc7b039dad6a755c9c4f50f8748404ab91e51c96b5873211703ce2a49",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-writing-editing",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "600c49adc82314fe137269f43153be2fe6b94f47dc0e71b61918462a75525a26",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-technical-explanation",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "cf94755306f7b2b52c59095bf26ce3e33ee790cb7848a0ea0d3ab7e96921bb80",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-learning-coach",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "a1dd7c47ca7de781de9f13a5c6c045da7c24f956f1ca404237b02efe99587db7",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-code-implementation",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "744b07608b79294afd50490bdd4bc1b92a608275a8a5b3fba0406704dc39b89d",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-debugging",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "bf3fa3f23fd49f933727b058b5eab03bd310a2d829f4aa51365cc220d66d37e4",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-code-review",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "0c575bce5992fccd22e18a3906fa2fadd67f183fa55baa5564e24d03c856a4bb",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-software-qa",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "1695ab8da5f346e807e16cf3a1c0c3d7ccff40bd0faeb3c134c683afcef92a94",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-project-planning",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "f6f2b46906147144505574ac0be00d9908bec881992c6d278b5f08693f915d99",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-task-planning",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "5e516c2fbadf76b800d5739f4617ca147e5137a95c3e557eaa46d6bcfabf44a4",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-data-analysis",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "6b56e848670a5bb50b84058f0e823e926a5cd858539f7cbd4ad0130e9fdcb8b1",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-summarization",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "d1a371af32294fc336f5ed2de23b2635f3ee9a19801d50db90d34977d9800386",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-comparison-analysis",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "a727c5f8d5b1e842969349f8e712357aff5fbf57d016154ff82450da329dffac",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-file-transformation",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "ee2c49efa59f102e79f96c034a3e0016a87820b259659d2da01cedb8b1acfcc1",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-connected-workflows",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "e15a3adbbde3706b0c9f1e735044e135609ecb87ab3f3d12fccdbf2b79cf7773",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-interview-preparation",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "5d8bc1f402073f4ae1f156f362a8ba3dd9ea9ea2ae8a4434037d6ef5a7be4fa7",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-communication",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "e6ad792ab818f211814ccfc65e874903612c802c4a19a5267dd560248cd0a299",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
+    },
+    {
+      "id": "aimagic-output-verification",
+      "revision": "1.0.0",
+      "source": "flow-curated",
+      "digest": "0775c62b466faa7c410c7db1540035b94252c44d159ae3c9073c14c9a16878ff",
+      "anyRoles": [],
+      "modes": [
+        "chat",
+        "voice",
+        "quick"
+      ],
+      "stages": [
+        "planning",
+        "execution",
+        "synthesis"
+      ]
     }
   ]
 }
