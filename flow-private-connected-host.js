@@ -3,6 +3,7 @@ const {createHash}=require('node:crypto');
 const {normalizedIdentity}=require('./flow-owner-session');
 const {createReviewedActionClient}=require('./flow-reviewed-action-client');
 const {safeConnectUrl}=require('./flow-app-connect-attempt');
+const {createProductionConnect,safeSetupUrl,ORIGIN}=require('./flow-production-connect');
 const {STAGING_CAPABILITY_PATH,createStagingCapabilityGate}=require('./flow-connected-staging-policy');
 
 // There is no release-configured callback verifier or independent review
@@ -136,19 +137,24 @@ function createPrivateConnectedHost({session,storage,getAuth,isAppsAvailable=()=
     });
   }
   const stagedLease=()=>{const lease=enabledLease();return stage.eligible(lease)?lease:null;};
+  const production=createProductionConnect({current:isCurrent,enabled:isAppsAvailable,transport,openExternal,effect:(guard,work)=>session.effect(guard,work),now});
+  const productionScope=lease=>lease?.issuer===ORIGIN;
+  const attemptLease=()=>{const lease=enabledLease();return production.eligible(lease)?lease:stagedLease();};
   const connectionAttempts={
-    getScope:()=>{const lease=stagedLease();return lease?{...lease,verified:true,lease}:null;},
-    isCapabilityReady:scope=>stage.current(scope?.lease,'connectionAttempts'),
+    getScope:()=>{const lease=attemptLease();return lease?{...lease,verified:true,lease}:null;},
+    isCapabilityReady:(scope,toolkit)=>productionScope(scope?.lease)?production.ready(scope.lease,toolkit):stage.current(scope?.lease,'connectionAttempts'),
+    validateLaunchUrl:(value,scope)=>productionScope(scope?.lease)?safeSetupUrl(value):safeConnectUrl(value),
     // A small local enum only; the renderer never gets provider secrets or
     // claims that an unavailable verifier means a user has disconnected.
-    unavailableReason:()=>!isAppsAvailable()?'apps_disabled':!stage.pin?'authorization_not_configured':!stagedLease()?'account_unverified':'authorization_unavailable',
-    refreshCapability:()=>stage.refresh(stagedLease(),'connectionAttempts',null,{force:true}),
-    requestForScope:(scope,path,options)=>{if(!isCurrent(scope?.lease)||scope.binding!==bindingFor(scope.lease))throw fail();return boundRequest(path,{...options,ownerLease:scope.lease,noAuthRetry:true},'connectionAttempts');},
+    unavailableReason:toolkit=>productionScope(session.capture())?production.reason(session.capture(),toolkit):!isAppsAvailable()?'apps_disabled':!stage.pin?'authorization_not_configured':!stagedLease()?'account_unverified':'authorization_unavailable',
+    getCapabilities:()=>{const lease=attemptLease();return productionScope(lease)?production.capabilities(lease):null;},
+    refreshCapability:()=>{const lease=attemptLease();return productionScope(lease)?production.refresh(lease):stage.refresh(lease,'connectionAttempts',null,{force:true});},
+    requestForScope:(scope,path,options)=>{if(!isCurrent(scope?.lease)||scope.binding!==bindingFor(scope.lease))throw fail();return productionScope(scope.lease)?production.request(scope.lease,path,options):boundRequest(path,{...options,ownerLease:scope.lease,noAuthRetry:true},'connectionAttempts');},
     journal:{
       read(scope){if(!isCurrent(scope.lease)||scope.binding!==bindingFor(scope.lease))throw fail();return storage.bind(scope.lease,'connect-attempt-journal',rows=>validRows(scope.lease,rows)).get()??[];},
       write(scope,rows){if(!isCurrent(scope.lease)||scope.binding!==bindingFor(scope.lease))throw fail();return storage.bind(scope.lease,'connect-attempt-journal',value=>validRows(scope.lease,value)).put(rows);},
     },
-    openTrustedUrl:(scope,url,canOpen)=>trackedOpen(scope.lease,url,canOpen,'connectionAttempts',value=>{try{return safeConnectUrl(value)===value&&!new URL(value).search;}catch{return false;}}),
+    openTrustedUrl:(scope,url,canOpen,toolkit)=>productionScope(scope.lease)?production.open(scope.lease,url,canOpen,toolkit):trackedOpen(scope.lease,url,canOpen,'connectionAttempts',value=>{try{return safeConnectUrl(value)===value&&!new URL(value).search;}catch{return false;}}),
   };
   const reviewLease=()=>{const lease=stagedLease();return stage.current(lease,'reviewedActions')?lease:null;};
   const client=createReviewedActionClient({request:(path,options)=>boundRequest(path,options,'reviewedActions'),getOwnerLease:reviewLease,isOwnerCurrent:isCurrent,trustedReviewOrigin:stage.pin?.reviewOrigin,

@@ -4,6 +4,7 @@
   "artifactName": "AiMagic-Flow-Setup-${version}-${arch}-Test17.${ext}",
   "publish": null,
   "files": [
+    "!flow-test18-normal-qa.json",
     "!test/**",
     "!release-trust.js",
     "!flow-note-sync.js",

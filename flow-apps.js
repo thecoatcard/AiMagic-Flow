@@ -4,8 +4,55 @@
 // The Composio key stays on the server. Nothing here runs in the renderer.
 
 const FEATURED = ['gmail', 'googlecalendar', 'googledrive', 'slack', 'github', 'notion'];
+const SUPPORTED_CONNECT_TOOLKITS = Object.freeze(['gmail', 'github', 'notion', 'googlesheets', 'googledrive']);
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const {createFlowAppConnectAttempts,safeConnectUrl}=require('./flow-app-connect-attempt');
+
+const DEFAULT_UNSUPPORTED_REASONS = Object.freeze({
+  readOnlyConnect: 'New read-only OAuth connections require the server project-verifier capability to be configured and enabled.',
+  reconnect: 'Reconnecting an existing app is not enabled on this build yet. Verify or keep the existing connection.',
+  disconnect: 'Disconnect requires independently verified connected-action approval.',
+  cloudWrites: 'Connected-app write actions require independently verified approval and are currently disabled.',
+  gmailDraft: 'Creating Gmail drafts requires independently verified approval and is currently disabled.',
+  gmailSend: 'Sending Gmail messages requires independently verified approval and is currently disabled.',
+});
+
+function normalizeCapabilities(raw){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw)||raw.version!==1||raw.readOnlyConnect!==true){
+    return Object.freeze({
+      version:1,
+      readOnlyConnect:false,
+      toolkits:Object.freeze([]),
+      capabilities:Object.freeze({readOnlyConnect:false,reconnect:false,disconnect:false,cloudWrites:false,gmailDraft:false,gmailSend:false}),
+      unsupportedReasons:Object.freeze({...DEFAULT_UNSUPPORTED_REASONS}),
+    });
+  }
+  const toolkits=Object.freeze([...new Set((Array.isArray(raw.toolkits)?raw.toolkits:[]).filter(s=>SUPPORTED_CONNECT_TOOLKITS.includes(s)))]);
+  const caps=Object.freeze({readOnlyConnect:raw.capabilities?.readOnlyConnect!==false,reconnect:false,disconnect:false,cloudWrites:false,gmailDraft:false,gmailSend:false});
+  const reasons=raw.unsupportedReasons&&typeof raw.unsupportedReasons==='object'?raw.unsupportedReasons:{};
+  const pickReason=(k)=>typeof reasons[k]==='string'&&reasons[k].trim()?reasons[k].trim().slice(0,300):DEFAULT_UNSUPPORTED_REASONS[k];
+  return Object.freeze({
+    version:1,
+    readOnlyConnect:toolkits.length>0,
+    toolkits,
+    capabilities:Object.freeze({
+      readOnlyConnect:toolkits.length>0&&caps.readOnlyConnect!==false,
+      reconnect:caps.reconnect===true,
+      disconnect:caps.disconnect===true,
+      cloudWrites:caps.cloudWrites===true,
+      gmailDraft:caps.gmailDraft===true,
+      gmailSend:caps.gmailSend===true,
+    }),
+    unsupportedReasons:Object.freeze({
+      readOnlyConnect:toolkits.length>0?'':pickReason('readOnlyConnect'),
+      reconnect:caps.reconnect===true?'':pickReason('reconnect'),
+      disconnect:caps.disconnect===true?'':pickReason('disconnect'),
+      cloudWrites:caps.cloudWrites===true?'':pickReason('cloudWrites'),
+      gmailDraft:caps.gmailDraft===true?'':pickReason('gmailDraft'),
+      gmailSend:caps.gmailSend===true?'':pickReason('gmailSend'),
+    }),
+  });
+}
 
 const cleanSlug = (value) => {
   const slug = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -38,12 +85,12 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
     return new Set(key ? store.read(key) : []);
   };
 
-  const connectAvailability=()=>{
-    const connectReady=attempts.isReady();
+  const connectAvailability=slug=>{
+    const connectReady=attempts.isReady(slug);
     if(connectReady)return {connectReady,connectBlockReason:null};
     let reason;
-    try{reason=connectionAttempts?.unavailableReason?.();}catch{}
-    return {connectReady:false,connectBlockReason:['apps_disabled','authorization_not_configured','account_unverified','authorization_unavailable'].includes(reason)?reason:'authorization_unavailable'};
+    try{reason=connectionAttempts?.unavailableReason?.(slug);}catch{}
+    return {connectReady:false,connectBlockReason:['apps_disabled','authorization_not_configured','account_unverified','authorization_unavailable','toolkit_unsupported'].includes(reason)?reason:'authorization_unavailable'};
   };
   const shape = (item, disabled) => {
     const slug = cleanSlug(item.slug) || String(item.slug || '');
@@ -62,9 +109,10 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
       disabled: disabled.has(slug),
       // Legacy marker-only deletion is unavailable under independent review.
       disconnectMarker:null,
-      ...connectAvailability(),
+      ...connectAvailability(slug),
       ...(connectionAttempt&&{connectionAttempt}),
       connectionLabel: !noAuth&&connected && typeof item.accountId === 'string' && /^[a-zA-Z0-9_-]{6,128}$/.test(item.accountId) ? item.accountId.slice(-6) : null,
+      ...(!noAuth&&connectionState==='unknown'&&{connectionNote:'Connection could not be uniquely verified. If multiple accounts are connected for this app, contact support before reconnecting.'}),
     };
   };
 
@@ -109,7 +157,7 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
     const age = featuredCache ? now() - featuredCache.at : -1;
     if (featuredCache && !refresh && age >= 0 && age < FEATURED_TTL_MS) {
       const disabled = disabledSet();
-      return featuredCache.items.map((i) => ({ ...i, ...connectAvailability(), disabled: disabled.has(i.slug) }));
+      return featuredCache.items.map((i) => ({ ...i, ...connectAvailability(i.slug), disabled: disabled.has(i.slug) }));
     }
     const key = syncAccount();
     const generation = catalogueEpoch;
@@ -136,7 +184,7 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
     const before=accountEpoch;
     if(typeof connectionAttempts?.refreshCapability==='function')await connectionAttempts.refreshCapability();
     if(owner!==syncAccount()||before!==accountEpoch)throw new Error('The account changed. Refresh apps.');
-    if(!attempts.isReady())throw Object.assign(new Error('Verified connected-app authorization is not available.'),{code:'COMPOSIO_CONNECTION_VERIFIER_REQUIRED'});
+    if(!attempts.isReady(slug))throw Object.assign(new Error('Verified connected-app authorization is not available.'),{code:'COMPOSIO_CONNECTION_VERIFIER_REQUIRED'});
     const generation=accountEpoch;
     invalidateCatalogue();
     try{
@@ -184,6 +232,18 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
     return !!slug && disabledSet().has(slug);
   }
 
+  async function capabilities({ refresh = false } = {}) {
+    const key = syncAccount();
+    if (!key) throw new Error('Sign in to AiMagic to use connected apps.');
+    if (refresh && typeof connectionAttempts?.refreshCapability === 'function') {
+      await connectionAttempts.refreshCapability();
+    }
+    if(key!==syncAccount())throw new Error('The account changed. Refresh apps.');
+    let raw = null;
+    try { raw = connectionAttempts?.getCapabilities?.() ?? null; } catch { raw = null; }
+    return normalizeCapabilities(raw);
+  }
+
   // Sign-out: drop every cached connection. The disable list stays on disk, keyed by account.
   function clear() {
     cacheKey = '';
@@ -194,7 +254,7 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
 
   // One fresh preference read for a batch of synchronous discovery checks.
   // Mutating actions continue to recheck isDisabled before execution.
-  return { page,featured,connect,connectionStatus,connectionAttempt,cancelConnection,resumeConnection,disconnect,setDisabled,isDisabled,disabledSnapshot:disabledSet,clear };
+  return { page,featured,capabilities,connect,connectionStatus,connectionAttempt,cancelConnection,resumeConnection,disconnect,setDisabled,isDisabled,disabledSnapshot:disabledSet,clear };
 }
 
-module.exports = { FEATURED, cleanSlug, safeConnectUrl, createFlowApps };
+module.exports = { FEATURED, SUPPORTED_CONNECT_TOOLKITS, cleanSlug, safeConnectUrl, normalizeCapabilities, createFlowApps };

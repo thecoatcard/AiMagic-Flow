@@ -200,6 +200,12 @@ if (!process.versions.electron) {
     await waitFor(() => document.getElementById('dictation-feedback').hidden);
     assert.ok(calls.includes('dictation:discard-retry'));
     status(failed);
+    await run(() => document.getElementById('settings-nav-button').click());
+    await run(() => document.querySelector('[data-settings-page="app"]').click());
+    await waitFor(() => document.getElementById('quick-ask-shortcut-row')?.checkVisibility());
+    assert.equal(await run(() => document.getElementById('sc-val-quickAsk').textContent), 'Off');
+    assert.equal(await run(() => document.getElementById('sc-rec-quickAsk').textContent), 'Record shortcut');
+    assert.equal(await run(() => document.getElementById('sc-off-quickAsk').hidden), true);
     win.webContents.send('auth:session-changed', { authenticated: false, phase: 'signed-out' });
     await waitFor(() => document.getElementById('railtext').textContent.includes('Sign in'));
     assert.ok(await run(() => document.getElementById('dictation-feedback').hidden));

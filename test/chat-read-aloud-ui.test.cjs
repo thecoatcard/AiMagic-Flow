@@ -29,7 +29,7 @@ if(!process.versions.electron){
     const settings={app:{mode:'hold',hotkey:'F23',micDeviceId:'',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
     let refreshed=false,refreshFailed=false;const appCalls=[],connectCalls=[];
     const catalogue=()=>[
-      {slug:'gmail',name:'Gmail',connected:false,connectionState:'unknown',connectReady:false,connectBlockReason:'authorization_not_configured'},
+      {slug:'gmail',name:'Gmail',connected:false,connectionState:'unknown',connectReady:false,connectBlockReason:'authorization_not_configured',connectionNote:'Connection could not be uniquely verified. If multiple accounts are linked, check connected apps.'},
       {slug:'slack',name:'Slack',connected:false,connectionState:'disconnected',connectReady:false,connectBlockReason:'authorization_not_configured'},
       {slug:'notion',name:'Notion',connected:false,connectionState:refreshed?'disconnected':'unknown',connectReady:true},
       {slug:'googlecalendar',name:'Calendar',connected:true,connectionState:'connected',connectionLabel:'123abc'}
@@ -40,6 +40,7 @@ if(!process.versions.electron){
       'gates:get':()=>({ok:true,gates:{apps:true,liveVoice:true}}),'approval:auto-status':()=>({ok:true,available:true,enabled:false}),
       'dictation:status':()=>({state:'hidden'}),'capture:list-windows':()=>({ok:true,items:[]}),
       'apps:list':(_event,p)=>{assert.equal(p.ownerRevision,1);appCalls.push(p);if(p.refresh===true)refreshed=true;return refreshFailed?{ok:false,error:'Provider status unavailable'}:{ok:true,items:catalogue(),cursor:null};},
+      'apps:capabilities':(_event,p)=>{assert.equal(p.ownerRevision,1);return {ok:true,version:1,readOnlyConnect:false,toolkits:[],capabilities:{readOnlyConnect:false,reconnect:false,disconnect:false,cloudWrites:false,gmailDraft:false,gmailSend:false},unsupportedReasons:{readOnlyConnect:'Enable server verifier to connect apps.',reconnect:'Reconnect is not enabled yet.',disconnect:'Disconnect requires independent review.',cloudWrites:'Write actions require independent review.',gmailDraft:'Gmail drafts require independent review.',gmailSend:'Gmail send requires independent review.'}};},
       'apps:featured':()=>({ok:true,items:[{slug:'gmail',name:'Gmail',connected:true,connectionState:'connected',connectReady:true}]}),
       'apps:connect':(_e,p)=>{assert.equal(p.ownerRevision,1);connectCalls.push(p.slug);return {ok:true,state:'not_run',message:'Synthetic authorized check did not start.'};},
     };
@@ -98,7 +99,10 @@ if(!process.versions.electron){
     await wait("document.getElementById('apps-all').textContent.includes('Gmail')&&document.getElementById('page-apps').checkVisibility()");
     const row=name=>"(()=>[...document.querySelectorAll('#apps-all .flow-app-row')].find(r=>r.querySelector('.flow-app-name').textContent==="+JSON.stringify(name)+"))()";
     const inspect=(name)=>run("(()=>{const r="+row(name)+";return {text:r.textContent,buttons:[...r.querySelectorAll('button')].map(b=>b.textContent),refresh:[...r.querySelectorAll('button')].find(b=>b.textContent==='Refresh status')?.getAttribute('aria-label'),overflow:r.scrollWidth>r.clientWidth+1};})()");
-    let gmail=await inspect('Gmail');assert.ok(gmail.text.includes('Connection unverified')&&gmail.text.includes('New connections are unavailable on this build'));assert.deepEqual(gmail.buttons,['Refresh status']);assert.equal(gmail.refresh,'Refresh Gmail connection status');assert.equal(gmail.overflow,false);
+    let gmail=await inspect('Gmail');assert.ok(gmail.text.includes('Connection unverified')&&gmail.text.includes('New connections are unavailable on this build')&&gmail.text.includes('multiple accounts are linked'));assert.deepEqual(gmail.buttons,['Refresh status']);assert.equal(gmail.refresh,'Refresh Gmail connection status');assert.equal(gmail.overflow,false);
+    await wait("document.getElementById('apps-capabilities')?.checkVisibility()");
+    const capText=await run("document.getElementById('apps-capabilities').textContent");
+    for(const phrase of ['Reconnect is not enabled yet.','Disconnect requires independent review.','Write actions require independent review.','Gmail drafts require independent review.','Gmail send requires independent review.'])assert.ok(capText.includes(phrase),phrase);
     assert.equal(await run("document.getElementById('apps-connected').textContent.includes('Gmail')"),false);
     assert.deepEqual((await inspect('Slack')).buttons,['Refresh status']);assert.deepEqual((await inspect('Notion')).buttons,['Refresh status']);
     const beforeRefresh=appCalls.length;

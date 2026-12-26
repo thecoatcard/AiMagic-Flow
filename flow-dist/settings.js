@@ -192,7 +192,7 @@
         if ((patch.hotkey && patch.hotkey === latest?.app.askHotkey) ||
             (patch.askHotkey && patch.askHotkey === latest?.app.hotkey)) {
             hotkey.value = latest.app.hotkey;
-            toast('Dictation and Ask need different shortcuts. Choose another combination.', 'err');
+            toast('Dictation and Quick Ask need different shortcuts. Choose another combination.', 'err');
             return;
         }
         if (patch.hotkey && keyTestActive) { endKeyTest(); say(keyTestMsg, ''); }
@@ -341,8 +341,12 @@
         $('editselection').setAttribute('aria-checked', String(s.app.editSelection !== false));
         $('usecontext').setAttribute('aria-checked', String(s.app.useWindowContext));
         $('askkey').textContent = s.app.askHotkey || 'Off';
+        if ($('sc-val-quickAsk')) $('sc-val-quickAsk').textContent = s.app.askHotkey || 'Off';
+        if ($('sc-off-quickAsk')) $('sc-off-quickAsk').hidden = !s.app.askHotkey;
         if (!s.app.askHotkey && document.activeElement === $('askoff'))
             $('recask').focus();
+        if (!s.app.askHotkey && document.activeElement === $('sc-off-quickAsk'))
+            $('sc-rec-quickAsk')?.focus();
         $('askoff').style.display = s.app.askHotkey ? '' : 'none';
         $('soundcues').setAttribute('aria-checked', String(s.app.soundCues));
         $('mutewhile').setAttribute('aria-checked', String(s.app.muteWhileDictating));
@@ -482,7 +486,9 @@
     }
     shortcutRecorder($('rechotkey'), 'hotkey');
     shortcutRecorder($('recask'), 'askHotkey');
-    on('askoff', 'click', () => save({ askHotkey: '' }, 'Ask is off'));
+    on('askoff', 'click', () => save({ askHotkey: '' }, 'Quick Ask is off'));
+    if ($('sc-rec-quickAsk')) shortcutRecorder($('sc-rec-quickAsk'), 'askHotkey');
+    if ($('sc-off-quickAsk')) on('sc-off-quickAsk', 'click', () => save({ askHotkey: '' }, 'Quick Ask is off'));
     mic.addEventListener('change', () => {
         say($('recresult'), '');
         say($('mic-check-state'), 'Ready when you are.');

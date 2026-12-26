@@ -487,3 +487,61 @@ test('out-of-range native PDF refuses page repair that substitutes a different v
   assert.deepEqual(saved.sections.map(x=>x.heading),['topic Alpha','topic Beta','topic Gamma']);
   a.clearLongCheckpoints();
 });
+
+test('B04: 10-page Java Streams PDF accepts natural topic headings, gives targeted retry hints without leaking to UI, and splits structural failure after part 1',{skip:process.platform!=='win32'},async()=>{
+  a.clearLongCheckpoints();
+  const prompt='Create a 10-page PDF on Java Streams covering stream creation, intermediate operations, terminal operations, collectors and parallel streams.';
+  const store=a.makeStore({owner:()=>'b04-scope'});
+  const calls=[],stages=[];
+  let part2Failed=false,missingHintSeen=false,saves=0;
+  const result=await a.generateArtifact({
+    format:'pdf',prompt,resumeScope:'b04-scope',currentScope:()=>'b04-scope',skipPageTargetCheck:true,
+    store:{create:async(raw,ext,opts)=>{saves++;return store.create(raw,ext,opts);}},
+    runStage:async(label,fn)=>{stages.push(label);return fn();},
+    stream:async args=>{
+      const task=JSON.parse(args.text.split('\n')[0]);
+      calls.push(task.assignedTopics);
+      // Part 1: natural heading retaining all substantive words passes validation.
+      if(task.currentPart===1){
+        const sections=task.assignedTopics.map(t=>({
+          heading:t==='intermediate operations'?'Working with Intermediate Stream Operations':t,
+          blocks:[{kind:'prose',text:Array.from({length:Math.ceil(task.approximateWordTarget/task.assignedTopics.length/12)},(_,i)=>t+' explanation '+i+' covers clear Java Streams semantics with runnable examples.').join(' ')}]
+        }));
+        return {text:JSON.stringify({filename:'Java-Streams.pdf',title:'Java Streams Guide',sections})};
+      }
+      // Part 2: fail with missing heading on attempt 0 to verify private repair hint,
+      // then fail structurally on full group so bounded split kicks in automatically.
+      if(task.assignedTopics.length===3){
+        if(!part2Failed){
+          part2Failed=true;
+          return {text:JSON.stringify({filename:'Java-Streams.pdf',title:'Java Streams Guide',sections:[{heading:task.assignedTopics[0],blocks:[{kind:'prose',text:Array.from({length:120},(_,i)=>'streams example '+i).join(' ')}]}]})};
+        }
+        assert.match(args.systemInstruction,/Missing section heading\(s\) for:/);
+        missingHintSeen=true;
+        // Return invalid table shape on the oversized full part 2 to trigger automatic split.
+        return {text:JSON.stringify({filename:'Java-Streams.pdf',title:'Java Streams Guide',sections:[{heading:task.assignedTopics[0],blocks:[{kind:'table',headers:['A','B'],rows:[['only-one']]}]}]})};
+      }
+      // Split subparts succeed cleanly.
+      const sections=task.assignedTopics.map(t=>({
+        heading:t,
+        blocks:[{kind:'prose',text:Array.from({length:Math.ceil(task.approximateWordTarget/task.assignedTopics.length/12)},(_,i)=>t+' example '+i+' shows clear Java Streams pipelines and collectors in practice.').join(' ')}]
+      }));
+      return {text:JSON.stringify({filename:'Java-Streams.pdf',title:'Java Streams Guide',sections})};
+    }
+  });
+  assert.equal(missingHintSeen,true,'retry instruction should include missing topic hint for model');
+  assert.equal(saves,1,'must publish exactly one complete PDF');
+  assert.ok(stages.some(s=>s.includes('Recover document part 2 in two smaller groups')),'must split failing part 2 after retaining part 1');
+  assert.equal(result.card.format,'pdf');
+  const file=await store.read(result.card.id);
+  assert.equal(file.bytes.subarray(0,5).toString(),'%PDF-');
+  assert.equal(file.card.name,'Document-Java Streams Guide.pdf');
+  a.clearLongCheckpoints();
+});
+
+test('B04: artifactExportError remains static and never leaks private repairHint',()=>{
+  const err=Object.assign(Error('private model details'),{code:'FLOW_ARTIFACT_PLAN_INVALID',documentReason:'heading',repairHint:'SECRET-INTERNAL-TOPIC'});
+  const msg=a.artifactExportError(err);
+  assert.match(msg,/required topic heading missing/);
+  assert.doesNotMatch(msg,/SECRET-INTERNAL-TOPIC/);
+});

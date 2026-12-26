@@ -1143,6 +1143,12 @@ function formatGatewayError(err) {
   if (code === 'COMPOSIO_LIMIT') return 'The connected-app usage limit was reached. Try again when the plan resets.';
   if (code === 'COMPOSIO_ACCOUNT_SCOPE_MISMATCH') return 'Connected-app ownership could not be verified. Contact support; do not reconnect until resolved.';
   if (code === 'COMPOSIO_CONNECTION_REQUIRED') return 'Connect your own account for this app in Settings, Apps before trying again.';
+  if (code === 'COMPOSIO_CONNECT_UPGRADE_REQUIRED') return 'Legacy app connection is disabled. Refresh Settings, Apps and use verified authorization.';
+  if (code === 'COMPOSIO_CONNECTION_VERIFIER_REQUIRED') return 'Verified connected-app authorization is not enabled on this server build. Contact support to enable it.';
+  if (code === 'COMPOSIO_RECONNECT_NOT_ENABLED') return 'Reconnecting an existing app is not enabled on this build yet. Refresh to verify the existing connection.';
+  if (code === 'COMPOSIO_CONNECTION_UNCONFIRMED') return `Connection status could not be confirmed. Refresh apps or contact support before reconnecting.${claimRef}`;
+  if (code === 'COMPOSIO_APPROVAL_PROTOCOL_REQUIRED') return 'Connected-app writes and disconnects require independently verified approval, which is not enabled on this build.';
+  if (code === 'ACTION_SECURITY_UNAVAILABLE') return 'Reviewed connected-app actions are currently unavailable on this server build.';
   if (code === 'UNAUTHORIZED' || status === 401) {
     return 'Session expired or unauthorized. Please sign in again.';
   }
@@ -2472,6 +2478,7 @@ app.whenReady().then(() => {
     : {ok:false,error:'Verified account changed or unavailable. Refresh apps.'};
   ipcMain.handle('apps:featured', (e,p)=>scopedAppsCall(e,p?.ownerRevision,async()=>({items:await flowApps.featured({refresh:!!p?.refresh})})));
   ipcMain.handle('apps:list', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.page({search:p?.search,cursor:p?.cursor,refresh:p?.refresh===true})));
+  ipcMain.handle('apps:capabilities', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.capabilities({refresh:p?.refresh===true})));
   ipcMain.handle('apps:connect', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.connect(p?.slug)));
   ipcMain.handle('apps:connection-status', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.connectionStatus(p?.handle)));
   ipcMain.handle('apps:connection-cancel', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.cancelConnection(p?.handle)));

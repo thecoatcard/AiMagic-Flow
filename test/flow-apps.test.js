@@ -240,3 +240,48 @@ test('explicit catalogue refresh abandons coalesced older reads and obtains a fr
   waiting[0]({items:[{slug:'gmail',connected:false,connectionState:'unknown'}]});
   await assert.rejects(old,/catalogue changed/i);
 });
+
+test('unknown non-noAuth items include a clear multi-account verification note without marking connected',async()=>{
+  const {apps}=setup({request:async()=>({items:[
+    {slug:'gmail',name:'Gmail',connected:false,connectionState:'unknown'},
+    {slug:'calendar',name:'Calendar',connected:false,connectionState:'no-auth',isNoAuth:true},
+    {slug:'github',name:'GitHub',connected:true,connectionState:'connected',accountId:'ca_fixture_999999'},
+  ]})});
+  const items=(await apps.page()).items;
+  const gmail=items.find(i=>i.slug==='gmail');
+  const calendar=items.find(i=>i.slug==='calendar');
+  const github=items.find(i=>i.slug==='github');
+  assert.equal(gmail.connected,false);
+  assert.equal(gmail.connectionState,'unknown');
+  assert.match(gmail.connectionNote,/multiple accounts|uniquely verified/i);
+  assert.equal(calendar.connectionNote,undefined);
+  assert.equal(github.connected,true);
+  assert.equal(github.connectionLabel,'999999');
+  assert.equal(github.connectionNote,undefined);
+});
+
+test('capabilities exposes fail-closed flags and actionable unsupportedReasons for restricted actions',async()=>{
+  const {apps}=setup();
+  const fallback=await apps.capabilities();
+  assert.equal(fallback.version,1);
+  assert.equal(fallback.readOnlyConnect,false);
+  assert.deepEqual(fallback.toolkits,[]);
+  for(const k of ['reconnect','disconnect','cloudWrites','gmailDraft','gmailSend']){
+    assert.equal(fallback.capabilities[k],false);
+    assert.ok(fallback.unsupportedReasons[k].length>10);
+  }
+  const {apps:withCaps}=setup({connectionAttempts:{
+    getCapabilities:()=>({
+      version:1,
+      readOnlyConnect:true,
+      toolkits:['gmail','github','notion','googlesheets','googledrive'],
+      capabilities:{readOnlyConnect:true,reconnect:false,disconnect:false,cloudWrites:false,gmailDraft:false,gmailSend:false},
+      unsupportedReasons:{reconnect:'Reconnect disabled on QA build.',disconnect:'Disconnect requires approval.',cloudWrites:'Writes disabled.',gmailDraft:'Draft disabled.',gmailSend:'Send disabled.'},
+    }),
+  }});
+  const caps=await withCaps.capabilities();
+  assert.equal(caps.readOnlyConnect,true);
+  assert.equal(caps.toolkits.length,5);
+  assert.equal(caps.unsupportedReasons.reconnect,'Reconnect disabled on QA build.');
+  assert.equal(caps.unsupportedReasons.readOnlyConnect,'');
+});

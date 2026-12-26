@@ -3541,7 +3541,7 @@ async function giftReferral() {
 
 // ── Apps (Composio connections) ──────────────────────────────────────────────
 
-const appsState = { search: '', cursor: null, all: [], featured: [], seq: 0, pollTimer: 0, pollUntil: 0, pollHandle: null };
+const appsState = { search: '', cursor: null, all: [], featured: [], capabilities: null, seq: 0, pollTimer: 0, pollUntil: 0, pollHandle: null };
 const attemptActive=new Set(['preparing','awaiting_authorization','verifying']);
 const attemptRetryable=new Set(['not_run','closed_verified']);
 
@@ -3552,7 +3552,8 @@ function appAuthorizationNote(item){
     apps_disabled:'Turn on connected apps above to use authorization, then refresh.',
     authorization_not_configured:'New connections are unavailable on this build. Refresh to check your existing connection.',
     account_unverified:'AiMagic could not verify the signed-in account for authorization. Verify your sign-in, then refresh.',
-    authorization_unavailable:'Verified authorization is unavailable. Refresh to check the status.'
+    authorization_unavailable:'Verified authorization is unavailable. Refresh to check the status.',
+    toolkit_unsupported:'New verified connections for this app are not supported yet.'
   }[item.connectBlockReason]||'Verified authorization is unavailable. Refresh to check the status.';
 }
 function appRow(item) {
@@ -3595,7 +3596,7 @@ function appRow(item) {
   if (item.noAuth || connected) {
     add(item.disabled ? 'Turn on in Flow' : 'Turn off in Flow', () => toggleApp(item));
     if(connected&&!item.noAuth){
-      const note=document.createElement('small');note.textContent='Disconnect requires independent review.';actions.appendChild(note);
+      const note=document.createElement('small');note.textContent=appsState.capabilities?.unsupportedReasons?.disconnect||'Disconnect requires independent review.';actions.appendChild(note);
     }
   }
   if(!item.noAuth && item.connectReady===true){
@@ -3615,6 +3616,12 @@ function appRow(item) {
       const note=document.createElement('small');
       note.className='flow-app-action-note';note.textContent=appAuthorizationNote(item);
       name.appendChild(note);
+    }
+    if(typeof item.connectionNote==='string'&&item.connectionNote.trim()){
+      const cNote=document.createElement('small');
+      cNote.className='flow-app-action-note flow-app-connection-note';
+      cNote.textContent=item.connectionNote.trim();
+      name.appendChild(cNote);
     }
   }
   row.appendChild(actions);
@@ -3639,6 +3646,59 @@ function renderApps() {
   $('apps-more').hidden = !appsState.cursor;
 }
 
+const APP_CAPABILITY_LABELS = [
+  ['reconnect', 'Reconnect'],
+  ['disconnect', 'Disconnect'],
+  ['cloudWrites', 'Write actions'],
+  ['gmailDraft', 'Gmail drafts'],
+  ['gmailSend', 'Gmail send'],
+];
+function renderAppCapabilities(data) {
+  let box = $('apps-capabilities');
+  const page = $('page-apps');
+  const anchor = $('apps-connected-title')?.parentElement;
+  if (!box && page && anchor) {
+    box = document.createElement('section');
+    box.id = 'apps-capabilities';
+    box.className = 'flow-app-action-note';
+    box.setAttribute('aria-label', 'App action availability');
+    box.style.margin = '8px 0 12px';
+    box.hidden = true;
+    page.insertBefore(box, anchor);
+  }
+  if (!box) return;
+  box.replaceChildren();
+  const caps = data?.capabilities && typeof data.capabilities === 'object' ? data.capabilities : null;
+  const reasons = data?.unsupportedReasons && typeof data.unsupportedReasons === 'object' ? data.unsupportedReasons : null;
+  if (!caps || !reasons) { box.hidden = true; return; }
+  const items = [];
+  if (caps.readOnlyConnect === false && typeof reasons.readOnlyConnect === 'string' && reasons.readOnlyConnect.trim()) {
+    items.push(['New connections', reasons.readOnlyConnect.trim()]);
+  }
+  for (const [key, label] of APP_CAPABILITY_LABELS) {
+    if (caps[key] === false && typeof reasons[key] === 'string' && reasons[key].trim()) {
+      items.push([label, reasons[key].trim()]);
+    }
+  }
+  if (!items.length) { box.hidden = true; return; }
+  const heading = document.createElement('strong');
+  heading.textContent = 'Unavailable actions on this build';
+  box.appendChild(heading);
+  const list = document.createElement('ul');
+  list.style.margin = '4px 0 0';
+  list.style.paddingInlineStart = '18px';
+  for (const [label, reason] of items) {
+    const li = document.createElement('li');
+    const b = document.createElement('span');
+    b.style.fontWeight = '600';
+    b.textContent = label + ': ';
+    li.append(b, document.createTextNode(reason));
+    list.appendChild(li);
+  }
+  box.appendChild(list);
+  box.hidden = false;
+}
+
 async function loadApps({ more = false, refresh = false } = {}) {
   const seq = ++appsState.seq;
   void syncAppsGate();
@@ -3646,6 +3706,15 @@ async function loadApps({ more = false, refresh = false } = {}) {
   // Confirm the catalog is available before optional featured lookups.
   const list = await window.api.appsList({ search: appsState.search, cursor: more ? appsState.cursor : '', refresh:refresh&&!more, ownerRevision:acctSession?.privateStorageRevision }).catch(() => null);
   if (seq !== appsState.seq) return;
+  if (!more && typeof window.api.appsCapabilities === 'function') {
+    const current=accountActionScope();
+    // Catalogue retrieval already refreshed capability. Read the matching
+    // native receipt rather than racing a second pre-catalogue cache lookup.
+    const capRes=await window.api.appsCapabilities(acctSession?.privateStorageRevision,false).catch(()=>null);
+    if(seq!==appsState.seq||!current())return;
+    appsState.capabilities=capRes?.ok?capRes:null;
+    renderAppCapabilities(appsState.capabilities);
+  }
   if (!list?.ok) {
     if(refresh){
       const unconfirmed=items=>items.map(i=>i.noAuth?i:{...i,connected:false,connectionState:'unknown',connectReady:false,connectionLabel:null});
@@ -3690,7 +3759,11 @@ async function showAttempt(result,slug){
   if(['verified_active','already_connected','closed_verified','not_run'].includes(result.state)){
     stopAttemptWatch(result.handle);
     const current=accountActionScope();await loadApps({refresh:true});
-    if(current()&&typeof result.message==='string')helpSay('apps-msg',result.message);
+    if(current()&&typeof result.message==='string'){
+      const row=[...appsState.all,...appsState.featured].find(item=>slug?item.slug===slug:item.connectionAttempt?.handle===result.handle);
+      if(result.state==='verified_active'&&(!row||!verifiedAppConnection(row)))helpSay('apps-msg','Authorization completed, but the current connection could not be verified. Refresh status.',true);
+      else helpSay('apps-msg',result.message);
+    }
   }
   return attemptActive.has(result.state)&&typeof result.handle==='string';
 }
@@ -3768,7 +3841,8 @@ window.api.onSessionChanged(() => {
   clearTimeout(appsSearchTimer);
   appsSearchTimer = 0;
   stopAttemptWatch();
-  Object.assign(appsState, { search: '', cursor: null, all: [], featured: [], seq: appsState.seq + 1 });
+  Object.assign(appsState, { search: '', cursor: null, all: [], featured: [], capabilities: null, seq: appsState.seq + 1 });
+  renderAppCapabilities(null);
   $('apps-search').value = '';
   const count = $('apps-connected-count'); if (count) count.textContent = '';
   const shortcut = $('composer-apps'); if (shortcut) { delete shortcut.dataset.enabled; shortcut.title = 'Open connected app settings'; shortcut.setAttribute('aria-label', shortcut.title); }

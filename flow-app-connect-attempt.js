@@ -85,7 +85,7 @@ function viewRecord(record,now){
  * trusted native external-browser opener. No renderer/model supplies a URL,
  * provider attempt ID, owner, installation, token or callback nonce.
  */
-function createFlowAppConnectAttempts({getScope,requestForScope,journal,openTrustedUrl,isCapabilityReady,now=Date.now}={}){
+function createFlowAppConnectAttempts({getScope,requestForScope,journal,openTrustedUrl,isCapabilityReady,validateLaunchUrl=safeConnectUrl,now=Date.now}={}){
   let generation=0;
   const pending=new Map(),polling=new Map();
   const configured=typeof getScope==='function'&&typeof requestForScope==='function'&&
@@ -132,7 +132,7 @@ function createFlowAppConnectAttempts({getScope,requestForScope,journal,openTrus
   }
   function connect(toolkit){
     const scope=capture(),gen=generation;
-    if(!scope||typeof isCapabilityReady==='function'&&isCapabilityReady(scope)!==true)return Promise.resolve(publicResult('unavailable'));
+    if(!scope||typeof isCapabilityReady==='function'&&isCapabilityReady(scope,toolkit)!==true)return Promise.resolve(publicResult('unavailable'));
     if(!TOOLKIT.test(toolkit??''))return Promise.resolve(publicResult('not_found'));
     const key=JSON.stringify([scope.binding,scope.epoch,toolkit,gen]);
     if(pending.has(key))return pending.get(key);
@@ -179,7 +179,7 @@ function createFlowAppConnectAttempts({getScope,requestForScope,journal,openTrus
         if(result.redirectUrl!==undefined)return viewRecord(patch(scope,gen,local.handle,{...receipt,state:'unknown'}),now);
         return viewRecord(patch(scope,gen,local.handle,{...receipt,state}),now);
       }
-      const url=safeConnectUrl(result.redirectUrl),expires=Date.parse(result.expiresAt);
+      const url=validateLaunchUrl(result.redirectUrl,scope),expires=Date.parse(result.expiresAt);
       if(!url||expires<=now()||expires>now()+630000)return viewRecord(patch(scope,gen,local.handle,{...receipt,state:'unknown'}),now);
       const saved=patch(scope,gen,local.handle,{...receipt,state:'callback_ready'});
       // Persist the exact provider attempt before the only native URL launch.
@@ -192,7 +192,7 @@ function createFlowAppConnectAttempts({getScope,requestForScope,journal,openTrus
         try{const row=find(scope,gen,local.handle);return !!row&&row.state==='callback_ready'&&!row.paused&&
           row.attemptId===saved.attemptId&&Date.parse(row.expiresAt)>now();}catch{return false;}
       };
-      try{if(canOpen())opened=await openTrustedUrl(scope,url,canOpen)===true;}catch{}
+      try{if(canOpen())opened=await openTrustedUrl(scope,url,canOpen,toolkit)===true;}catch{}
       if(!currentScope(scope,gen))return publicResult('account_changed');
       if(!opened)return viewRecord(patch(scope,gen,local.handle,{state:'unknown'}),now);
       return viewRecord(find(scope,gen,local.handle),now);
@@ -249,7 +249,7 @@ function createFlowAppConnectAttempts({getScope,requestForScope,journal,openTrus
     return status(handle);
   }
   function clear(){generation++;pending.clear();polling.clear();} // durable records survive sign-out/restart
-  return Object.freeze({connect,status,cancel,resume,current,clear,isReady:()=>{const scope=capture();return !!scope&&(typeof isCapabilityReady!=='function'||isCapabilityReady(scope)===true);}});
+  return Object.freeze({connect,status,cancel,resume,current,clear,isReady:toolkit=>{const scope=capture();return !!scope&&(typeof isCapabilityReady!=='function'||isCapabilityReady(scope,toolkit)===true);}});
 }
 
 module.exports={createFlowAppConnectAttempts,safeConnectUrl};

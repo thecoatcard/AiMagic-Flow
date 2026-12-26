@@ -1408,10 +1408,10 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
   const customPalette=format==='pptx'?(forcedPalette===undefined?explicitPptxPalette(prompt):forcedPalette):null;
   const instruction=artifactInstruction(format,guidance)+(slideRange&&slideRange.kind!=='exact'?'\n\nMANDATORY DECK LENGTH: Use '+slideRange.min+' to '+slideRange.max+' slides, target '+slideRange.target+'.':'')+(req?.length?.unit==='page'?'\n\nDOCUMENT LENGTH: Target '+req.length.min+' to '+req.length.max+' pages, with substantive content and no filler.':'')+(chosen?'\n\nREQUIRED THEME: '+chosen+'. Apply this one theme to the entire artifact.':'')+(requestedCount!==null?'\n\nMANDATORY DECK LENGTH: Exactly '+requestedCount+' slides total, including title or closing slides if used. Preserve the requested topics by concise layouts and notes; never pad with empty, repeated or invented slides.':'')+workbookCountInstruction(sheetCount);
   const extra='\n\nFORMAT CHECK: '+(format==='pdf'?'Use ordered blocks; code samples must use kind:code, language and text. Put the final content block exactly where requested. ':format==='docx'?'Code samples belong inside paragraphs as JSON strings with escaped newlines and quotes. ':'')+'Table rows must match header width. Do not include extra fields. Close every array and object.';
-  let replacement=null,previousUsage=null,planReason='',docReason='',lastReasonCode='';
+  let replacement=null,previousUsage=null,planReason='',docReason='',repairHint='',lastReasonCode='';
   for(let attempt=0;attempt<2;attempt++){
     if(signal?.aborted)return null;
-    const retryNote=attempt?'\n\nRECOVERY: '+(format==='pptx'?'The previous deck failed '+(planReason||'completion')+' validation. Use a simpler valid presentation: prefer compact title/body/bullets; preserve topic coverage, add a visual only when its exact fields and size fit. Never include extra keys or arbitrary SVG/HTML. ':docReason?'Validation issue: '+docReason+'. ':'')+'The previous response was interrupted or was not a valid complete plan. Regenerate the requested document from scratch using the exact schema. Return one complete JSON object only; do not append to the previous response. Avoid malformed code strings, keep sections focused, and preserve every requested topic. If the full requested depth cannot fit, explicitly label the scope.':'';
+    const retryNote=attempt?'\n\nRECOVERY: '+(format==='pptx'?'The previous deck failed '+(planReason||'completion')+' validation. Use a simpler valid presentation: prefer compact title/body/bullets; preserve topic coverage, add a visual only when its exact fields and size fit. Never include extra keys or arbitrary SVG/HTML. ':docReason?'Validation issue: '+docReason+'. '+(repairHint?repairHint+' ':''):'')+'The previous response was interrupted or was not a valid complete plan. Regenerate the requested document from scratch using the exact schema. Return one complete JSON object only; do not append to the previous response. Avoid malformed code strings, keep sections focused, and preserve every requested topic. If the full requested depth cannot fit, explicitly label the scope.':'';
     const {CHAT_LIMITS}=require('./gateway-client');
     const systemInstruction=replacement
       ?artifactInstruction(format,guidance)+extra+'\nReturn a complete PPTX plan with exactly '+replacement.indices.length+' replacement slide'+(replacement.indices.length===1?'':'s')+'. Use theme '+replacement.deck.theme+'.'
@@ -1469,7 +1469,7 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
         replacement=isolatedSlideFailures(raw,forcedSlideCount,prompt);
       }
       if(protectedOriginal||attempt!==0||!replacement&&splitEarly&&(format==='pptx'||['truncated','size','maxWords'].includes(e.documentReason)))throw e;
-      lastReasonCode=e.documentReason;docReason=documentReason(e);planReason=e.planReason||(e.documentReason==='truncated'?'truncated output':docReason)||planReason;previousUsage=out.usage;continue;
+      lastReasonCode=e.documentReason;docReason=documentReason(e);repairHint=typeof e.repairHint==='string'?e.repairHint:'';planReason=e.planReason||(e.documentReason==='truncated'?'truncated output':docReason)||planReason;previousUsage=out.usage;continue;
     }
     if(signal?.aborted)return null;
     const pages=format==='pdf'&&req?.length?[req.length.min,req.length.max]:null;
@@ -1678,10 +1678,28 @@ function validPdfPageRepair(original,revised,{tooShort}={}){
 function validateLongPart(plan,part,minWords,maxWords){
   const headings=plan.sections.map(section=>normTopic(section.heading));
   // Required topics must be identifiable as headings, preserving the requested
-  // full coverage rather than relying on a vague mention in a giant outline.
-  if(part.topics.some(topic=>!headings.some(heading=>(' '+heading+' ').includes(' '+normTopic(topic)+' '))))bad('heading');
+  // full coverage while allowing natural phrasing that retains every
+  // substantive word of the assigned topic.
+  const missing=part.topics.filter(topic=>!headings.some(heading=>groupHeadingCovered(normTopic(topic),heading)));
+  if(missing.length){
+    const err=artifactError('FLOW_ARTIFACT_PLAN_INVALID','The document plan was invalid or exceeded safe file limits. Request a smaller or simpler file.');
+    err.documentReason='heading';
+    err.repairHint='Missing section heading(s) for: '+missing.join(', ')+'. Include a distinct section heading using those exact topic words.';
+    throw err;
+  }
   const words=sectionWordCount(plan.sections);
-  if(words<minWords)bad('minWords');if(words>maxWords)bad('maxWords');
+  if(words<minWords){
+    const err=artifactError('FLOW_ARTIFACT_PLAN_INVALID','The document plan was invalid or exceeded safe file limits. Request a smaller or simpler file.');
+    err.documentReason='minWords';
+    err.repairHint='Word count was '+words+'; write at least '+minWords+' substantive words with deeper explanations and worked examples.';
+    throw err;
+  }
+  if(words>maxWords){
+    const err=artifactError('FLOW_ARTIFACT_PLAN_INVALID','The document plan was invalid or exceeded safe file limits. Request a smaller or simpler file.');
+    err.documentReason='maxWords';
+    err.repairHint='Word count was '+words+'; keep it at or below '+maxWords+' words by tightening repetition while preserving every topic and code example.';
+    throw err;
+  }
 }
 // The generic runner executes the actual document/deck group graph. Existing
 // format-specific validation, recovery envelopes and immutable scope checks
@@ -1793,7 +1811,7 @@ function validateDocumentCheckpoint(value,spec,format){
     if(value.completed){
       const validated=parsePlan(JSON.stringify({filename:'Checkpoint.'+format,title:'Checkpoint',...(value.theme&&{theme:value.theme}),sections}),format);
       const headings=validated.sections.map(sec=>normTopic(sec.heading));
-      if(checked.parts.flatMap(p=>p.topics).some(t=>!pendingTopics.has(t)&&!headings.some(h=>(' '+h+' ').includes(' '+normTopic(t)+' '))))return false;
+      if(checked.parts.flatMap(p=>p.topics).some(t=>!pendingTopics.has(t)&&!headings.some(h=>groupHeadingCovered(normTopic(t),h))))return false;
     }else if(sections.length)return false;
     if(value.wave?.length&&value.paused)return false;
     const target=Math.ceil(spec.targetWords/spec.parts),min=Math.max(150,Math.floor(spec.minWords/spec.parts)),max=Math.ceil(target*(format==='pdf'?1.30:1.45));
@@ -1951,7 +1969,7 @@ async function generateLongArtifact(options,spec){
       const safe=['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED'].includes(error?.code);
       // A complete but malformed response or known truncation may be split
       // after the in-place retry, even after earlier parts were checkpointed.
-      const invalidOutput=error.code==='FLOW_ARTIFACT_PLAN_INVALID'&&['json','truncated'].includes(error.documentReason);
+      const invalidOutput=error.code==='FLOW_ARTIFACT_PLAN_INVALID'&&['json','truncated','size','schema','sections','blocks','prose','bullet','table','diagram','code','maxWords'].includes(error.documentReason);
       if(safe&&(completed===0||invalidOutput)&&canSplit()&&(!options.currentScope||options.currentScope()===options.resumeScope)){
         usageKnown=false;
         return {split:true};
