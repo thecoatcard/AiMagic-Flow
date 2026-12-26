@@ -23,3 +23,39 @@
   border: 1px solid var(--flow-ui-border); background: var(--flow-ui-raised); color: var(--flow-ui-secondary);
   font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* Saved-document continuation uses the same control for Resume and Retry. */
+.flow-artifact-retry {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: fit-content; max-width: 100%; min-height: 36px; box-sizing: border-box;
+  margin: 10px 0 0; padding: 8px 14px; border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--flow-ui-accent) 60%, var(--flow-ui-border));
+  background: var(--flow-ui-selection); color: var(--flow-ui-text);
+  font: inherit; font-size: 13px; font-weight: 600; line-height: 1.35;
+  text-align: center; white-space: normal; overflow-wrap: anywhere;
+  box-shadow: var(--shadow-xs); cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+.flow-artifact-retry:hover:not(:disabled) {
+  border-color: var(--flow-ui-accent);
+  background: color-mix(in srgb, var(--flow-ui-selection) 78%, var(--flow-ui-accent));
+}
+.flow-artifact-retry:active:not(:disabled) {
+  background: color-mix(in srgb, var(--flow-ui-selection) 63%, var(--flow-ui-accent));
+  box-shadow: none;
+}
+.flow-artifact-retry:focus-visible {
+  outline: 2px solid var(--flow-ui-accent); outline-offset: 3px;
+}
+.flow-artifact-retry:disabled {
+  border-color: var(--flow-ui-border); background: var(--flow-ui-raised);
+  color: var(--flow-ui-secondary); box-shadow: none; cursor: wait; opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-artifact-retry { transition: none; }
+}
+@media (forced-colors: active) {
+  .flow-artifact-retry { border-color: ButtonText; }
+  .flow-artifact-retry:focus-visible { outline-color: Highlight; }
+  .flow-artifact-retry:disabled { border-color: GrayText; color: GrayText; }
+}
