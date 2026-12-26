@@ -2,9 +2,11 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const a=require('../chat-artifacts');
 const {streamFlowChat}=require('../gateway-client');
-const prompt='Create a downloadable PDF of detailed Java study notes, covering core Java, OOP, collections, exception handling, generics, multithreading, streams and JVM internals. Use clear headings, beginner-friendly explanations, practical code examples, comparison tables and interview questions. Apply the PDF skill to create a professional, well-formatted document';
+// The single-plan recovery contract is independent of automatic grouped planning.
+// Broad, count-free and exact long-request coverage lives in the grouped planner suite.
+const prompt='Create a short downloadable PDF about core Java with a practical code example, comparison table and one interview question.';
 const plan=JSON.stringify({filename:'Java-study.pdf',title:'Java Notes',sections:[{heading:'Core Java',paragraphs:['public class Main {\n    public static void main(String[] args) { System.out.println("Hello"); }\n}', 'Use generics with List<String> and stream operations.'],tables:[{headers:['Concept','Use'],rows:[['ArrayList','Indexed access'],['HashMap','Key-value pairs']]}]},{heading:'Interview questions',bullets:['What is polymorphism?']}]});
-test('reported Java PDF planner recovers exactly once from a malformed completed plan',async()=>{
+test('single-plan Java PDF planner recovers exactly once from a malformed completed plan',async()=>{
  const calls=[];
  const store=a.makeStore({owner:()=> 'fixture'});
  const result=await a.generateArtifact({format:'pdf',prompt,store,stream:async params=>{calls.push(params);assert.deepEqual(params.tools,[]);assert.equal(params.continuationRetry,true);return calls.length===1?{text:'{"filename":"Java.pdf","sections":[{"heading":"Core Java","code":"public class Main"}]}',usage:{input_tokens:100,output_tokens:30}}:{text:plan,usage:{input_tokens:125,output_tokens:200}}}});
