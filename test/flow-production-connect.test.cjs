@@ -41,6 +41,7 @@ test('production unavailable or unsupported capability cannot dispatch; invalid 
  const h=fixture(t);h.setCap(false);assert.equal((await h.apps.page()).items[0].connectReady,false);
  await assert.rejects(()=>h.apps.connect('gmail'),/authorization is not available/i);assert.ok(!h.calls.some(x=>x.path===BASE+'/start'));
  h.setCap(true);h.setAdvertised(['gmail','slack']);assert.equal((await h.apps.page({refresh:true})).items[0].connectReady,false);
+ h.setAdvertised(['gmail','outlook']);assert.equal((await h.apps.page({refresh:true})).items[0].connectReady,false);
  h.setAdvertised(['gmail']);h.setUrl('https://connect.composio.dev/link/provider');
  const r=await h.apps.connect('gmail');assert.equal(r.state,'unknown');assert.deepEqual(h.opened,[]);
  for(const bad of [SETUP+'?x=1',SETUP+'#x',SETUP.replace('https:','http:'),SETUP.replace('aimagicbackend.onrender.com','evil.example.invalid'),SETUP.replace('/setup/','/setup/%2f'),SETUP+'x',SETUP.replace('onrender.com','onrender.com:443')])assert.equal(safeSetupUrl(bad),'');
@@ -52,12 +53,12 @@ test('owner switch during production start cannot open browser or replay protect
  h.switchOwner();release();await assert.rejects(p,/account changed/i);assert.deepEqual(h.opened,[]);assert.equal(h.calls.filter(x=>x.path===BASE+'/start').length,1);
 });
 
-test('extended capabilities payload with capabilities and unsupportedReasons enables the five reviewed read toolkits',async t=>{
+test('extended capabilities payload with capabilities and unsupportedReasons enables the six reviewed read toolkits only when advertised',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'flow-prod-ext-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const identity={issuer:ORIGIN,accountId:A,installationId:'install_ext'};
  const session=createOwnerSession({identity:()=>identity});session.sync();
  const storage=createOwnerStore({root,session,crypto:{isEncryptionAvailable:()=>true,encryptString:v=>Buffer.from(v).reverse(),decryptString:v=>Buffer.from(v).reverse().toString()}});
- const toolkits=['gmail','github','notion','googlesheets','googledrive'];
+ const toolkits=['gmail','github','notion','googlesheets','googledrive','googlecalendar'];
  const host=createPrivateConnectedHost({session,storage,getAuth:()=>({gatewayUrl:identity.issuer,user:{accountId:identity.accountId},installationId:identity.installationId,accessToken:'synthetic-native'}),isAppsAvailable:()=>true,
   sendApi:async args=>{
    if(args.path===BASE+'/capabilities')return {version:1,readOnlyConnect:true,toolkits,capabilities:{readOnlyConnect:true,reconnect:false,disconnect:false,cloudWrites:false,gmailDraft:false,gmailSend:false},unsupportedReasons:{reconnect:'Reconnect disabled.',disconnect:'Disconnect requires approval.',cloudWrites:'Writes disabled.',gmailDraft:'Draft disabled.',gmailSend:'Send disabled.'}};
@@ -66,7 +67,7 @@ test('extended capabilities payload with capabilities and unsupportedReasons ena
   },openExternal:async()=>{},fetchImpl:async()=>({ok:true})});
  const apps=createFlowApps({request:host.request,getAccountKey:host.accountKey,store:{read:()=>[],write(){}},connectionAttempts:host.connectionAttempts});
  const {items}=await apps.page();
- assert.equal(items.length,5);
+ assert.equal(items.length,6);
  assert.ok(items.every(i=>i.connectReady===true),JSON.stringify(items));
  const caps=await apps.capabilities();
  assert.equal(caps.readOnlyConnect,true);

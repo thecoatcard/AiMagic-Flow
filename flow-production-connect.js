@@ -1,7 +1,7 @@
 'use strict';
 const ORIGIN='https://aimagicbackend.onrender.com';
 const BASE='/v3/composio/project-verifier';
-const SUPPORTED=new Set(['gmail','github','notion','googlesheets','googledrive']);
+const SUPPORTED=new Set(['gmail','github','notion','googlesheets','googledrive','googlecalendar']);
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const exact=(value,keys)=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.getPrototypeOf(value)===Object.prototype&&Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));
 const extra=['reconnect','disconnect','cloudWrites','gmailDraft','gmailSend'];

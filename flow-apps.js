@@ -4,7 +4,7 @@
 // The Composio key stays on the server. Nothing here runs in the renderer.
 
 const FEATURED = ['gmail', 'googlecalendar', 'googledrive', 'slack', 'github', 'notion'];
-const SUPPORTED_CONNECT_TOOLKITS = Object.freeze(['gmail', 'github', 'notion', 'googlesheets', 'googledrive']);
+const SUPPORTED_CONNECT_TOOLKITS = Object.freeze(['gmail', 'github', 'notion', 'googlesheets', 'googledrive', 'googlecalendar']);
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const {createFlowAppConnectAttempts,safeConnectUrl}=require('./flow-app-connect-attempt');
 
