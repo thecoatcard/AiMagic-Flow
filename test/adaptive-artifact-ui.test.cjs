@@ -29,7 +29,7 @@ if(!process.versions.electron){
    const vault=gui.privateWorkflows.bind(lease);store=files.makeStore({owner:()=>gui.privateWorkflows.ownerKey(lease),vault});
    const checkpointStore={get:async k=>vault.get('artifact-checkpoint',k),put:async(k,v)=>vault.put('artifact-checkpoint',k,v),remove:async k=>vault.remove('artifact-checkpoint',k)};
    const capacity=artifactConcurrencyFromCapabilities({operations:[{operation:'flow_chat',kind:'stream',enabled:true,models:['text_fast'],limits:{max_concurrent_requests:4}}]});
-   result=await files.generateArtifact({format:'pdf',prompt:req.prompt,artifactConcurrency:capacity,adaptiveWorkerRecovery:true,resumeScope:scope,currentScope,checkpointStore,skipPageTargetCheck:true,
+   result=await files.generateArtifact({format:'pdf',prompt:req.prompt,artifactConcurrency:capacity,adaptiveWorkerRecovery:true,resumeScope:scope,currentScope,checkpointStore,artifactPromptIndex:checkpointStore,artifactPromptScope:scope,skipPageTargetCheck:true,
     store:{create:async(...args)=>{published++;return store.create(...args);}},
     stream:async params=>{
      assert.deepEqual(params.tools,[]);const task=JSON.parse(params.text.split('\n')[0]),id=task.currentPart,count=(calls.get(id)||0)+1;calls.set(id,count);peak=Math.max(peak,++active);

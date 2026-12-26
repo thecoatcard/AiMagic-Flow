@@ -47,3 +47,43 @@ test('unavailable semantic planning cannot bypass saved grouped progress',async(
  await assert.rejects(a.generateArtifact({...opts,stream:()=>assert.fail('no new one-shot dispatch')}),{code:'FLOW_ARTIFACT_RESUME_UNAVAILABLE'});
  assert.ok(disk.size>0);
 });
+
+test('exact prompt index recognizes changed skills and new run without cross-owner discovery or fresh one-shot',async()=>{
+ a.clearLongCheckpoints();
+ const disk=new Map(),adapter={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const prompt='Create a PDF about ecological restoration.',plan={estimatedTaskComplexity:'large',preferredParts:3},ownerConversation='fixture-owner/install/chat';
+ const initial={format:'pdf',prompt,guidance:'Learning Notes selected.',artifactPlanning:plan,resumeScope:'fixture-owner/install/chat/run-one',currentScope:()=>initial.resumeScope,artifactPromptScope:ownerConversation,artifactPromptIndex:adapter,checkpointStore:adapter,store:{create:()=>assert.fail('no partial file')}};
+ const calls=[];
+ await assert.rejects(a.generateArtifact({...initial,stream:async p=>{
+  const task=JSON.parse(p.text.split('\n')[0]);
+  if(!task.currentPart){calls.push('outline');return {text:JSON.stringify({title:'Ecological restoration',parts:[{heading:'Recovery',topics:['Habitat recovery']},{heading:'Monitoring',topics:['Habitat monitoring']},{heading:'Policy',topics:['Habitat policy']}]})};}
+  calls.push(task.currentPart);
+  if(task.currentPart===2)throw Object.assign(Error('unknown delivery'),{code:'OUTCOME_UNKNOWN',requestId:'11111111-1111-4111-8111-111111111111',state:'DISPATCHING'});
+  const sections=task.assignedTopics.map(topic=>{const words=Array.from({length:Math.ceil(task.approximateWordTarget/task.assignedTopics.length/12)},(_,i)=>topic+' example '+i+' describes observations, methods, applications, and limits.').join(' ').split(' ');return {heading:topic,paragraphs:Array.from({length:Math.ceil(words.length/120)},(_,i)=>words.slice(i*120,(i+1)*120).join(' '))};});
+  return {text:JSON.stringify({filename:'Habitat.pdf',title:'Habitat protection',sections})};
+ }}),e=>e.documentRecovery==='ambiguous');
+ assert.deepEqual(calls,['outline',1,2]);assert.ok([...disk.values()].some(v=>v.kind==='artifact-prompt-index'));
+ assert.ok([...disk.values()].some(v=>v.completed?.state?.completed===1&&v.completed.state.paused?.requestId==='11111111-1111-4111-8111-111111111111'),'real validated prior checkpoint retained');
+ a.clearLongCheckpoints();
+ const retry={...initial,guidance:'Different custom skill.',artifactPlanning:null,resumeScope:'fixture-owner/install/chat/run-two',currentScope:()=>retry.resumeScope,stream:()=>assert.fail('no new one-shot dispatch')};
+ await assert.rejects(a.generateArtifact(retry),{code:'FLOW_ARTIFACT_RESUME_UNAVAILABLE'});
+ await assert.rejects(a.generateArtifact({...initial,guidance:'',artifactPlanning:null,stream:()=>assert.fail('same run changed guidance must not dispatch')}),{code:'FLOW_ARTIFACT_RESUME_UNAVAILABLE'});
+ await assert.rejects(a.generateArtifact({...initial,guidance:'Changed skill with same plan.',stream:()=>assert.fail('changed guidance with identical plan must not dispatch')}),{code:'FLOW_ARTIFACT_RESUME_UNAVAILABLE'});
+ // Even a different explicit model plan cannot replace retained exact progress.
+ await assert.rejects(a.generateArtifact({...initial,artifactPlanning:{estimatedTaskComplexity:'large',preferredParts:4},stream:()=>assert.fail('changed plan must not dispatch')}),{code:'FLOW_ARTIFACT_RESUME_UNAVAILABLE'});
+ const store=a.makeStore({owner:()=> 'independent-fixture'});
+ const result=await a.generateArtifact({...retry,prompt:'Create a short PDF greeting.',store,stream:async()=>({text:JSON.stringify({filename:'Greeting.pdf',title:'Greeting',sections:[{heading:'Message',paragraphs:['Hello!']}]})})});
+ assert.equal(result.card.name,'Greeting.pdf');
+ const other=await a.generateArtifact({...retry,artifactPromptScope:'another-owner/install/chat',store,stream:async()=>({text:JSON.stringify({filename:'Other.pdf',title:'Other',sections:[{heading:'Message',paragraphs:['Independent request.']}]})})});
+ assert.equal(other.card.name,'Other.pdf');
+ assert.ok([...disk.values()].some(v=>v.kind==='artifact-prompt-index'));
+});
+test('successful grouped native publication clears prompt recognition along with checkpoint',async()=>{
+ const disk=new Map(),adapter={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const prompt='Create a PowerPoint on plant propagation with exactly 50 slides.',scope='owner/install/chat/run',store=a.makeStore({owner:()=> 'fixture-index'});
+ const result=await a.generateArtifact({format:'pptx',prompt,resumeScope:scope,currentScope:()=>scope,artifactPromptScope:'owner/install/chat',artifactPromptIndex:adapter,checkpointStore:adapter,store,stream:async p=>{
+  const task=JSON.parse(p.text.split('\n')[0]);if(task.groups)return {text:JSON.stringify({title:'Plant propagation',parts:Array.from({length:task.groups},(_,i)=>({heading:'Method '+(i+1),detail:'Method '+(i+1)+' technique'}))})};
+  const [first,last]=task.slideRange;return {text:JSON.stringify({filename:'Plants.pptx',title:'Plant propagation',theme:'forest',slides:Array.from({length:last-first+1},(_,i)=>({title:'Plant '+(first+i),body:task.group+' technique '+(first+i)}))})};
+ }});
+ assert.equal(result.card.slideCount,50);assert.equal(disk.size,0);
+});

@@ -2703,6 +2703,55 @@ async function resumeProtectedArtifact(options){
   if(!options.protectedResume?.descriptor)throw artifactError('FLOW_ARTIFACT_RESUME_UNAVAILABLE','Exact original recovery descriptor is required.');
   return generateArtifact(options);
 }
+const promptIndexHash=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const validIndexHex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+const groupedPromptBlocked=()=>artifactError('FLOW_ARTIFACT_RESUME_UNAVAILABLE','An exact request has saved grouped progress with a different planning or skill decision. No new file was started.');
+async function guardedGroupedArtifact(options,spec,generate){
+  // This small discovery record is separate from the checkpoint key's
+  // guidance/attempt binding. It cannot grant resume or widen owner scope.
+  const adapter=options.artifactPromptIndex,scope=options.artifactPromptScope||options.resumeScope;
+  const current=()=>!options.signal?.aborted&&options.currentScope?.()===options.resumeScope;
+  if(options.protectedOriginal||!adapter||!options.checkpointStore||typeof scope!=='string'||!scope||scope.length>2048||!['pdf','docx','pptx'].includes(options.format)||!options.resumeScope)return generate(options);
+  if(!current())return null;
+  const indexKey=promptIndexHash(['artifact-exact-prompt-v1',scope,options.format,String(options.prompt)]);
+  let index,active=false;
+  const valid=value=>value&&Object.keys(value).sort().join(',')==='checkpointExpires,checkpointHash,expires,format,guidanceDigest,indexKey,kind,planDigest,runScopeDigest,version'&&value.version===1&&value.kind==='artifact-prompt-index'&&value.indexKey===indexKey&&value.format===options.format&&[value.checkpointHash,value.guidanceDigest,value.planDigest,value.runScopeDigest].every(validIndexHex)&&Number.isSafeInteger(value.expires)&&value.expires>0&&(value.checkpointExpires===null||Number.isSafeInteger(value.checkpointExpires)&&value.checkpointExpires<=value.expires);
+  async function read(){try{const value=await adapter.get(indexKey);if(value==null)return null;if(!valid(value))throw checkpointStorageError();return value.expires>Date.now()?value:null;}catch{throw checkpointStorageError();}}
+  async function write(value){try{if(!current())throw groupCancellation();await adapter.put(indexKey,value);if(!current()||JSON.stringify(await adapter.get(indexKey))!==JSON.stringify(value))throw checkpointStorageError();}catch(error){if(!current())throw groupCancellation();throw checkpointStorageError();}}
+  index=await read();if(!current())return null;
+  const binding={checkpointHash:checkpointKey(options),guidanceDigest:promptIndexHash(options.guidance||''),runScopeDigest:promptIndexHash(options.resumeScope),planDigest:spec?promptIndexHash(spec):null};
+  if(index&&(!spec||Object.entries(binding).some(([key,value])=>index[key]!==value)))throw groupedPromptBlocked();
+  if(!spec)return generate(options);
+  if(!validIndexHex(binding.checkpointHash))throw checkpointStorageError();
+  if(!index){
+    // Written before any worker dispatch. Until a concrete checkpoint TTL is
+    // recorded, retain a bounded conservative marker even on process loss.
+    index={version:1,kind:'artifact-prompt-index',indexKey,format:options.format,...binding,checkpointExpires:null,expires:Date.now()+24*60*60_000};
+    await write(index);
+  }
+  active=true;
+  const backing=options.checkpointStore;
+  const checkpointStore={
+    get:k=>backing.get(k),
+    put:async(k,record)=>{
+      if(!current())throw groupCancellation();
+      if(!Number.isSafeInteger(record?.expires)||record.expires<=Date.now())throw checkpointStorageError();
+      // Extend recognition before the durable checkpoint gets a later TTL.
+      // Never shorten it beneath any previously persisted checkpoint.
+      const checkpointExpires=Math.max(index.checkpointExpires||0,record.expires),next={...index,checkpointExpires,expires:checkpointExpires};
+      if(next.expires!==index.expires||next.checkpointExpires!==index.checkpointExpires){await write(next);index=next;}
+      await backing.put(k,record);
+    },
+    remove:k=>backing.remove(k),
+  };
+  const result=await generate({...options,checkpointStore});
+  if(active&&result?.card&&current()){
+    // The artifact generator verified positive native publication and removed
+    // its checkpoint. A failure clearing recognition must not replay or mask it.
+    try{const saved=await read();if(saved&&JSON.stringify(saved)===JSON.stringify(index)&&current())await adapter.remove(indexKey);}catch{}
+  }
+  return result;
+}
 async function generateArtifact(options){
   if(options.protectedResume){try{const c=protectedArtifactConfig(options);return await require('./protected-artifact-resume').execute(c.options,c.config,generateArtifact);}catch(error){if(error?.protectedArtifactBlocked)throw error;throw Object.assign(artifactError('FLOW_ARTIFACT_RESUME_UNAVAILABLE','Original artifact recovery is unavailable.'),{protectedArtifactBlocked:true});}}
   if(options.signal?.aborted)return null;
@@ -2710,6 +2759,8 @@ async function generateArtifact(options){
   const spec=deck?null:longDocumentSpec(options.format,options.prompt,options.artifactPlanning);
   const requirements=artifactRequirements({format:options.format,prompt:options.prompt,topics:spec?.topics||[],exactSlides:exactPptxSlideCount(options.prompt)});
   options={...options,requirements};
+  return guardedGroupedArtifact(options,deck||spec,async scoped=>{
+  options=scoped;
   if(deck)return generateLongPptx(options,deck);
   if(options.resumeOnly&&!spec)throw artifactError('FLOW_ARTIFACT_RESUME_UNAVAILABLE','No resumable document format');
   // A changed/unavailable optional complexity decision must not bypass an
@@ -2733,6 +2784,7 @@ async function generateArtifact(options){
     }
   }
   return spec?generateLongArtifact(options,spec):generateSingleArtifact(options);
+  });
 }
 // Grounded synthesis is separate from raw export. It receives only verified
 // excerpts from the current authorized retrieval, with no tools or chat history.
