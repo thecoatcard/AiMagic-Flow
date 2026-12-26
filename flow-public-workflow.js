@@ -17,6 +17,7 @@ const externalOutput=/\b(?:send|email|upload|share|publish|post|delete|modify|ed
 const unavailable=()=>Object.assign(Error('Protected public workflow scope or receipt unavailable.'),{code:'PUBLIC_WORKFLOW_UNAVAILABLE'});
 const isPublicGraph=plan=>Array.isArray(plan)&&plan.some(step=>step.id==='public-join');
 function planPublicWorkflow(prompt){
+ const promptIntent=require('./flow-prompt-intent');if(promptIntent.promptAuthoringOnly(prompt)||promptIntent.requiresSemanticOuterReview(prompt))return null;
  const parsed=planResearchArtifact(prompt),scope=publicDocumentationScope(String(prompt||'').trim());
  if(!scope?.allowed||!parsed||JSON.stringify(scope.labels)!==JSON.stringify(parsed.queries))return null;
  if(!parsed||parsed.blocked||parsed.exactDate||parsed.queries.length<2||!explicitText.test(parsed.output)||externalOutput.test(parsed.output)||!publicQueryAllowed(prompt)||require('./chat-artifacts').routeFiles(prompt))return null;

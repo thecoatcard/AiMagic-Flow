@@ -70,13 +70,15 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
   const selectedRows=historyStore.select({ownerLease:lease,conversationId:chatId,limit:21});
   const position=selectedRows.findIndex(r=>r.messageId===userMessageId);if(position<0)throw unavailable();
   const recent=selectedRows.slice(0,position);
-  const selectedSchedule=require('./flow-schedule-intent').classifyScheduleIntent(row.text).kind!=='not_schedule';
+  const promptIntent=require('./flow-prompt-intent');
+  const draftOrReview=promptIntent.promptAuthoringOnly(row.text)||promptIntent.requiresSemanticOuterReview(row.text);
+  const selectedSchedule=!draftOrReview&&require('./flow-schedule-intent').classifyScheduleIntent(row.text).kind!=='not_schedule';
   // Only the explicit, current first-turn public/text route is eligible.
   // Private history, media, artifacts and voice keep their established paths.
   // G2 B1 has no shipped authority or route. A trusted local fixture may
   // explicitly select it for a first-turn prepared request only; denial after
   // selection is terminal, never legacy tools or public-search fallback.
-  if(!selectedSchedule&&typeof connectedWorkflow==='function'&&requirePrepared&&preparedDigest&&!voice&&!recent.length&&
+  if(!draftOrReview&&!selectedSchedule&&typeof connectedWorkflow==='function'&&requirePrepared&&preparedDigest&&!voice&&!recent.length&&
      !request.attachments&&!request.imageData&&!request.visualRepair&&!request.artifactResumeOnly&&alive()){
    let result;try{result=await connectedWorkflow({lease,chatId,runId,userMessageId,assistantMessageId,prompt:row.text,preparedDigest,signal,guard:inputCurrent});}catch{result={state:'unavailable',seq:1};}
    if(result!==null){
@@ -88,7 +90,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
     return {state:completed?'completed':'unavailable'};
    }
   }
-  const publicPlan=!selectedSchedule&&!signal?.aborted&&publicWorkflow&&(!voice||voice.publicScope===true&&voice.active?.()===true)&&!recent.length&&!request.attachments&&!request.imageData&&!request.visualRepair&&!request.artifactResumeOnly?planPublicWorkflow(row.text):null;
+  const publicPlan=!draftOrReview&&!selectedSchedule&&!signal?.aborted&&publicWorkflow&&(!voice||voice.publicScope===true&&voice.active?.()===true)&&!recent.length&&!request.attachments&&!request.imageData&&!request.visualRepair&&!request.artifactResumeOnly?planPublicWorkflow(row.text):null;
   if(publicPlan){const release=startPublicRun({lease,chatId,runId,request,signal,abort,voice});if(typeof release!=='function')throw unavailable();try{return await publicWorkflow({lease,chatId,runId,userMessageId,assistantMessageId,requestDigest:requestHash,plan:publicPlan,signal,emit,guard:inputCurrent});}finally{release();}}
   const scoped=createScopedContext({session,adapters:{conversation_message:{
    select:opts=>historyStore.select(opts).filter(r=>recent.some(previous=>previous.messageId===r.messageId)),

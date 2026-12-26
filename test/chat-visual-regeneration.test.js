@@ -40,7 +40,7 @@ test('exact QA label chain generates four real boxes and three connectors withou
  const result=await runVisualRegeneration({plan:repair,auth:{},stream:async()=>{calls++;throw Error('must not use AI')}});
  assert.equal(result.text,expected);assert.equal(result.local,true);assert.equal(calls,0);
  const main=require('node:fs').readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8');
- assert.match(main,/const localVisual=!quick&&!documentAttachments&&!images\.length&&!continuation&&!format&&!controller\.signal\.aborted\?explicitFlowchartAnswer\(prompt\):null;\s*if\(localVisual\)\{send\('chat:chunk',localVisual\);send\('chat:done',localVisual\);return;\}/);
+ assert.match(main,/const localVisual=!promptDraft&&!quick&&!documentAttachments&&!images\.length&&!continuation&&!format&&!controller\.signal\.aborted\?explicitFlowchartAnswer\(prompt\):null;\s*if\(localVisual\)\{send\('chat:chunk',localVisual\);send\('chat:done',localVisual\);return;\}/);
 });
 test('interrupted fence only isolates the open visual, not completed code/prose or raw examples',()=>{
  const prefix='Keep this complete explanation.';
