@@ -8,8 +8,12 @@ const {signProof}=require('../scripts/test17-local-sign-verify.cjs');
 const {verifyDetachedPromotion,verifyInstalledRuntime}=require('../release-owner-preview');
 const H=b=>crypto.createHash('sha256').update(b).digest('hex');
 const python=process.platform==='win32'?'python':'python3';
-function pe(machine){
- const b=Buffer.alloc(128);b.write('MZ',0);b.writeUInt32LE(64,60);b.writeUInt32LE(0x4550,64);b.writeUInt16LE(machine,68);return b;
+function pe(machine,signed=false){
+ const is64=machine===0x8664,opt=88,dir=is64?112:96;
+ const b=Buffer.alloc(512);b.write('MZ',0);b.writeUInt32LE(64,60);b.writeUInt32LE(0x4550,64);b.writeUInt16LE(machine,68);
+ b.writeUInt16LE(1,70);b.writeUInt16LE(is64?240:224,84);b.writeUInt16LE(is64?0x20b:0x10b,opt);b.writeUInt32LE(16,opt+dir-4);
+ if(signed){b.writeUInt32LE(480,opt+dir+32);b.writeUInt32LE(16,opt+dir+36);}
+ return b;
 }
 async function fixture(test){
  const parent=fs.realpathSync.native(os.tmpdir()),root=fs.mkdtempSync(path.join(parent,'flow-test17-observer-'));
@@ -42,6 +46,10 @@ t('actual ASAR and blockmap bytes independently observed without feed, signing, 
  fs.writeFileSync(path.join(f.releaseRoot,'latest.yml'),'must not publish');
  a.throws(()=>observePackageBytes(f),/Unexpected detached/);fs.unlinkSync(path.join(f.releaseRoot,'latest.yml'));
  const sourceMain=path.join(f.desktopRoot,'main.js');fs.writeFileSync(sourceMain,'tampered');a.throws(()=>observePackageBytes(f),/entrypoint mismatch/);fs.writeFileSync(sourceMain,'fixture main.js');
+ const stagedExe=path.join(f.runtimeRoot,'AiMagic Flow Test17.exe');
+ fs.writeFileSync(stagedExe,pe(0x8664,true));a.throws(()=>observePackageBytes(f),/Embedded Windows certificate/);fs.writeFileSync(stagedExe,pe(0x8664));
+ fs.writeFileSync(f.installer,pe(0x14c,true));a.throws(()=>observePackageBytes(f),/Embedded Windows certificate/);fs.writeFileSync(f.installer,pe(0x14c));
+ const truncated=pe(0x8664).subarray(0,100);fs.writeFileSync(stagedExe,truncated);a.throws(()=>observePackageBytes(f),/Incomplete PE header/);fs.writeFileSync(stagedExe,pe(0x8664));
  fs.appendFileSync(f.installer,Buffer.from('tampered'));
  a.throws(()=>observePackageBytes(f),/blockmap check failed/);
 });

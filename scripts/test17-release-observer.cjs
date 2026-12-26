@@ -35,10 +35,21 @@ function exactPath(p,dir){
 function peMachine(file){
  const fd=fs.openSync(file,'r');
  try{
-  const h=Buffer.alloc(64);need(fs.readSync(fd,h,0,h.length,0)===h.length&&h.toString('ascii',0,2)==='MZ','Missing PE header');
+  const size=fs.fstatSync(fd).size;
+  const read=(len,off)=>{const b=Buffer.alloc(len);need(len>0&&off>=0&&off+len<=size&&fs.readSync(fd,b,0,len,off)===len,'Incomplete PE header');return b;};
+  const h=read(64,0);need(h.toString('ascii',0,2)==='MZ','Missing PE header');
   const off=h.readUInt32LE(60);need(off>=64&&off<1024*1024,'Invalid PE offset');
-  const pe=Buffer.alloc(6);need(fs.readSync(fd,pe,0,6,off)===6&&pe.readUInt32LE(0)===0x4550,'Invalid PE signature');
-  return pe.readUInt16LE(4);
+  const pe=read(24,off);need(pe.readUInt32LE(0)===0x4550,'Invalid PE signature');
+  const machine=pe.readUInt16LE(4),sections=pe.readUInt16LE(6),optionalSize=pe.readUInt16LE(20);
+  need([0x14c,0x8664].includes(machine)&&sections>=1&&sections<=96&&optionalSize>=136&&optionalSize<=4096,'Invalid PE COFF header');
+  const optional=read(optionalSize,off+24),is64=machine===0x8664,dirOffset=is64?112:96;
+  need(optional.readUInt16LE(0)===(is64?0x20b:0x10b)&&optionalSize>=dirOffset+40,'Invalid PE optional header');
+  const dirs=optional.readUInt32LE(dirOffset-4);
+  need(dirs>=5&&dirs<=16&&dirOffset+dirs*8<=optionalSize&&off+24+optionalSize+sections*40<=size,'Invalid PE directory/section bounds');
+  // No embedded Windows certificate may be represented as unsigned.
+  // Neither this absence check nor detached Ed25519 proves Windows trust.
+  need(optional.readUInt32LE(dirOffset+32)===0&&optional.readUInt32LE(dirOffset+36)===0,'Embedded Windows certificate present; unsigned local contract refused');
+  return machine;
  }finally{fs.closeSync(fd);}
 }
 function observePackageBytes({desktopRoot,releaseRoot,runtimeRoot,pythonExe,source}={}){

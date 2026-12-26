@@ -43,6 +43,7 @@
   ],
   "win": {
     "icon": "assets/icon.ico",
+    "signExecutable": false,
     "target": "nsis",
     "artifactName": "AiMagic-Flow-Setup-${version}-${arch}-Test17.${ext}"
   },
