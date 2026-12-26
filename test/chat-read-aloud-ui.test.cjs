@@ -27,12 +27,14 @@ if(!process.versions.electron){
     const win=new BrowserWindow({show:false,width:760,height:540,webPreferences:{preload:path.join(root,'preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
     const state={authenticated:true,phase:'authenticated',email:'fixture@example.invalid',user:{accountId:'fixture-fixture'},privateStorageRevision:1,baseUrl:'https://fixture.invalid'};
     const settings={app:{mode:'hold',hotkey:'F23',micDeviceId:'',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
-    let refreshed=false,refreshFailed=false;const appCalls=[],connectCalls=[];
+    let refreshed=false,refreshFailed=false;const appCalls=[],connectCalls=[],statusCalls=[],resumeCalls=[];
     const catalogue=()=>[
       {slug:'gmail',name:'Gmail',connected:false,connectionState:'unknown',connectReady:false,connectBlockReason:'authorization_not_configured',connectionAttempt:{state:'verified_active',handle:'old-gmail-attempt',message:'Connection verified. Refresh your apps.'},connectionNote:'Connection could not be uniquely verified. If multiple accounts are linked, check connected apps.'},
       {slug:'slack',name:'Slack',connected:false,connectionState:'disconnected',connectReady:false,connectBlockReason:'authorization_not_configured'},
       {slug:'notion',name:'Notion',connected:false,connectionState:refreshed?'disconnected':'unknown',connectReady:true},
-      {slug:'googlecalendar',name:'Calendar',connected:true,connectionState:'connected',connectionLabel:'123abc'}
+      {slug:'googlecalendar',name:'Calendar',connected:true,connectionState:'connected',connectionLabel:'123abc',disabled:true},
+      {slug:'github',name:'GitHub',connected:false,connectionState:'pending',connectReady:true,connectionAttempt:{state:'awaiting_authorization',handle:'pending-github-handle',message:'Complete browser authorization.'}},
+      {slug:'googledrive',name:'Drive',connected:false,connectionState:'pending',connectReady:true,connectionAttempt:{state:'paused',handle:'paused-drive-handle',message:'Authorization paused.'}}
     ];
     const handlers={
       'auth:session-status':()=>state,'settings:get':()=>settings,'personal:get':()=>({recentApps:[],dictionary:[],snippets:[],appTones:{}}),
@@ -42,6 +44,8 @@ if(!process.versions.electron){
       'apps:list':(_event,p)=>{assert.equal(p.ownerRevision,1);appCalls.push(p);if(p.refresh===true)refreshed=true;return refreshFailed?{ok:false,error:'Provider status unavailable'}:{ok:true,items:catalogue(),cursor:null};},
       'apps:capabilities':(_event,p)=>{assert.equal(p.ownerRevision,1);return {ok:true,version:1,readOnlyConnect:false,toolkits:[],capabilities:{readOnlyConnect:false,reconnect:false,disconnect:false,cloudWrites:false,gmailDraft:false,gmailSend:false},unsupportedReasons:{readOnlyConnect:'Enable server verifier to connect apps.',reconnect:'Reconnect is not enabled yet.',disconnect:'Disconnect requires independent review.',cloudWrites:'Write actions require independent review.',gmailDraft:'Gmail drafts require independent review.',gmailSend:'Gmail send requires independent review.'}};},
       'apps:featured':()=>({ok:true,items:[{slug:'gmail',name:'Gmail',connected:true,connectionState:'connected',connectReady:true}]}),
+      'apps:connection-status':(_e,p)=>{assert.equal(p.ownerRevision,1);statusCalls.push(p.handle);return {ok:true,state:'awaiting_authorization',handle:p.handle,message:'Pending exact authorization.'};},
+      'apps:connection-resume':(_e,p)=>{assert.equal(p.ownerRevision,1);resumeCalls.push(p.handle);return {ok:true,state:'awaiting_authorization',handle:p.handle,message:'Resumed exact authorization.'};},
       'apps:connect':(_e,p)=>{assert.equal(p.ownerRevision,1);connectCalls.push(p.slug);return {ok:true,state:'not_run',message:'Synthetic authorized check did not start.'};},
     };
     for(const [channel,fn]of Object.entries(handlers))ipcMain.handle(channel,fn);
@@ -98,28 +102,33 @@ if(!process.versions.electron){
     await run("document.getElementById('composer-apps').click()");
     await wait("document.getElementById('apps-all').textContent.includes('Gmail')&&document.getElementById('page-apps').checkVisibility()");
     const row=name=>"(()=>[...document.querySelectorAll('#apps-all .flow-app-row')].find(r=>r.querySelector('.flow-app-name').textContent==="+JSON.stringify(name)+"))()";
-    const inspect=(name)=>run("(()=>{const r="+row(name)+";return {text:r.textContent,buttons:[...r.querySelectorAll('button')].map(b=>b.textContent),refresh:[...r.querySelectorAll('button')].find(b=>b.textContent==='Refresh status')?.getAttribute('aria-label'),overflow:r.scrollWidth>r.clientWidth+1};})()");
-    let gmail=await inspect('Gmail');assert.ok(gmail.text.includes('Connection unverified')&&gmail.text.includes('New connections are unavailable on this build')&&gmail.text.includes('multiple accounts are linked'));assert.ok(!gmail.text.includes('Connection verified. Refresh your apps.'));assert.deepEqual(gmail.buttons,['Refresh status']);assert.equal(gmail.refresh,'Refresh Gmail connection status');assert.equal(gmail.overflow,false);
+    const inspect=(name)=>run("(()=>{const r="+row(name)+";return {text:r.textContent,buttons:[...r.querySelectorAll('button')].map(b=>b.textContent),disabled:[...r.querySelectorAll('button')].filter(b=>b.disabled).map(b=>b.textContent),refresh:[...r.querySelectorAll('button')].find(b=>b.textContent==='Refresh')?.getAttribute('aria-label'),overflow:r.scrollWidth>r.clientWidth+1};})()");
+    let gmail=await inspect('Gmail');assert.ok(gmail.text.includes('Connection unverified')&&gmail.text.includes('New connections are unavailable on this build')&&gmail.text.includes('multiple accounts are linked'));assert.ok(!gmail.text.includes('Connection verified. Refresh your apps.'));assert.deepEqual(gmail.buttons,['Connect','Refresh']);assert.deepEqual(gmail.disabled,['Connect']);assert.equal(gmail.refresh,'Refresh Gmail connection status');assert.equal(gmail.overflow,false);
     await wait("document.getElementById('apps-capabilities')?.checkVisibility()");
     const capText=await run("document.getElementById('apps-capabilities').textContent");
     for(const phrase of ['Reconnect is not enabled yet.','Disconnect requires independent review.','Write actions require independent review.','Gmail drafts require independent review.','Gmail send requires independent review.'])assert.ok(capText.includes(phrase),phrase);
     assert.equal(await run("document.getElementById('apps-connected').textContent.includes('Gmail')"),false);
-    assert.deepEqual((await inspect('Slack')).buttons,['Refresh status']);assert.deepEqual((await inspect('Notion')).buttons,['Refresh status']);
+    assert.deepEqual((await inspect('Slack')).buttons,['Connect','Refresh']);assert.ok((await inspect('Slack')).text.includes('Not connected'));assert.deepEqual((await inspect('Notion')).disabled,['Connect']);
+    const calendar=await inspect('Calendar');assert.deepEqual(calendar.buttons,['Disconnect','Refresh']);assert.deepEqual(calendar.disabled,['Disconnect']);assert.ok(calendar.text.includes('Local access is restricted by app policy.')&&!calendar.text.includes('turned off in Flow'));
+    assert.deepEqual((await inspect('GitHub')).disabled,['Connect']);assert.deepEqual((await inspect('Drive')).disabled,['Connect']);
+    const clickRefresh=name=>run(row(name)+".querySelector('button[aria-label^=Refresh]').click()");
+    await clickRefresh('GitHub');await wait("document.getElementById('apps-msg').textContent.includes('Pending exact authorization.')");assert.deepEqual(statusCalls,['pending-github-handle']);
+    await clickRefresh('Drive');await wait("document.getElementById('apps-msg').textContent.includes('Resumed exact authorization.')");assert.deepEqual(resumeCalls,['paused-drive-handle']);await run('stopAttemptWatch()');
     const beforeRefresh=appCalls.length;
-    await run(row('Gmail')+".querySelector('button').click()");
+    await clickRefresh('Gmail');
     await wait("document.getElementById('apps-msg').textContent.includes('Unverified connections still need verification')");
     assert.ok(appCalls.length>beforeRefresh&&appCalls.at(-1).refresh===true);
-    assert.deepEqual((await inspect('Gmail')).buttons,['Refresh status']);assert.deepEqual((await inspect('Notion')).buttons,['Connect']);assert.deepEqual(connectCalls,[]);
+    assert.deepEqual((await inspect('Gmail')).disabled,['Connect']);assert.deepEqual((await inspect('Notion')).buttons,['Connect','Refresh']);assert.deepEqual((await inspect('Notion')).disabled,[]);assert.deepEqual(connectCalls,[]);
     await run(row('Notion')+".querySelector('button').click()");
     for(let i=0;i<40&&connectCalls.length<1;i++)await delay(25);
     assert.deepEqual(connectCalls,['notion']);
     await wait("document.getElementById('apps-msg').textContent.includes('Synthetic authorized check did not start')");
     refreshFailed=true;
-    await run(row('Slack')+".querySelector('button').click()");
+    await clickRefresh('Slack');
     await wait("document.getElementById('apps-msg').textContent.includes('Provider status unavailable')");
     assert.equal(await run("document.getElementById('apps-connected').textContent.includes('Calendar')"),false);
     assert.ok((await inspect('Calendar')).text.includes('Connection unverified'));
-    assert.deepEqual((await inspect('Notion')).buttons,['Refresh status']);assert.deepEqual(connectCalls,['notion']);
+    assert.deepEqual((await inspect('Notion')).buttons,['Connect','Refresh']);assert.deepEqual((await inspect('Notion')).disabled,['Connect']);assert.deepEqual(connectCalls,['notion']);
     win.destroy();app.exit(0);
   }).catch(error=>{console.error(error);app.exit(1)});
 }

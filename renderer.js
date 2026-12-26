@@ -3547,7 +3547,7 @@ const attemptRetryable=new Set(['not_run','closed_verified']);
 
 const verifiedAppConnection=item=>item.connected===true&&item.connectionState==='connected';
 function appAuthorizationNote(item){
-  if(item.connectReady===true)return 'Refresh to verify this connection before connecting again.';
+  if(item.connectReady===true)return 'Refresh to verify this connection before connecting.';
   return {
     apps_disabled:'Turn on connected apps above to use authorization, then refresh.',
     authorization_not_configured:'New connections are unavailable on this build. Refresh to check your existing connection.',
@@ -3572,11 +3572,10 @@ function appRow(item) {
   name.appendChild(title);
   const status = document.createElement('small');
   status.className = 'flow-app-badge';
-  status.dataset.state = item.noAuth ? 'available' : connectionState === 'pending' ? 'pending' : connectionState === 'unknown' ? 'unknown' : connected && !item.disabled ? 'connected' : 'inactive';
-  status.textContent = item.noAuth ? 'No account needed' : connectionState === 'pending' ? 'Authorization pending' : connectionState === 'unknown' ? 'Connection unverified' : !connected ? 'Not connected' : item.disabled ? 'Connected, turned off in Flow' : 'Connected';
+  status.dataset.state = item.noAuth ? 'available' : connectionState === 'pending' ? 'pending' : connectionState === 'unknown' ? 'unknown' : connected ? 'connected' : 'inactive';
+  status.textContent = item.noAuth ? 'No account needed' : connectionState === 'pending' ? 'Authorization pending' : connectionState === 'unknown' ? 'Connection unverified' : !connected ? 'Not connected' : 'Connected';
   const attempt=item.connectionAttempt;
   if(attempt?.handle&&typeof attempt.message==='string'&&(!['verified_active','already_connected'].includes(attempt.state)||connected))status.textContent=attempt.message;
-  else if(!connected&&!item.noAuth&&item.connectReady!==true&&connectionState==='disconnected')status.textContent='Verified authorization is unavailable';
   name.appendChild(status);
   if (connected && item.connectionLabel) {
     const label = document.createElement('small'); label.className = 'flow-app-connection-label'; label.textContent = 'Connection ending ' + item.connectionLabel; name.appendChild(label);
@@ -3584,46 +3583,49 @@ function appRow(item) {
   row.append(icon, name);
   const actions = document.createElement('div');
   actions.className = 'ctl';
-  const add = (label, handler, accessibleLabel) => {
+  const add = (label, handler, accessibleLabel, unavailableReason='') => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = label === 'Connect' ? 'btn primary' : label === 'Disconnect' ? 'btn quiet' : 'btn';
     b.textContent = label;
     if(accessibleLabel)b.setAttribute('aria-label',accessibleLabel);
-    b.onclick = async () => { b.disabled = true; try { await handler(); } finally { b.disabled = false; } };
+    if(unavailableReason){
+      b.disabled=true;b.title=unavailableReason;
+    }else if(typeof handler==='function'){
+      b.onclick=async()=>{b.disabled=true;try{await handler();}finally{b.disabled=false;}};
+    }
     actions.appendChild(b);
   };
-  if (item.noAuth || connected) {
-    add(item.disabled ? 'Turn on in Flow' : 'Turn off in Flow', () => toggleApp(item));
-    if(connected&&!item.noAuth){
-      const note=document.createElement('small');note.textContent=appsState.capabilities?.unsupportedReasons?.disconnect||'Disconnect requires independent review.';actions.appendChild(note);
+  const note=text=>{
+    const n=document.createElement('small');n.className='flow-app-action-note';n.textContent=text;name.appendChild(n);
+  };
+  // Keep the familiar three account controls. "Refresh" also checks (or
+  // resumes checking) the same durable authorization attempt, never starts
+  // a new OAuth link. Local policy is not a disconnect.
+  const pending=!!attempt?.handle&&!attemptRetryable.has(attempt.state)&&!['verified_active','already_connected','no_auth'].includes(attempt.state);
+  if(item.disabled&&(connected||item.noAuth))note('Local access is restricted by app policy.');
+  if(!item.noAuth){
+    if(connected){
+      // The shipped native disconnect path is intentionally fail-closed.
+      const reason=appsState.capabilities?.unsupportedReasons?.disconnect||'Disconnect requires independent review.';
+      add('Disconnect',null,'Disconnect '+item.name,reason);
+      note(reason);
+    }else{
+      const canConnect=item.connectReady===true&&connectionState==='disconnected'&&(!attempt||attemptRetryable.has(attempt.state))&&!item.disabled;
+      const reason=pending?'Refresh the existing authorization attempt before starting another connection.':item.disabled?'Local access is restricted by app policy.':appAuthorizationNote(item);
+      add('Connect',()=>connectApp(item),'Connect '+item.name,canConnect?'':reason);
+      if(!canConnect)note(reason);
+      if(typeof item.connectionNote==='string'&&item.connectionNote.trim())note(item.connectionNote.trim());
     }
   }
-  if(!item.noAuth && item.connectReady===true){
-    if(attempt?.handle&&!attemptRetryable.has(attempt.state)&&!['verified_active','already_connected','no_auth'].includes(attempt.state)){
-      if(attempt.state==='paused')add('Resume checking',()=>resumeAppAttempt(attempt.handle));
-      else {
-        add('Check status',()=>checkAppAttempt(attempt.handle));
-        add('Pause checking',()=>pauseAppAttempt(attempt.handle));
-      }
-    }else if(!connected&&connectionState==='disconnected'&&(!attempt||attemptRetryable.has(attempt.state))){
-      add('Connect',()=>connectApp(item));
+  add('Refresh',async()=>{
+    if(pending&&item.connectReady===true){
+      if(attempt.state==='paused')await resumeAppAttempt(attempt.handle);
+      else await checkAppAttempt(attempt.handle);
+      return;
     }
-  }
-  if(!item.noAuth&&!connected&&(connectionState!=='disconnected'||item.connectReady!==true)){
-    add('Refresh status',()=>loadApps({refresh:true}),'Refresh '+item.name+' connection status');
-    if(!(attempt?.handle&&item.connectReady===true)){
-      const note=document.createElement('small');
-      note.className='flow-app-action-note';note.textContent=appAuthorizationNote(item);
-      name.appendChild(note);
-    }
-    if(typeof item.connectionNote==='string'&&item.connectionNote.trim()){
-      const cNote=document.createElement('small');
-      cNote.className='flow-app-action-note flow-app-connection-note';
-      cNote.textContent=item.connectionNote.trim();
-      name.appendChild(cNote);
-    }
-  }
+    await loadApps({refresh:true});
+  },'Refresh '+item.name+' connection status');
   row.appendChild(actions);
   li.appendChild(row);
   return li;

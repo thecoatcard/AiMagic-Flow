@@ -136,10 +136,10 @@ if (!process.versions.electron) {
     await run(() => document.getElementById('composer-apps').click());
     await waitFor(() => document.getElementById('apps-connected').textContent.includes('Gmail'));
     assert.ok(await run(() => document.getElementById('apps-connected').textContent.includes('Connection ending 123abc')));
-    assert.equal(await run(() => [...document.querySelectorAll('#apps-connected button')].filter(b=>b.textContent==='Disconnect').length),0);
+    assert.equal(await run(() => [...document.querySelectorAll('#apps-connected button')].filter(b=>b.textContent==='Disconnect'&&b.disabled).length),1);
     assert.ok(await run(()=>document.getElementById('apps-connected').textContent.includes('Disconnect requires independent review.')));
     assert.equal(calls.includes('apps:disconnect'),false);
-    assert.deepEqual(await run(() => [...[...document.querySelectorAll('#apps-featured li')].find(li=>li.textContent.includes('Authorization pending')).querySelectorAll('button')].map(b=>b.textContent)),['Refresh status']);
+    assert.deepEqual(await run(() => [...[...document.querySelectorAll('#apps-featured li')].find(li=>li.textContent.includes('Authorization pending')).querySelectorAll('button')].map(b=>b.textContent)),['Connect','Refresh']);
     await run(() => document.getElementById('subnav-back').click());
     await run(() => document.getElementById('settings-nav-button').click());
     await run(() => document.querySelector('[data-settings-page="apps"]').click());
