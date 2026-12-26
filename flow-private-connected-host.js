@@ -139,6 +139,9 @@ function createPrivateConnectedHost({session,storage,getAuth,isAppsAvailable=()=
   const connectionAttempts={
     getScope:()=>{const lease=stagedLease();return lease?{...lease,verified:true,lease}:null;},
     isCapabilityReady:scope=>stage.current(scope?.lease,'connectionAttempts'),
+    // A small local enum only; the renderer never gets provider secrets or
+    // claims that an unavailable verifier means a user has disconnected.
+    unavailableReason:()=>!isAppsAvailable()?'apps_disabled':!stage.pin?'authorization_not_configured':!stagedLease()?'account_unverified':'authorization_unavailable',
     refreshCapability:()=>stage.refresh(stagedLease(),'connectionAttempts',null,{force:true}),
     requestForScope:(scope,path,options)=>{if(!isCurrent(scope?.lease)||scope.binding!==bindingFor(scope.lease))throw fail();return boundRequest(path,{...options,ownerLease:scope.lease,noAuthRetry:true},'connectionAttempts');},
     journal:{

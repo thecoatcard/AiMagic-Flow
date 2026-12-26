@@ -542,27 +542,17 @@ nav .sidebar-chat-delete {
   font: 600 12.5px/1 var(--font-body);
   color: var(--ink);
 }
-.aiMagic-turn-head .aiMagic-msg-actions {
-  margin: 0 0 0 auto;
-}
 .aiMagic-msg-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  margin-top: 6px;
-  opacity: 0;
-  transition: opacity var(--motion-fast) ease;
+  margin-top: 4px;
+  max-width: 100%;
 }
-
-/* The newest reply shows its actions quietly so they can be found without hovering. */
-.aiMagic-chat-message.ai:last-child .aiMagic-msg-actions {
-  opacity: 0.55;
-}
-
-.aiMagic-chat-message.ai:hover .aiMagic-msg-actions,
-.aiMagic-chat-message.ai:focus-within .aiMagic-msg-actions {
-  opacity: 1;
-}
+.aiMagic-chat-message.user > .aiMagic-msg-actions { align-self: flex-end; }
+.aiMagic-chat-message.ai > .aiMagic-msg-actions { align-self: flex-start; }
+.aiMagic-msg-action-btn:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 
 .aiMagic-msg-action-btn {
   display: inline-flex;

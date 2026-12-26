@@ -90,7 +90,7 @@ contextBridge.exposeInMainWorld('api', {
   getReferrals: () => ipcRenderer.invoke('referrals:get'),
   giftReferral: (params) => ipcRenderer.invoke('referrals:gift', params),
   appsFeatured: p=>ipcRenderer.invoke('apps:featured',{refresh:p?.refresh===true,ownerRevision:p?.ownerRevision}),
-  appsList: p=>ipcRenderer.invoke('apps:list',{search:p?.search,cursor:p?.cursor,ownerRevision:p?.ownerRevision}),
+  appsList: p=>ipcRenderer.invoke('apps:list',{search:p?.search,cursor:p?.cursor,refresh:p?.refresh===true,ownerRevision:p?.ownerRevision}),
   appsConnect: (slug,ownerRevision)=>ipcRenderer.invoke('apps:connect',{slug,ownerRevision}),
   appsConnectionStatus: (handle,ownerRevision)=>ipcRenderer.invoke('apps:connection-status',{handle,ownerRevision}),
   appsConnectionCancel: (handle,ownerRevision)=>ipcRenderer.invoke('apps:connection-cancel',{handle,ownerRevision}),

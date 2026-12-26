@@ -2471,7 +2471,7 @@ app.whenReady().then(() => {
     ? appsCall(async()=>{const lease=engineOwnerSession.capture();engineOwnerSession.requireCurrent(lease);const result=await fn();engineOwnerSession.requireCurrent(lease);return result;})
     : {ok:false,error:'Verified account changed or unavailable. Refresh apps.'};
   ipcMain.handle('apps:featured', (e,p)=>scopedAppsCall(e,p?.ownerRevision,async()=>({items:await flowApps.featured({refresh:!!p?.refresh})})));
-  ipcMain.handle('apps:list', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.page({search:p?.search,cursor:p?.cursor})));
+  ipcMain.handle('apps:list', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.page({search:p?.search,cursor:p?.cursor,refresh:p?.refresh===true})));
   ipcMain.handle('apps:connect', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.connect(p?.slug)));
   ipcMain.handle('apps:connection-status', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.connectionStatus(p?.handle)));
   ipcMain.handle('apps:connection-cancel', (e,p)=>scopedAppsCall(e,p?.ownerRevision,()=>flowApps.cancelConnection(p?.handle)));

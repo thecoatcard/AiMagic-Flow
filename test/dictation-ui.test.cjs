@@ -139,7 +139,7 @@ if (!process.versions.electron) {
     assert.equal(await run(() => [...document.querySelectorAll('#apps-connected button')].filter(b=>b.textContent==='Disconnect').length),0);
     assert.ok(await run(()=>document.getElementById('apps-connected').textContent.includes('Disconnect requires independent review.')));
     assert.equal(calls.includes('apps:disconnect'),false);
-    assert.equal(await run(() => [...document.querySelectorAll('#apps-featured li')].find(li=>li.textContent.includes('Authorization pending')).querySelectorAll('button').length),0);
+    assert.deepEqual(await run(() => [...[...document.querySelectorAll('#apps-featured li')].find(li=>li.textContent.includes('Authorization pending')).querySelectorAll('button')].map(b=>b.textContent)),['Refresh status']);
     await run(() => document.getElementById('subnav-back').click());
     await run(() => document.getElementById('settings-nav-button').click());
     await run(() => document.querySelector('[data-settings-page="apps"]').click());

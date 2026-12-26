@@ -7,7 +7,7 @@ function setup(over = {}) {
   const calls = [];
   let account = 'u1';
   const catalog = [
-    { slug: 'gmail', name: 'Gmail', connected: true, accountId: 'ca_fixture_123456', disconnectMarker: 'a'.repeat(64) },
+    { slug: 'gmail', name: 'Gmail', connected: true, connectionState:'connected', accountId: 'ca_fixture_123456', disconnectMarker: 'a'.repeat(64) },
     { slug: 'googlecalendar', name: 'Google Calendar' },
     { slug: 'slack', name: 'Slack' },
     { slug: 'zoho', name: 'Zoho' },
@@ -131,7 +131,7 @@ test('temporary featured failures are not cached as missing apps', async () => {
   let fail = true;
   const { apps } = setup({ request: async () => {
     if (fail) throw Object.assign(new Error('unavailable'), { status: 503 });
-    return { items: [{ slug: 'gmail', name: 'Gmail', connected: true }] };
+    return { items: [{ slug: 'gmail', name: 'Gmail', connected: true, connectionState:'connected' }] };
   } });
   assert.deepEqual(await apps.featured(), []);
   fail = false;
@@ -143,7 +143,7 @@ test('an in-flight catalog request cannot expose previous account data', async (
   const pending = apps.page();
   await Promise.resolve();
   setAccount('u2');
-  release({ items: [{ slug: 'gmail', name: 'Gmail', connected: true }] });
+  release({ items: [{ slug: 'gmail', name: 'Gmail', connected: true, connectionState:'connected' }] });
   await assert.rejects(pending, /account changed/i);
 });
 test('renderer loads the primary catalog before optional featured apps', async () => {
@@ -213,4 +213,30 @@ test('round-trip account change fences the older same-account catalogue response
   setAccount('u1'); apps.isDisabled('gmail');
   release({items:[{slug:'gmail',connected:true}]});
   await assert.rejects(pending,/catalogue changed/i);
+});
+
+test('unknown, contradicted and missing catalogue evidence cannot display connected or authorize reconnect',async()=>{
+  const {apps}=setup({request:async()=>({items:[
+    {slug:'gmail',connected:true,connectionState:'unknown',accountId:'fixture_111111'},
+    {slug:'github',connected:true,connectionState:'disconnected',accountId:'fixture_222222'},
+    {slug:'slack',connected:false,connectionState:'connected'},
+    {slug:'notion',connected:true},
+    {slug:'googledrive',connected:true,connectionState:'connected',accountId:'fixture_333333'},
+  ]}),connectionAttempts:{unavailableReason:()=> 'authorization_not_configured'}});
+  const items=(await apps.page()).items;
+  for(const item of items.slice(0,4)){
+    assert.equal(item.connected,false);assert.equal(item.connectionState,'unknown');assert.equal(item.connectionLabel,null);
+    assert.equal(item.connectReady,false);assert.equal(item.connectBlockReason,'authorization_not_configured');
+  }
+  assert.equal(items[4].connected,true);assert.equal(items[4].connectionLabel,'333333');
+});
+test('explicit catalogue refresh abandons coalesced older reads and obtains a fresh status',async()=>{
+  const waiting=[];const {apps,calls}=setup({request:()=>new Promise(resolve=>waiting.push(resolve))});
+  const old=apps.page();await Promise.resolve();
+  const fresh=apps.page({refresh:true});await Promise.resolve();
+  assert.equal(calls.length,2);
+  waiting[1]({items:[{slug:'gmail',connected:true,connectionState:'connected'}]});
+  assert.equal((await fresh).items[0].connected,true);
+  waiting[0]({items:[{slug:'gmail',connected:false,connectionState:'unknown'}]});
+  await assert.rejects(old,/catalogue changed/i);
 });

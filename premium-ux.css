@@ -160,7 +160,7 @@
 #page-apps .flow-app-badge[data-state="connected"] { color:var(--ok); }
 #page-apps .flow-app-badge[data-state="pending"] { color:var(--warn); }
 #page-apps .flow-app-badge[data-state="unknown"] { color:var(--danger); }
-#page-apps .flow-app-connection-label { flex-basis:100%; color:var(--flow-ui-secondary); margin:0; font-size:11px; }
+#page-apps .flow-app-connection-label, .flow-app-action-note { flex-basis:100%; color:var(--flow-ui-secondary); margin:0; font-size:11px; line-height:1.4; overflow-wrap:anywhere; }
 #page-apps .flow-app-row .ctl { gap:5px; flex-wrap:wrap; max-width:100%; }
 #page-apps #apps-featured { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 180px),1fr)); gap:10px; border:0; background:transparent; overflow:visible; }
 #page-apps #apps-featured > li { border:1px solid var(--flow-ui-border); border-radius:var(--radius-lg); background: var(--flow-ui-surface); min-width:0; }

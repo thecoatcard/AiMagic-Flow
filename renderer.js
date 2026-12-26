@@ -913,7 +913,7 @@ async function chatSend(visualRepair=null) {
   const runId=newHistoryId(),assistantMessageId=newHistoryId();
   const entry={id:newHistoryId(),role:'user',text:rawPrompt||CHAT_DEFAULT_PROMPT,...(visualRepair?{visualRepair:true}:{}),...(attachments?{attachmentCount:Math.min(attachments.length,4),...(attachmentMeta.length?{attachments:attachmentMeta}:{})}:{}),
     run:{id:runId,assistantMessageId,state:'running',seq:1,startedAt:new Date().toISOString(),reportedActions:0}};
-  const userBubble = chatAppendBubble('user', displayText);
+  const userBubble = chatAppendBubble('user',displayText,false,[],null,null,[],false,false,rawPrompt);
   appendRunMetadata(userBubble,entry,false);
   inputEl.value = '';
   resizeChatInput();
@@ -1045,11 +1045,18 @@ window.api.onReadAloudEnded?.(event=>{
   clearReadAloud(event.id);
   if(event.error==='unavailable')window.showFlowError?.('Natural voice is unavailable right now. Try Read aloud again.');
 });
-function appendAiCopyAction(row, text) {
-  if (!row || !text) return;
-  let actions = row.querySelector('.aiMagic-msg-actions');
-  const placed = !!actions;
-  if (actions) actions.replaceChildren();
+const chatMessageActionText=new WeakMap();
+function appendChatMessageActions(row,text,role) {
+  if (!row || typeof text!=='string' || !text) return;
+  const isUser=role==='user';
+  let actions=row.querySelector(':scope > .aiMagic-msg-actions');
+  const placed=!!actions;
+  if(actions){
+    const previous=actions.querySelector('[data-copy-message]');
+    if(previous&&chatMessageActionText.get(previous)===text&&!!actions.querySelector('[data-speak-message]')===!isUser)return;
+    if(readingMessage?.button&&actions.contains(readingMessage.button))stopChatReadAloud();
+    actions.replaceChildren();
+  }
   else {
     actions = document.createElement('div');
     actions.className = 'aiMagic-msg-actions';
@@ -1057,28 +1064,33 @@ function appendAiCopyAction(row, text) {
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
   copyBtn.className = 'aiMagic-msg-action-btn';
-  copyBtn.dataset.copyMessage = text;
+  copyBtn.dataset.copyMessage='1';
+  copyBtn.setAttribute('aria-label',isUser?'Copy user message':'Copy assistant response');
+  copyBtn.title=copyBtn.getAttribute('aria-label');
+  chatMessageActionText.set(copyBtn,text);
   copyBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>Copy</span>';
+  actions.append(copyBtn);
+  if(!isUser){
   const speechBtn = document.createElement('button');
   speechBtn.type='button';
   speechBtn.className='aiMagic-msg-action-btn';
-  speechBtn.dataset.speakMessage=text;
+  speechBtn.dataset.speakMessage='1';
+  chatMessageActionText.set(speechBtn,text);
   speechBtn.innerHTML='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path d="M15 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/></svg><span>Read aloud</span>';
   readAloudState(speechBtn,false);
-  actions.append(copyBtn,speechBtn);
+  actions.append(speechBtn);
+  }
   if (!placed) row.append(actions);
 }
 
-// Assistant rows carry a small header: the name on the left, hover actions on the right.
+// Assistant header identifies the speaker; message controls follow the response.
 function chatTurnHead() {
   const head = document.createElement('div');
   head.className = 'aiMagic-turn-head';
   const name = document.createElement('span');
   name.className = 'aiMagic-agent-name';
   name.textContent = 'AiMagic';
-  const actions = document.createElement('div');
-  actions.className = 'aiMagic-msg-actions';
-  head.append(name, actions);
+  head.append(name);
   return head;
 }
 
@@ -1098,7 +1110,7 @@ function looksLikeMarkdown(text) {
   return typeof text === 'string' && MARKDOWN_SIGNS.some((sign) => sign.test(text));
 }
 
-function chatAppendBubble(role, text, streaming = false, sources = [], quote = null, activity = null, fileIds = [], svgSource = false, mermaidSource = false) {
+function chatAppendBubble(role, text, streaming = false, sources = [], quote = null, activity = null, fileIds = [], svgSource = false, mermaidSource = false, messageCopyText = text) {
   const msgsEl = $('aiMagic-chat-messages');
   const welcome = msgsEl.querySelector('.aiMagic-chat-welcome');
   if (welcome) welcome.remove();
@@ -1149,7 +1161,7 @@ function chatAppendBubble(role, text, streaming = false, sources = [], quote = n
 
   if (role !== 'user') row.appendChild(chatTurnHead());
   row.appendChild(bubble);
-  if (!streaming && role !== 'user' && text) appendAiCopyAction(row, text);
+  if (!streaming && messageCopyText) appendChatMessageActions(row,messageCopyText,role);
   msgsEl.appendChild(row);
   scrollChatToBottom();
   return streaming ? chatStreamEl : bubble;
@@ -1869,14 +1881,14 @@ async function chatStreamDone(fullText) {
     appendChatQuote(chatStreamEl,chatStreamQuote);appendChatSources(chatStreamEl,chatStreamSources);
     for(const file of completedFiles)appendDownload(chatStreamEl,file);
     if(artifactRecovery)appendArtifactRecovery(chatStreamEl,artifactRecovery,run.entry);
-    if(finalText)appendAiCopyAction(row,finalText);
+    appendChatMessageActions(row,resultText,'model');
   }
   run.history.push({id:run.assistantMessageId||newHistoryId(),role:'model',text:resultText,...(artifactRecovery?{artifactRecovery}:{}),...(completedFiles.length?{fileIds:completedFiles.map(f=>f.id)}:{}),sources:chatStreamSources,quote:chatStreamQuote,...(activity?{activity}:{})});
   const confirmedProjection=await refreshMainProjection(run);
   if(pendingChat!==run||run.owner!==historyOwner)return;
   restoreConfirmedTerminalActivity(run,terminalActivity,confirmedProjection);
   if(confirmedProjection&&visible&&chatStreamEl&&completed&&pendingChatVisible()&&run.history.find(row=>row.id===run.assistantMessageId)?.schedulePreview)appendScheduleReview(chatStreamEl,run.history.find(row=>row.id===run.assistantMessageId),run.entry,run.id);
-  if(visible&&chatStreamEl&&!completed){const saved=run.history.at(-1)?.text;if(saved&&saved!==resultText)paintChatMarkdown(chatStreamEl,saved);}
+  if(visible&&chatStreamEl&&!completed){const saved=run.history.at(-1)?.text;if(saved&&saved!==resultText){paintChatMarkdown(chatStreamEl,saved);appendChatMessageActions(chatStreamEl.closest('.aiMagic-chat-message'),saved,'model');}}
   if(completed)queueConversationTitle(conversations.find(c=>c.id===run.id));
   deletePendingRun(run.id);chatStreamEl=null;chatStreamBuffer='';chatStreamSources=[];chatStreamQuote=null;generatedFiles=[];
   setStreamingState(pendingChats.size>0);renderChatHistory();
@@ -2110,7 +2122,8 @@ $('aiMagic-chat-messages').addEventListener('click', async (event) => {
     readingMessage={id,button:speechBtn};
     readAloudState(speechBtn,true);
     let ok=false;
-    try{ok=await window.api.readAloud(id,speechBtn.dataset.speakMessage,acctSession.privateStorageRevision);}catch{}
+    const speechText=chatMessageActionText.get(speechBtn);
+    try{if(typeof speechText==='string')ok=await window.api.readAloud(id,speechText,acctSession.privateStorageRevision);}catch{}
     if(!ok&&readingMessage?.id===id){clearReadAloud(id);window.showFlowError?.('Read aloud is unavailable. End Live Voice or try again.');}
     return;
   }
@@ -2118,7 +2131,8 @@ $('aiMagic-chat-messages').addEventListener('click', async (event) => {
   if(msgCopyBtn?.isConnected&&!msgCopyBtn.dataset.copying) {
     msgCopyBtn.dataset.copying = '1';
     const label = msgCopyBtn.querySelector('span');
-    const copied = await copyChatText(msgCopyBtn.dataset.copyMessage);
+    const messageText=chatMessageActionText.get(msgCopyBtn);
+    const copied=typeof messageText==='string'&&await copyChatText(messageText);
     label.textContent = copied ? 'Copied' : 'Copy failed';
     setTimeout(() => {
       delete msgCopyBtn.dataset.copying;
@@ -3531,7 +3545,19 @@ const appsState = { search: '', cursor: null, all: [], featured: [], seq: 0, pol
 const attemptActive=new Set(['preparing','awaiting_authorization','verifying']);
 const attemptRetryable=new Set(['not_run','closed_verified']);
 
+const verifiedAppConnection=item=>item.connected===true&&item.connectionState==='connected';
+function appAuthorizationNote(item){
+  if(item.connectReady===true)return 'Refresh to verify this connection before connecting again.';
+  return {
+    apps_disabled:'Turn on connected apps above to use authorization, then refresh.',
+    authorization_not_configured:'New connections are unavailable on this build. Refresh to check your existing connection.',
+    account_unverified:'AiMagic could not verify the signed-in account for authorization. Verify your sign-in, then refresh.',
+    authorization_unavailable:'Verified authorization is unavailable. Refresh to check the status.'
+  }[item.connectBlockReason]||'Verified authorization is unavailable. Refresh to check the status.';
+}
 function appRow(item) {
+  const connected=verifiedAppConnection(item);
+  const connectionState=(!connected&&item.connected===true)||(item.connectionState==='connected'&&!connected)?'unknown':item.connectionState;
   const li = document.createElement('li');
   const row = document.createElement('div');
   row.className = 'flow-app-row';
@@ -3545,29 +3571,30 @@ function appRow(item) {
   name.appendChild(title);
   const status = document.createElement('small');
   status.className = 'flow-app-badge';
-  status.dataset.state = item.noAuth ? 'available' : item.connectionState === 'pending' ? 'pending' : item.connectionState === 'unknown' ? 'unknown' : item.connected && !item.disabled ? 'connected' : 'inactive';
-  status.textContent = item.noAuth ? 'No account needed' : item.connectionState === 'pending' ? 'Authorization pending' : item.connectionState === 'unknown' ? 'Connection unverified — refresh' : !item.connected ? 'Not connected' : item.disabled ? 'Connected, turned off in Flow' : 'Connected';
+  status.dataset.state = item.noAuth ? 'available' : connectionState === 'pending' ? 'pending' : connectionState === 'unknown' ? 'unknown' : connected && !item.disabled ? 'connected' : 'inactive';
+  status.textContent = item.noAuth ? 'No account needed' : connectionState === 'pending' ? 'Authorization pending' : connectionState === 'unknown' ? 'Connection unverified' : !connected ? 'Not connected' : item.disabled ? 'Connected, turned off in Flow' : 'Connected';
   const attempt=item.connectionAttempt;
   if(attempt?.handle&&typeof attempt.message==='string')status.textContent=attempt.message;
-  else if(!item.connected&&!item.noAuth&&item.connectReady!==true&&item.connectionState==='disconnected')status.textContent='Verified authorization is unavailable';
+  else if(!connected&&!item.noAuth&&item.connectReady!==true&&connectionState==='disconnected')status.textContent='Verified authorization is unavailable';
   name.appendChild(status);
-  if (item.connected && item.connectionLabel) {
+  if (connected && item.connectionLabel) {
     const label = document.createElement('small'); label.className = 'flow-app-connection-label'; label.textContent = 'Connection ending ' + item.connectionLabel; name.appendChild(label);
   }
   row.append(icon, name);
   const actions = document.createElement('div');
   actions.className = 'ctl';
-  const add = (label, handler) => {
+  const add = (label, handler, accessibleLabel) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = label === 'Connect' ? 'btn primary' : label === 'Disconnect' ? 'btn quiet' : 'btn';
     b.textContent = label;
+    if(accessibleLabel)b.setAttribute('aria-label',accessibleLabel);
     b.onclick = async () => { b.disabled = true; try { await handler(); } finally { b.disabled = false; } };
     actions.appendChild(b);
   };
-  if (item.noAuth || item.connected) {
+  if (item.noAuth || connected) {
     add(item.disabled ? 'Turn on in Flow' : 'Turn off in Flow', () => toggleApp(item));
-    if(item.connected&&!item.noAuth){
+    if(connected&&!item.noAuth){
       const note=document.createElement('small');note.textContent='Disconnect requires independent review.';actions.appendChild(note);
     }
   }
@@ -3578,8 +3605,16 @@ function appRow(item) {
         add('Check status',()=>checkAppAttempt(attempt.handle));
         add('Pause checking',()=>pauseAppAttempt(attempt.handle));
       }
-    }else if(!item.connected&&item.connectionState==='disconnected'&&(!attempt||attemptRetryable.has(attempt.state))){
+    }else if(!connected&&connectionState==='disconnected'&&(!attempt||attemptRetryable.has(attempt.state))){
       add('Connect',()=>connectApp(item));
+    }
+  }
+  if(!item.noAuth&&!connected&&(connectionState!=='disconnected'||item.connectReady!==true)){
+    add('Refresh status',()=>loadApps({refresh:true}),'Refresh '+item.name+' connection status');
+    if(!(attempt?.handle&&item.connectReady===true)){
+      const note=document.createElement('small');
+      note.className='flow-app-action-note';note.textContent=appAuthorizationNote(item);
+      name.appendChild(note);
     }
   }
   row.appendChild(actions);
@@ -3588,8 +3623,9 @@ function appRow(item) {
 }
 
 function renderApps() {
-  const connected = new Map();
-  for (const i of [...appsState.featured, ...appsState.all]) if (i.connected) connected.set(i.slug, i);
+  // Primary catalogue data wins over any older featured-cache duplicate.
+  const bySlug=new Map([...appsState.featured,...appsState.all].map(i=>[i.slug,i]));
+  const connected=new Map([...bySlug].filter(([,i])=>verifiedAppConnection(i)));
   const fill = (id, items, empty) => {
     const list = $(id);
     list.replaceChildren();
@@ -3598,7 +3634,7 @@ function renderApps() {
   };
   fill('apps-connected', [...connected.values()], 'Nothing connected yet.');
   const count = $('apps-connected-count'); if (count) count.textContent = connected.size ? connected.size + ' shown' : '';
-  fill('apps-featured', appsState.featured.filter(i => !i.connected), 'No additional featured apps right now.');
+  fill('apps-featured', appsState.featured.map(i=>bySlug.get(i.slug)).filter(i=>!verifiedAppConnection(i)), 'No additional featured apps right now.');
   fill('apps-all', appsState.all, appsState.search ? 'No apps match this search.' : 'No apps found.');
   $('apps-more').hidden = !appsState.cursor;
 }
@@ -3608,13 +3644,20 @@ async function loadApps({ more = false, refresh = false } = {}) {
   void syncAppsGate();
   helpSay('apps-msg', 'Loading...');
   // Confirm the catalog is available before optional featured lookups.
-  const list = await window.api.appsList({ search: appsState.search, cursor: more ? appsState.cursor : '', ownerRevision:acctSession?.privateStorageRevision }).catch(() => null);
+  const list = await window.api.appsList({ search: appsState.search, cursor: more ? appsState.cursor : '', refresh:refresh&&!more, ownerRevision:acctSession?.privateStorageRevision }).catch(() => null);
   if (seq !== appsState.seq) return;
-  if (!list?.ok) return helpSay('apps-msg', list?.error || 'Could not load apps.', true);
+  if (!list?.ok) {
+    if(refresh){
+      const unconfirmed=items=>items.map(i=>i.noAuth?i:{...i,connected:false,connectionState:'unknown',connectReady:false,connectionLabel:null});
+      appsState.all=unconfirmed(appsState.all);appsState.featured=unconfirmed(appsState.featured);renderApps();
+    }
+    return helpSay('apps-msg', list?.error || 'Could not load apps.', true);
+  }
   helpSay('apps-msg', '');
   const items = Array.isArray(list.items) ? list.items : [];
   appsState.all = more ? [...appsState.all, ...items] : items;
   appsState.cursor = list.cursor;
+  if(refresh&&!more)appsState.featured=[];
   renderApps();
   if (more) return;
   const feat = await window.api.appsFeatured({ refresh, ownerRevision:acctSession?.privateStorageRevision }).catch(() => null);
@@ -3622,6 +3665,10 @@ async function loadApps({ more = false, refresh = false } = {}) {
   if (feat?.ok) {
     appsState.featured = Array.isArray(feat.items) ? feat.items : [];
     renderApps();
+  }
+  if(refresh){
+    const unknown=[...appsState.all,...appsState.featured].some(i=>!i.noAuth&&i.connectionState==='unknown');
+    helpSay('apps-msg',unknown?'App statuses refreshed. Unverified connections still need verification.':'App statuses refreshed.');
   }
 }
 

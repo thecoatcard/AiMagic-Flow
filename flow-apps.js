@@ -38,28 +38,40 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
     return new Set(key ? store.read(key) : []);
   };
 
+  const connectAvailability=()=>{
+    const connectReady=attempts.isReady();
+    if(connectReady)return {connectReady,connectBlockReason:null};
+    let reason;
+    try{reason=connectionAttempts?.unavailableReason?.();}catch{}
+    return {connectReady:false,connectBlockReason:['apps_disabled','authorization_not_configured','account_unverified','authorization_unavailable'].includes(reason)?reason:'authorization_unavailable'};
+  };
   const shape = (item, disabled) => {
     const slug = cleanSlug(item.slug) || String(item.slug || '');
     const connectionAttempt=attempts.current(slug);
+    const noAuth=item.isNoAuth===true;
+    const rawState=['connected','disconnected','pending','unknown','no-auth'].includes(item.connectionState)?item.connectionState:'unknown';
+    const connected=rawState==='connected'&&item.connected===true;
+    const connectionState=noAuth?'no-auth':rawState==='no-auth'||(rawState==='connected'&&!connected)||(item.connected===true&&!connected)?'unknown':rawState;
     return {
       slug,
       name: String(item.name || slug || ''),
       logo: typeof item.logo === 'string' ? item.logo : '',
-      connected: !!item.connected,
-      connectionState: ['connected','disconnected','pending','unknown','no-auth'].includes(item.connectionState) ? item.connectionState : item.connected ? 'connected' : 'disconnected',
-      noAuth: !!item.isNoAuth,
+      connected: !noAuth&&connected,
+      connectionState,
+      noAuth,
       disabled: disabled.has(slug),
       // Legacy marker-only deletion is unavailable under independent review.
       disconnectMarker:null,
-      connectReady:attempts.isReady(),
+      ...connectAvailability(),
       ...(connectionAttempt&&{connectionAttempt}),
-      connectionLabel: item.connected === true && typeof item.accountId === 'string' && /^[a-zA-Z0-9_-]{6,128}$/.test(item.accountId) ? item.accountId.slice(-6) : null,
+      connectionLabel: !noAuth&&connected && typeof item.accountId === 'string' && /^[a-zA-Z0-9_-]{6,128}$/.test(item.accountId) ? item.accountId.slice(-6) : null,
     };
   };
 
-  async function page({ search = '', cursor = '', slugs = null } = {}) {
+  async function page({ search = '', cursor = '', slugs = null, refresh = false } = {}) {
     const key = syncAccount();
     if (!key) throw new Error('Sign in to AiMagic to use connected apps.');
+    if(refresh===true)invalidateCatalogue();
     const generation = catalogueEpoch;
     const query = new URLSearchParams();
     const q = String(search).trim().slice(0, 100);
@@ -97,7 +109,7 @@ function createFlowApps({ request, getAccountKey, store, now = Date.now, connect
     const age = featuredCache ? now() - featuredCache.at : -1;
     if (featuredCache && !refresh && age >= 0 && age < FEATURED_TTL_MS) {
       const disabled = disabledSet();
-      return featuredCache.items.map((i) => ({ ...i, connectReady:attempts.isReady(), disabled: disabled.has(i.slug) }));
+      return featuredCache.items.map((i) => ({ ...i, ...connectAvailability(), disabled: disabled.has(i.slug) }));
     }
     const key = syncAccount();
     const generation = catalogueEpoch;
