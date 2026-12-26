@@ -7,7 +7,7 @@ const {types}=require('node:util');
 const {canonical,domainBytes,digest}=require('./release-owner-preview-wire');
 const {readRuntimeInventory,inventoryDigest}=require('./release-owner-preview-inventory');
 const ID=Object.freeze({appId:'com.aimagicflow.desktop.test17',productName:'AiMagic Flow Test17',exeName:'AiMagic Flow Test17.exe',nsisGuid:'d8a9cb3f-75ee-4d4a-a53a-7c1e625d8a17',profileNamespace:'AiMagicFlow-Test17'});
-const INSTALLER='AiMagic-Flow-Setup-1.0.30-x64-Test17.exe',HEX=/^[a-f0-9]{64}$/,COMMIT=/^[a-f0-9]{40}$/,UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const INSTALLER='AiMagic-Flow-Setup-1.0.30-x64-Test17.exe',UNINSTALLER='Uninstall AiMagic Flow Test17.exe',HEX=/^[a-f0-9]{64}$/,COMMIT=/^[a-f0-9]{40}$/,UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b),hex=x=>typeof x==='string'&&HEX.test(x),uuid=x=>typeof x==='string'&&UUID.test(x),positive=x=>Number.isSafeInteger(x)&&x>0;
 const time=(x)=>Number.isSafeInteger(x)&&x>=0;
 const DENY=()=>{throw Error('Owner-local preview evidence not verified');};
@@ -31,10 +31,10 @@ function intentShape(x,clock,epoch){
  return base(x,'build-intent',22,clock,epoch)&&x.slice(6,8).every(v=>typeof v==='string'&&COMMIT.test(v))&&x.slice(8,14).every(hex)&&x[14]===ID.appId&&x[15]===ID.productName&&x[16]===ID.exeName&&x[17]===ID.nsisGuid&&x[18]===ID.profileNamespace&&origin(x[19])&&x[20]===x[19]&&hex(x[21]);
 }
 function promotionShape(x,clock,epoch){
- return base(x,'promotion',14,clock,epoch)&&x.slice(6,9).every(hex)&&positive(x[9])&&x[9]<=2*1024*1024*1024&&x.slice(10,13).every(hex)&&x[13]==='unsigned';
+ return base(x,'promotion',14,clock,epoch)&&x.slice(6,9).every(hex)&&positive(x[9])&&x[9]<=2*1024*1024*1024&&hex(x[10])&&x[11]===null&&hex(x[12])&&x[13]==='unsigned-local-no-update';
 }
 function installedShape(x,clock,epoch){
- return base(x,'installed',11,clock,epoch)&&hex(x[6])&&uuid(x[7])&&realPathShape(x[8])&&x[9]===ID.profileNamespace&&x[10]===ID.appId;
+ return base(x,'installed',12,clock,epoch)&&hex(x[6])&&uuid(x[7])&&realPathShape(x[8])&&x[9]===ID.profileNamespace&&x[10]===ID.appId&&hex(x[11]);
 }
 // The caller must be a separately trusted external verifier. This evidence
 // library cannot attest ACLs or monotonic protected state by accepting an
@@ -72,7 +72,7 @@ function verifyBuildIntent(wire,policy){
 }
 function readApprovedRuntime(root,p){
  if(!realPathShape(root))DENY();
- const rows=readRuntimeInventory(root);if(inventoryDigest(rows)!==p[7]||rows.find(x=>x[0]===ID.exeName)?.[2]!==p[12])DENY();
+ const rows=readRuntimeInventory(root);if(rows.some(x=>x[0]===UNINSTALLER)||inventoryDigest(rows)!==p[7]||rows.find(x=>x[0]===ID.exeName)?.[2]!==p[12])DENY();
  return rows;
 }
 function verifyDetachedPromotion(proofs,policy,paths){
@@ -80,8 +80,8 @@ function verifyDetachedPromotion(proofs,policy,paths){
   const state=authority(policy),w=exactKeys(proofs,['intent','promotion','installed']),where=exactKeys(paths,['releaseRoot','runtimeRoot']),i=intentProof(w.intent,state),p=promotionProof(w.promotion,i,state,policy);
   if(!realPathShape(where.releaseRoot)||!realPathShape(where.runtimeRoot)||where.releaseRoot!==policy.releaseRoot||where.runtimeRoot!==policy.stagedRuntimeRoot)DENY();
   readApprovedRuntime(where.runtimeRoot,p);
-  const rows=readRuntimeInventory(where.releaseRoot),installer=rows.find(x=>x[0]===INSTALLER),map=rows.find(x=>x[0]===INSTALLER+'.blockmap'),feed=rows.find(x=>x[0]==='latest.yml');
-  if(rows.length!==3||installer?.[1]!==p[9]||installer?.[2]!==p[8]||map?.[2]!==p[10]||feed?.[2]!==p[11]||!map?.[1]||!feed?.[1])DENY();
+  const rows=readRuntimeInventory(where.releaseRoot),installer=rows.find(x=>x[0]===INSTALLER),map=rows.find(x=>x[0]===INSTALLER+'.blockmap');
+  if(rows.length!==2||installer?.[1]!==p[9]||installer?.[2]!==p[8]||map?.[2]!==p[10]||!map?.[1])DENY();
   // Synthetic byte fixtures are not actual NSIS/blockmap format, platform
   // signature, backend readiness or externally authorized install proof.
   return Object.freeze({kind:'owner-local-detached-evidence',activation:false,windowsAuthenticode:'unsigned',epoch:p[3],promotionDigest:digest('promotion',p)});
@@ -90,7 +90,13 @@ function verifyDetachedPromotion(proofs,policy,paths){
 function verifyInstalledRuntime(proofs,policy){
  try{
   const state=authority(policy),w=exactKeys(proofs,['intent','promotion','installed']),i=intentProof(w.intent,state),p=promotionProof(w.promotion,i,state,policy),g=installedProof(w.installed,p,state,policy);
-  readApprovedRuntime(g[8],p);
+  // NSIS adds exactly this product-specific uninstaller after extracting the
+  // staged runtime. The separately signed installed proof binds *all* bytes,
+  // including that file. No generic executable exclusion or extra is allowed.
+  const installedRows=readRuntimeInventory(g[8]),uninstaller=installedRows.find(x=>x[0]===UNINSTALLER);
+  if(!uninstaller?.[1]||inventoryDigest(installedRows)!==g[11])DENY();
+  const stagedRows=installedRows.filter(x=>x[0]!==UNINSTALLER);
+  if(inventoryDigest(stagedRows)!==p[7]||stagedRows.find(x=>x[0]===ID.exeName)?.[2]!==p[12])DENY();
   return Object.freeze({kind:'owner-local-preview-evidence',activation:false,windowsAuthenticode:'unsigned',epoch:g[3],installedDigest:digest('installed',g),appId:i[14],profileNamespace:i[18],origin:i[19]});
  }catch{return null;}
 }

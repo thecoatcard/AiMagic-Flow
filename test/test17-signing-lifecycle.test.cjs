@@ -13,18 +13,19 @@ function fixture(t){
  t.after(()=>{assert.equal(path.dirname(fs.realpathSync.native(root)),parent);assert.match(path.basename(root),/^flow-test17-wire-fixture-[A-Za-z0-9]+$/);fs.rmSync(root,{recursive:true,force:true});});
  const {publicKey,privateKey}=crypto.generateKeyPairSync('ed25519');
  const anchorFingerprint=H(publicKey.export({format:'der',type:'spki'}));
- const runtime=path.join(root,'runtime'),release=path.join(root,'release');
+ const runtime=path.join(root,'runtime'),installedRoot=path.join(root,'installed'),release=path.join(root,'release');
  fs.mkdirSync(runtime);fs.mkdirSync(release);
- const exe=path.join(runtime,'AiMagic Flow Test17.exe'),installer=path.join(release,'AiMagic-Flow-Setup-1.0.30-x64-Test17.exe'),map=installer+'.blockmap',feed=path.join(release,'latest.yml');
+ const exe=path.join(runtime,'AiMagic Flow Test17.exe'),installer=path.join(release,'AiMagic-Flow-Setup-1.0.30-x64-Test17.exe'),map=installer+'.blockmap';
  // Synthetic file bytes are evidence only, not installer or platform-signature evidence.
- fs.writeFileSync(exe,'synthetic runtime');fs.writeFileSync(installer,'synthetic installer');fs.writeFileSync(map,'synthetic map');fs.writeFileSync(feed,'synthetic feed');
+ fs.writeFileSync(exe,'synthetic runtime');fs.writeFileSync(installer,'synthetic installer');fs.writeFileSync(map,'synthetic map');
+ fs.cpSync(runtime,installedRoot,{recursive:true});fs.writeFileSync(path.join(installedRoot,'Uninstall AiMagic Flow Test17.exe'),'synthetic generated uninstaller');
  const intent=[1,'build-intent','owner-local-unsigned',epoch,now-1000,now+60000,'1'.repeat(40),'2'.repeat(40),...'abcdef'.split('').map(c=>c.repeat(64)),'com.aimagicflow.desktop.test17','AiMagic Flow Test17','AiMagic Flow Test17.exe','d8a9cb3f-75ee-4d4a-a53a-7c1e625d8a17','AiMagicFlow-Test17','https://fixture.invalid','https://fixture.invalid','7'.repeat(64)];
- const promotion=[1,'promotion','owner-local-unsigned',epoch,now-500,now+50000,digest('build-intent',intent),inventoryDigest(readRuntimeInventory(runtime)),H(fs.readFileSync(installer)),fs.statSync(installer).size,H(fs.readFileSync(map)),H(fs.readFileSync(feed)),H(fs.readFileSync(exe)),'unsigned'];
- const installed=[1,'installed','owner-local-unsigned',epoch,now-100,now+40000,digest('promotion',promotion),'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',runtime,intent[18],intent[14]];
- const policy={publicKey,anchorFingerprint,epochFloor:epoch,revoked:false,now:()=>now,expectedIntent:structuredClone(intent),approvedIntentDigest:digest('build-intent',intent),approvedPromotionDigest:digest('promotion',promotion),approvedInstalledDigest:digest('installed',installed),installInstanceId:installed[7],installPath:runtime,releaseRoot:release,stagedRuntimeRoot:runtime};
+ const promotion=[1,'promotion','owner-local-unsigned',epoch,now-500,now+50000,digest('build-intent',intent),inventoryDigest(readRuntimeInventory(runtime)),H(fs.readFileSync(installer)),fs.statSync(installer).size,H(fs.readFileSync(map)),null,H(fs.readFileSync(exe)),'unsigned-local-no-update'];
+ const installed=[1,'installed','owner-local-unsigned',epoch,now-100,now+40000,digest('promotion',promotion),'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',installedRoot,intent[18],intent[14],inventoryDigest(readRuntimeInventory(installedRoot))];
+ const policy={publicKey,anchorFingerprint,epochFloor:epoch,revoked:false,now:()=>now,expectedIntent:structuredClone(intent),approvedIntentDigest:digest('build-intent',intent),approvedPromotionDigest:digest('promotion',promotion),approvedInstalledDigest:digest('installed',installed),installInstanceId:installed[7],installPath:installedRoot,releaseRoot:release,stagedRuntimeRoot:runtime};
  const signing=(phase,payload)=>({phase,payload,clock:now,epoch,privateKey,expectedPayloadDigest:digest(phase,payload),expectedAnchorFingerprint:anchorFingerprint});
  const proofs={intent:signProof(signing('build-intent',intent)),promotion:signProof(signing('promotion',promotion)),installed:signProof(signing('installed',installed))};
- return {publicKey,privateKey,anchorFingerprint,policy,signing,intent,promotion,installed,proofs,runtime,release,installer,exe};
+ return {publicKey,privateKey,anchorFingerprint,policy,signing,intent,promotion,installed,proofs,runtime,installedRoot,release,installer,exe};
 }
 
 test('fixture signer emits exact canonical wire independently accepted by all existing release verifiers',t=>{
@@ -55,7 +56,7 @@ test('fixture signer rejects malformed or unapproved payloads; independent verif
  assert.equal(verifyInstalledRuntime(f.proofs,{...f.policy,epochFloor:2}),null);
  fs.writeFileSync(f.installer,'tampered installer');
  assert.equal(verifyDetachedPromotion(f.proofs,f.policy,{releaseRoot:f.release,runtimeRoot:f.runtime}),null);
- fs.writeFileSync(f.exe,'tampered runtime');
+ fs.writeFileSync(path.join(f.installedRoot,'AiMagic Flow Test17.exe'),'tampered runtime');
  assert.equal(verifyInstalledRuntime(f.proofs,f.policy),null);
 });
 
