@@ -1,0 +1,3 @@
+# Raw generated release bundles must match committed artifact bytes on Windows.
+flow-dist/flow-engine.js text eol=lf
+flow-dist/chat-markdown-renderer.js text eol=lf
