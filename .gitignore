@@ -15,3 +15,6 @@ flow-dist/chat-mermaid.js
 build/
 # Generated at package time (never commit an old build identity).
 flow-build-metadata.json
+
+# Generated only by the normal local Test17 QA builder.
+flow-test17-normal-qa.json

@@ -11,6 +11,7 @@
   ],
   "files": [
     "!test/**",
+    "!flow-test17-normal-qa.json",
     "!release-trust.js",
     "!flow-note-sync.js",
     "!flow-sync-core.js",

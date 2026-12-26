@@ -1,6 +1,9 @@
 const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, clipboard, Tray, Menu, shell, safeStorage, nativeTheme, dialog, Notification } = require('electron');
 // Fail before any application profile, store or single-instance identity is opened.
 if (!require('./release-startup').allowInstalledStartup(app)) { app.exit(1); process.exit(1); }
+// Explicit normal-QA packaging smoke validates this actual executable/archive
+// and exits before the single-instance lock, profile, credentials or hooks.
+if(require('./release-startup').normalQaPackagingSmoke(app)){console.log('Test17 normal local QA packaged startup gate verified');app.exit(0);process.exit(0);}
 const { spawn } = require('child_process');
 const { createChatAssetDownload } = require('./chat-asset-download');
 const {artifactConcurrencyFromCapabilities}=require('./artifact-worker-wave');

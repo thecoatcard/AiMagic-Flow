@@ -10,7 +10,8 @@
     "build:renderer": "esbuild ./chat-markdown-renderer.mjs --bundle --minify --format=iife --platform=browser --global-name=ChatMarkdownRendererBundle --outfile=flow-dist/chat-markdown-renderer.js && npm run build:mermaid",
     "build:mermaid": "esbuild ./chat-mermaid.mjs --bundle --minify --format=iife --platform=browser --outfile=flow-dist/chat-mermaid.js",
     "build:win": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --win nsis",
-    "build:win:test17": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --config electron-builder.test17.json --win nsis --publish never"
+    "build:win:test17": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --config electron-builder.test17.json --win nsis --publish never",
+    "build:win:test17:normal-qa": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --config electron-builder.normal-test17-qa.json --win nsis --x64 --publish never"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
@@ -47,6 +48,7 @@
     },
     "files": [
       "!test/**",
+      "!flow-test17-normal-qa.json",
       "!release-trust.js",
       "!flow-note-sync.js",
       "!flow-sync-core.js",
