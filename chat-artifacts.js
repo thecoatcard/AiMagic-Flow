@@ -145,7 +145,7 @@ function comparisonExport(text,restrictions){
 
 function routeFiles(prompt){
   const s=normalizeFileCommand(prompt);
-  if(promptAuthoringOnly(s))return null;
+  if(promptAuthoringOnly(s)||require('./flow-custom-skills').skillCreationRequest(s))return null;
   const routingText=maskQuotedTitle(s);
   const sourceRoutingText=sourceTextForRouting(routingText);
   const restrictions=sourceRestrictions(routingText);

@@ -10,7 +10,7 @@ const SOURCES=new Set(['none','public','attached','private','mixed']);
 const COMPLEXITY=new Set(['small','multi_step','large']);
 const TOOLS=new Set(['local_artifact','public_research','attachment_analysis','none']);
 function artifactIntentCandidate(prompt){
- if(promptAuthoringOnly(prompt))return null;
+ if(promptAuthoringOnly(prompt)||require('./flow-custom-skills').skillCreationRequest(prompt))return null;
  const text=String(prompt||'').replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|^\s*>.*$/gm,' ');
  if(!text.trim()||Buffer.byteLength(text,'utf8')>48*1024)return null;
  if(/\b(?:do not|don't|never)\s+(?:actually\s+)?(?:create|generate|produce|export|save)\s+(?:(?:the|any|an?|actual|downloadable|editable)\s+){0,4}(?:file|pptx?|powerpoint|presentation|pdf|docx|xlsx|csv|txt)\b/i.test(text)||/\b(?:code|script|instructions|outline)\s+only\b/i.test(text))return null;

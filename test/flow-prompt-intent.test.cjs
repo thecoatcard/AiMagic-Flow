@@ -56,10 +56,10 @@ test('real artifact, prompt-file export, explanation, comparison and research re
  assert.equal(research.source,'web');assert.deepEqual(research.formats,['pptx']);
  assert.equal(promptAuthoringOnly('Create a prompt asking to make a PDF and then save the prompt as a downloadable PDF'),false);
  const source=fs.readFileSync(path.join(__dirname,'../main.js'),'utf8');
- assert.match(source,/const response = promptDraft&&!documentAttachments/);
+ assert.match(source,/: promptDraft&&!documentAttachments/);
  assert.match(source,/runPromptAuthoring\(\{confirmedDraft:promptDraft/);
- assert.match(source,/let format = !promptDraft&&!quick/);
- assert.ok(source.includes('if(!promptDraft&&!quick&&!format&&!documentAttachments'));
+ assert.match(source,/let format = !skillDraftRequest&&!promptDraft&&!quick/);
+ assert.ok(source.includes('if(!skillDraftRequest&&!promptDraft&&!quick&&!format&&!documentAttachments'));
  assert.match(source,/draftIntent\.promptAuthoringOnly\(req\.prompt\)/);
  assert.equal(require('../flow-public-workflow').planPublicWorkflow('Write a prompt asking to research Java and Python publicly and make a PDF.'),null);
 });

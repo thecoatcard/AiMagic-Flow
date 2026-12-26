@@ -93,6 +93,7 @@ const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsVisibleSource
 const {collectResearchArtifact,validateResearchArtifact}=require('./chat-research-artifact');
 const {semanticTurnCandidate,classifySemanticArtifact}=require('./chat-artifact-semantic-intent');
 const {promptAuthoringOnly,requiresSemanticOuterReview,PROMPT_DRAFT_NOTE,runPromptAuthoring}=require('./flow-prompt-intent');
+const {skillCreationRequest,runCustomSkillDraft,validateState:validateCustomSkillState}=require('./flow-custom-skills');
 const {createArtifactBundle}=require('./chat-artifact-bundle');
 
 if (!app.requestSingleInstanceLock()) {
@@ -466,9 +467,11 @@ async function verifyArtifactReceipt(lease,id,expected){
   }catch{return null;}
 }
 const skillPreferences=lease=>engineOwnerStore.bind(lease,'skill-preferences',value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length<=100&&Object.values(value).every(v=>v&&typeof v.installed==='boolean'&&typeof v.enabled==='boolean'));
+const customSkillStorage=lease=>engineOwnerStore.bind(lease,'custom-skills',validateCustomSkillState);
 const skills = createSkills({
   session:engineOwnerSession,
   store:{read:lease=>skillPreferences(lease).get(),write:(lease,value)=>skillPreferences(lease).put(value)},
+  customStore:{read:lease=>customSkillStorage(lease).get(),write:(lease,value)=>customSkillStorage(lease).put(value)},
   capabilities:(lease,{mode,stage,format,evidenceVerified})=>{
     if(!engineOwnerSession.isCurrent(lease))return null;
     const roles=Object.keys(files.FORMATS).map(f=>'artifact:'+f);
@@ -1373,7 +1376,7 @@ const protectedHostWorkflow=require('./flow-host-workflow').createHostWorkflow({
   session:engineOwnerSession,historyStore,privateWorkflows,
   verifyArtifact:verifyArtifactReceipt,verifyArtifactCurrent:artifactReceiptCurrent,
   verifySchedulePreview:(lease,preview)=>scheduledTasks?.verifyPreview(lease,preview)===true,
-  runRuntime:async(req,host)=>{if(req.artifactResumeOnly===true){host.emit('chat:done','This older document checkpoint cannot be verified as the original protected run. No new model request or file write was started.');return;}const draftIntent=require('./flow-prompt-intent');const decision=draftIntent.promptAuthoringOnly(req.prompt)||draftIntent.requiresSemanticOuterReview(req.prompt)?{kind:'not_schedule'}:require('./flow-schedule-intent').classifyScheduleIntent(req.prompt);if(decision.kind!=='not_schedule'){
+  runRuntime:async(req,host)=>{if(req.artifactResumeOnly===true){host.emit('chat:done','This older document checkpoint cannot be verified as the original protected run. No new model request or file write was started.');return;}const draftIntent=require('./flow-prompt-intent');const decision=require('./flow-custom-skills').skillCreationRequest(req.prompt)||draftIntent.promptAuthoringOnly(req.prompt)||draftIntent.requiresSemanticOuterReview(req.prompt)?{kind:'not_schedule'}:require('./flow-schedule-intent').classifyScheduleIntent(req.prompt);if(decision.kind!=='not_schedule'){
     const lease=host.lease;
     const current=()=>host.guard()&&!host.signal?.aborted&&engineOwnerSession.isCurrent(lease);
     if(!current())return;
@@ -1564,9 +1567,10 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
   // Stay inside the backend caps: last 40 turns and 256 KiB of history, 16 KiB system, 48 KiB text.
   const prompt = clipUtf8(rawPrompt, CHAT_LIMITS.text);
   let promptDraft=promptAuthoringOnly(prompt);
+  const skillDraftRequest=skillCreationRequest(prompt);
   let semanticSkillIds=null;
   const skillOptions=()=>({mode:skillMode,...(semanticSkillIds&&{selectedSkillIds:semanticSkillIds})});
-  const promptPolicy = {skillGuidance:promptDraft?'':skillReceipts.remember(skills.guidanceDetails(prompt,undefined,{mode:skillMode})),catalog:promptDraft?'':skills.catalogNote(prompt),preference:rawSystemInstruction ? clipUtf8(rawSystemInstruction, 4096) : ''};
+  const promptPolicy = {skillGuidance:promptDraft||skillDraftRequest?'':skillReceipts.remember(skills.guidanceDetails(prompt,undefined,{mode:skillMode})),catalog:promptDraft||skillDraftRequest?'':skills.catalogNote(prompt),preference:rawSystemInstruction ? clipUtf8(rawSystemInstruction, 4096) : ''};
   const buildSystemInstruction = (...notes) => composeAssistantInstruction({...promptPolicy,notes:quick||notes.some(n=>typeof n==='string'&&n.startsWith('READ-ONLY EXPORT:'))?notes:[...(host?.contextPolicy?[host.contextPolicy]:[]), CHAT_VISUAL_NOTE, wantsSvgSource(prompt) ? 'SVG SOURCE REQUEST: The current user explicitly requested SVG source. Output an svg code fence instead of a rendered vector for that request.' : 'SVG VIEW ONLY: For a requested visual, use a chart fence for verified numerical data (renders SVG), or flow-svg for static diagrams and illustrations. Mermaid is a complex-layout fallback or explicit format choice. Do not output raw svg source or duplicate source.',...notes]});
   const allTurns = [];
   if (Array.isArray(history)) {
@@ -1750,18 +1754,18 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
     const model = 'text_fast';
     let modelStarted = false;
     // Apps is opt-in. With the gate off, the Google Search and web_search path below is unchanged.
-    const useApps = !promptDraft&&!documentAttachments && flowGates.isOn('apps');
+    const useApps = !skillDraftRequest&&!promptDraft&&!documentAttachments && flowGates.isOn('apps');
     // control_start is declared only while the browser or desktop gate is on. Either one moves chat onto the tool path.
-    const controlDeclarations = promptDraft||documentAttachments ? [] : controlTool.declarations();
-    const directNews = !promptDraft&&!documentAttachments && !images.length && publicQueryAllowed(prompt) && planNewsSearch(prompt, normalizedHistory);
+    const controlDeclarations = skillDraftRequest||promptDraft||documentAttachments ? [] : controlTool.declarations();
+    const directNews = !skillDraftRequest&&!promptDraft&&!documentAttachments && !images.length && publicQueryAllowed(prompt) && planNewsSearch(prompt, normalizedHistory);
     const plainGreeting = !documentAttachments && isBareChatGreeting({ text: prompt, history: normalizedHistory, images });
-    let format = !promptDraft&&!quick && !documentAttachments && !images.length && !continuation && files.routeFiles(prompt);
+    let format = !skillDraftRequest&&!promptDraft&&!quick && !documentAttachments && !images.length && !continuation && files.routeFiles(prompt);
     if(artifactResumeOnly===true&&(!continuationKey||!format||format.source!=='model'||format.formats?.length!==1)){
       const message='The original document request cannot be safely resumed in this conversation. No new generation was started. Submit a fresh request explicitly if needed.';
       send('chat:chunk',message);send('chat:done',message);return;
     }
     const reviewOuterIntent=!promptDraft&&requiresSemanticOuterReview(prompt);
-    if((!format||reviewOuterIntent||promptDraft)&&!quick&&!documentAttachments&&!images.length&&!continuation&&!controller.signal.aborted){
+    if(!skillDraftRequest&&(!format||reviewOuterIntent||promptDraft)&&!quick&&!documentAttachments&&!images.length&&!continuation&&!controller.signal.aborted){
       let candidates=[];try{candidates=skills.semanticCandidates?.({mode:skillMode})||[];}catch{}
       const candidate=semanticTurnCandidate(prompt,{skillCandidates:candidates,plainGreeting});
       if(candidate){
@@ -1777,17 +1781,24 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
     // An explicit, fully specified simple label chain has no missing facts and
     // needs no model, file planner, web lookup or connected-app action. The
     // actual renderer still validates this canonical flow-svg and owns export.
-    const localVisual=!promptDraft&&!quick&&!documentAttachments&&!images.length&&!continuation&&!format&&!controller.signal.aborted?explicitFlowchartAnswer(prompt):null;
+    const localVisual=!skillDraftRequest&&!promptDraft&&!quick&&!documentAttachments&&!images.length&&!continuation&&!format&&!controller.signal.aborted?explicitFlowchartAnswer(prompt):null;
     if(localVisual){send('chat:chunk',localVisual);send('chat:done',localVisual);return;}
-    const directDate = !promptDraft&&!documentAttachments && !images.length && typeof standalonePublicDate === 'function' && standalonePublicDate(prompt) && !/\b(?:it|its|that|those|this|these|same|above|previous|earlier)\b/i.test(prompt);
-    const useToolChat = !promptDraft&&continuation?.mode!=='text_only' && !directNews && !plainGreeting && (useApps || controlDeclarations.length > 0) && !format && !directDate;
+    const directDate = !skillDraftRequest&&!promptDraft&&!documentAttachments && !images.length && typeof standalonePublicDate === 'function' && standalonePublicDate(prompt) && !/\b(?:it|its|that|those|this|these|same|above|previous|earlier)\b/i.test(prompt);
+    const useToolChat = !skillDraftRequest&&!promptDraft&&continuation?.mode!=='text_only' && !directNews && !plainGreeting && (useApps || controlDeclarations.length > 0) && !format && !directDate;
     if (useToolChat || format?.source==='apps' && useApps) {
       appsChatId = quick?.id || `chat-${requestId}-${require('crypto').randomUUID()}`;
       if(voice)voiceWorkflowChatIds.set(appsChatId,voice.chatId);
       else if (!quick) chatRequestIds.set(appsChatId, requestId);
     }
     // Attachment content is untrusted. The request gets no web/app/control tools, even when enabled elsewhere.
-    const response = promptDraft&&!documentAttachments ? await (async()=>{
+    const response = skillDraftRequest ? await (async()=>{
+      if(documentAttachments||images.length){const text='Describe the custom skill in chat text so you can inspect its draft. No skill was saved or enabled.';send('chat:chunk',text);return {text,sources:[]};}
+      const guidance=skillReceipts.remember(skills.guidanceDetails(prompt,undefined,{mode:skillMode,selectedSkillIds:['anthropic-skill-creator']}));
+      const result=await runCustomSkillDraft({prompt,auth,signal:controller.signal,stream:measuredStream,guidance,registry:skills,lease:usageOwner,current:runCurrent});
+      if(!result||result.aborted||!runCurrent())return {aborted:true,sources:[]};
+      send('chat:chunk',result.text);
+      const usage=normalizeUsage(result.usage);return {...result,usage:usage?{promptTokenCount:usage.inputTokens,candidatesTokenCount:usage.outputTokens}:null};
+    })() : promptDraft&&!documentAttachments ? await (async()=>{
       if(host&&!images.length&&!continuation)host.enableRecovery();
       const result=await runPromptAuthoring({confirmedDraft:promptDraft,auth,model,prompt,history:normalizedHistory,images,signal:controller.signal,stream:measuredStream,systemInstruction:composeAssistantInstruction({...promptPolicy,skillGuidance:semanticSkillIds?skillReceipts.remember(skills.guidanceDetails(prompt,undefined,skillOptions())):'',catalog:'',notes:[assistantModeNote({mode:quick?'quick':'chat'}),PROMPT_DRAFT_NOTE]}),onChunk:text=>send('chat:chunk',text)});
       const usage=normalizeUsage(result.usage);return {...result,usage:usage?{promptTokenCount:usage.inputTokens,candidatesTokenCount:usage.outputTokens}:null,sources:[]};
@@ -2029,7 +2040,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
     // A complete reply can contain one failed visual even when the text and
     // verified reads succeeded. Repair only that visual, with no tools or
     // new conversation turn. Never repair an uncertain/cancelled action.
-    if(!promptDraft&&!quick&&!format&&!documentAttachments&&!images.length&&!potentialWrite&&!continuationLedger.blocked&&
+    if(!skillDraftRequest&&!promptDraft&&!quick&&!format&&!documentAttachments&&!images.length&&!potentialWrite&&!continuationLedger.blocked&&
        !response.aborted&&!controller.signal.aborted&&runCurrent()&&completedVisualRepairPlan(response.text,prompt)){
       const repaired=await telemetry.trackTool('Repair diagram',async()=>{
         const outcome=await repairCompletedVisual({
@@ -2050,7 +2061,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
       },'answer');
     }
     let marketQuote = response.quote || null;
-    if (!promptDraft&&!marketQuote && !response.aborted && isStockPriceIntent(prompt) && (response.usedGoogleSearch || response.sources.length)) {
+    if (!skillDraftRequest&&!promptDraft&&!marketQuote && !response.aborted && isStockPriceIntent(prompt) && (response.usedGoogleSearch || response.sources.length)) {
       const symbol = extractStockTicker(prompt);
       if (symbol) {
         reportActivity(`Checking the exact ${symbol} price with Yahoo Finance`);
@@ -2480,6 +2491,9 @@ app.whenReady().then(() => {
   },{ok:false,cancelled:true}));
   ipcMain.handle('skills:list', (e,ownerRevision) => fromSkillsWindow(e) ? skills.list(ownerRevision) : {ok:false,error:'Not allowed.'});
   ipcMain.handle('skills:set', (e,p,ownerRevision) => fromSkillsWindow(e) ? skills.set(p,ownerRevision) : {ok:false,error:'Not allowed.'});
+  ipcMain.handle('skills:custom-save',(e,p,ownerRevision)=>fromSkillsWindow(e)?skills.changeCustom('save',p,ownerRevision):{ok:false,error:'Not allowed.'});
+  ipcMain.handle('skills:custom-edit',(e,p,ownerRevision)=>fromSkillsWindow(e)?skills.changeCustom('edit',p,ownerRevision):{ok:false,error:'Not allowed.'});
+  ipcMain.handle('skills:custom-discard',(e,p,ownerRevision)=>fromSkillsWindow(e)?skills.changeCustom('discard',p,ownerRevision):{ok:false,error:'Not allowed.'});
   const ownedAssetDownload=createChatAssetDownload({
     getWindow:()=>win,getGeneration:()=>engineOwnerSession.capture(),getDownloadsPath:()=>app.getPath('downloads'),
     showSaveDialog:(parent,options)=>dialog.showSaveDialog(parent,options),

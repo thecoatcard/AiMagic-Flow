@@ -821,7 +821,7 @@
 
         <section class="page skills-page" id="page-skills" hidden>
           <header class="ph skills-header">
-            <div><p class="skills-kicker">CURATED BY AIMAGIC FLOW</p><h1>Skills</h1><p>Choose which workflows guide your answers and files.</p></div>
+            <div><p class="skills-kicker">CURATED BY AIMAGIC FLOW</p><h1>Skills</h1><p>Choose which workflows guide your answers and files. Ask in chat to create a custom skill, then review and save it here.</p></div>
             <button class="btn" type="button" id="skills-refresh" aria-label="Refresh skills">Refresh</button>
           </header>
           <div class="skills-notice" role="note"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m8 12 3 3 5-6"/></svg><div><strong>Guidance and permissions</strong><p>Anthropic skills are adapted for Flow. Enabling a skill adds guidance without installing scripts or granting access to apps.</p></div></div>
@@ -830,6 +830,11 @@
             <div class="skills-filters" role="group" aria-label="Show skills"><button type="button" id="skills-all" aria-pressed="true">All</button><button type="button" id="skills-anthropic" aria-pressed="false">Anthropic</button><button type="button" id="skills-installed" aria-pressed="false">Installed</button><button type="button" id="skills-enabled" aria-pressed="false">Enabled</button></div>
           </div>
           <p id="skills-status" class="skills-status" role="status" aria-live="polite"></p>
+          <section id="skills-drafts" class="custom-skill-drafts" hidden aria-labelledby="skills-drafts-title">
+            <h2 id="skills-drafts-title">Pending custom skill drafts</h2>
+            <p>Review the generated guidance. A draft cannot be used until you save and enable it.</p>
+            <div id="skills-draft-list"></div>
+          </section>
           <div class="skills-layout">
             <section aria-labelledby="skills-list-title"><div class="skills-section-heading"><h2 id="skills-list-title">Explore skills</h2><span id="skills-count"></span></div><div id="skills-list" class="skills-grid"></div></section>
             <section id="skills-detail" class="skills-detail" hidden aria-labelledby="skills-detail-title">
@@ -839,6 +844,14 @@
               <h3>Required app</h3><p id="skills-required-app"></p>
               <h3>Supported actions</h3><ul id="skills-permissions"></ul>
               <p class="skills-detail-note">Installing or enabling this skill does not connect apps, broaden access or bypass approvals.</p>
+              <section id="skills-custom-editor" class="custom-skill-editor" hidden aria-label="Edit custom skill">
+                <h3>Custom skill guidance</h3>
+                <label for="skills-custom-name">Name</label><input id="skills-custom-name" maxlength="60" />
+                <label for="skills-custom-description">When to use</label><textarea id="skills-custom-description" rows="2" maxlength="240"></textarea>
+                <label for="skills-custom-steps">Method steps (one per line)</label><textarea id="skills-custom-steps" rows="6" maxlength="2450"></textarea>
+                <label for="skills-custom-checks">Quality checks (one per line)</label><textarea id="skills-custom-checks" rows="3" maxlength="880"></textarea>
+                <button class="btn" id="skills-custom-save-edit" type="button">Save changes</button>
+              </section>
               <div class="skills-detail-actions"><button class="btn" id="skills-manage-apps" type="button" data-settings-page="apps">Manage connected apps</button><button class="btn primary" id="skills-action" type="button"></button></div>
             </section>
           </div>

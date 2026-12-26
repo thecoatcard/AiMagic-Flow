@@ -108,6 +108,9 @@ contextBridge.exposeInMainWorld('api', {
   skills: {
     list: ownerRevision=>invokeArtifact('skills:list',ownerRevision),
     set: (p,ownerRevision)=>invokeArtifact('skills:set',ownerRevision,p),
+    saveCustom:(p,ownerRevision)=>invokeArtifact('skills:custom-save',ownerRevision,p),
+    editCustom:(p,ownerRevision)=>invokeArtifact('skills:custom-edit',ownerRevision,p),
+    discardCustom:(p,ownerRevision)=>invokeArtifact('skills:custom-discard',ownerRevision,p),
   },
   tasks: {
     preview: p=>invokeTask('tasks:preview',p,['instruction','timezone']),

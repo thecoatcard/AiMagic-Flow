@@ -4,6 +4,7 @@
 // change a system permission, authorize a read/write, or load executable code.
 const {createHash}=require('node:crypto');
 const {validateManifest,capabilityAvailable,knownRoles}=require('./flow-skill-manifest');
+const {createCustomSkills,asSkill,ID:CUSTOM_ID}=require('./flow-custom-skills');
 const NOTION_BASE='Resolve the exact destination with a focused named search; if no unique parent is specified or identifiable, ask for one parent/page. Discover exact actions and verified schemas rather than guessing IDs or properties. Read only the intended page/blocks. For writing, plan the requested sections, create one titled page after review, reuse its confirmed ID, and append in non-overlapping ordered batches (argument JSON below 8 KiB, at most 95 children per batch, text items at most 1,900 characters). Use native headings 1–3, structured paragraphs, lists, and labeled code blocks when helpful. Keep review requirements intact. Never recreate or repeat already confirmed content; stop at declined/failed/unknown writes and report confirmed and remaining sections. Verify the exact destination and receipt, including returned page ID/link when available.';
 const STUDY=' For explicitly requested educational/study/interview notes, explain foundations before advanced concepts, use a practical example, define unfamiliar terms, and add useful comparisons, misconceptions, or revision questions. For coding problems, compare brute force, improved and optimized approaches only if meaningful; include complexity, a dry run, and the requested language. Match requested length and depth; do not turn ordinary meeting/task notes into a textbook or invent source facts.';
 const {anthropicSkills}=require('./anthropic-skills');
@@ -48,7 +49,7 @@ const SKILLS=Object.freeze([
 const known=new Map(SKILLS.map(s=>[s.id,s]));
 const manifests=validateManifest(SKILLS,require('./flow-skill-manifest.json'));
 const trustedDetails=new WeakMap();
-function details(text,entries,unavailable=[],context){const result=Object.freeze({text,entries:Object.freeze(entries.map(e=>Object.freeze({...e,revision:manifests.get(e.id)?.revision,digest:manifests.get(e.id)?.digest}))),unavailable:Object.freeze(unavailable)});if(context)trustedDetails.set(result,Object.freeze(context));return result;}
+function details(text,entries,unavailable=[],context){const result=Object.freeze({text,entries:Object.freeze(entries.map(e=>Object.freeze({...e,revision:manifests.get(e.id)?.revision??e.revision,digest:manifests.get(e.id)?.digest??e.digest}))),unavailable:Object.freeze(unavailable)});if(context)trustedDetails.set(result,Object.freeze(context));return result;}
 const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
 const plain=o=>o!==null&&typeof o==='object'&&!Array.isArray(o)&&[null,Object.prototype].includes(Object.getPrototypeOf(o));
 function intentText(text){
@@ -161,13 +162,13 @@ function matches(s,text,{verifiedToolkits=[]}={}){
  return (verifiedToolkit(s,text,verifiedToolkits)||/\b(?:google\s+sheets?|googlesheets)\b/i.test(text)&&/\b(?:my|our|spreadsheet|cells?|rows?|range|tab|check|find|search|read|open|update|edit|add|count|analy[sz]e|compare|match|retrieve|look)\b/i.test(text))&&!/^\s*(?:what is|define|explain)\s+(?:the\s+)?google\s+sheets?\b/i.test(text);
 }
  // Model selection is advisory; only exact known catalog IDs survive.
-function selectedIds(value){
+function selectedIds(value,knownIds=known){
  if(value===undefined)return null;
- if(!Array.isArray(value)||value.length>4||value.some(id=>typeof id!=='string'||!known.has(id))||new Set(value).size!==value.length)return new Set();
+ if(!Array.isArray(value)||value.length>4||value.some(id=>typeof id!=='string'||!knownIds.has(id))||new Set(value).size!==value.length)return new Set();
  return new Set(value);
 }
 function selectedMatch(s,text,options){
- const ids=selectedIds(options.selectedSkillIds);
+ const ids=selectedIds(options.selectedSkillIds,options.knownIds);
  if(ids===null)return matches(s,text,options);
  if(allSkillsExcluded(text)||excluded(s,text)||inputOnlyDocument(s,text))return false;
  // The model cannot select a native output format merely mentioned in input.
@@ -183,8 +184,13 @@ function educationalNotes(text){
  return /\b(?:study|education(?:al)?|learning notes|interview prep(?:aration)?|exam prep(?:aration)?|tutorial|coding problem|algorithm|data structures?|revision|teach|explain(?:ed)?|detailed\s+(?:[\w+#.-]+\s+){0,4}notes?|notes?\s+(?:on|about|for)\s+(?:[A-Z][\w+#.-]*|java|python|javascript|science|math|machine learning|programming))\b/i.test(text);
 }
 function noteFor(s,text){return s.note+(s.id==='notion-notes'&&educationalNotes(text)?STUDY:'');}
-function createSkills({session,store,capabilities=()=>null}={}){
+function createSkills({session,store,customStore=null,capabilities=()=>null}={}){
  if(!session||typeof session.capture!=='function'||typeof session.isCurrent!=='function'||!store||typeof store.read!=='function')throw Error('Verified owner skill store required.');
+ const custom=customStore?createCustomSkills({session,store:customStore,knownNames:SKILLS.map(s=>s.name)}):null;
+ const customSnapshot=lease=>custom?custom.load(lease):{skills:[],drafts:[]};
+ const inventory=lease=>[...customSnapshot(lease).skills.map(asSkill),...SKILLS];
+ const matchOptions=(items,options)=>({...options,knownIds:new Map(items.map(s=>[s.id,s]))});
+ const detailsContext=(lease,mode,stage)=>({mode,stage,isCurrent:()=>session.isCurrent(lease),verifyCustom:row=>!!custom&&custom.verify(lease,row)});
  function account(){const lease=session.capture();return lease&&session.isCurrent(lease)===true?lease:null;}
  function states(lease){if(!session.isCurrent(lease))throw Error('Skill owner changed');const saved=store.read(lease);if(!session.isCurrent(lease))throw Error('Skill owner changed');return plain(saved)?saved:{};}
  function snapshot(lease,options={}){
@@ -192,26 +198,27 @@ function createSkills({session,store,capabilities=()=>null}={}){
   if(!plain(raw)||raw.version!==1||raw.ownerRevision!==lease.epoch||typeof raw.policyVersion!=='string'||!raw.policyVersion||raw.policyVersion.length>100||!Array.isArray(raw.roles)||raw.roles.some(r=>!knownRoles.includes(r))||!session.isCurrent(lease))return {roles:[],mode,stage};
   return {roles:[...new Set(raw.roles)],mode,stage};
  }
- function compatible(s,scope){return capabilityAvailable(manifests.get(s.id),scope);}
- function state(s,saved){const v=own(saved,s.id)&&plain(saved[s.id])?saved[s.id]:null; const installed=v&&typeof v.installed==='boolean'?v.installed:s.defaultInstalled;return {installed,enabled:installed&&(v&&typeof v.enabled==='boolean'?v.enabled:(s.defaultEnabled??true))};}
- function view(saved){return SKILLS.map(({note,trigger,format,...s})=>({...s,...state(s,saved),compatible:manifests.has(s.id),...(manifests.has(s.id)&&{manifestVersion:1,manifestRevision:manifests.get(s.id).revision,requiredRoles:manifests.get(s.id).anyRoles})}));}
- function list(ownerRevision){const key=account();if(!key||ownerRevision!==key.epoch)return {ok:false,error:'Sign in to manage skills.'};try{return {ok:true,skills:view(states(key))};}catch{return {ok:false,error:'Could not read skill preferences.'};}}
+ function compatible(s,scope){return s.custom===true?['chat','voice','quick'].includes(scope.mode)&&['planning','execution','synthesis'].includes(scope.stage):capabilityAvailable(manifests.get(s.id),scope);}
+ function state(s,saved){if(s.custom)return {installed:true,enabled:s.enabled===true};const v=own(saved,s.id)&&plain(saved[s.id])?saved[s.id]:null; const installed=v&&typeof v.installed==='boolean'?v.installed:s.defaultInstalled;return {installed,enabled:installed&&(v&&typeof v.enabled==='boolean'?v.enabled:(s.defaultEnabled??true))};}
+ function view(saved,items=SKILLS){return items.map(({note,trigger,format,...s})=>({...s,...state(s,saved),compatible:s.custom===true||manifests.has(s.id),...(manifests.has(s.id)&&{manifestVersion:1,manifestRevision:manifests.get(s.id).revision,requiredRoles:manifests.get(s.id).anyRoles})}));}
+ function list(ownerRevision){const key=account();if(!key||ownerRevision!==key.epoch)return {ok:false,error:'Sign in to manage skills.'};try{const v=customSnapshot(key);return {ok:true,skills:view(states(key),[...v.skills.map(asSkill),...SKILLS]),...(custom&&{drafts:v.drafts})};}catch{return {ok:false,error:'Could not read skill preferences.'};}}
  function set(p,ownerRevision){
   const key=account();if(!key||ownerRevision!==key.epoch)return {ok:false,error:'Sign in to manage skills.'};
+  if(custom&&plain(p)&&CUSTOM_ID.test(p.id??'')){try{custom.set(key,p);return list(ownerRevision);}catch(error){return {ok:false,error:String(error.message).slice(0,250)};}}
   if(!plain(p)||!known.has(p.id)||!manifests.has(p.id)||!Object.keys(p).every(k=>['id','installed','enabled'].includes(k))||(!own(p,'installed')&&!own(p,'enabled'))||['installed','enabled'].some(k=>own(p,k)&&typeof p[k]!=='boolean'))return {ok:false,error:'Invalid skill preference.'};
   try{const saved=states(key),s=known.get(p.id),before=state(s,saved);
     const installed=own(p,'installed')?p.installed:before.installed;
     if(!installed&&p.enabled===true)return {ok:false,error:'Install the skill before enabling it.'};
     const enabled=installed&&(own(p,'enabled')?p.enabled:own(p,'installed')&&!before.installed?true:before.enabled);
     const next=Object.fromEntries(SKILLS.filter(s=>own(saved,s.id)).map(s=>[s.id,state(s,saved)]));next[p.id]={installed,enabled};
-    if(!session.isCurrent(key))throw Error("Skill owner changed");store.write(key,next);if(!session.isCurrent(key))throw Error("Skill owner changed");return {ok:true,skills:view(next)};
+    if(!session.isCurrent(key))throw Error("Skill owner changed");store.write(key,next);if(!session.isCurrent(key))throw Error("Skill owner changed");return list(ownerRevision);
   }catch{return {ok:false,error:'Could not save skill preferences.'};}
  }
- function select(text,options={}){const key=account();if(!key)return [];try{const t=intentText(text),saved=states(key),scope=snapshot(key,options);return SKILLS.filter(s=>state(s,saved).enabled&&compatible(s,scope)&&selectedMatch(s,t,options)).map(s=>({id:s.id,name:s.name,toolkit:s.toolkit,note:noteFor(s,t)}));}catch{return [];}}
+ function select(text,options={}){const key=account();if(!key)return [];try{const t=intentText(text),saved=states(key),scope=snapshot(key,options),items=inventory(key),matching=matchOptions(items,options);return items.filter(s=>state(s,saved).enabled&&compatible(s,scope)&&selectedMatch(s,t,matching)).map(s=>({id:s.id,name:s.name,toolkit:s.toolkit,note:noteFor(s,t),...(s.custom&&{revision:String(s.revision),digest:s.digest})}));}catch{return [];}}
  // Expose descriptors, not arbitrary prompts or capabilities, to a trusted host selector.
  function semanticCandidates(options={}){
   const key=account();if(!key)return [];
-  try{const saved=states(key),scope=snapshot(key,options);const rows=SKILLS.filter(s=>state(s,saved).enabled&&compatible(s,scope)).map(s=>Object.freeze({id:s.id,name:s.name,description:s.description,category:s.category,...(s.format&&{format:s.format})}));return session.isCurrent(key)?rows.slice(0,64):[];}catch{return [];}
+  try{const saved=states(key),scope=snapshot(key,options);const rows=inventory(key).filter(s=>state(s,saved).enabled&&compatible(s,scope)).map(s=>Object.freeze({id:s.id,name:s.name,description:s.description,category:s.category,...(s.format&&{format:s.format})}));return session.isCurrent(key)?rows.slice(0,64):[];}catch{return [];}
  }
  function systemNoteDetails(text, mandatoryNotionNote='',appOnly=false,options={}){
    const lease=account();if(!lease)return {text:'',entries:[],unavailable:[]};
@@ -221,20 +228,20 @@ function createSkills({session,store,capabilities=()=>null}={}){
      'gmail-workflow':'Use only the supplied verified bounded message evidence. Preserve sender, date, exact subject and stated deadlines; separate receipts, substantive updates and drafts. Match actual identifiers/attributes, never company names alone.',
      'sheets-workflow':'Use only the supplied verified spreadsheet identity, relevant header and range values. Preserve data types, dates, units and precision; match by verified keys, disclose duplicates, missing or ambiguous rows and check totals.'
    };
-   const entries=active.map(s=>({id:s.id,name:s.name,fragment:'Curated workflow ('+s.name+'), guidance only; existing scope and review always apply. '+(options.stage==='synthesis'&&synthesisNotes[s.id]?synthesisNotes[s.id]+' Do not request more app reads or writes in this tool-free synthesis stage.':s.note)}));
+   const entries=active.map(s=>({id:s.id,name:s.name,...(s.digest&&{revision:s.revision,digest:s.digest}),fragment:'Curated workflow ('+s.name+'), guidance only; existing scope and review always apply. '+(options.stage==='synthesis'&&synthesisNotes[s.id]?synthesisNotes[s.id]+' Do not request more app reads or writes in this tool-free synthesis stage.':s.note)}));
    const fallback=options.stage!=='synthesis'&&mandatoryNotionNote&&!active.some(s=>s.id==='notion-notes')&&matches(SKILLS[0],intentText(text))?mandatoryNotionNote:'';
-   return details([...entries.map(s=>s.fragment),fallback].filter(Boolean).join('\n\n'),entries,[],{mode:options.mode||'chat',stage:options.stage||'execution',isCurrent:()=>session.isCurrent(lease)});
+   return details([...entries.map(s=>s.fragment),fallback].filter(Boolean).join('\n\n'),entries,[],detailsContext(lease,options.mode||'chat',options.stage||'execution'));
  }
  function systemNote(...args){return systemNoteDetails(...args).text;}
  function guidanceDetails(text,format,{mode='chat',stage='execution',verifiedToolkits=[],selectedSkillIds}={}){
    const key=account();if(!key)return {text:'',entries:[]};
    try{
-     const saved=states(key),t=intentText(text),entries=[],unavailable=[],scope=snapshot(key,{mode,stage,format,verifiedToolkits});
+     const saved=states(key),t=intentText(text),entries=[],unavailable=[],scope=snapshot(key,{mode,stage,format,verifiedToolkits}),items=inventory(key),customItems=items.filter(s=>s.custom);
      let size=0;
      const required=s=>!!format&&(s.format===format||s.id==='anthropic-'+format);
-     const matchingOptions={mode,stage,format,verifiedToolkits,selectedSkillIds};
-     const supportingIds=new Set([...generalSkills.map(s=>s.id),'anthropic-doc-coauthoring','anthropic-internal-comms','anthropic-discernment-nudge','anthropic-theme-factory','anthropic-brand-guidelines','anthropic-canvas-design',evidenceSkill.id]);
-     const guidanceSkills=[visualPresentationSkill,...(format||mode==='quick'?[]:[visualExplanationsSkill]),...localFileSkills,evidenceSkill,...anthropicSkills,...generalSkills];
+     const matchingOptions=matchOptions(items,{mode,stage,format,verifiedToolkits,selectedSkillIds});
+     const supportingIds=new Set([...customItems.map(s=>s.id),...generalSkills.map(s=>s.id),'anthropic-doc-coauthoring','anthropic-internal-comms','anthropic-discernment-nudge','anthropic-theme-factory','anthropic-brand-guidelines','anthropic-canvas-design',evidenceSkill.id]);
+     const guidanceSkills=[visualPresentationSkill,...(format||mode==='quick'?[]:[visualExplanationsSkill]),...localFileSkills,evidenceSkill,...anthropicSkills,...generalSkills,...customItems];
      const candidates=guidanceSkills.filter(s=>{
        if(!state(s,saved).enabled||excluded(s,t)||allSkillsExcluded(t))return false;
        if(!compatible(s,scope)){if(required(s)||selectedMatch(s,t,matchingOptions))unavailable.push(s.id);return false;}
@@ -255,10 +262,10 @@ function createSkills({session,store,capabilities=()=>null}={}){
        const fragment=s.name+' guidance: '+note;
        const bytes=Buffer.byteLength(fragment,'utf8')+(entries.length?1:0);
        if(size+bytes>3500)continue;
-       entries.push({id:s.id,name:s.name,fragment});size+=bytes;
+       entries.push({id:s.id,name:s.name,fragment,...(s.custom&&{revision:String(s.revision),digest:s.digest})});size+=bytes;
        if(entries.length===5)break;
      }
-     return details(entries.map(s=>s.fragment).join('\n'),entries,unavailable,{mode,stage,isCurrent:()=>session.isCurrent(key)});
+     return details(entries.map(s=>s.fragment).join('\n'),entries,unavailable,detailsContext(key,mode,stage));
    }catch{return {text:'',entries:[]};}
  }
  function guidance(...args){return guidanceDetails(...args).text;}
@@ -280,7 +287,12 @@ function createSkills({session,store,capabilities=()=>null}={}){
    }
    return active.length?active.map(s=>({id:s.id,guidance:s.note})):undefined;
  }
- return {list,set,select,semanticCandidates,systemNote,systemNoteDetails,voiceHint,guidance,guidanceDetails,catalogNote};
+ function draftCustom(lease,value){if(!custom||!session.isCurrent(lease))throw Error('Custom skills are unavailable.');return custom.draft(lease,value);}
+ function changeCustom(action,p,ownerRevision){
+   const lease=account();if(!custom||!lease||lease.epoch!==ownerRevision||!['save','edit','discard'].includes(action))return {ok:false,error:'Verified account changed or custom skills unavailable.'};
+   try{custom[action](lease,p);return list(ownerRevision);}catch(error){return {ok:false,error:String(error.message).slice(0,250)};}
+ }
+ return {list,set,select,semanticCandidates,systemNote,systemNoteDetails,voiceHint,guidance,guidanceDetails,catalogNote,draftCustom,changeCustom};
 }
 // Receipt authority is host admission, never prompt selection or generated text.
 // The details object is branded by the trusted registry and cannot be supplied
@@ -290,14 +302,14 @@ function createSkillReceiptTracker(onApplied=()=>{},{isCurrent=()=>true}={}){
  const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
  function remember(value){
    const context=trustedDetails.get(value);if(!context||!context.isCurrent()||!isCurrent())return '';
-   for(const row of value.entries)if(known.has(row.id)&&typeof row.fragment==='string'&&row.fragment&&manifests.get(row.id)?.digest===row.digest)candidates.set(row.id+'\0'+row.fragment+'\0'+context.mode+'\0'+context.stage,{...row,context});
+   for(const row of value.entries)if(typeof row.fragment==='string'&&row.fragment&&(known.has(row.id)&&manifests.get(row.id)?.digest===row.digest||CUSTOM_ID.test(row.id)&&context.verifyCustom?.(row)===true))candidates.set(row.id+'\0'+row.fragment+'\0'+context.mode+'\0'+context.stage,{...row,context});
    return value.text||'';
  }
  function prepare(systemInstruction){
    if(typeof systemInstruction!=='string'||!isCurrent())return null;
    // User-presentation preference is not trusted skill provenance.
    const authoritative=systemInstruction.split('\n\nPRESENTATION PREFERENCE (')[0];
-   const selected=[...candidates.values()].filter(row=>row.context.isCurrent()&&authoritative.includes(row.fragment));
+   const selected=[...candidates.values()].filter(row=>row.context.isCurrent()&&(!CUSTOM_ID.test(row.id)||row.context.verifyCustom?.(row)===true)&&authoritative.includes(row.fragment));
    if(!selected.length)return null;
    const ticket=Object.freeze({});tickets.set(ticket,selected);return ticket;
  }
@@ -310,13 +322,13 @@ function createSkillReceiptTracker(onApplied=()=>{},{isCurrent=()=>true}={}){
  function admit(rows,proof,local=false){
    if(!rows||!validProof(proof,local))return false;let accepted=false;
    for(const row of rows){
-     const m=manifests.get(row.id),context=row.context;if(!m||m.digest!==row.digest||!context?.isCurrent()||context.mode!==proof.mode||context.stage!==proof.stage)continue;
+     const context=row.context,m=manifests.get(row.id)||(CUSTOM_ID.test(row.id)&&context?.verifyCustom?.(row)===true?{digest:row.digest,revision:row.revision}:null);if(!m||m.digest!==row.digest||!context?.isCurrent()||context.mode!==proof.mode||context.stage!==proof.stage)continue;
      const key=[proof.runId,proof.attemptId,row.id,m.digest].join('\0');
      if(emitted.has(key))continue;
      if(records.length>=256)return false;
      const receipt=Object.freeze({version:1,skillId:row.id,revision:m.revision,digest:m.digest,fragmentDigest:createHash('sha256').update(row.fragment).digest('hex'),runId:proof.runId,attemptId:proof.attemptId,mode:proof.mode,stage:proof.stage,state:proof.state,...(local?{nativeReceiptId:proof.nativeReceiptId}:{requestId:proof.requestId})});
      emitted.add(key);records.push(receipt);accepted=true;
-     onApplied(row.id,known.get(row.id).name,receipt);
+     onApplied(row.id,known.get(row.id)?.name||row.name,receipt);
    }
    return accepted;
  }

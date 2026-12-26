@@ -76,3 +76,13 @@
 .generated-file {display:grid;gap:8px;justify-items:start;padding:16px;margin-block:12px;border:1px solid color-mix(in srgb,currentColor 20%,transparent);border-radius:14px;overflow-wrap:anywhere}
 
 .generated-file-actions {display:flex;flex-wrap:wrap;gap:8px;align-items:center;max-width:100%}
+.custom-skill-drafts { border:1px solid var(--hig-divider,var(--line));border-radius:14px;background:var(--panel);padding:14px;margin:12px 0 20px; }
+.custom-skill-drafts h2 { font-size:16px;margin:0 0 6px; }
+.custom-skill-draft { border-top:1px solid var(--hig-divider,var(--line));padding:12px 0;overflow-wrap:anywhere; }
+.custom-skill-draft h3,.custom-skill-draft h4 { margin:6px 0; }
+.custom-skill-draft li { margin:4px 0; }
+.custom-skill-actions { display:flex;gap:8px;flex-wrap:wrap;margin-top:12px; }
+.custom-skill-editor { border-top:1px solid var(--hig-divider,var(--line));padding-top:12px;display:grid;gap:8px; }
+.custom-skill-editor input,.custom-skill-editor textarea { box-sizing:border-box;width:100%;border:1px solid var(--hig-divider,var(--line));background:var(--bg,var(--panel));color:var(--text);padding:9px;border-radius:8px;font:inherit;resize:vertical; }
+.custom-skill-editor label { font-size:12px; }
+.custom-skill-editor textarea:focus-visible { outline:2px solid var(--brand);outline-offset:2px; }

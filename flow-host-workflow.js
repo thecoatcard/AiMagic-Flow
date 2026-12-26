@@ -71,7 +71,7 @@ function createHostWorkflow({session,historyStore,privateWorkflows,verifyArtifac
   const position=selectedRows.findIndex(r=>r.messageId===userMessageId);if(position<0)throw unavailable();
   const recent=selectedRows.slice(0,position);
   const promptIntent=require('./flow-prompt-intent');
-  const draftOrReview=promptIntent.promptAuthoringOnly(row.text)||promptIntent.requiresSemanticOuterReview(row.text);
+  const draftOrReview=require('./flow-custom-skills').skillCreationRequest(row.text)||promptIntent.promptAuthoringOnly(row.text)||promptIntent.requiresSemanticOuterReview(row.text);
   const selectedSchedule=!draftOrReview&&require('./flow-schedule-intent').classifyScheduleIntent(row.text).kind!=='not_schedule';
   // Only the explicit, current first-turn public/text route is eligible.
   // Private history, media, artifacts and voice keep their established paths.

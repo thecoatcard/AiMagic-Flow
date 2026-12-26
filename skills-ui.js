@@ -3,7 +3,7 @@
   'use strict';
   const $=id=>document.getElementById(id), page=$('page-skills');
   if(!page)return;
-  const state={authenticated:false,identity:null,ownerRevision:null,epoch:0,seq:0,phase:'idle',items:[],selected:null,filter:'all',query:'',busy:false,error:''};
+  const state={authenticated:false,identity:null,ownerRevision:null,epoch:0,seq:0,phase:'idle',items:[],drafts:[],selected:null,filter:'all',query:'',busy:false,error:''};
   const bridge=()=>window.api?.skills;
   const visible=()=>!page.hidden&&$('settings-main').contains(page);
   const current=e=>state.authenticated&&state.epoch===e;
@@ -16,6 +16,13 @@
   function button(label,fn){const b=element('button','btn',label);b.type='button';b.addEventListener('click',fn);return b;}
   function status(item){return !item.installed?'Not installed':item.enabled?'Installed · Enabled':'Installed · Disabled';}
   function stateTag(item){const tag=element('span','skill-state',status(item));tag.dataset.state=!item.installed?'available':item.enabled?'enabled':'disabled';return tag;}
+  function validDefinition(d){
+    if(!d||typeof d.name!=='string'||typeof d.description!=='string'||!Array.isArray(d.steps)||!Array.isArray(d.checks)||d.steps.length<2||d.steps.length>7||d.checks.length<1||d.checks.length>4||![...d.steps,...d.checks].every(x=>typeof x==='string'))return null;
+    return {name:text(d.name,80),description:text(d.description,240),steps:d.steps.map(x=>text(x,350)),checks:d.checks.map(x=>text(x,220))};
+  }
+  function validDrafts(res){
+    return Array.isArray(res?.drafts)?res.drafts.slice(0,4).flatMap(d=>{const definition=validDefinition(d?.definition);return definition&&/^custom-draft-[a-f0-9-]{36}$/.test(d.id??'')&&/^[a-f0-9]{64}$/.test(d.digest??'')?[{id:d.id,digest:d.digest,definition}]:[];}):[];
+  }
   function validItems(res){
     if(!res?.ok||!Array.isArray(res.skills))return null;
     const seen=new Set(),items=[];
@@ -24,7 +31,7 @@
       seen.add(raw.id);
       items.push({id:raw.id,name:text(raw.name,100),description:text(raw.description,500),toolkit:text(raw.toolkit,64),category:text(raw.category,64),version:text(raw.version,32),
         permissions:Array.isArray(raw.permissions)?raw.permissions.filter(x=>typeof x==='string').slice(0,24).map(x=>text(x,240)):[],
-        installed:raw.installed===true,enabled:raw.installed===true&&raw.enabled===true});
+        installed:raw.installed===true,enabled:raw.installed===true&&raw.enabled===true,...(raw.custom===true&&/^custom-[a-f0-9-]{36}$/.test(raw.id)&&validDefinition(raw.definition)&&Number.isSafeInteger(raw.revision)&&/^[a-f0-9]{64}$/.test(raw.digest??'')&&{custom:true,definition:validDefinition(raw.definition),revision:raw.revision,digest:raw.digest})});
     }
     return items;
   }
@@ -44,6 +51,7 @@
     const item=state.items.find(x=>x.id===state.selected);
     const panel=$('skills-detail');
     panel.hidden=!item;
+    $('skills-custom-editor').hidden=!item?.custom;
     if(!item)return;
     const app=appFor(item);
     $('skills-detail-icon').textContent=app.glyph;
@@ -56,6 +64,12 @@
     $('skills-required-app').textContent=bundled?'None':app.name;
     $('skills-manage-apps').hidden=bundled;
     $('skills-permissions').replaceChildren(...(item.permissions.length?item.permissions.map(p=>element('li','',p)):[element('li','','Uses existing app access.')]));
+    if(item.custom){
+      const d=item.definition;
+      $('skills-custom-name').value=d.name;$('skills-custom-description').value=d.description;
+      $('skills-custom-steps').value=d.steps.join('\n');$('skills-custom-checks').value=d.checks.join('\n');
+      $('skills-custom-save-edit').disabled=state.busy||state.phase!=='loaded'||typeof bridge()?.editCustom!=='function';
+    }
     const action=$('skills-action');
     action.textContent=state.busy?'Saving…':!item.installed?'Install':item.enabled?'Disable':'Enable';
     action.className=item.enabled?'btn':'btn primary';
@@ -85,7 +99,7 @@
       const footer=element('div','skill-card-footer'),preview=button('Preview',()=>select(item.id));
       preview.setAttribute('aria-label','Preview '+item.name);preview.setAttribute('aria-pressed',String(state.selected===item.id));
       footer.append(stateTag(item),preview);
-      if(item.toolkit==='anthropic'){
+      if(item.toolkit==='anthropic'||item.custom){
         const toggle=button(item.enabled?'Disable':'Enable',()=>void change(item.id));
         toggle.classList.add('skill-toggle');
         toggle.setAttribute('aria-label',toggle.textContent+' '+item.name);
@@ -95,7 +109,37 @@
       card.append(footer);target.append(card);
     }
   }
-  function paint(){resetControls();renderList();renderDetail();}
+  function renderDrafts(){
+    const section=$('skills-drafts'),target=$('skills-draft-list');target.replaceChildren();
+    section.hidden=!state.authenticated||!state.drafts.length;
+    for(const item of state.drafts){
+      const d=item.definition,card=element('article','custom-skill-draft');card.dataset.draftId=item.id;
+      card.append(element('h3','',d.name),element('p','',d.description),element('h4','','Method'));
+      const steps=element('ol');steps.append(...d.steps.map(x=>element('li','',x)));card.append(steps,element('h4','','Quality checks'));
+      const checks=element('ul');checks.append(...d.checks.map(x=>element('li','',x)));card.append(checks);
+      const actions=element('div','custom-skill-actions');
+      const save=button('Save disabled',()=>void customChange('saveCustom',{draftId:item.id,digest:item.digest,enabled:false},'Custom skill saved disabled.'));
+      const enable=button('Save and enable',()=>void customChange('saveCustom',{draftId:item.id,digest:item.digest,enabled:true},'Custom skill saved and enabled.'));
+      const discard=button('Discard draft',()=>void customChange('discardCustom',{draftId:item.id,digest:item.digest},'Draft discarded.'));
+      enable.classList.add('primary');for(const b of [save,enable,discard])b.disabled=state.busy||state.phase!=='loaded'||typeof bridge()?.saveCustom!=='function';
+      actions.append(save,enable,discard);card.append(actions);target.append(card);
+    }
+  }
+  function paint(){resetControls();renderDrafts();renderList();renderDetail();}
+  async function customChange(name,arg,success){
+    if(!available()||state.busy||state.phase!=='loaded'||typeof bridge()?.[name]!=='function')return;
+    const e=state.epoch,seq=++state.seq;state.busy=true;paint();
+    const res=await call(name,arg);if(!current(e)||seq!==state.seq)return;
+    state.busy=false;const items=validItems(res);
+    if(items===null){message(error(res,'Could not update custom skill.'),true);paint();return;}
+    state.items=items;state.drafts=validDrafts(res);message(success);paint();
+  }
+  function editCustom(){
+    const item=state.items.find(x=>x.id===state.selected&&x.custom);if(!item)return;
+    const split=id=>$(id).value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    const definition={name:$('skills-custom-name').value.trim(),description:$('skills-custom-description').value.trim(),steps:split('skills-custom-steps'),checks:split('skills-custom-checks')};
+    void customChange('editCustom',{id:item.id,revision:item.revision,digest:item.digest,definition},'Custom skill changes saved.');
+  }
   function select(id){
     if(!state.items.some(x=>x.id===id))return;
     state.selected=id;renderList();renderDetail({focus:true,scroll:true});
@@ -111,7 +155,7 @@
     if(!available())return {ok:false,error:'Skills are unavailable right now.'};
     let timer;
     try{
-      return await Promise.race([name==='list'?bridge().list(state.ownerRevision):bridge().set(arg,state.ownerRevision),new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:false,error:'Skills did not respond. Refresh to check the latest state.'}),12000);})]);
+      return await Promise.race([name==='list'?bridge().list(state.ownerRevision):(['set','saveCustom','editCustom','discardCustom'].includes(name)&&typeof bridge()[name]==='function'?bridge()[name](arg,state.ownerRevision):Promise.resolve({ok:false,error:'Unsupported skill action.'})),new Promise(resolve=>{timer=setTimeout(()=>resolve({ok:false,error:'Skills did not respond. Refresh to check the latest state.'}),12000);})]);
     }catch{return {ok:false,error:'Could not reach Skills. Refresh to try again.'};}
     finally{clearTimeout(timer);}
   }
@@ -123,7 +167,7 @@
     if(!current(e)||seq!==state.seq)return;
     const items=validItems(res);
     if(items===null){state.phase='error';message(error(res,'Could not load Skills.'),true);paint();return;}
-    state.items=items;state.phase='loaded';
+    state.items=items;state.drafts=validDrafts(res);state.phase='loaded';
     if(!items.some(x=>x.id===state.selected))state.selected=null;
     message();paint();
   }
@@ -137,7 +181,7 @@
     state.busy=false;
     const items=validItems(res);
     if(items===null){message(error(res,'Could not update the skill. Refresh to verify its state.'),true);paint();return;}
-    state.items=items;
+    state.items=items;state.drafts=validDrafts(res);
     const updated=items.find(x=>x.id===item.id);
     if(!updated){state.selected=null;message('Skill no longer available.',true);}
     else message(!item.installed?updated.name+' installed. Enable it when you are ready.':updated.name+(updated.enabled?' enabled.':' disabled.'));
@@ -147,7 +191,7 @@
     const authenticated=session?.authenticated===true&&typeof session.user?.accountId==='string'&&Number.isSafeInteger(session.privateStorageRevision);
     const identity=authenticated?JSON.stringify([session.user.accountId,session.installationId||'',session.baseUrl||'',session.privateStorageRevision]):null;
     if(authenticated&&state.authenticated&&identity===state.identity)return;
-    state.epoch++;state.seq++;state.authenticated=authenticated;state.identity=identity;state.ownerRevision=authenticated?session.privateStorageRevision:null;state.items=[];state.selected=null;state.filter='all';state.query='';state.phase='idle';state.busy=false;
+    state.epoch++;state.seq++;state.authenticated=authenticated;state.identity=identity;state.ownerRevision=authenticated?session.privateStorageRevision:null;state.items=[];state.drafts=[];state.selected=null;state.filter='all';state.query='';state.phase='idle';state.busy=false;
     $('skills-search').value='';message();paint();
     if(visible()&&available())void load();
   }
@@ -159,6 +203,7 @@
   $('skills-refresh').addEventListener('click',()=>void load());
   $('skills-detail-close').addEventListener('click',closeDetail);
   $('skills-action').addEventListener('click',()=>void change());
+  $('skills-custom-save-edit').addEventListener('click',editCustom);
   document.addEventListener('flow-page-change',({detail})=>{if(detail?.page==='skills'){paint();void load();}});
   window.addEventListener('focus',()=>{if(visible()&&state.phase!=='loaded')void load();});
   const epoch=state.epoch;
