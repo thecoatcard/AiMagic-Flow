@@ -468,7 +468,7 @@ test('(k) metrics record real calls, retries, splits, repairs, and p95TaskMs', a
   assert.ok(result.metrics.totalMs >= result.metrics.p95TaskMs);
 });
 
-test('(l) maxConcurrency is strictly capped at 2', async () => {
+test('(l) maxConcurrency is strictly capped at 4', async () => {
   let active = 0;
   let maxActive = 0;
   const plan = { tasks: ['a', 'b', 'c', 'd', 'e'].map(id => makeTask(id)) };
@@ -486,7 +486,7 @@ test('(l) maxConcurrency is strictly capped at 2', async () => {
     publish: async assembled => assembled,
   });
 
-  assert.equal(maxActive, 2);
+  assert.equal(maxActive, 4);
 });
 test('parallel sibling completion never erases a paused task or its recovery requirement',async()=>{
  const adapter=memoryAdapter(),store=createScopedCheckpointStore(adapter,{accountKey:'fixture',promptHash:'pause',runId:'run'});

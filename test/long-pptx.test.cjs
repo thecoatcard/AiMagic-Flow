@@ -290,7 +290,7 @@ test('deck worker uncertainty never replays a validated sibling or writes a part
  a.clearLongCheckpoints();
  const disk=new Map(),scope='deck-wave-owner/chat',ID='11111111-1111-4111-8111-111111111111',calls=[];let published=0;
  const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
- const opts={format:'pptx',prompt,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,
+ const opts={format:'pptx',prompt,artifactConcurrency:2,adaptiveWorkerRecovery:true,resumeScope:scope,currentScope:()=>scope,checkpointStore,
  store:{create:async(raw,fmt,opts)=>{published++;return a.parsePlan(raw,fmt,opts);}}};
  await assert.rejects(a.generateArtifact({...opts,stream:async p=>{
   const first=JSON.parse(p.text.split('\n')[0]).slideRange[0];calls.push(first);
@@ -390,4 +390,36 @@ test('Bug E: validateLongDeckCheckpoint rejects cross-sibling duplicate slides i
  a.clearLongCheckpoints();
  await assert.rejects(a.generateArtifact({...opts,stream:async()=>assert.fail('corrupt duplicate wave must fail closed')}),{code:'FLOW_ARTIFACT_STORAGE_FAILED'});
  a.clearLongCheckpoints();
+});
+
+test('four-worker adaptive PPTX repair preserves only failed group and final 120 editable slides',async()=>{
+ a.clearLongCheckpoints();const scope='adaptive-deck/chat',disk=new Map(),calls=new Map();let active=0,max=0,publishes=0;
+ const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const store=a.makeStore({owner:()=> 'adaptive-deck'});
+ const result=await a.generateArtifact({format:'pptx',prompt:prompt.replace('Target approximately 100-140 slides.','Exactly 120 slides.'),artifactConcurrency:4,adaptiveWorkerRecovery:true,resumeScope:scope,currentScope:()=>scope,checkpointStore,
+  store:{create:async(...args)=>{publishes++;return store.create(...args);}},
+  stream:async p=>{
+   const first=JSON.parse(p.text.split('\n')[0]).slideRange[0],count=(calls.get(first)||0)+1;calls.set(first,count);max=Math.max(max,++active);
+   await new Promise(r=>setTimeout(r,first===11?20:5));active--;
+   if(first===11&&count<=2)return {text:'{invalid json'};
+   if(first===11&&count===3){
+    assert.match(p.text,/ADAPTIVE REPAIR/);
+    const wave=[...disk.values()][0].value.wave;assert.ok(wave[0].repairUsed&&wave[0].state==='paused');assert.ok(wave.slice(1).every(r=>r.state==='validated'));
+   }
+   return fixture(p);
+  }});
+ assert.equal(max,4);assert.equal(result.orchestratorMetrics.maxConcurrentCalls,4);assert.equal(calls.get(11),3);
+ for(const [first,n]of calls)if(first!==11)assert.equal(n,1,first);
+ assert.equal(calls.size,12);assert.equal(publishes,1);assert.equal(result.card.slideCount,120);assert.equal(disk.size,0);
+ const zip=await JSZip.loadAsync((await store.read(result.card.id)).bytes);assert.equal(Object.keys(zip.files).filter(p=>/^ppt\/slides\/slide\d+\.xml$/.test(p)).length,120);
+ assert.match(await zip.file('ppt/slides/slide120.xml').async('string'),/Topic 120/);
+});
+
+test('count-free detailed structured presentation uses internal group budget and no requestedRange',async()=>{
+ const request='Create a detailed PowerPoint presentation.\n'+Array.from({length:6},(_,i)=>'### Module '+(i+1)+': Subject '+(i+1)+'\n- Specific methods and concepts '+(i+1)+'\n- Explanation and practice '+(i+1)).join('\n\n');
+ const spec=a.longPptxSpec('pptx',request);assert.equal(spec.inferred,true);assert.equal(spec.target,24);assert.equal(spec.parts,6);
+ assert.equal(a.longPptxSpec('pptx',request.replace('detailed','short')),null);assert.equal(a.longPptxSpec('pptx',request.replace('detailed','detailed 6-slide')),null);
+ const store=a.makeStore({owner:()=> 'inferred-pptx'});let calls=0;
+ const result=await a.generateArtifact({format:'pptx',prompt:request,store,stream:async p=>{calls++;return fixture(p);}});
+ assert.equal(calls,6);assert.equal(result.card.slideCount,24);assert.equal(result.longPptx.requestedRange,undefined);assert.ok((await store.read(result.card.id)).bytes.length>0);
 });

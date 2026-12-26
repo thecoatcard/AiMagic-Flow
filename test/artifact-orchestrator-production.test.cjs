@@ -124,7 +124,7 @@ test('a successful later document worker survives an earlier unresolved delivery
   const disk=new Map(),scope='wave-owner/chat',ID='11111111-1111-4111-8111-111111111111',calls=[];
   const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
   const request='Create a 20-page PDF covering weather basics, climate models, coastal risks, adaptation planning, rainfall patterns, ocean currents, storm systems, flood risk.';
-  const opts={format:'pdf',prompt:request,artifactConcurrency:2,resumeScope:scope,currentScope:()=>scope,checkpointStore,skipPageTargetCheck:true,
+  const opts={format:'pdf',prompt:request,artifactConcurrency:2,adaptiveWorkerRecovery:true,resumeScope:scope,currentScope:()=>scope,checkpointStore,skipPageTargetCheck:true,
     store:{create:async(raw,ext)=>a.parsePlan(raw,ext)}};
   await assert.rejects(a.generateArtifact({...opts,stream:async p=>{
     const part=JSON.parse(p.text.split('\n')[0]).currentPart;calls.push(part);
@@ -148,6 +148,7 @@ test('worker capacity is deliberately serial on old, ambiguous, disabled or malf
  const {artifactConcurrencyFromCapabilities:capacity}=require('../artifact-worker-wave');
  const profile={operation:'flow_chat',kind:'stream',enabled:true,models:['text_fast'],limits:{max_concurrent_requests:2}};
  assert.equal(capacity({operations:[profile]}),2);
+ for(const [bound,expected]of [[3,3],[4,4],[99,4]])assert.equal(capacity({operations:[{...profile,limits:{max_concurrent_requests:bound}}]}),expected);
  for(const input of [null,{}, {operations:[{...profile,limits:{}}]}, {operations:[{...profile,enabled:false}]},{operations:[{...profile,models:['different']}]},{operations:[{...profile,limits:{max_concurrent_requests:1}}]},{operations:[{...profile,limits:{max_concurrent_requests:'2'}}]},{operations:[profile,profile]}])assert.equal(capacity(input),1);
 });
 
@@ -185,4 +186,77 @@ test('cancelling in a two-worker document wave does not erase unresolved receipt
  assert.equal([...disk.values()][0].completed.state.wave.length,2);
  a.clearLongCheckpoints();
  await assert.rejects(a.generateArtifact({...opts,resumeOnly:true,stream:async()=>assert.fail('unsafe cancelled replay')}),e=>e.documentRecovery==='no-id');
+});
+
+const adaptiveRequest='Create a 30-page PDF covering weather basics, climate models, coastal risks, adaptation planning, rainfall patterns, ocean currents, storm systems, flood risk, urban heat, drought planning, wetlands, climate finance.';
+function adaptiveFixture(){
+ a.clearLongCheckpoints();
+ const disk=new Map(),scope='adaptive-bounded-owner/chat',store=a.makeStore({owner:()=> 'adaptive-fixture'});
+ const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const options={format:'pdf',prompt:adaptiveRequest,artifactConcurrency:4,adaptiveWorkerRecovery:true,resumeScope:scope,currentScope:()=>scope,checkpointStore,skipPageTargetCheck:true,store};
+ return {disk,store,options,state:()=>[...disk.values()][0]?.completed?.state};
+}
+test('provider capacity permits four independent workers with one targeted repair and real native PDF validation',async()=>{
+ const f=adaptiveFixture(),counts=new Map();let active=0,max=0;
+ const result=await a.generateArtifact({...f.options,stream:async p=>{
+  const task=JSON.parse(p.text.split('\n')[0]),part=task.currentPart,count=(counts.get(part)||0)+1;
+  counts.set(part,count);max=Math.max(max,++active);
+  if(part>=2&&part<=5&&count===1){
+   assert.equal(f.state().wave.length,4);assert.ok(f.state().wave.every(r=>r.state==='paused'));
+  }
+  await new Promise(r=>setTimeout(r,part===2?20:8));
+  active--;
+  if(part===2&&count<=2)return {text:'{invalid json'};
+  if(part===2&&count===3){
+   assert.match(p.text,/ADAPTIVE REPAIR/);
+   const wave=f.state().wave;assert.equal(wave[0].repairUsed,true);assert.equal(wave[0].state,'paused');assert.ok(wave.slice(1).every(r=>r.state==='validated'));
+  }else assert.doesNotMatch(p.text,/ADAPTIVE REPAIR/);
+  return documentResponse(p);
+ }});
+ assert.equal(max,4);assert.equal(result.orchestratorMetrics.maxConcurrentCalls,4);assert.ok(result.orchestratorMetrics.repairs>=1);
+ assert.equal(counts.get(2),3);for(const [part,n]of counts)if(part!==2)assert.equal(n,1,part);
+ assert.equal(counts.size,6);assert.equal(f.disk.size,0);
+ const file=await f.store.read(result.card.id);assert.equal(file.bytes.subarray(0,5).toString(),'%PDF-');assert.ok(result.card.pageCount>0);
+});
+test('known repair exhausted retains four-worker siblings and resumes only missing group after memory restart',async()=>{
+ const f=adaptiveFixture(),counts=new Map();
+ await assert.rejects(a.generateArtifact({...f.options,stream:async p=>{
+  const part=JSON.parse(p.text.split('\n')[0]).currentPart;counts.set(part,(counts.get(part)||0)+1);
+  if(part===2)return {text:'{invalid json'};return documentResponse(p);
+ }}),e=>e.documentRecovery==='retry');
+ assert.equal(counts.get(2),3);const wave=f.state().wave;assert.equal(wave[0].repairUsed,true);assert.equal(wave[0].state,'retry');assert.ok(wave.slice(1).every(r=>r.state==='validated'));
+ a.clearLongCheckpoints();const calls=[];
+ const result=await a.generateArtifact({...f.options,resumeOnly:true,stream:async p=>{const part=JSON.parse(p.text.split('\n')[0]).currentPart;calls.push(part);return documentResponse(p);}});
+ assert.deepEqual(calls,[2,6]);assert.equal(f.disk.size,0);assert.ok(result.card.pageCount>0);
+});
+test('four-worker cancellation retains durable unresolved markers and never starts repair or publication',async()=>{
+ const f=adaptiveFixture(),controller=new AbortController();let calls=0,published=0;
+ const result=await a.generateArtifact({...f.options,signal:controller.signal,store:{create:()=>{published++;}},stream:async p=>{
+  if(++calls===5)controller.abort();
+  await new Promise(r=>setTimeout(r,5));return controller.signal.aborted?{aborted:true}:documentResponse(p);
+ }});
+ assert.equal(result,null);assert.equal(calls,5);assert.equal(published,0);assert.equal(f.state().wave.length,4);assert.ok(f.state().wave.every(r=>r.state==='paused'&&!r.repairUsed));
+ a.clearLongCheckpoints();await assert.rejects(a.generateArtifact({...f.options,resumeOnly:true,stream:async()=>assert.fail('unknown cancellation cannot replay')}),e=>e.documentRecovery==='no-id');
+});
+test('simple PDF remains a single generation even with advertised parallel capacity',async()=>{
+ const store=a.makeStore({owner:()=> 'small-fixture'});let calls=0;
+ const result=await a.generateArtifact({format:'pdf',prompt:'Create a PDF with a short message saying hello.',artifactConcurrency:4,adaptiveWorkerRecovery:true,store,stream:async p=>{calls++;assert.deepEqual(p.tools,[]);return {text:JSON.stringify({filename:'Hello.pdf',title:'Hello',sections:[{heading:'Message',paragraphs:['Hello!']}]})};}});
+ assert.equal(calls,1);assert.equal((await store.read(result.card.id)).bytes.subarray(0,5).toString(),'%PDF-');
+});
+
+test('count-free detailed structured documents adapt grouping without fabricating a requested page target',async()=>{
+ const request='Create a detailed DOCX study guide covering weather basics, climate models, coastal risks, adaptation planning, rainfall patterns, ocean currents, storm systems, flood risk.';
+ const spec=a.longDocumentSpec('docx',request);assert.equal(spec.inferred,true);assert.equal(spec.parts,3);
+ assert.equal(a.longDocumentSpec('pdf',request.replace('detailed DOCX','short PDF')),null);
+ assert.equal(a.longDocumentSpec('pdf',request.replace('detailed DOCX','detailed 2-page PDF')),null);
+ a.clearLongCheckpoints();const disk=new Map(),scope='inferred-docx/chat',store=a.makeStore({owner:()=> 'inferred-docx'});let active=0,peak=0,calls=0;
+ const checkpointStore={get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)};
+ const result=await a.generateArtifact({format:'docx',prompt:request,artifactConcurrency:4,adaptiveWorkerRecovery:true,resumeScope:scope,currentScope:()=>scope,checkpointStore,store,stream:async p=>{
+  calls++;peak=Math.max(peak,++active);await new Promise(r=>setTimeout(r,10));active--;
+  const response=documentResponse(p),plan=JSON.parse(response.text);plan.filename='Weather-Notes.docx';response.text=JSON.stringify(plan);return response;
+ }});
+ assert.equal(calls,3);assert.equal(peak,2);assert.equal(result.longDocument.targetPages,undefined);assert.equal(result.longDocument.targetMet,undefined);
+ const bytes=(await store.read(result.card.id)).bytes;assert.equal(bytes.subarray(0,2).toString(),'PK');const zip=await require('jszip').loadAsync(bytes);
+ assert.ok(zip.file('word/document.xml'));const xml=await zip.file('word/document.xml').async('string');for(const topic of spec.topics)assert.ok(xml.includes(topic),topic);
+ assert.equal(disk.size,0);
 });

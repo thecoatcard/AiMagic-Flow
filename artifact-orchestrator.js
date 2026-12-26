@@ -358,7 +358,7 @@ async function runArtifactPlan({
     throw orchestratorError('PLAN_INVALID', 'publish must be a function.');
   }
 
-  const concurrency = Math.max(1, Math.min(2, Number.isInteger(maxConcurrency) ? maxConcurrency : 2));
+  const concurrency = Math.max(1, Math.min(4, Number.isInteger(maxConcurrency) ? maxConcurrency : 2));
   const retryCap = Number.isInteger(maxRetries) && maxRetries >= 0 ? maxRetries : 2;
   const splitCap = Number.isInteger(maxSplits) && maxSplits >= 0 ? maxSplits : 2;
   const repairCap = Number.isInteger(maxRepairs) && maxRepairs >= 0 ? maxRepairs : 2;

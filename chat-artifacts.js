@@ -1401,7 +1401,7 @@ function isolatedSlideFailure(raw,count,prompt){
   const found=isolatedSlideFailures(raw,count,prompt);
   return found&&found.indices.length===1?{deck:found.deck,index:found.indices[0],text:found.text}:null;
 }
-async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null,forcedSlideCount=null,forcedPalette=undefined,manualRecovery=false,onAttempt,requirements,protectedOriginal=false}){
+async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null,forcedSlideCount=null,forcedPalette=undefined,manualRecovery=false,onAttempt,requirements,protectedOriginal=false,adaptiveRepair=false}){
   const req=!validatePlan?(requirements||artifactRequirements({format,prompt,exactSlides:exactPptxSlideCount(prompt)})):null;
   const slideRange=format==='pptx'&&!forcedSlideCount?req?.length:null;
   const requestedCount=format==='pptx'?(forcedSlideCount??(slideRange?.kind==='exact'?slideRange.min:null)):null;
@@ -1413,7 +1413,7 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
   const instruction=artifactInstruction(format,guidance)+(slideRange&&slideRange.kind!=='exact'?'\n\nMANDATORY DECK LENGTH: Use '+slideRange.min+' to '+slideRange.max+' slides, target '+slideRange.target+'.':'')+(req?.length?.unit==='page'?'\n\nDOCUMENT LENGTH: Target '+req.length.min+' to '+req.length.max+' pages, with substantive content and no filler.':'')+(chosen?'\n\nREQUIRED THEME: '+chosen+'. Apply this one theme to the entire artifact.':'')+(requestedCount!==null?'\n\nMANDATORY DECK LENGTH: Exactly '+requestedCount+' slides total, including title or closing slides if used. Preserve the requested topics by concise layouts and notes; never pad with empty, repeated or invented slides.':'')+workbookCountInstruction(sheetCount);
   const extra='\n\nFORMAT CHECK: '+(format==='pdf'?'Use ordered blocks; code samples must use kind:code, language and text. Put the final content block exactly where requested. ':format==='docx'?'Code samples belong inside paragraphs as JSON strings with escaped newlines and quotes. ':'')+'Table rows must match header width. Do not include extra fields. Close every array and object.';
   let replacement=null,previousUsage=null,planReason='',docReason='',repairHint='',lastReasonCode='';
-  for(let attempt=0;attempt<2;attempt++){
+  for(let attempt=0;attempt<(adaptiveRepair?1:2);attempt++){
     if(signal?.aborted)return null;
     const retryNote=attempt?'\n\nRECOVERY: '+(format==='pptx'?'The previous deck failed '+(planReason||'completion')+' validation. Use a simpler valid presentation: prefer compact title/body/bullets; preserve topic coverage, add a visual only when its exact fields and size fit. Never include extra keys or arbitrary SVG/HTML. ':docReason?'Validation issue: '+docReason+'. '+(repairHint?repairHint+' ':''):'')+'The previous response was interrupted or was not a valid complete plan. Regenerate the requested document from scratch using the exact schema. Return one complete JSON object only; do not append to the previous response. Avoid malformed code strings, keep sections focused, and preserve every requested topic. If the full requested depth cannot fit, explicitly label the scope.':'';
     const {CHAT_LIMITS}=require('./gateway-client');
@@ -1428,7 +1428,7 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
     try{onAttempt?.({attempt,reason:lastReasonCode});out=await stream({...auth,model:'text_fast',text:replacement?.text||prompt,history,systemInstruction,tools:[],signal,temperature:0.2,continuationRetry:true,responseFormat:'json'});}
     catch(error){
       if(signal?.aborted)return null;
-      if(error?.code==='PROVIDER_INTERRUPTED'&&attempt===0&&!manualRecovery&&!protectedOriginal)continue;
+      if(error?.code==='PROVIDER_INTERRUPTED'&&attempt===0&&!manualRecovery&&!protectedOriginal&&!adaptiveRepair)continue;
       throw plannerError(error);
     }
     if(out.aborted||signal?.aborted)return null;
@@ -1585,13 +1585,26 @@ function readerSectionHeadings(sections){
     return unscaffolded&&unscaffolded!==h?{...section,heading:unscaffolded}:section;
   });
 }
+function requestsBroadStructuredOutput(text){
+  // Only explicit depth plus a structured list may infer a planning size;
+  // keep unstructured questions and requests for a short output single-pass.
+  return /\b(?:comprehensive|detailed|in[- ]depth|thorough|masterclass|study guide|training guide)\b/i.test(text)&&
+    !/\b(?:short|brief|concise|single)[ -]+(?:pdf|document|guide|deck|pptx|presentation)\b|\b(?:keep it|make it)\s+(?:short|brief|concise)\b/i.test(text);
+}
 function longDocumentSpec(format,prompt){
   if(!['pdf','docx'].includes(format))return null;
-  const text=String(prompt||''),length=quantity(text,'page',MAX_LONG_PAGES);
-  if(!length||length.target<MIN_LONG_PAGES&&length.kind!=='range'||length.kind==='range'&&length.max<MIN_LONG_PAGES)return null;
+  const text=String(prompt||''),length=quantity(text,'page',MAX_LONG_PAGES),topics=explicitDocumentTopics(text);
+  if(!length){
+    if(!requestsBroadStructuredOutput(text)||topics.length<6||/\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|single)\s*[- ]?\s*pages?\b/i.test(text))return null;
+    if(topics.length>36)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose at most 36 explicit topics per export.');
+    const parts=Math.min(MAX_LONG_PARTS,Math.max(3,Math.ceil(topics.length/4)));
+    // Internal planning budget only: a user who omitted a page count must
+    // never be told a fabricated page target or rejected for pagination.
+    return {min:parts*2,max:parts*3,parts,topics,targetWords:parts*780,minWords:parts*450,inferred:true};
+  }
+  if(length.target<MIN_LONG_PAGES&&length.kind!=='range'||length.kind==='range'&&length.max<MIN_LONG_PAGES)return null;
   const {min,max}=length,planningPages=length.kind==='range'?max:length.target;
   const parts=Math.min(MAX_LONG_PARTS,Math.max(2,Math.ceil(planningPages/5)));
-  const topics=explicitDocumentTopics(text);
   // Avoid an extra outline model call only if every independent part can be
   // assigned an actual explicit topic. Larger lists must remain bounded.
   if(topics.length>36)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose at most 36 explicit topics per export.');
@@ -1730,6 +1743,7 @@ function artifactMetrics(stream){
   return {
     stream:async params=>{const t=Date.now();calls++;maxConcurrentCalls=Math.max(maxConcurrentCalls,++active);try{return await stream(params);}finally{active--;durations.push(Math.max(0,Date.now()-t));}},
     onAttempt:({attempt,reason})=>{if(attempt){retries++;if(['heading','minWords','deckModule','deckTopic'].includes(reason))repairs++;}},
+    adaptiveRepair:()=>{retries++;repairs++;},
     finish:({splits=0,resumedTasks=0}={})=>{const sorted=[...durations].sort((a,b)=>a-b);return {calls,retries,splits,repairs,resumedTasks,maxConcurrentCalls,totalMs:Math.max(0,Date.now()-start),p95TaskMs:sorted.length?sorted[Math.min(sorted.length-1,Math.ceil(sorted.length*.95)-1)]:0,taskDurationsMs:[...durations]};}
   };
 }
@@ -1925,21 +1939,22 @@ async function generateLongArtifact(options,spec){
   };
   const forget=async()=>{dropLongCheckpoint(key);if(durableCheckpoint){try{await durableCheckpoint.commitComplete();}catch{}}};
   let publicationMarked=false;
-  async function planPart(part,offset=0){
+  async function planPart(part,offset=0,{repair=false}={}){
+    if(repair){measured.adaptiveRepair();usageKnown=false;}
     const i=part.index;
     const perTarget=Math.ceil(baseTarget*part.portion),perMin=Math.floor(baseMin*part.portion),perMax=Math.ceil(baseMax*part.portion);
-    const label=(wave?.active()?'Worker '+(offset+1)+': ':'')+'Write document part '+(i+1)+' of '+outline.parts.length+(part.portion<1?' ('+part.heading.split(' ').slice(-1)[0]+')':'');
+    const label=(wave?.active()?'Worker '+(offset+1)+': ':'')+(repair?'Repair document part ':'Write document part ')+(i+1)+' of '+outline.parts.length+(part.portion<1?' ('+part.heading.split(' ').slice(-1)[0]+')':'');
     const stagePrompt=JSON.stringify({originalRequest:prompt,documentOutline:outline.parts.map(p=>({heading:p.heading,topics:p.topics})),
       currentPart:i+1,totalParts:outline.parts.length,assignedTopics:part.topics,minimumWords:perMin,approximateWordTarget:perTarget,maximumWords:perMax})
-      +'\nGenerate only this part as one complete validated '+format.toUpperCase()+' plan, not an outline or excerpt. Each assigned topic must have its own clearly identifiable section heading, using the exact supplied topic words. Write at least '+perMin+' substantive words, targeting approximately '+perTarget+' words and avoiding more than '+perMax+' words for this part. Preserve each assigned topic; meet the budget by removing repetition and unnecessary filler, not meaningful coverage. Follow the original request for actual explanations, practical examples, questions and answers where applicable. For study notes, prioritize point-wise bullets with one useful idea per bullet, concise 2-4 sentence explanations rather than walls of text, worked examples and review points. '+(format==='pdf'?'Use an ordered blocks array and optional linear step diagrams for core processes when useful (e.g. execution flow); each diagram has a short title and 3–8 concise steps, at most two per section. No arbitrary SVG, Mermaid, or images. ':'')+'Document-wide requests for a table or code example are formatting requirements, not separate mandatory topics in each part. Use useful comparison tables only; avoid redundant tables, repeated headings, banner/title pages, excessive blank lines and long uninterrupted paragraphs. '+(format==='pdf'?'Use kind:code blocks with language and literal code text; preserve indentation and exact requested reading order.':'Put code examples in fenced Markdown code blocks inside paragraph strings; preserve indentation.')+' Use the same whole-document title for all parts; never use Part N or the local topic group as the document title. A section heading must name the subject being taught, not quote the requested deliverable or count (for example, never use One Short Example Code Block or One Small Comparison Table). Do not repeat material from other parts. Page count varies with rendering; do not claim this part or the document meets an exact page count. Do not invent private facts, citations, or retrieved research.';
+      +'\nGenerate only this part as one complete validated '+format.toUpperCase()+' plan, not an outline or excerpt. Each assigned topic must have its own clearly identifiable section heading, using the exact supplied topic words. Write at least '+perMin+' substantive words, targeting approximately '+perTarget+' words and avoiding more than '+perMax+' words for this part. Preserve each assigned topic; meet the budget by removing repetition and unnecessary filler, not meaningful coverage. Follow the original request for actual explanations, practical examples, questions and answers where applicable. For study notes, prioritize point-wise bullets with one useful idea per bullet, concise 2-4 sentence explanations rather than walls of text, worked examples and review points. '+(format==='pdf'?'Use an ordered blocks array and optional linear step diagrams for core processes when useful (e.g. execution flow); each diagram has a short title and 3–8 concise steps, at most two per section. No arbitrary SVG, Mermaid, or images. ':'')+'Document-wide requests for a table or code example are formatting requirements, not separate mandatory topics in each part. Use useful comparison tables only; avoid redundant tables, repeated headings, banner/title pages, excessive blank lines and long uninterrupted paragraphs. '+(format==='pdf'?'Use kind:code blocks with language and literal code text; preserve indentation and exact requested reading order.':'Put code examples in fenced Markdown code blocks inside paragraph strings; preserve indentation.')+' Use the same whole-document title for all parts; never use Part N or the local topic group as the document title. A section heading must name the subject being taught, not quote the requested deliverable or count (for example, never use One Short Example Code Block or One Small Comparison Table). Do not repeat material from other parts. Page count varies with rendering; do not claim this part or the document meets an exact page count. Do not invent private facts, citations, or retrieved research.'+(repair?' ADAPTIVE REPAIR: The previous complete group failed local validation. Use compact ordered blocks, the simplest valid schema and exact topic/word requirements. Return a single valid JSON object; preserve required ending code.':'');
     if(Buffer.byteLength(stagePrompt,'utf8')>CHAT_LIMITS.text)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Long document part request exceeds gateway input limits.');
     const capture={create:async(raw,ext)=>parsePlan(raw,ext)};
     if(Buffer.byteLength(artifactInstruction(format,guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)
       throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Long document guidance exceeds gateway limits.');
     return stage(label,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:options.historyExpansion?options.history:[],stream:measured.stream,onAttempt:measured.onAttempt,
-      store:capture,forcedTheme:theme,splitEarly:completed===0&&canSplit(),validatePlan:plan=>{validateLongPart(plan,part,perMin,perMax);if(format==='pdf'&&queue.length===offset+1&&requiresEndingCode(prompt)&&!endsWithCode(plan))bad('endingCode');}}));
+      store:capture,forcedTheme:theme,adaptiveRepair:repair,splitEarly:completed===0&&canSplit(),validatePlan:plan=>{validateLongPart(plan,part,perMin,perMax);if(format==='pdf'&&queue.length===offset+1&&requiresEndingCode(prompt)&&!endsWithCode(plan))bad('endingCode');}}));
   }
-  wave=createArtifactWave({initial:saved?.wave,queue,limit:options.artifactConcurrency,enabled:()=>!!durableCheckpoint&&completed>0&&(!themedFormat(format)||!!theme),
+  wave=createArtifactWave({initial:saved?.wave,queue,limit:options.artifactConcurrency,enabled:()=>!!durableCheckpoint&&completed>0&&(!themedFormat(format)||!!theme),independentKey:part=>part.index,retryKnown:error=>options.adaptiveWorkerRecovery===true&&knownWorkerValidationFailure(error),
     signal,scopeCurrent,persist:()=>persistDurable(),execute:planPart,describeError:wavePauseForError,unknownPause:()=>unknownDeckPause(null),
     checkPause:paused=>stage('Check previous document worker status (read only)',()=>deckStatus(paused,options.lookupRequestStatus,signal)),
     storageError:checkpointStorageError,cancelError:groupCancellation,recoveryError:reason=>documentRecoveryError(reason,completed+wave.validated())});
@@ -2030,7 +2045,7 @@ async function generateLongArtifact(options,spec){
   // Pre-publish PDF page-range gate: render & measure before persisting to vault.
   // On miss, attempt at most 1 bounded repair pass retaining validated sections.
   let precheck=null;
-  const enforcePageTarget=format==='pdf'&&options.acceptOutOfRange!==true&&!options.skipPageTargetCheck;
+  const enforcePageTarget=format==='pdf'&&!spec.inferred&&options.acceptOutOfRange!==true&&!options.skipPageTargetCheck;
   if(enforcePageTarget){
     const {renderPdfWithMeta}=require('./chat-pdf-renderer');
     const measurePlan=async plan=>{
@@ -2138,7 +2153,7 @@ async function generateLongArtifact(options,spec){
   if(!card||signal?.aborted||!scopeCurrent())return null;
   await forget();publicationMarked=false;
   const orchestratorMetrics=measured.finish({splits:orchSplits,resumedTasks:resumed});
-  return {card,usage:usageKnown?usage:null,longDocument:{parts:outline.parts.length,words,targetPages:[spec.min,spec.max],...(Number.isInteger(card?.pageCount)&&{actualPages:card.pageCount,targetMet:card.pageCount>=spec.min&&card.pageCount<=spec.max}),...(resumed&&{resumedParts:resumed})},orchestratorMetrics};
+  return {card,usage:usageKnown?usage:null,longDocument:{parts:outline.parts.length,words,...(!spec.inferred&&{targetPages:[spec.min,spec.max]}),...(Number.isInteger(card?.pageCount)&&{actualPages:card.pageCount,...(!spec.inferred&&{targetMet:card.pageCount>=spec.min&&card.pageCount<=spec.max})}),...(resumed&&{resumedParts:resumed})},orchestratorMetrics};
   }});
   if(!result&&!publicationMarked&&!wave.active()&&(!signal?.aborted||completed===0))await forget();
   return result;
@@ -2152,17 +2167,18 @@ function longPptxSpec(format,prompt){
   const ranges=[...text.matchAll(/\b(\d{1,3})\s*(?:-|\u2013|\u2014|to)\s*(\d{1,3})\s*(?:-\s*)?slides?(?!\s+per\s+(?:module|chapter|unit|lesson|section|topic|part|group)\b)\b/gi)].map(m=>[Number(m[1]),Number(m[2])]);
   // Exact requests remain exact; an approximate range chooses its midpoint.
   const count=exactPptxSlideCount(raw),loose=[...text.matchAll(/\b(?:target(?:\s+approximately)?|approximately|roughly|around|about|with|of|exactly|total(?: of)?)\s+(\d{1,3})\s*(?:-\s*)?slides?\b/gi)].map(m=>Number(m[1]));
-  let min,max;
+  const marks=[...raw.matchAll(/^\s*#{1,6}\s+((?:module|chapter|unit|lesson)\s+\d{1,3}\s*[:.\-–]\s*[^\r\n]{1,120})\s*$/gmi)];
+  let min,max,inferred=false;
   if(ranges.length){if(new Set(ranges.map(r=>r.join(':'))).size!==1)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Conflicting slide ranges. Choose one slide count.');[min,max]=ranges[0];}
   else if(count!==null){min=max=count;}
   else if(new Set(loose).size===1){min=max=loose[0];}
+  else if(requestsBroadStructuredOutput(raw)&&marks.length>=4&&!/\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|single)\s*[- ]?\s*slides?\b/i.test(raw)){min=max=Math.min(40,Math.max(24,marks.length*4));inferred=true;}
   else return null;
-  if(max<=40)return null;
+  if(max<=40&&!inferred)return null;
   if(min<1||max<min||max>MAX_ASSEMBLED_SLIDES)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a deck with at most 150 requested slides.');
-  const target=Math.floor((min+max)/2);if(target<=40)return null;
+  const target=Math.floor((min+max)/2);if(target<=40&&!inferred)return null;
   // Educational briefs often explicitly number modules, each followed by its
   // learning topics. Keep complete module blocks, not just a shortened topic.
-  const marks=[...raw.matchAll(/^\s*#{1,6}\s+((?:module|chapter|unit|lesson)\s+\d{1,3}\s*[:.\-–]\s*[^\r\n]{1,120})\s*$/gmi)];
   if(marks.length>24)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose at most 24 explicit modules in one deck.');
   const modules=marks.map((m,i)=>{
     const after=raw.slice(m.index+m[0].length);
@@ -2173,7 +2189,7 @@ function longPptxSpec(format,prompt){
     return {heading:m[1].trim(),detail,topics};
   });
   const unique=new Set(modules.map(m=>normTopic(m.heading)));if(unique.size!==modules.length||modules.some(m=>m.detail.length>7000))throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Large deck modules must be distinct and bounded.');
-  return {min,max,target,modules,parts:Math.max(modules.length,Math.ceil(target/10))};
+  return {min,max,target,modules,parts:Math.max(modules.length,Math.ceil(target/10)),...(inferred&&{inferred:true})};
 }
 function largeDeckTitle(prompt){
   const raw=String(prompt||'');const bold=raw.match(/\btitled\s*:\s*\r?\n\s*\*\*([^\r\n*]{1,170})\*\*/i);
@@ -2283,6 +2299,9 @@ async function reconcileSavedWave(saved,{stage,lookup,signal,scopeCurrent,recove
     if(reason!=='safe')throw recoveryError(reason,retained);
     record.state='retry';delete record.pause;
   }
+}
+function knownWorkerValidationFailure(error){
+  return error?.code==='FLOW_ARTIFACT_PLAN_INVALID'&&['json','truncated','size','schema','sections','blocks','prose','bullet','table','diagram','code','maxWords','deckCount','deckLayout','deckSchema','heading','minWords','endingCode','deckModule','deckTopic','deckDuplicate'].includes(error.documentReason);
 }
 function wavePauseForError(error){
   if(['FLOW_ARTIFACT_PLAN_INVALID','FLOW_ARTIFACT_GATEWAY_INTERRUPTED','FLOW_ARTIFACT_GATEWAY_QUOTA','FLOW_ARTIFACT_GATEWAY_AUTH','FLOW_ARTIFACT_SOURCE_LIMIT'].includes(error?.code))return null;
@@ -2464,7 +2483,8 @@ async function generateLongPptx(options,spec){
   const prefixSlides=structuredClone(slides);
   try{
   const canSplitPart=part=>!options.protectedOriginal&&!wave?.active()&&!splitUsed&&part.count>=2&&totalParts<40;
-  async function planDeckPart(part,offset=0){
+  async function planDeckPart(part,offset=0,{repair=false}={}){
+    if(repair){measured.adaptiveRepair();usageKnown=false;}
     const canSplit=canSplitPart(part);
     const start=slides.length+1+queue.slice(0,offset).reduce((sum,p)=>sum+p.count,0);
     const taskId=crypto.createHash('sha256').update(JSON.stringify([part.heading,part.topics||[],start,part.count])).digest('hex').slice(0,16);
@@ -2473,10 +2493,11 @@ async function generateLongPptx(options,spec){
     if(Buffer.byteLength(stagePrompt,'utf8')>CHAT_LIMITS.text)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Large deck group exceeds gateway input limits.');
     if(Buffer.byteLength(artifactInstruction('pptx',guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)throw Object.assign(artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Presentation guidance exceeds gateway limits.'),{documentReason:'guidanceLimit'});
     const capture={create:async(raw,fmt)=>parsePlan(raw,fmt,{trustedPalette:true})};
-    return stage((wave?.active()?'Worker '+(offset+1)+': ':'')+'Write slide group '+(completed+offset+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:options.historyExpansion?options.history:[],stream:measured.stream,onAttempt:measured.onAttempt,store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedSlideCount:part.count,manualRecovery:true,splitEarly:canSplit,validatePlan:plan=>validateDeckPart(plan,part,seen)}));
+    const repairPrompt=stagePrompt+(repair?' ADAPTIVE REPAIR: Previous complete group failed local validation. Use simple native title/body/bullets layouts, compact text, exact slide count and module headings. Keep assigned topics and return one valid JSON object.':'');
+    return stage((wave?.active()?'Worker '+(offset+1)+': ':'')+(repair?'Repair slide group ':'Write slide group ')+(completed+offset+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:repairPrompt,history:options.historyExpansion?options.history:[],stream:measured.stream,onAttempt:measured.onAttempt,store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedSlideCount:part.count,manualRecovery:true,adaptiveRepair:repair,splitEarly:canSplit,validatePlan:plan=>validateDeckPart(plan,part,seen)}));
   }
   wave=createArtifactWave({initial:saved?.wave,queue,limit:options.artifactConcurrency,
-    enabled:()=>!!adapter&&!!key&&completed>0&&!!theme&&queue[0]?.heading!==queue[1]?.heading,
+    enabled:()=>!!adapter&&!!key&&completed>0&&!!theme,independentKey:part=>part.heading,retryKnown:error=>options.adaptiveWorkerRecovery===true&&knownWorkerValidationFailure(error),
     signal,scopeCurrent,persist:async()=>{
       expires=expires||Date.now()+LONG_DECK_TTL;allowRecovery=true;
       return expiry()&&await preserve(snapshot());
@@ -2615,7 +2636,7 @@ async function generateLongPptx(options,spec){
   if(!card||signal?.aborted||!scopeCurrent())return null;
   await forget();publicationMarked=false;allowRecovery=false;
   const orchestratorMetrics=measured.finish({splits:orchSplits,resumedTasks:saved?.completed||0});
-  return {card,usage:usageKnown?usage:null,longPptx:{slideCount:spec.target,parts:totalParts,requestedRange:[spec.min,spec.max],...(saved&&{resumedParts:saved.completed})},orchestratorMetrics};
+  return {card,usage:usageKnown?usage:null,longPptx:{slideCount:spec.target,parts:totalParts,...(!spec.inferred&&{requestedRange:[spec.min,spec.max]}),...(saved&&{resumedParts:saved.completed})},orchestratorMetrics};
   }});
   if(!result)return publicationMarked||wave.active()||(signal?.aborted&&completed>0)?null:cancel();
   return result;

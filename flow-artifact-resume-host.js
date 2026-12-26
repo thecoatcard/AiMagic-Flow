@@ -27,6 +27,30 @@ function createArtifactResumeHost({session,historyStore,privateWorkflows,verifyP
  }catch{return false;}}
  return Object.freeze({savePause,card,claim,current,block,pending,finish,clear:()=>tokens.clear()});
 }
+const validSkillSelection=ids=>Array.isArray(ids)&&ids.length<=4&&new Set(ids).size===ids.length&&ids.every(x=>typeof x==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}$/.test(x));
+const skillSelectionKey=runId=>runId+'-g1-skill-selection';
+const skillOriginalDigest=o=>digest({owner:{issuer:o.owner.issuer,accountId:o.owner.accountId,installationId:o.owner.installationId},chatId:o.chatId,runId:o.runId,userMessageId:o.userMessageId,assistantMessageId:o.assistantMessageId,preparedBindingDigest:o.preparedBindingDigest,promptDigest:o.promptDigest});
+function persistArtifactSkillSelection({session,privateWorkflows,lease,original,format,prompt,selectedSkillIds,guidance}){
+ try{
+  if(!session.isCurrent(lease)||!ids(original)||!owner(lease,original.owner)||original.promptDigest!==digest(prompt)||!['pdf','pptx'].includes(format)||!validSkillSelection(selectedSkillIds)||typeof guidance!=='string')return false;
+  const vault=privateWorkflows.bind(lease),key=skillSelectionKey(original.runId),value={version:1,originalDigest:skillOriginalDigest(original),format,promptDigest:original.promptDigest,selectedSkillIds:[...selectedSkillIds],guidanceDigest:digest(guidance)};
+  const prior=vault.get('workflow-output',key);if(prior!==null)return digest(prior)===digest(value)&&session.isCurrent(lease);
+  vault.put('workflow-output',key,value);
+  return session.isCurrent(lease)&&digest(vault.get('workflow-output',key))===digest(value);
+ }catch{return false;}
+}
+function restoreArtifactGuidance({session,privateWorkflows,lease,original,descriptor,prompt,resolveGuidance}){
+ if(!session.isCurrent(lease)||!ids(original)||!owner(lease,original.owner)||original.promptDigest!==digest(prompt)||!same(descriptor,original)||!hex(descriptor.guidanceDigest)||!['pdf','pptx'].includes(descriptor.format))throw Error('Original artifact skill selection unavailable');
+ const selection=privateWorkflows.bind(lease).get('workflow-output',skillSelectionKey(original.runId));
+ let opts={mode:'chat'};
+ if(selection!==null){
+  if(!selection||Object.keys(selection).sort().join(',')!==['format','guidanceDigest','originalDigest','promptDigest','selectedSkillIds','version'].sort().join(',')||selection.version!==1||selection.originalDigest!==skillOriginalDigest(original)||selection.format!==descriptor.format||selection.promptDigest!==original.promptDigest||selection.guidanceDigest!==descriptor.guidanceDigest||!validSkillSelection(selection.selectedSkillIds))throw Error('Original artifact skill selection unavailable');
+  opts={...opts,selectedSkillIds:selection.selectedSkillIds};
+ }
+ const guidance=resolveGuidance(prompt,descriptor.format,opts);
+ if(typeof guidance!=='string'||digest(guidance)!==descriptor.guidanceDigest||!session.isCurrent(lease))throw Error('Original artifact skill guidance changed');
+ return guidance;
+}
 module.exports={createArtifactResumeHost};
 function verifiedSingleCapacity(discovery){const rows=Array.isArray(discovery?.operations)?discovery.operations.filter(op=>op?.operation==='flow_chat'&&op.kind==='stream'&&op.enabled===true&&Array.isArray(op.models)&&op.models.includes('text_fast')):[];return rows.length===1&&rows[0].limits?.max_concurrent_requests===1;}
 function eligibleProtectedResume({original,format,longSupported,discovery}){return !!original&&ids(original)&&format?.source==='model'&&Array.isArray(format.formats)&&format.formats.length===1&&['pdf','pptx'].includes(format.formats[0])&&longSupported===true&&verifiedSingleCapacity(discovery);}
@@ -35,4 +59,4 @@ function verifyProtectedDispatch(record,original,params){
  try{if(!record||record.state!=='resuming'||record.dispatchState!=='intent'||!same(record.binding,original)||JSON.stringify(record.binding.owner)!==JSON.stringify(original.owner)||record.binding.preparedBindingDigest!==original.preparedBindingDigest||record.binding.promptDigest!==original.promptDigest||!params||params.model!=='text_fast'||params.responseFormat!=='json'||params.temperature!==0.2||params.continuationRetry!==false||params.freshRetry!==false||params.noAmbiguousRetry!==true||typeof params.isCurrent!=='function'||typeof params.text!=='string'||typeof params.systemInstruction!=='string'||!Array.isArray(params.history)||params.history.length!==0||!Array.isArray(params.tools)||params.tools.length!==0||['toolProfile','files','images','webSearch','googleSearch','search','toolCalls','fetchImpl','recovery'].some(k=>params[k]!==undefined))return false;
  const a=record.attempt;return !!a&&uuid(a.idempotencyKey)&&a.attemptId===a.idempotencyKey&&a.idempotencyKey===params.idempotencyKey&&a.payloadDigest===digest([params.text,params.systemInstruction,params.model]);}catch{return false;}
 }
-module.exports={createArtifactResumeHost,createCheckpointAuthority,verifiedSingleCapacity,eligibleProtectedResume,verifyProtectedDispatch};
+module.exports={createArtifactResumeHost,createCheckpointAuthority,verifiedSingleCapacity,eligibleProtectedResume,verifyProtectedDispatch,persistArtifactSkillSelection,restoreArtifactGuidance};
