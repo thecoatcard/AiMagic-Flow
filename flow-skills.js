@@ -240,6 +240,10 @@ function createSkills({session,store,customStore=null,capabilities=()=>null}={})
      let size=0;
      const required=s=>!!format&&(s.format===format||s.id==='anthropic-'+format);
      const matchingOptions=matchOptions(items,{mode,stage,format,verifiedToolkits,selectedSkillIds});
+     // Keep the established 3.5 KiB curated budget. Explicit semantic custom
+     // companions get a small bounded allowance alongside the required renderer.
+     const customSelected=format&&Array.isArray(selectedSkillIds)&&customItems.some(s=>selectedSkillIds.includes(s.id)&&state(s,saved).enabled);
+     const guidanceBudget=customSelected?4300:3500;
      const supportingIds=new Set([...customItems.map(s=>s.id),...generalSkills.map(s=>s.id),'anthropic-doc-coauthoring','anthropic-internal-comms','anthropic-discernment-nudge','anthropic-theme-factory','anthropic-brand-guidelines','anthropic-canvas-design',evidenceSkill.id]);
      const guidanceSkills=[visualPresentationSkill,...(format||mode==='quick'?[]:[visualExplanationsSkill]),...localFileSkills,evidenceSkill,...anthropicSkills,...generalSkills,...customItems];
      const candidates=guidanceSkills.filter(s=>{
@@ -261,7 +265,7 @@ function createSkills({session,store,customStore=null,capabilities=()=>null}={})
        const note=s===visualExplanationsSkill?'Follow the mandatory SVG-FIRST VISUAL ROUTING contract exactly. Choose a chart for actual numeric data, native bounded graph JSON for directed relationships, or safe XML for spatial/cyclic visuals or supported explicit colors. Design around one meaningful explanation with legible labels, sufficient margins, useful semantic colors and grounded data. Avoid duplicate source; provide a concise text explanation.':s.note;
        const fragment=s.name+' guidance: '+note;
        const bytes=Buffer.byteLength(fragment,'utf8')+(entries.length?1:0);
-       if(size+bytes>3500)continue;
+       if(size+bytes>guidanceBudget)continue;
        entries.push({id:s.id,name:s.name,fragment,...(s.custom&&{revision:String(s.revision),digest:s.digest})});size+=bytes;
        if(entries.length===5)break;
      }

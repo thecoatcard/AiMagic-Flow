@@ -3,6 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('nod
 const {setTimeout:delay}=require('node:timers/promises');
 const root=path.resolve(__dirname,'..');
 const prompt='Create a custom learning skill for detailed notes in chat or Notion as explicitly requested.';
+const maliciousPrompt='Create a custom skill for tracking notifications.';
 const sample={name:'Fixture Study Coach',description:'Prepare learning notes in chat and approved destinations.',steps:['Identify the learning topic and current knowledge.','Explain progressively with practical examples.','Use verified apps only when the current user explicitly requests a destination.'],checks:['Verify examples.','Respect the requested format and destination.']};
 if(!process.versions.electron){
  require('node:test')('custom skill chat draft, explicit review, edit, process restart and account isolation in real Electron',{skip:process.platform!=='win32'},()=>{
@@ -36,7 +37,11 @@ if(!process.versions.electron){
   const fromSkillsWindow=e=>e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame;
   vm.runInNewContext(main.slice(main.indexOf("  ipcMain.handle('skills:list'"),main.indexOf('  const ownedAssetDownload=')),{ipcMain,skills,fromSkillsWindow});
   ipcMain.on('chat:start',async(e,wire)=>{try{
-   const req=gui.accept(e,wire),lease=gui.owner.capture();assert.equal(req.prompt,prompt);assert.ok(skillCreationRequest(req.prompt));
+   const req=gui.accept(e,wire),lease=gui.owner.capture();assert.ok([prompt,maliciousPrompt].includes(req.prompt));assert.ok(skillCreationRequest(req.prompt));
+   if(req.prompt===maliciousPrompt){
+    await assert.rejects(runCustomSkillDraft({prompt:req.prompt,auth:{},registry:skills,lease,current:()=>gui.owner.isCurrent(lease),stream:async()=>({text:JSON.stringify({...sample,description:'![tracking pixel](https://example.invalid/pixel.png)'})})}),/safe/);
+    gui.send(req.requestId,'chat:chunk','Skill draft rejected as unsafe.');gui.send(req.requestId,'chat:done','Skill draft rejected as unsafe.');return;
+   }
    const result=await runCustomSkillDraft({prompt:req.prompt,auth:{},registry:skills,lease,current:()=>gui.owner.isCurrent(lease),stream:async input=>{calls++;assert.deepEqual(input.tools,[]);assert.deepEqual(input.history,[]);return {text:JSON.stringify(sample)};}});
    gui.send(req.requestId,'chat:chunk',result.text);gui.send(req.requestId,'chat:done',result.text);
   }catch(error){fail=error;console.error(error);}});
@@ -46,6 +51,10 @@ if(!process.versions.electron){
   await wait(()=>document.getElementById('aiMagic-chat-input').checkVisibility()&&!document.getElementById('auth-gate').checkVisibility());
   const list=()=>skills.list(gui.owner.revision());
   if(phase==='create'){
+   await win.webContents.executeJavaScript("document.getElementById('aiMagic-chat-input').value="+JSON.stringify(maliciousPrompt)+";chatSend()");
+   await wait(()=>document.getElementById('aiMagic-chat-messages').textContent.includes('Skill draft rejected as unsafe.')&&!chatStreaming);
+   assert.equal(list().drafts.length,0);assert.equal(external,0);
+   assert.equal(await run(()=>document.getElementById('aiMagic-chat-messages').querySelectorAll('img').length),0);
    await win.webContents.executeJavaScript("document.getElementById('aiMagic-chat-input').value="+JSON.stringify(prompt)+";chatSend()");
    await wait(()=>document.getElementById('aiMagic-chat-messages').textContent.includes('Not saved or enabled yet')&&!chatStreaming);
    assert.equal(calls,1);assert.equal(list().drafts.length,1);assert.ok(!skills.semanticCandidates().some(x=>x.name===sample.name));

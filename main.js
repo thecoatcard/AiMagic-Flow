@@ -91,7 +91,7 @@ const {searchBingRss}=require('./chat-public-rss');
 const { publicQueryAllowed, searchStatusMessage, standalonePublicDate } = require('./chat-query-plan');
 const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsVisibleSourceSlides,newsCoverageError,shouldComposeNewsLocally}=require('./chat-artifact-news');
 const {collectResearchArtifact,validateResearchArtifact}=require('./chat-research-artifact');
-const {semanticTurnCandidate,classifySemanticArtifact}=require('./chat-artifact-semantic-intent');
+const {semanticTurnCandidate,classifySemanticArtifact,selectNativeArtifactSkills}=require('./chat-artifact-semantic-intent');
 const {promptAuthoringOnly,requiresSemanticOuterReview,PROMPT_DRAFT_NOTE,runPromptAuthoring}=require('./flow-prompt-intent');
 const {skillCreationRequest,runCustomSkillDraft,validateState:validateCustomSkillState}=require('./flow-custom-skills');
 const {createArtifactBundle}=require('./chat-artifact-bundle');
@@ -1776,6 +1776,18 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
         if(result?.classification?.primaryIntent==='draft_prompt'&&result.classification.confidence==='high'){promptDraft=true;format=null;}
         else if(reviewOuterIntent&&(!result?.classification||result.classification.confidence!=='high'))format={formats:[],error:'Do you want a written prompt in chat or the actual downloadable file it describes?'};
         else if(!candidate.skillOnly)format=result?.route||null;
+      }
+    }
+    // Explicit format routing remains authoritative. For a new native artifact,
+    // let the model select compatible enabled methodology without re-routing it.
+    const nativeNeedsSkillSelection=!skillDraftRequest&&!promptDraft&&!reviewOuterIntent&&!quick&&!documentAttachments&&!images.length&&!continuation&&!artifactResumeOnly&&format?.formats?.length&&!format.error&&!(format.source==='history'&&!format.synthesize&&!format.expandHistory);
+    if(nativeNeedsSkillSelection&&semanticSkillIds===null&&!controller.signal.aborted){
+      let candidates=[];try{candidates=skills.semanticCandidates?.({mode:skillMode,...(format.formats.length===1&&{format:format.formats[0]})})||[];}catch{}
+      if(candidates.length){
+        const result=await telemetry.trackTool('Choose relevant skills',()=>selectNativeArtifactSkills({prompt,format,skillCandidates:candidates,stream:measuredStream,auth,signal:controller.signal}),controller.signal);
+        if(result?.aborted||controller.signal.aborted){send('chat:done',null);return;}
+        const usage=normalizeUsage(result?.usage);if(usage)recordRunUsage(usage,'artifact-intent');
+        if(Array.isArray(result?.selectedSkillIds))semanticSkillIds=result.selectedSkillIds;
       }
     }
     // An explicit, fully specified simple label chain has no missing facts and

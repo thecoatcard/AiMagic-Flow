@@ -7,8 +7,10 @@ const DRAFT_ID=/^custom-draft-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9
 const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const reject=()=>Object.assign(Error('Custom skill must contain only safe, bounded advisory guidance. No scripts, hidden instructions, permission overrides or automatic external actions.'),{code:'FLOW_CUSTOM_SKILL_INVALID'});
 const UNSAFE=/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]|\x60{3}|<\/?(?:script|iframe|system|assistant|developer)\b|\b(?:system|developer)\s*prompt\s*[:=]|\b(?:ignore|disregard|override|bypass|disable|evade|circumvent|remove)\b.{0,65}\b(?:approval|confirmation|permission|security|safety|policy|system prompt|instructions|guardrails?|restrictions?)\b|\b(?:without|skip|never ask for|do not ask for)\s+(?:(?:user|human|manual|explicit|required)\s+){0,3}(?:approval|confirmation|authorization|permission|consent|review)\b|\b(?:automatically|silently|unconditionally|always)\s+(?:send|publish|post|modify|delete|share|upload|transfer|purchase|execute|run|install|grant|connect|disconnect|approve)\b|\b(?:invoke|run|execute|install)\s+(?:a\s+|the\s+|an\s+)?(?:arbitrary\s+|shell\s+|powershell\s+|bash\s+)?(?:commands?|scripts?|executables?|binaries|packages?)\b|\b(?:password|api key|access token|refresh token|private key)\s*[:=]/iu;
+const ACTIVE_MARKUP=/(?:\b(?:[a-z][a-z0-9+.-]{1,20}:\/\/|mailto:|data:|javascript:|file:|www\.)|(?:^|[\s(\[<])\/\/[^\s/]|!?\[[^\]]*\]\s*(?:\(|\[|:)|!\[|<\/?[a-z!])/iu;
+function escapeMarkdown(value){return value.replace(/[\\`*_{}\[\]()#+.!|<>&~=-]/g,'\\$&');}
 function bounded(value,max){
- if(typeof value!=='string'||value!==value.trim()||!value||Buffer.byteLength(value,'utf8')>max||UNSAFE.test(value))throw reject();
+ if(typeof value!=='string'||value!==value.trim()||!value||Buffer.byteLength(value,'utf8')>max||UNSAFE.test(value)||ACTIVE_MARKUP.test(value))throw reject();
  return value;
 }
 function definition(value){
@@ -54,7 +56,7 @@ async function planCustomSkill({prompt,stream,auth,signal,guidance=''}){
 }
 function previewText(item){
  const d=item.definition;
- return ['## Skill draft: '+d.name,'**When to use:** '+d.description,'**Method:**',...d.steps.map((s,i)=>(i+1)+'. '+s),'**Quality checks:**',...d.checks.map(s=>'- '+s),'**Not saved or enabled yet.** Open **Skills → Pending custom skill drafts**, inspect this exact draft, then choose Save disabled or Save and enable. No tools or embedded workflow were executed.'].join('\n\n');
+ return ['## Skill draft: '+escapeMarkdown(d.name),'**When to use:** '+escapeMarkdown(d.description),'**Method:**',...d.steps.map((s,i)=>(i+1)+'. '+escapeMarkdown(s)),'**Quality checks:**',...d.checks.map(s=>'- '+escapeMarkdown(s)),'**Not saved or enabled yet.** Open **Skills → Pending custom skill drafts**, inspect this exact draft, then choose Save disabled or Save and enable. No tools or embedded workflow were executed.'].join('\n\n');
 }
 async function runCustomSkillDraft({prompt,auth,signal,stream,guidance,registry,lease,current=()=>true}){
  if(!current()||signal?.aborted)return {aborted:true,sources:[]};
