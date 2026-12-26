@@ -37,7 +37,7 @@ if(!process.versions.electron){
   const ipcSource=slice('  const fromMainWindow =','  const fromSkillsWindow =')+
    slice('  const appsCall = async','  const historyCall=')+
    slice('  const scopedAppsCall=','  ipcMain.handle(\'approval:auto-status\'');
-  const names=['apps:featured','apps:list','apps:connect','apps:connection-status','apps:connection-cancel','apps:connection-resume','apps:disconnect','apps:set-disabled','approval:resolve'];
+  const names=['apps:featured','apps:list','apps:capabilities','apps:connect','apps:connection-status','apps:connection-cancel','apps:connection-resume','apps:disconnect','apps:set-disabled','approval:resolve'];
   const ISSUER='https://entry-stage.example.invalid',A='abcdefabcdefabcdefabcdef',B='fedcbafedcbafedcbafedcba';
   const PIN=Object.freeze({stageId:'p0-entry',issuer:ISSUER,reviewOrigin:ISSUER,rpId:'entry-stage.example.invalid'});
   const CAP='/v1/composio/staging-capabilities',CONNECT='/v1/composio/connect-attempt',ACTION='/v2/composio/actions',SEND='GMAIL_SEND_EMAIL';
@@ -112,7 +112,7 @@ if(!process.versions.electron){
   const approve=(id,target=win)=>js("window.api.approvalResolve("+JSON.stringify(id)+",'approved',true)",target);
   const waitFor=async fn=>{for(let i=0;i<500;i++){if(fn())return;await delay(10);}throw Error('Fixture wait expired');};
   const defaultHost=fixture(false);defaultHost.register();let rev=defaultHost.ownerSession.revision();
-  assert.equal((await list(rev)).items[0].connectReady,false);assert.equal((await connect('gmail',rev)).ok,false);
+  assert.equal((await list(rev)).items[0].connectReady,false);assert.equal((await js('window.api.appsCapabilities('+rev+',true)')).capabilities.readOnlyConnect,false);assert.equal((await connect('gmail',rev)).ok,false);
   assert.equal(defaultHost.calls.filter(c=>c.path===CAP||c.path===CONNECT).length,0);assert.deepEqual(defaultHost.opened,[]);
   const h=fixture(true);h.register();rev=h.ownerSession.revision();
   assert.equal((await connect('gmail',rev,foreign)).ok,false);assert.equal(h.calls.length,0);

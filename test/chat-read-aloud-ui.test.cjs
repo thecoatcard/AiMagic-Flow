@@ -29,7 +29,7 @@ if(!process.versions.electron){
     const settings={app:{mode:'hold',hotkey:'F23',micDeviceId:'',guideDismissed:true,keepHistory:false},hotkeys:[{id:'F23',label:'Copilot'}],signedIn:true,packaged:true};
     let refreshed=false,refreshFailed=false;const appCalls=[],connectCalls=[];
     const catalogue=()=>[
-      {slug:'gmail',name:'Gmail',connected:false,connectionState:'unknown',connectReady:false,connectBlockReason:'authorization_not_configured',connectionNote:'Connection could not be uniquely verified. If multiple accounts are linked, check connected apps.'},
+      {slug:'gmail',name:'Gmail',connected:false,connectionState:'unknown',connectReady:false,connectBlockReason:'authorization_not_configured',connectionAttempt:{state:'verified_active',handle:'old-gmail-attempt',message:'Connection verified. Refresh your apps.'},connectionNote:'Connection could not be uniquely verified. If multiple accounts are linked, check connected apps.'},
       {slug:'slack',name:'Slack',connected:false,connectionState:'disconnected',connectReady:false,connectBlockReason:'authorization_not_configured'},
       {slug:'notion',name:'Notion',connected:false,connectionState:refreshed?'disconnected':'unknown',connectReady:true},
       {slug:'googlecalendar',name:'Calendar',connected:true,connectionState:'connected',connectionLabel:'123abc'}
@@ -99,7 +99,7 @@ if(!process.versions.electron){
     await wait("document.getElementById('apps-all').textContent.includes('Gmail')&&document.getElementById('page-apps').checkVisibility()");
     const row=name=>"(()=>[...document.querySelectorAll('#apps-all .flow-app-row')].find(r=>r.querySelector('.flow-app-name').textContent==="+JSON.stringify(name)+"))()";
     const inspect=(name)=>run("(()=>{const r="+row(name)+";return {text:r.textContent,buttons:[...r.querySelectorAll('button')].map(b=>b.textContent),refresh:[...r.querySelectorAll('button')].find(b=>b.textContent==='Refresh status')?.getAttribute('aria-label'),overflow:r.scrollWidth>r.clientWidth+1};})()");
-    let gmail=await inspect('Gmail');assert.ok(gmail.text.includes('Connection unverified')&&gmail.text.includes('New connections are unavailable on this build')&&gmail.text.includes('multiple accounts are linked'));assert.deepEqual(gmail.buttons,['Refresh status']);assert.equal(gmail.refresh,'Refresh Gmail connection status');assert.equal(gmail.overflow,false);
+    let gmail=await inspect('Gmail');assert.ok(gmail.text.includes('Connection unverified')&&gmail.text.includes('New connections are unavailable on this build')&&gmail.text.includes('multiple accounts are linked'));assert.ok(!gmail.text.includes('Connection verified. Refresh your apps.'));assert.deepEqual(gmail.buttons,['Refresh status']);assert.equal(gmail.refresh,'Refresh Gmail connection status');assert.equal(gmail.overflow,false);
     await wait("document.getElementById('apps-capabilities')?.checkVisibility()");
     const capText=await run("document.getElementById('apps-capabilities').textContent");
     for(const phrase of ['Reconnect is not enabled yet.','Disconnect requires independent review.','Write actions require independent review.','Gmail drafts require independent review.','Gmail send requires independent review.'])assert.ok(capText.includes(phrase),phrase);

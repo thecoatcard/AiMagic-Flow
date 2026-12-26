@@ -3575,7 +3575,7 @@ function appRow(item) {
   status.dataset.state = item.noAuth ? 'available' : connectionState === 'pending' ? 'pending' : connectionState === 'unknown' ? 'unknown' : connected && !item.disabled ? 'connected' : 'inactive';
   status.textContent = item.noAuth ? 'No account needed' : connectionState === 'pending' ? 'Authorization pending' : connectionState === 'unknown' ? 'Connection unverified' : !connected ? 'Not connected' : item.disabled ? 'Connected, turned off in Flow' : 'Connected';
   const attempt=item.connectionAttempt;
-  if(attempt?.handle&&typeof attempt.message==='string')status.textContent=attempt.message;
+  if(attempt?.handle&&typeof attempt.message==='string'&&(!['verified_active','already_connected'].includes(attempt.state)||connected))status.textContent=attempt.message;
   else if(!connected&&!item.noAuth&&item.connectReady!==true&&connectionState==='disconnected')status.textContent='Verified authorization is unavailable';
   name.appendChild(status);
   if (connected && item.connectionLabel) {
@@ -3761,7 +3761,7 @@ async function showAttempt(result,slug){
     const current=accountActionScope();await loadApps({refresh:true});
     if(current()&&typeof result.message==='string'){
       const row=[...appsState.all,...appsState.featured].find(item=>slug?item.slug===slug:item.connectionAttempt?.handle===result.handle);
-      if(result.state==='verified_active'&&(!row||!verifiedAppConnection(row)))helpSay('apps-msg','Authorization completed, but the current connection could not be verified. Refresh status.',true);
+      if(['verified_active','already_connected'].includes(result.state)&&(!row||!verifiedAppConnection(row)))helpSay('apps-msg','Authorization completed, but the current connection could not be verified. Refresh status.',true);
       else helpSay('apps-msg',result.message);
     }
   }
