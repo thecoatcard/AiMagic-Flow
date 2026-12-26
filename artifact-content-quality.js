@@ -7,7 +7,7 @@ const words=text=>[...segmenter.segment(text)].filter(x=>x.isWordLike).map(x=>x.
 const placeholder=/^(?:\s*(?:lorem ipsum(?:\s+dolor sit amet)?|(?:\[|<)?(?:insert|add|replace with)\s+(?:your\s+)?(?:text|content|details|example|image|chart|title)(?:\s+here)?(?:\]|>)?|content\s+(?:pending|to be added)|placeholder|tbd|todo)\s*[.!:]?\s*)$/iu;
 function substantiveUnits(plan,format){
   if(format==='pptx')return plan.slides.flatMap(s=>[s.title,s.body,...(s.bullets||[]),s.notes].filter(x=>typeof x==='string'&&x.trim()));
-  if(format==='pdf')return plan.sections.flatMap(s=>[s.heading,...(s.blocks?s.blocks.filter(b=>['prose','bullet'].includes(b.kind)).map(b=>b.text):[...(s.paragraphs||[]),...(s.bullets||[])])].filter(x=>typeof x==='string'&&x.trim()));
+  if(format==='pdf'||format==='docx')return plan.sections.flatMap(s=>[s.heading,...(s.blocks?s.blocks.filter(b=>['prose','bullet'].includes(b.kind)).map(b=>b.text):[...(s.paragraphs||[]),...(s.bullets||[])])].filter(x=>typeof x==='string'&&x.trim()));
   return [];
 }
 function contentQuality(plan,format){

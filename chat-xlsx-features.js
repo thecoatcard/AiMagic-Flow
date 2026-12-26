@@ -161,7 +161,7 @@ function compileWorkbookFeatures(sheets){
  }
  return {sheets:normalized,formulas:[...resolved.values()],rules,charts};
 }
-function applyWorkbookFeatures(book,compiled){
+function applyWorkbookFeatures(book,compiled,{readableConditionalText=false}={}){
  for(const item of compiled.formulas){
   const cell=book.getWorksheet(item.sheet).getCell(item.cell);
   cell.value={formula:item.formula,result:item.result};
@@ -170,7 +170,7 @@ function applyWorkbookFeatures(book,compiled){
  for(const item of compiled.rules){
   book.getWorksheet(item.sheet).addConditionalFormatting({ref:item.range,rules:[{
     type:'cellIs',operator:item.operator,formulae:[literal(item.value)],
-    style:{fill:{type:'pattern',pattern:'solid',fgColor:{argb:'FF'+item.color},bgColor:{argb:'FF'+item.color}}}
+    style:{fill:{type:'pattern',pattern:'solid',fgColor:{argb:'FF'+item.color},bgColor:{argb:'FF'+item.color}},...(readableConditionalText&&{font:{color:{argb:'FF111827'}}})}
   }]});
  }
  if(compiled.formulas.length)book.calcProperties.fullCalcOnLoad=true;

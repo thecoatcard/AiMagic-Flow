@@ -34,3 +34,16 @@ test('safe explicit names apply to all seven native formats and reject traversal
   for(const unsafe of ['../outside.'+format,'C:/outside.'+format,'CON.'+format])assert.throws(()=>a.applyArtifactFilename(plan,format,'File name: "'+unsafe+'".'),{code:'FLOW_ARTIFACT_SOURCE_LIMIT'});
  }
 });
+
+test('unavailable semantic planning cannot bypass saved grouped progress',async()=>{
+ a.clearLongCheckpoints();const scope='semantic-scope/chat',disk=new Map(),prompt='Create a PDF about habitat protection.';
+ const opts={format:'pdf',prompt,guidance:'',resumeScope:scope,currentScope:()=>scope,checkpointStore:{get:async k=>disk.get(k),put:async(k,v)=>disk.set(k,structuredClone(v)),remove:async k=>disk.delete(k)},store:{create:()=>assert.fail('no partial file')}};
+ const plan={estimatedTaskComplexity:'large',preferredParts:3};
+ let calls=0;await assert.rejects(a.generateArtifact({...opts,artifactPlanning:plan,stream:async p=>{
+  if(++calls===1)return {text:JSON.stringify({title:'Habitat protection',parts:[{heading:'Recovery',topics:['Habitat recovery']},{heading:'Monitoring',topics:['Habitat monitoring']},{heading:'Policy',topics:['Habitat policy']}]})};
+  throw Object.assign(Error('unknown delivery'),{code:'OUTCOME_UNKNOWN',requestId:'11111111-1111-4111-8111-111111111111',state:'DISPATCHING'});
+ }}));
+ assert.ok(disk.size>0);a.clearLongCheckpoints();
+ await assert.rejects(a.generateArtifact({...opts,stream:()=>assert.fail('no new one-shot dispatch')}),{code:'FLOW_ARTIFACT_RESUME_UNAVAILABLE'});
+ assert.ok(disk.size>0);
+});

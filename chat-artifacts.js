@@ -6,7 +6,7 @@ const path=require('node:path');
 const crypto=require('node:crypto');
 const {planResearchArtifact,planExplicitSourceLinks}=require('./chat-research-artifact');
 const {promptAuthoringOnly}=require('./flow-prompt-intent');
-const {isPaper,pdfStyle,THEMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme,explicitPptxPalette,validateCustomPalette}=require('./chat-artifact-palettes');
+const {isPaper,pdfStyle,THEMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme,explicitPptxPalette,explicitArtifactPalette,validateCustomPalette,nativeDocumentPalette,explicitPresentationStyle,validatePresentationStyle}=require('./chat-artifact-palettes');
 const {mergeSectionOutputs,createScopedCheckpointStore,runArtifactPlan}=require('./artifact-orchestrator');
 const {createArtifactWave,validArtifactWave}=require('./artifact-worker-wave');
 const {compileWorkbookFeatures,applyWorkbookFeatures,workbookFeatures,WORKBOOK_FEATURE_GUIDE}=require('./chat-xlsx-features');
@@ -697,7 +697,7 @@ function historyExportPlan(format,items){
 }
 const schemas={
   pdf:'{"filename":"name.pdf","title":"Title","theme":"theme-name","sections":[{"heading":"Section","blocks":[{"kind":"prose","text":"Text"},{"kind":"bullet","text":"Item"},{"kind":"table","headers":["A","B"],"rows":[["1","2"]]},{"kind":"diagram","title":"Process","steps":["Input","Processing","Output"]},{"kind":"code","language":"python","text":"your code here"}]}]}',
-  docx:'{"filename":"name.docx","title":"Title","theme":"theme-name","sections":[{"heading":"Section","paragraphs":["Text"],"bullets":["Item"],"tables":[{"headers":["A","B"],"rows":[["1","2"]]}]}]}',
+  docx:'{"filename":"name.docx","title":"Title","theme":"theme-name","sections":[{"heading":"Section","blocks":[{"kind":"prose","text":"Text"},{"kind":"bullet","text":"Item"},{"kind":"table","headers":["A","B"],"rows":[["1","2"]]},{"kind":"code","language":"python","text":"literal code"}]}]}',
   pptx:'{"filename":"name.pptx","title":"Title","theme":"theme-name","slides":[{"title":"Slide title","body":"One key idea","bullets":["Item A"],"notes":"Optional speaker notes","visual":{"kind":"hierarchy","root":"Main concept","groups":[{"title":"Group A","items":["Example A"]},{"title":"Group B","items":["Example B"]}]}}]}',
   xlsx:'{"filename":"name.xlsx","title":"Title","theme":"theme-name","sheets":[{"name":"Sheet 1","headers":["A","B"],"rows":[["Example",1]]}]}',
   csv:'{"filename":"name.csv","headers":["A","B"],"rows":[["Example",1]]}',
@@ -707,9 +707,9 @@ const schemas={
 // Format constraints are always in force. Optional curated skills may improve
 // the design, but disabling a skill cannot disable renderer validation.
 const skills={
-  docx:'Use a self-contained title, meaningful hierarchy, complete paragraphs, genuine bullets and tables only where comparison or structured data helps. Match the layout to the intended reader. Use consistent labels and concise headings; do not simulate layout with whitespace or duplicate paragraphs.',
+  docx:'Use a self-contained title, meaningful hierarchy, complete paragraphs, genuine bullets and tables only where comparison or structured data helps. Match the layout to the intended reader. Use consistent labels and concise headings. Preserve the requested order using blocks; use literal kind:code for editable monospace examples. Do not simulate layout with whitespace or duplicate paragraphs.',
   pdf:'Structure paginated content with readable hierarchy, full paragraphs, lists and tables when useful. Keep table columns few and meaningful; split exceptionally wide comparisons into related tables rather than shrink text or drop facts. Write complete Unicode text; the local renderer controls fonts and pagination.',
-  pptx:'Tell a coherent story around one takeaway per slide. Use a descriptive title (75 characters max), body (230 max), at most four bullets (150 characters each), and speaker notes for supporting detail (2,500 max). Choose exactly one supported named theme for the entire deck. Use up to 40 slides. Do not use filler, fake visuals, or unsupported schema fields. A visual is optional, selected per slide for the actual topic: hierarchy {kind,root,groups:[{title,items}]}, 2-3 groups with 1-3 items each; process {kind,steps:[{title,detail}]} with 3-6 steps; comparison {kind,columns:[{title,points}]} with 2-3 columns and 1-4 points each; table {kind,headers,rows} with 2-4 columns and 1-4 rows; or code {kind,language,lines,output} for an IDE-style code example (literal printable ASCII lines, 1-10 code lines and optional 1-3 illustrative output lines, at most 82 characters per line, spaces for indentation, split long examples across slides; no markup or execution); or canvas {kind,elements} for user-directed composition. Canvas uses normalized coordinates 0-1000 relative to its slide content area: rect/ellipse {kind,x,y,w,h,fill}, text {kind,x,y,w,h,text,size,color,bold,align}, line {kind,x1,y1,x2,y2,color} horizontal or vertical only. Colors must be semantic tokens dark, accent, soft, paper, ink, white, secondaryAccent, muted, error; text size 14-40; all geometry must fit inside the content area. 1-30 canvas elements, no markup, paths or external resources. With any visual, body <=125 characters and at most two takeaway bullets <=72 characters each. Choose a meaningful visual composition, never require a visual on all slides. Choose a proportionate slide sequence from the audience, content and purpose. An explicit user count always overrides planning defaults. Keep the title under 60 characters, body under 100 and takeaway bullets under 60 when a visual is present. Prefer semantic hierarchy/process/comparison/table to manual canvas when they express the idea. A visual-only slide with title and notes is valid. Put extra explanations in speaker notes or another slide, not oversized boxes. Never add a visual simply because a skill was loaded.',
+  pptx:'Tell a coherent story around one takeaway per slide. Use a descriptive title (75 characters max), body (230 max), at most four bullets (150 characters each), and speaker notes for supporting detail (2,500 max). Choose one supported named theme for the entire deck, or respect the host-applied validated user HEX palette. Optional layout per slide is cover or content; choose cover only for a genuine title-focused opening and prefer content for actual lessons, facts or visuals. Use up to 40 slides. Do not use filler, fake visuals, or unsupported schema fields. A visual is optional, selected per slide for the actual topic: hierarchy {kind,root,groups:[{title,items}]}, 2-3 groups with 1-3 items each; process {kind,steps:[{title,detail}]} with 3-6 steps; comparison {kind,columns:[{title,points}]} with 2-3 columns and 1-4 points each; table {kind,headers,rows} with 2-4 columns and 1-4 rows; or code {kind,language,lines,output} for an IDE-style code example (literal printable ASCII lines, 1-10 code lines and optional 1-3 illustrative output lines, at most 82 characters per line, spaces for indentation, split long examples across slides; no markup or execution); or canvas {kind,elements} for user-directed composition. Canvas uses normalized coordinates 0-1000 relative to its slide content area: rect/ellipse {kind,x,y,w,h,fill}, text {kind,x,y,w,h,text,size,color,bold,align}, line {kind,x1,y1,x2,y2,color} horizontal or vertical only. Colors must be semantic tokens dark, accent, soft, paper, ink, white, secondaryAccent, muted, error; text size 14-40; all geometry must fit inside the content area. 1-30 canvas elements, no markup, paths or external resources. With any visual, body <=125 characters and at most two takeaway bullets <=72 characters each. Choose a meaningful visual composition, never require a visual on all slides. Choose a proportionate slide sequence from the audience, content and purpose. An explicit user count always overrides planning defaults. Keep the title under 60 characters, body under 100 and takeaway bullets under 60 when a visual is present. Prefer semantic hierarchy/process/comparison/table to manual canvas when they express the idea. A visual-only slide with title and notes is valid. Put extra explanations in speaker notes or another slide, not oversized boxes. Never add a visual simply because a skill was loaded.',
   xlsx:'Create meaningful uniquely named sheets, clear unique headers, consistent columns, correctly typed numeric values and units. Separate assumptions from results when relevant, preserve source precision, and check totals. Use literal numeric and text values unless a validated local formula is useful. The renderer supports bounded structured formulas, native conditional formatting and native column/bar/line charts, not arbitrary formula, chart markup, external references, macros or unsupported calculations. If requested features cannot be expressed, retain useful comparison values and assumptions and disclose the limitation. The renderer adds an explicit limitation section when a requested feature is missing. Do not invent unavailable features the user did not request. A worksheet may optionally contain supplemental tables: supplements:[{title:"Sources and assumptions",headers:["Detail","Value"],rows:[["Source","Provided data"]]}]. At most four supplemental tables per sheet, eight columns and 150 rows per table. They render to the side of the existing data, preserving its row/column boundaries. Use them instead of additional sheets when the user specifies an exact worksheet count. '+WORKBOOK_FEATURE_GUIDE,
   csv:'Use a consistent table, meaningful unique headers, typed literal values, and a complete row for each item. Formulas are unsupported.',
   txt:'Use readable plain text and provide the complete requested content. Prefer useful headings and bullets where the user asks for structure.',
@@ -1031,44 +1031,45 @@ function parsePlan(raw,format,{assembledDeck=false,trustedPalette=false}={}){
   if(format==='json'){fields(o,['filename','data']);return {filename:name,data:jsonValue(o.data)};}
   if(format==='csv'){fields(o,['filename','headers','rows']);return {filename:name,...table({headers:o.headers,rows:o.rows})};}
   if(format==='xlsx'){
-    fields(o,['filename','title','theme','sheets']);if(Object.hasOwn(o,'theme')&&!isTheme(o.theme))bad();const seen=new Set();
+    fields(o,['filename','title','theme','sheets',...(trustedPalette?['customPalette']:[])]);if(Object.hasOwn(o,'theme')&&!isTheme(o.theme))bad();const seen=new Set();
     const sheets=list(o.sheets,12).map(s=>{fields(s,['name','headers','rows','formulas','conditionalFormats','charts','supplements']);const n=str(s.name,31);if(/[\\/?*\[\]:]/.test(n)||n.startsWith("'")||n.endsWith("'")||seen.has(n.toLowerCase()))bad();seen.add(n.toLowerCase());return {name:n,...table({headers:s.headers,rows:s.rows}),...(Object.hasOwn(s,'formulas')&&{formulas:s.formulas}),...(Object.hasOwn(s,'conditionalFormats')&&{conditionalFormats:s.conditionalFormats}),...(Object.hasOwn(s,'charts')&&{charts:s.charts}),...(Object.hasOwn(s,'supplements')&&{supplements:list(s.supplements,4).map(t=>{fields(t,['title','headers','rows']);return {title:str(t.title,80),...table({headers:t.headers,rows:t.rows},{headers:8,rows:150})};})})};});
-    if(!sheets.length)bad();let compiled;try{compiled=compileWorkbookFeatures(sheets);}catch{bad('schema');}return {filename:name,title:str(o.title,180),...(o.theme&&{theme:o.theme}),sheets:compiled.sheets};
+    if(!sheets.length)bad();let compiled;try{compiled=compileWorkbookFeatures(sheets);}catch{bad('schema');}return {filename:name,title:str(o.title,180),...(o.theme&&{theme:o.theme}),...(Object.hasOwn(o,'customPalette')&&{customPalette:validateCustomPalette(o.customPalette)}),sheets:compiled.sheets};
   }
   if(format==='pptx'){
-    fields(o,['filename','title','theme','slides',...(trustedPalette?['customPalette']:[])]);if(!isTheme(o.theme))bad();
+    fields(o,['filename','title','theme','slides',...(trustedPalette?['customPalette','presentationStyle']:[])]);if(!isTheme(o.theme))bad();
     let customPalette;if(Object.hasOwn(o,'customPalette')){try{customPalette=validateCustomPalette(o.customPalette);}catch{bad('custom palette');}}
     const slides=list(o.slides,assembled?MAX_ASSEMBLED_SLIDES:40).map(s=>{
-      fields(s,['title','body','bullets','notes','visual']);const visual=slideVisual(s.visual);
+      fields(s,['title','body','bullets','notes','visual','layout']);const visual=slideVisual(s.visual);if(s.layout!==undefined&&!['cover','content'].includes(s.layout))bad();
       const bullets=list(s.bullets??[],visual?2:4).map(v=>str(v,visual?72:150));
       const body=str(s.body??'',visual?125:230,{empty:true}),title=str(s.title,75),notes=str(s.notes??'',2500,{empty:true});
       if(!bullets.length&&!body&&!visual)bad();
       if([title,body,notes,...bullets].some(v=>!v.isWellFormed()||/[\uFFFE\uFFFF]/u.test(v)))bad();
-      return {title,body,bullets,notes,...(visual&&{visual})};
+      return {title,body,bullets,notes,...(visual&&{visual}),...(s.layout&&{layout:s.layout})};
     });
     if(!slides.length)bad();
     const title=str(o.title,180);if(!title.isWellFormed()||/[\uFFFE\uFFFF]/u.test(title))bad();
-    const plan={filename:name,title,theme:o.theme,slides,...(customPalette&&{customPalette})};
+    const plan={filename:name,title,theme:o.theme,slides,...(customPalette&&{customPalette}),...(Object.hasOwn(o,'presentationStyle')&&{presentationStyle:validatePresentationStyle(o.presentationStyle)})};
     // Layout is part of validation, allowing the existing one safe planner
     // recovery to repair an unreadable/overflowing composition before render.
     try{for(let i=0;i<slides.length;i++)require('./chat-pptx-renderer').sceneFor(plan,i);}catch{bad('deckLayout');}
     return plan;
   }
   return schemaAt('sections',()=>{
-  fields(o,['filename','title','theme','sections',...(format==='pdf'&&trustedPalette?['paper']:[])]);if(Object.hasOwn(o,'theme')&&!isTheme(o.theme))bad();
+  fields(o,['filename','title','theme','sections',...(trustedPalette?['customPalette',...(format==='pdf'?['paper']:[])]:[])]);if(Object.hasOwn(o,'theme')&&!isTheme(o.theme))bad();
   if(format==='pdf'&&Object.hasOwn(o,'paper')&&!isPaper(o.paper))bad();
   const sections=list(o.sections,80).map(s=>{
-    fields(s,format==='pdf'?['heading','paragraphs','bullets','tables','diagrams','blocks']:['heading','paragraphs','bullets','tables']);
-    if(format==='pdf'&&Object.hasOwn(s,'blocks')){
+    fields(s,format==='pdf'?['heading','paragraphs','bullets','tables','diagrams','blocks']:['heading','paragraphs','bullets','tables','blocks']);
+    if(Object.hasOwn(s,'blocks')){
       if(['paragraphs','bullets','tables','diagrams'].some(k=>Object.hasOwn(s,k)))bad();
-      return{heading:str(s.heading,170),blocks:schemaAt('blocks',()=>pdfBlocks(s.blocks))};
+      const blocks=schemaAt('blocks',()=>pdfBlocks(s.blocks));if(format==='docx'&&blocks.some(b=>b.kind==='diagram'))bad('blocks');
+      return{heading:str(s.heading,170),blocks};
     }
     const paragraphs=list(s.paragraphs??[],150).map(v=>str(v,9000)),bullets=list(s.bullets??[],150).map(v=>str(v,1000)),tables=list(s.tables??[],8).map(t=>table(t,{headers:8,rows:100}));
     const diagrams=format==='pdf'?list(s.diagrams??[],2).map(stepDiagram):[];
     if(!paragraphs.length&&!bullets.length&&!tables.length&&!diagrams.length)bad();
     return {heading:str(s.heading,170),paragraphs,bullets,tables,...(format==='pdf'&&{diagrams})};
   });
-  if(!sections.length)bad();return {filename:name,title:str(o.title,180),...(o.theme&&{theme:o.theme}),...(format==='pdf'&&o.paper&&{paper:o.paper}),sections};
+  if(!sections.length)bad();return {filename:name,title:str(o.title,180),...(o.theme&&{theme:o.theme}),...(format==='pdf'&&o.paper&&{paper:o.paper}),...(Object.hasOwn(o,'customPalette')&&{customPalette:validateCustomPalette(o.customPalette)}),sections};
   });
 }
 const display=v=>v==null?'':String(v);
@@ -1082,38 +1083,47 @@ async function renderBuffer(plan,format,{targetPages,paper}={}){
   if(format==='json')return Buffer.from(JSON.stringify(plan.data,null,2)+'\n','utf8');
   if(format==='csv')return Buffer.from('\uFEFF'+[plan.headers,...plan.rows].map(row=>row.map(csvCell).join(',')).join('\r\n')+'\r\n','utf8');
   if(format==='docx'){
-    const palette=isTheme(plan.theme)?THEMES[plan.theme]:THEMES[DEFAULT_THEME];
+    const palette=nativeDocumentPalette(plan.theme,plan.customPalette),custom=!!plan.customPalette;
     const {Document,Packer,Paragraph,TextRun,HeadingLevel,LevelFormat,AlignmentType,Table,TableRow,TableCell,WidthType,ShadingType}=require('docx');
-    const body=[new Paragraph({text:plan.title,heading:HeadingLevel.TITLE})];
+    const shading=fill=>({type:ShadingType.CLEAR,fill});
+    const background=custom?{shading:shading(palette.paper)}:{};
+    const body=[new Paragraph({text:plan.title,heading:HeadingLevel.TITLE,...background})];
+    const addTable=t=>{const width=9360,col=t.headers.map(()=>Math.floor(width/t.headers.length));col[0]+=width-col.reduce((a,b)=>a+b,0);
+      body.push(new Table({width:{size:width,type:WidthType.DXA},columnWidths:col,rows:[t.headers,...t.rows].map((row,n)=>new TableRow({tableHeader:n===0,children:row.map((v,i)=>new TableCell({width:{size:col[i],type:WidthType.DXA},...(n===0?{shading:shading(custom?palette.dark:palette.soft)}:custom?{shading:shading(palette.paper)}:{}),children:display(v).split(/\r?\n/).map(line=>new Paragraph({children:[new TextRun({text:line,bold:n===0,...(custom&&{color:n===0?palette.onDark:palette.ink})})]}))}))}))}));};
+    const addBlock=b=>{
+      if(b.kind==='prose')for(const line of b.text.split(/\r?\n/))body.push(new Paragraph({text:line,...background}));
+      else if(b.kind==='bullet')body.push(new Paragraph({text:b.text.replace(/\r?\n/g,' '),numbering:{reference:'flow-bullets',level:0},...background}));
+      else if(b.kind==='table')addTable(b);
+      else if(b.kind==='code')for(const line of b.text.split(/\r?\n/))body.push(new Paragraph({children:[new TextRun({text:line,font:'Consolas',size:19,color:palette.ink})],shading:shading(palette.soft),spacing:{after:0,line:260}}));
+    };
     for(const s of plan.sections){
-      body.push(new Paragraph({text:s.heading,heading:HeadingLevel.HEADING_1}));
-      for(const v of s.paragraphs)for(const line of v.split(/\r?\n/))body.push(new Paragraph({text:line}));
-      for(const v of s.bullets)body.push(new Paragraph({text:v.replace(/\r?\n/g,' '),numbering:{reference:'flow-bullets',level:0}}));
-      for(const t of s.tables){const width=9360,col=t.headers.map(()=>Math.floor(width/t.headers.length));col[0]+=width-col.reduce((a,b)=>a+b,0);
-        body.push(new Table({width:{size:width,type:WidthType.DXA},columnWidths:col,rows:[t.headers,...t.rows].map((row,n)=>new TableRow({tableHeader:n===0,children:row.map((v,i)=>new TableCell({width:{size:col[i],type:WidthType.DXA},...(n===0&&{shading:{type:ShadingType.CLEAR,fill:palette.soft}}),children:display(v).split(/\r?\n/).map(line=>new Paragraph({children:[new TextRun({text:line,bold:n===0})]}))}))}))}));}
+      body.push(new Paragraph({text:s.heading,heading:HeadingLevel.HEADING_1,...background}));
+      const blocks=s.blocks||[...require('./chat-pdf-renderer').paragraphBlocks(s.paragraphs),...s.bullets.map(text=>({kind:'bullet',text})),...s.tables.map(t=>({kind:'table',...t}))];
+      for(const block of blocks)addBlock(block);
     }
-    const doc=new Document({styles:{default:{document:{run:{font:'Arial',size:22,color:palette.ink},paragraph:{spacing:{after:140,line:300}}},title:{run:{font:'Arial',size:44,bold:true,color:palette.dark},paragraph:{spacing:{before:0,after:360},keepNext:true}},heading1:{run:{font:'Arial',size:32,bold:true,color:palette.dark},paragraph:{spacing:{before:260,after:120},keepNext:true}}}},numbering:{config:[{reference:'flow-bullets',levels:[{level:0,format:LevelFormat.BULLET,text:'•',alignment:AlignmentType.LEFT,style:{paragraph:{indent:{left:420,hanging:240}}}}]}]},sections:[{properties:{page:{size:{width:12240,height:15840},margin:{top:1440,bottom:1440,left:1440,right:1440}}},children:body}]});
+    const doc=new Document({...(custom&&{background:{color:palette.paper}}),styles:{default:{document:{run:{font:'Arial',size:22,color:palette.ink},paragraph:{spacing:{after:140,line:300}}},title:{run:{font:'Arial',size:44,bold:true,color:palette.dark},paragraph:{spacing:{before:0,after:360},keepNext:true}},heading1:{run:{font:'Arial',size:32,bold:true,color:palette.dark},paragraph:{spacing:{before:260,after:120},keepNext:true}}}},numbering:{config:[{reference:'flow-bullets',levels:[{level:0,format:LevelFormat.BULLET,text:'•',alignment:AlignmentType.LEFT,style:{paragraph:{indent:{left:420,hanging:240}}}}]}]},sections:[{properties:{page:{size:{width:12240,height:15840},margin:{top:1440,bottom:1440,left:1440,right:1440}}},children:body}]});
     return await Packer.toBuffer(doc);
   }
   if(format==='pdf')return require('./chat-pdf-renderer').renderPdf(plan,{maxBytes:MAX_FILE_BYTES,targetPages,paper:paper??plan.paper});
   if(format==='xlsx'){
-    const palette=isTheme(plan.theme)?THEMES[plan.theme]:THEMES[DEFAULT_THEME];
+    const palette=nativeDocumentPalette(plan.theme,plan.customPalette),custom=!!plan.customPalette;
     const ExcelJS=require('exceljs');const book=new ExcelJS.Workbook();book.creator='AiMagic Flow';book.title=plan.title;
     for(const s of plan.sheets){const sheet=book.addWorksheet(s.name,{views:[{state:'frozen',ySplit:1}]});sheet.addRow(s.headers);for(const row of s.rows)sheet.addRow(row);
       for(let i=1;i<=s.headers.length;i++){const column=sheet.getColumn(i);column.width=Math.max(14,Math.min(48,Math.max(s.headers[i-1].length,...s.rows.map(r=>display(r[i-1]).length))+3));column.font={name:'Arial',size:10,color:{argb:'FF'+palette.ink}};column.alignment={vertical:'top',wrapText:true};}
-      const header=sheet.getRow(1);header.font={name:'Arial',size:11,bold:true,color:{argb:'FFFFFFFF'}};header.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+palette.dark}};header.height=25;sheet.autoFilter={from:{row:1,column:1},to:{row:1,column:s.headers.length}};}
+      if(custom)for(let row=2;row<=s.rows.length+1;row++)for(let col=1;col<=s.headers.length;col++)sheet.getCell(row,col).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+palette.paper}};
+      const header=sheet.getRow(1);header.font={name:'Arial',size:11,bold:true,color:{argb:'FF'+palette.onDark}};header.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+palette.dark}};header.height=25;sheet.autoFilter={from:{row:1,column:1},to:{row:1,column:s.headers.length}};}
     const compiled=compileWorkbookFeatures(plan.sheets);
     for(let i=0;i<plan.sheets.length;i++){
       const s=plan.sheets[i],tables=s.supplements||[];if(!tables.length)continue;
       const sheet=book.getWorksheet(s.name),firstColumn=s.headers.length+2;
       const width=Math.max(...tables.map(t=>t.headers.length));let nextRow=1;
       for(const t of tables){
-        const title=sheet.getCell(nextRow++,firstColumn);title.value=t.title;title.font={name:'Arial',size:12,bold:true,color:{argb:'FF'+palette.dark}};
+        const title=sheet.getCell(nextRow++,firstColumn);title.value=t.title;title.font={name:'Arial',size:12,bold:true,color:{argb:'FF'+palette.dark}};if(custom)title.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+palette.paper}};
         const rows=[t.headers,...t.rows];for(let r=0;r<rows.length;r++){
           for(let c=0;c<rows[r].length;c++){
             const cell=sheet.getCell(nextRow+r,firstColumn+c);cell.value=rows[r][c];cell.alignment={vertical:'top',wrapText:true};
-            cell.font={name:'Arial',size:10,bold:r===0,color:{argb:r===0?'FFFFFFFF':'FF'+palette.ink}};
-            if(r===0)cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+palette.dark}};
+            cell.font={name:'Arial',size:10,bold:r===0,color:{argb:'FF'+(r===0?palette.onDark:palette.ink)}};
+            if(r===0||custom)cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+(r===0?palette.dark:palette.paper)}};
             const column=sheet.getColumn(firstColumn+c);column.width=Math.max(column.width||0,Math.min(60,Math.max(14,display(rows[r][c]).length+3)));
           }
         }
@@ -1122,8 +1132,8 @@ async function renderBuffer(plan,format,{targetPages,paper}={}){
       // Move charts beyond the supplemental columns and their gutter.
       for(const chart of compiled.charts)if(chart.sheetIndex===i+1)chart.anchorColumn+=width+1;
     }
-    applyWorkbookFeatures(book,compiled);
-    return attachNativeCharts(Buffer.from(await book.xlsx.writeBuffer()),compiled.charts);
+    applyWorkbookFeatures(book,compiled,{readableConditionalText:custom});
+    return attachNativeCharts(Buffer.from(await book.xlsx.writeBuffer()),compiled.charts,palette);
   }
   if(format==='pptx')return require('./chat-pptx-renderer').renderPresentation(plan);
   bad();
@@ -1200,7 +1210,7 @@ function makeStore({owner,vault,now=Date.now,render=renderBuffer}){
     const styleMeta={
       ...(themedFormat(format)&&isTheme(plan.theme)&&{theme:plan.theme}),
       ...(format==='pdf'&&isPaper(plan.paper)&&plan.paper!=='white'&&{paper:plan.paper}),
-      ...(format==='pptx'&&plan.customPalette&&{customPalette:plan.customPalette}),
+      ...(themedFormat(format)&&plan.customPalette&&{customPalette:plan.customPalette}),
     };
     const length=requirements?.format===format?requirements.length:null;
     if(length&&format==='pptx'&&(validation.slideCount<length.min||validation.slideCount>length.max))bad('deckCount');
@@ -1417,7 +1427,7 @@ function isolatedSlideFailure(raw,count,prompt){
   const found=isolatedSlideFailures(raw,count,prompt);
   return found&&found.indices.length===1?{deck:found.deck,index:found.indices[0],text:found.text}:null;
 }
-async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null,forcedSlideCount=null,forcedPalette=undefined,manualRecovery=false,onAttempt,requirements,protectedOriginal=false,adaptiveRepair=false}){
+async function generateSingleArtifact({format,guidance,prompt,history,signal,stream,store,auth,validatePlan,splitEarly=false,forcedTheme=null,forcedSlideCount=null,forcedPalette=undefined,forcedPresentationStyle=undefined,manualRecovery=false,onAttempt,requirements,protectedOriginal=false,adaptiveRepair=false}){
   const req=!validatePlan?(requirements||artifactRequirements({format,prompt,exactSlides:exactPptxSlideCount(prompt)})):null;
   const slideRange=format==='pptx'&&!forcedSlideCount?req?.length:null;
   const requestedCount=format==='pptx'?(forcedSlideCount??(slideRange?.kind==='exact'?slideRange.min:null)):null;
@@ -1425,9 +1435,10 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
   if(sheetCount!==null&&(sheetCount<1||sheetCount>12))throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a workbook with 1 to 12 worksheets.');
   if(requestedCount!==null&&(requestedCount<1||requestedCount>40))throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a presentation with 1 to 40 slides.');
   const chosen=themedFormat(format)?(isTheme(forcedTheme)?forcedTheme:req?.style?.theme||explicitArtifactTheme(prompt)):null;
-  const customPalette=format==='pptx'?(forcedPalette===undefined?explicitPptxPalette(prompt):forcedPalette):null;
+  const customPalette=themedFormat(format)?(forcedPalette===undefined?explicitArtifactPalette(prompt):forcedPalette):null;
+  const presentationStyle=format==='pptx'?(forcedPresentationStyle===undefined?explicitPresentationStyle(prompt):forcedPresentationStyle):null;
   const instruction=artifactInstruction(format,guidance)+(slideRange&&slideRange.kind!=='exact'?'\n\nMANDATORY DECK LENGTH: Use '+slideRange.min+' to '+slideRange.max+' slides, target '+slideRange.target+'.':'')+(req?.length?.unit==='page'?'\n\nDOCUMENT LENGTH: Target '+req.length.min+' to '+req.length.max+' pages, with substantive content and no filler.':'')+(chosen?'\n\nREQUIRED THEME: '+chosen+'. Apply this one theme to the entire artifact.':'')+(requestedCount!==null?'\n\nMANDATORY DECK LENGTH: Exactly '+requestedCount+' slides total, including title or closing slides if used. Preserve the requested topics by concise layouts and notes; never pad with empty, repeated or invented slides.':'')+workbookCountInstruction(sheetCount);
-  const extra='\n\nFORMAT CHECK: '+(format==='pdf'?'Use ordered blocks; code samples must use kind:code, language and text. Put the final content block exactly where requested. ':format==='docx'?'Code samples belong inside paragraphs as JSON strings with escaped newlines and quotes. ':'')+'Table rows must match header width. Do not include extra fields. Close every array and object.';
+  const extra='\n\nFORMAT CHECK: '+(format==='pdf'?'Use ordered blocks; code samples must use kind:code, language and text. Put the final content block exactly where requested. ':format==='docx'?'Use ordered blocks and literal kind:code JSON strings with escaped newlines and quotes. ':'')+'Table rows must match header width. Do not include extra fields. Close every array and object.';
   let replacement=null,previousUsage=null,planReason='',docReason='',repairHint='',lastReasonCode='';
   for(let attempt=0;attempt<(adaptiveRepair?1:2);attempt++){
     if(signal?.aborted)return null;
@@ -1475,13 +1486,13 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
       }
       if(requestedCount!==null&&parsed.slides.length!==requestedCount)throw Object.assign(artifactError('FLOW_ARTIFACT_PLAN_INVALID','The presentation did not match the requested exact slide count.'),{planReason:'exact slide count ('+requestedCount+' required)',documentReason:'deckCount'});
       if(slideRange&&(parsed.slides.length<slideRange.min||parsed.slides.length>slideRange.max))bad('deckCount');
-      if(themedFormat(format)){const styled=applyArtifactTheme(parsed,format,prompt,chosen,customPalette);if(styled.theme!==parsed.theme||styled.customPalette){raw=JSON.stringify(styled);parsed=parsePlan(raw,format,{trustedPalette:true});}}
+      if(themedFormat(format)){const styled=applyArtifactTheme(parsed,format,prompt,chosen,customPalette,null,presentationStyle);if(styled.theme!==parsed.theme||styled.customPalette||styled.presentationStyle||styled.paper){raw=JSON.stringify(styled);parsed=parsePlan(raw,format,{trustedPalette:true});}}
       if(format==='xlsx')validateWorkbookModelPlan(parsed,sheetCount);
       const requestedName=!validatePlan?explicitArtifactFilename(prompt,format):null;
       if(requestedName&&parsed.filename!==requestedName){parsed={...parsed,filename:requestedName};raw=JSON.stringify(parsed);}
       validatePlan?.(parsed);
       if(protectedOriginal&&!contentQuality(parsed,format).ok)bad('contentQuality');
-      if(format==='pdf'&&!validatePlan&&requiresEndingCode(prompt)&&!endsWithCode(parsed))bad('endingCode');
+      if(['pdf','docx'].includes(format)&&!validatePlan&&requiresEndingCode(prompt)&&!endsWithCode(parsed))bad('endingCode');
     }catch(e){
       if(e?.code!=='FLOW_ARTIFACT_PLAN_INVALID')throw e;
       if(!documentReason(e))e.documentReason=format==='pptx'?'deckSchema':'schema';
@@ -1495,7 +1506,7 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
     }
     if(signal?.aborted)return null;
     const pages=format==='pdf'&&req?.length?[req.length.min,req.length.max]:null;
-    const card=await store.create(raw,format,{signal,...(req&&{requirements:req}),...(format==='pdf'&&{style:pdfStyle(prompt),...(pages&&{targetPages:pages})}),...(format==='pptx'&&customPalette&&{trustedPalette:true})});
+    const card=await store.create(raw,format,{signal,...(req&&{requirements:req}),...(format==='pdf'&&{style:pdfStyle(prompt),...(pages&&{targetPages:pages})}),...(customPalette&&{trustedPalette:true})});
     return {card,usage:attempt?combinedArtifactUsage(previousUsage,out.usage):out.usage,...(layoutRepaired&&{layoutRepaired:true})};
   }
   bad();
@@ -1852,7 +1863,7 @@ function validateDocumentCheckpoint(value,spec,format){
     if(value.wave?.length&&value.paused)return false;
     const target=Math.ceil(spec.targetWords/spec.parts),min=Math.max(150,Math.floor(spec.minWords/spec.parts)),max=Math.ceil(target*(format==='pdf'?1.30:1.45));
     if(!validArtifactWave(value.wave,queue,(card,part)=>{
-      const plan=parsePlan(JSON.stringify(card),format);
+      const plan=parsePlan(JSON.stringify(card),format,{trustedPalette:true});
       if(themedFormat(format)&&plan.theme!==value.theme)return false;
       validateLongPart(plan,part,Math.floor(min*part.portion),Math.ceil(max*part.portion));return true;
     },validWavePause))return false;
@@ -1913,7 +1924,7 @@ async function generateLongArtifact(options,spec){
   await reconcileSavedWave(saved,{stage,lookup:options.lookupRequestStatus,signal,scopeCurrent,recoveryError:documentRecoveryError});
   if(saved&&resumes>MAX_LONG_RESUMES)throw documentRecoveryError('exhausted',saved.completed);
   const sections=saved?.sections||[],titles=saved?.titles||[];
-  const requestedStyle=format==='pdf'?pdfStyle(prompt):{};
+  const requestedStyle=format==='pdf'?pdfStyle(prompt):{},customPalette=explicitArtifactPalette(prompt);
   const paper=format==='pdf'?(isPaper(saved?.paper)?saved.paper:isPaper(options.forcedPaper)?options.forcedPaper:isPaper(requestedStyle.paper)?requestedStyle.paper:null):null;
   const runId=saved?.runId||(typeof options.runId==='string'&&options.runId.trim()&&options.runId.trim().length<=128?options.runId.trim():crypto.randomUUID());
   let theme=themedFormat(format)?(saved?.theme||explicitArtifactTheme(prompt)||requestedStyle.theme||null):null;
@@ -1964,13 +1975,13 @@ async function generateLongArtifact(options,spec){
     const label=(wave?.active()?'Worker '+(offset+1)+': ':'')+(repair?'Repair document part ':'Write document part ')+(i+1)+' of '+outline.parts.length+(part.portion<1?' ('+part.heading.split(' ').slice(-1)[0]+')':'');
     const stagePrompt=JSON.stringify({originalRequest:prompt,documentOutline:outline.parts.map(p=>({heading:p.heading,topics:p.topics})),
       currentPart:i+1,totalParts:outline.parts.length,assignedTopics:part.topics,minimumWords:perMin,approximateWordTarget:perTarget,maximumWords:perMax})
-      +'\nGenerate only this part as one complete validated '+format.toUpperCase()+' plan, not an outline or excerpt. Each assigned topic must have its own clearly identifiable section heading, using the exact supplied topic words. Write at least '+perMin+' substantive words, targeting approximately '+perTarget+' words and avoiding more than '+perMax+' words for this part. Preserve each assigned topic; meet the budget by removing repetition and unnecessary filler, not meaningful coverage. Follow the original request for actual explanations, practical examples, questions and answers where applicable. For study notes, prioritize point-wise bullets with one useful idea per bullet, concise 2-4 sentence explanations rather than walls of text, worked examples and review points. '+(format==='pdf'?'Use an ordered blocks array and optional linear step diagrams for core processes when useful (e.g. execution flow); each diagram has a short title and 3–8 concise steps, at most two per section. No arbitrary SVG, Mermaid, or images. ':'')+'Document-wide requests for a table or code example are formatting requirements, not separate mandatory topics in each part. Use useful comparison tables only; avoid redundant tables, repeated headings, banner/title pages, excessive blank lines and long uninterrupted paragraphs. '+(format==='pdf'?'Use kind:code blocks with language and literal code text; preserve indentation and exact requested reading order.':'Put code examples in fenced Markdown code blocks inside paragraph strings; preserve indentation.')+' Use the same whole-document title for all parts; never use Part N or the local topic group as the document title. A section heading must name the subject being taught, not quote the requested deliverable or count (for example, never use One Short Example Code Block or One Small Comparison Table). Do not repeat material from other parts. Page count varies with rendering; do not claim this part or the document meets an exact page count. Do not invent private facts, citations, or retrieved research.'+(repair?' ADAPTIVE REPAIR: The previous complete group failed local validation. Use compact ordered blocks, the simplest valid schema and exact topic/word requirements. Return a single valid JSON object; preserve required ending code.':'');
+      +'\nGenerate only this part as one complete validated '+format.toUpperCase()+' plan, not an outline or excerpt. Each assigned topic must have its own clearly identifiable section heading, using the exact supplied topic words. Write at least '+perMin+' substantive words, targeting approximately '+perTarget+' words and avoiding more than '+perMax+' words for this part. Preserve each assigned topic; meet the budget by removing repetition and unnecessary filler, not meaningful coverage. Follow the original request for actual explanations, practical examples, questions and answers where applicable. For study notes, prioritize point-wise bullets with one useful idea per bullet, concise 2-4 sentence explanations rather than walls of text, worked examples and review points. '+(format==='pdf'?'Use an ordered blocks array and optional linear step diagrams for core processes when useful (e.g. execution flow); each diagram has a short title and 3–8 concise steps, at most two per section. No arbitrary SVG, Mermaid, or images. ':'')+'Document-wide requests for a table or code example are formatting requirements, not separate mandatory topics in each part. Use useful comparison tables only; avoid redundant tables, repeated headings, banner/title pages, excessive blank lines and long uninterrupted paragraphs. '+(format==='pdf'?'Use kind:code blocks with language and literal code text; preserve indentation and exact requested reading order.':'Use ordered blocks and literal code blocks with language and text; preserve indentation.')+' Use the same whole-document title for all parts; never use Part N or the local topic group as the document title. A section heading must name the subject being taught, not quote the requested deliverable or count (for example, never use One Short Example Code Block or One Small Comparison Table). Do not repeat material from other parts. Page count varies with rendering; do not claim this part or the document meets an exact page count. Do not invent private facts, citations, or retrieved research.'+(repair?' ADAPTIVE REPAIR: The previous complete group failed local validation. Use compact ordered blocks, the simplest valid schema and exact topic/word requirements. Return a single valid JSON object; preserve required ending code.':'');
     if(Buffer.byteLength(stagePrompt,'utf8')>CHAT_LIMITS.text)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Long document part request exceeds gateway input limits.');
-    const capture={create:async(raw,ext)=>parsePlan(raw,ext)};
+    const capture={create:async(raw,ext)=>parsePlan(raw,ext,{trustedPalette:true})};
     if(Buffer.byteLength(artifactInstruction(format,guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)
       throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Long document guidance exceeds gateway limits.');
     return stage(label,()=>generateSingleArtifact({...options,prompt:stagePrompt,history:options.historyExpansion?options.history:[],stream:measured.stream,onAttempt:measured.onAttempt,
-      store:capture,forcedTheme:theme,adaptiveRepair:repair,splitEarly:completed===0&&canSplit(),validatePlan:plan=>{validateLongPart(plan,part,perMin,perMax);if(format==='pdf'&&queue.length===offset+1&&requiresEndingCode(prompt)&&!endsWithCode(plan))bad('endingCode');}}));
+      store:capture,forcedTheme:theme,forcedPalette:customPalette,adaptiveRepair:repair,splitEarly:completed===0&&canSplit(),validatePlan:plan=>{validateLongPart(plan,part,perMin,perMax);if(['pdf','docx'].includes(format)&&queue.length===offset+1&&requiresEndingCode(prompt)&&!endsWithCode(plan))bad('endingCode');}}));
   }
   wave=createArtifactWave({initial:saved?.wave,queue,limit:options.artifactConcurrency,enabled:()=>!!durableCheckpoint&&completed>0&&(!themedFormat(format)||!!theme),independentKey:part=>part.index,retryKnown:error=>options.adaptiveWorkerRecovery===true&&knownWorkerValidationFailure(error),
     signal,scopeCurrent,persist:()=>persistDurable(),execute:planPart,describeError:wavePauseForError,unknownPause:()=>unknownDeckPause(null),
@@ -2052,11 +2063,11 @@ async function generateLongArtifact(options,spec){
   const stem=title.normalize('NFKD').replace(/[^A-Za-z0-9 _.-]+/g,' ').replace(/\.{2,}/g,'.').trim().replace(/^[^A-Za-z0-9]+|[ .]+$/g,'').slice(0,90).replace(/[ .]+$/g,'')||'Document';
   const filename=explicitArtifactFilename(prompt,format)||stem+'.'+format;
   const cleanedSections=readerSectionHeadings(assembled.sections);
-  const buildRaw=secs=>JSON.stringify({filename,title,...(theme&&{theme}),sections:secs});
+  const buildRaw=secs=>JSON.stringify({filename,title,...(theme&&{theme}),...(customPalette&&{customPalette}),sections:secs});
   let raw=buildRaw(cleanedSections);
   let parsed;
-  try{parsed=parsePlan(raw,format);}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','The assembled long document exceeds safe renderer limits. Request a smaller document.');}
-  if(format==='pdf'&&requiresEndingCode(prompt)&&!endsWithCode(parsed))bad('endingCode');
+  try{parsed=parsePlan(raw,format,{trustedPalette:true});}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','The assembled long document exceeds safe renderer limits. Request a smaller document.');}
+  if(['pdf','docx'].includes(format)&&requiresEndingCode(prompt)&&!endsWithCode(parsed))bad('endingCode');
   let words=sectionWordCount(parsed.sections);
   if(words<spec.minWords-spec.parts)bad('minWords');
   if(signal?.aborted||!scopeCurrent())return null;
@@ -2107,12 +2118,12 @@ async function generateLongArtifact(options,spec){
           try{
             const patched=await stage('Adjust section length for page target',()=>generateSingleArtifact({
               ...options,prompt:repairPrompt,history:[],stream:measured.stream,onAttempt:measured.onAttempt,
-              store:{create:async(r,ext)=>parsePlan(r,ext)},forcedTheme:theme,validatePlan:p=>{if(p.sections.length!==1)bad('sections');}
+              store:{create:async(r,ext)=>parsePlan(r,ext,{trustedPalette:true})},forcedTheme:theme,forcedPalette:customPalette,validatePlan:p=>{if(p.sections.length!==1)bad('sections');}
             }));
             if(patched?.card?.sections?.[0]&&!signal?.aborted&&scopeCurrent()&&validPdfPageRepair(targetSec,patched.card.sections[0],{tooShort})){
               const nextSections=cleanedSections.map((s,i)=>i===targetIdx[0]?patched.card.sections[0]:s);
               const nextRaw=buildRaw(nextSections);
-              const nextParsed=parsePlan(nextRaw,format);
+              const nextParsed=parsePlan(nextRaw,format,{trustedPalette:true});
               if(sectionWordCount(nextParsed.sections)>=spec.minWords-spec.parts&&!(requiresEndingCode(prompt)&&!endsWithCode(nextParsed))){
                 const nextCheck=await measurePlan(nextParsed);
                 const prevDist=precheck.pages<spec.min?spec.min-precheck.pages:precheck.pages-spec.max;
@@ -2466,7 +2477,7 @@ async function generateLongPptx(options,spec){
     if(!await preserve({...saved,resumes}))throw checkpointStorageError();
   }
   let title=saved?.title||largeDeckTitle(prompt),theme=saved?.theme||explicitArtifactTheme(prompt),slides=saved?.slides||[],queue=saved?.queue;
-  const customPalette=explicitPptxPalette(prompt);
+  const customPalette=explicitArtifactPalette(prompt),presentationStyle=explicitPresentationStyle(prompt);
   const measured=artifactMetrics(stream);let orchSplits=0;
   let usage=null,usageKnown=!saved;
   const addUsage=u=>{if(!u)usageKnown=false;else usage=usage?combinedArtifactUsage(usage,u):u;};
@@ -2518,7 +2529,7 @@ async function generateLongPptx(options,spec){
     if(Buffer.byteLength(artifactInstruction('pptx',guidance),'utf8')+4096>CHAT_LIMITS.systemInstruction)throw Object.assign(artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Presentation guidance exceeds gateway limits.'),{documentReason:'guidanceLimit'});
     const capture={create:async(raw,fmt)=>parsePlan(raw,fmt,{trustedPalette:true})};
     const repairPrompt=stagePrompt+(repair?' ADAPTIVE REPAIR: Previous complete group failed local validation. Use simple native title/body/bullets layouts, compact text, exact slide count and module headings. Keep assigned topics and return one valid JSON object.':'');
-    return stage((wave?.active()?'Worker '+(offset+1)+': ':'')+(repair?'Repair slide group ':'Write slide group ')+(completed+offset+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:repairPrompt,history:options.historyExpansion?options.history:[],stream:measured.stream,onAttempt:measured.onAttempt,store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedSlideCount:part.count,manualRecovery:true,adaptiveRepair:repair,splitEarly:canSplit,validatePlan:plan=>validateDeckPart(plan,part,seen)}));
+    return stage((wave?.active()?'Worker '+(offset+1)+': ':'')+(repair?'Repair slide group ':'Write slide group ')+(completed+offset+1)+' of '+totalParts,()=>generateSingleArtifact({...options,prompt:repairPrompt,history:options.historyExpansion?options.history:[],stream:measured.stream,onAttempt:measured.onAttempt,store:capture,forcedTheme:theme,forcedPalette:customPalette,forcedPresentationStyle:presentationStyle&&completed+offset>0?{...presentationStyle,firstSlide:'content'}:presentationStyle,forcedSlideCount:part.count,manualRecovery:true,adaptiveRepair:repair,splitEarly:canSplit,validatePlan:plan=>validateDeckPart(plan,part,seen)}));
   }
   wave=createArtifactWave({initial:saved?.wave,queue,limit:options.artifactConcurrency,
     enabled:()=>!!adapter&&!!key&&completed>0&&!!theme,independentKey:part=>part.heading,retryKnown:error=>options.adaptiveWorkerRecovery===true&&knownWorkerValidationFailure(error),
@@ -2626,7 +2637,7 @@ async function generateLongPptx(options,spec){
   if(signal?.aborted||!scopeCurrent())return cancel();
   if(assembled.slides.length!==spec.target||assembled.slides.length<spec.min||assembled.slides.length>spec.max)bad();
   const stem=(title||'Presentation').normalize('NFKD').replace(/[^A-Za-z0-9 _.-]+/g,' ').replace(/\.{2,}/g,'.').trim().replace(/^[^A-Za-z0-9]+|[ .]+$/g,'').slice(0,85).replace(/[ .]+$/g,'')||'Presentation';
-  const raw=JSON.stringify({filename:explicitArtifactFilename(prompt,'pptx')||stem+'.pptx',title:title||'Presentation',theme:theme||DEFAULT_THEME,slides:assembled.slides,...(customPalette&&{customPalette})});
+  const raw=JSON.stringify({filename:explicitArtifactFilename(prompt,'pptx')||stem+'.pptx',title:title||'Presentation',theme:theme||DEFAULT_THEME,slides:assembled.slides,...(customPalette&&{customPalette}),...(presentationStyle&&{presentationStyle})});
   let verifiedPlan;try{verifiedPlan=parsePlan(raw,'pptx',{assembledDeck:true,trustedPalette:true});}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Assembled presentation exceeded safe validation limits.');}
   if(options.protectedOriginal&&(!contentQuality(verifiedPlan,'pptx').ok||!hasRequiredStructures(verifiedPlan,'pptx',prompt)))bad('contentQuality');
   if(signal?.aborted||!scopeCurrent())return cancel();
@@ -2726,7 +2737,7 @@ async function generateArtifact(options){
 // Grounded synthesis is separate from raw export. It receives only verified
 // excerpts from the current authorized retrieval, with no tools or chat history.
 async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,stream,store,auth,pptxSourceSlides}){
-  if(format==='pptx')explicitPptxPalette(prompt);
+  if(themedFormat(format))explicitArtifactPalette(prompt);
   const items=dedupeEvidence(evidence);
   if(!items.length)throw Error('No verified content was available for this document.');
   const data=items.map((item,i)=>({id:'S'+(i+1),heading:item.heading,text:item.text,...(item.url&&{url:item.url})}));

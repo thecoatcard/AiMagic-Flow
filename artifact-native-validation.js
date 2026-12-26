@@ -268,8 +268,9 @@ function verifyOffice(bytes,format,plan){
   const paragraphs=tags(main,W,'p').length,tables=tags(main,W,'tbl').length,headings=tags(main,W,'pStyle').filter(p=>/^Heading\d+$/.test(attr(p,'val',W)||'')).length;
   requireThat(paragraphs>0&&tags(main,W,'t').some(t=>t.text.trim()));
   if(plan){
-   requireThat(headings===plan.sections.length&&tables===plan.sections.reduce((n,s)=>n+s.tables.length,0));
-   const expected=[plan.title,...plan.sections.flatMap(s=>[s.heading,...s.paragraphs,...s.bullets,...s.tables.flatMap(t=>[...t.headers,...t.rows.flat()])])].map(v=>v==null?'':String(v)).join(' ');
+   const sections=plan.sections.map(s=>({heading:s.heading,blocks:s.blocks||[...require('./chat-pdf-renderer').paragraphBlocks(s.paragraphs),...s.bullets.map(text=>({kind:'bullet',text})),...s.tables.map(t=>({kind:'table',...t}))]}));
+   requireThat(headings===sections.length&&tables===sections.reduce((n,s)=>n+s.blocks.filter(b=>b.kind==='table').length,0));
+   const expected=[plan.title,...sections.flatMap(s=>[s.heading,...s.blocks.flatMap(b=>b.kind==='table'?[...b.headers,...b.rows.flat()]:[b.text])])].map(v=>v==null?'':String(v)).join(' ');
    const compact=s=>s.normalize('NFC').replace(/\s+/gu,'');
    requireThat(compact(tags(main,W,'t').map(t=>t.text).join(' '))===compact(expected));
   }

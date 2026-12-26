@@ -1844,8 +1844,8 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
       let detailedNews=false,verifiedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[],researchResult=null;
       const localNewsPlan=()=>{
         const selected=skills.guidanceDetails(prompt,'pptx',{mode:skillMode}).entries.find(x=>x.id==='anthropic-pptx');
-        const plan=files.applyArtifactFilename(newsExcerptPptPlan(evidence,missingNews,{presentationGuidance:!!selected,requestedSlides:files.exactPptxSlideCount(prompt),prompt}),'pptx',prompt);
-        if(verifiedNews&&!require('./chat-artifact-news').validateOpenedNewsArtifact(files.parsePlan(JSON.stringify(plan),'pptx'),evidence,{missing:missingNews,requestedSlides:files.exactPptxSlideCount(prompt),prompt}))throw Object.assign(Error('Opened evidence or visible sources could not be verified.'),{code:'FLOW_ARTIFACT_EVIDENCE_INVALID'});
+        const plan=files.applyArtifactFilename(require('./chat-artifact-palettes').applyArtifactTheme(newsExcerptPptPlan(evidence,missingNews,{presentationGuidance:!!selected,requestedSlides:files.exactPptxSlideCount(prompt),prompt}),'pptx',prompt),'pptx',prompt);
+        if(verifiedNews&&!require('./chat-artifact-news').validateOpenedNewsArtifact(files.parsePlan(JSON.stringify(plan),'pptx',{trustedPalette:true}),evidence,{missing:missingNews,requestedSlides:files.exactPptxSlideCount(prompt),prompt}))throw Object.assign(Error('Opened evidence or visible sources could not be verified.'),{code:'FLOW_ARTIFACT_EVIDENCE_INVALID'});
         // Guidance can influence this native plan, but no applied receipt is claimed until independently verified publication.
         return plan;
       };

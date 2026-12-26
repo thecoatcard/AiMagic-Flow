@@ -2,7 +2,7 @@
 // Immutable local requirements derived from the user-authored request after
 // artifact routing. This module creates no permissions or tool declarations.
 const {createHash}=require('node:crypto');
-const {explicitArtifactTheme,pdfStyle,explicitPptxPalette,themedFormat}=require('./chat-artifact-palettes');
+const {explicitArtifactTheme,pdfStyle,explicitArtifactPalette,explicitPresentationStyle,themedFormat}=require('./chat-artifact-palettes');
 const {requestedWorkbookSheetCount}=require('./chat-xlsx-sheet-count');
 const VERSION=1;
 const units=['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'];
@@ -52,7 +52,7 @@ function artifactRequirements({format,prompt,topics=[],exactSlides,source='model
  if(format==='xlsx'){const n=requestedWorkbookSheetCount(prompt);if(n!==null)length={unit:'sheet',kind:'exact',min:n,max:n,target:n};}
  const text=mask(prompt);
  const knownTopics=topics.map((label,i)=>{if(typeof label!=='string'||!label.trim()||label.length>200)throw Error('Invalid requested topic.');return {id:'topic-'+(i+1),label,required:true};});
- const style=themedFormat(format)?{theme:explicitArtifactTheme(prompt)||(format==='pdf'?pdfStyle(prompt).theme:null)||null,...(format==='pdf'&&pdfStyle(prompt).paper&&{paper:pdfStyle(prompt).paper}),...(format==='pptx'&&explicitPptxPalette(prompt)&&{palette:explicitPptxPalette(prompt)})}:null;
+ const style=themedFormat(format)?{theme:explicitArtifactTheme(prompt)||(format==='pdf'?pdfStyle(prompt).theme:null)||null,...(format==='pdf'&&pdfStyle(prompt).paper&&{paper:pdfStyle(prompt).paper}),...(explicitArtifactPalette(prompt)&&{palette:explicitArtifactPalette(prompt)}),...(format==='pptx'&&explicitPresentationStyle(prompt)&&{presentationStyle:explicitPresentationStyle(prompt)})}:null;
  const flags={editable:/\beditable\b/i.test(text),endingCode:/\b(?:finish|end|conclude)\s+(?:it\s+)?with\b[^.!?\n]{0,110}\bcode\s+(?:block|example|sample)\b/i.test(text)};
  const value={version:VERSION,format,length,topics:knownTopics,style,flags,source:typeof source==='string'&&['model','history','public','web','attached','private','app'].includes(source)?source:'model'};
  const digest=createHash('sha256').update(JSON.stringify(value)).digest('hex');
