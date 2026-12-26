@@ -35,3 +35,16 @@ test('gateway completed truncated indicator is passed to artifact planner',async
  const out=await streamFlowChat({gatewayUrl:'https://gateway.example',accessToken:'fixture',text:'Java PDF',tools:[],fetchImpl:async()=>({ok:true,status:200,body:stream})});
  assert.equal(out.truncated,true);assert.equal(out.text,'{"filename":');
 });
+
+test('original reported broad eight-topic Java PDF deliberately groups and produces all requested coverage',async()=>{
+ const original='Create a downloadable PDF of detailed Java study notes, covering core Java, OOP, collections, exception handling, generics, multithreading, streams and JVM internals. Use clear headings, beginner-friendly explanations, practical code examples, comparison tables and interview questions. Apply the PDF skill to create a professional, well-formatted document';
+ const spec=a.longDocumentSpec('pdf',original);assert.ok(spec.inferred);assert.equal(spec.parts,3);
+ const store=a.makeStore({owner:()=> 'grouped-original-fixture'}),calls=[];
+ const result=await a.generateArtifact({format:'pdf',prompt:original,store,stream:async p=>{
+  const task=JSON.parse(p.text.split('\n')[0]);calls.push(task.currentPart);assert.deepEqual(p.tools,[]);
+  const sections=task.assignedTopics.map(topic=>{const words=Array.from({length:Math.ceil(task.approximateWordTarget/task.assignedTopics.length/15)},(_,i)=>topic+' example '+i+' explains the concept, practical use, relevant tradeoffs, an application and limitations.').join(' ').split(' ');return {heading:topic,paragraphs:Array.from({length:Math.ceil(words.length/120)},(_,i)=>words.slice(i*120,(i+1)*120).join(' '))};});
+  return {text:JSON.stringify({filename:'Java-study.pdf',title:'Java Notes',sections})};
+ }});
+ assert.deepEqual(calls,[1,2,3]);assert.equal(result.longDocument.parts,3);assert.equal(result.longDocument.targetPages,undefined);
+ assert.equal((await store.read(result.card.id)).bytes.subarray(0,5).toString(),'%PDF-');assert.ok(result.card.pageCount>0);
+});
