@@ -1,5 +1,5 @@
 'use strict';
-const {explicitArtifactTheme}=require('./chat-artifact-palettes');
+const {explicitArtifactTheme,DEFAULT_THEME}=require('./chat-artifact-palettes');
 // This route only handles explicitly requested public news documents. It
 // never follows arbitrary publisher URLs or sends private conversation data.
 const {NEWS_INTENT,planNewsSearch,publicUrl,isArticleUrl,filterSearchArticles,filterBingNews,worldStoryMatches}=require('./chat-news-search');
@@ -301,7 +301,7 @@ function newsExcerptPptPlan(evidence,missing=[],{presentationGuidance=false,requ
   if(requestedSlides!==null&&slides.length!==requestedSlides){
     throw Object.assign(Error('Verified stories and visible source details do not fit the requested exact slide count without padding or omitting content.'),{code:'FLOW_NEWS_EXACT_COUNT',availableSlides:slides.length,requestedSlides});
   }
-  return {filename:'Dated News Briefing.pptx',title:'Dated news briefing',theme:explicitArtifactTheme(prompt)||(presentationGuidance?'teal':'charcoal'),slides};
+  return {filename:'Dated News Briefing.pptx',title:'Dated news briefing',theme:explicitArtifactTheme(prompt)||DEFAULT_THEME,slides};
 }
 // Explicit analytical decks still use the same native, source-visible
 // provenance appendix, built only from deduplicated retrieved evidence.
@@ -416,7 +416,7 @@ function openedNewsPptPlan(evidence,missing=[],{requestedSlides=null,prompt}={})
  }
  slides.push({title:'Sources and coverage',body:'Publication dates and direct publisher URLs for the displayed claims.',bullets:references});
  if(requestedSlides!==null&&slides.length!==requestedSlides)throw Object.assign(Error('Verified evidence does not fit the requested exact slide count.'),{code:'FLOW_NEWS_EXACT_COUNT'});
- return {filename:'Verified News Briefing.pptx',title:'Verified news briefing',theme:explicitArtifactTheme(prompt)||'teal',slides};
+ return {filename:'Verified News Briefing.pptx',title:'Verified news briefing',theme:explicitArtifactTheme(prompt)||DEFAULT_THEME,slides};
 }
 function validateOpenedNewsArtifact(plan,evidence,{missing=[],requestedSlides=null,prompt}={}){
  try{

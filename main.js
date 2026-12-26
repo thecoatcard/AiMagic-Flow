@@ -1568,7 +1568,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
   const prompt = clipUtf8(rawPrompt, CHAT_LIMITS.text);
   let promptDraft=promptAuthoringOnly(prompt);
   const skillDraftRequest=skillCreationRequest(prompt);
-  let semanticSkillIds=null;
+  let semanticSkillIds=null,semanticArtifactPlanning=null;
   const skillOptions=()=>({mode:skillMode,...(semanticSkillIds&&{selectedSkillIds:semanticSkillIds})});
   const promptPolicy = {skillGuidance:promptDraft||skillDraftRequest?'':skillReceipts.remember(skills.guidanceDetails(prompt,undefined,{mode:skillMode})),catalog:promptDraft||skillDraftRequest?'':skills.catalogNote(prompt),preference:rawSystemInstruction ? clipUtf8(rawSystemInstruction, 4096) : ''};
   const buildSystemInstruction = (...notes) => composeAssistantInstruction({...promptPolicy,notes:quick||notes.some(n=>typeof n==='string'&&n.startsWith('READ-ONLY EXPORT:'))?notes:[...(host?.contextPolicy?[host.contextPolicy]:[]), CHAT_VISUAL_NOTE, wantsSvgSource(prompt) ? 'SVG SOURCE REQUEST: The current user explicitly requested SVG source. Output an svg code fence instead of a rendered vector for that request.' : 'SVG VIEW ONLY: For a requested visual, use a chart fence for verified numerical data (renders SVG), or flow-svg for static diagrams and illustrations. Mermaid is a complex-layout fallback or explicit format choice. Do not output raw svg source or duplicate source.',...notes]});
@@ -1772,6 +1772,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
         const result=await telemetry.trackTool(candidate.skillOnly?'Choose relevant skills':'Identify artifact intent',()=>classifySemanticArtifact({prompt,candidate,stream:measuredStream,auth,signal:controller.signal,skillCandidates:candidates}),controller.signal);
         if(result?.aborted||controller.signal.aborted){send('chat:done',null);return;}
         const usage=normalizeUsage(result?.usage);if(usage)recordRunUsage(usage,'artifact-intent');
+        if(result?.classification?.confidence==='high'&&result.classification.primaryIntent==='create_artifact')semanticArtifactPlanning={estimatedTaskComplexity:result.classification.estimatedTaskComplexity};
         if(result?.classification?.confidence==='high'&&Array.isArray(result.classification.selectedSkillIds)){semanticSkillIds=result.classification.selectedSkillIds;promptPolicy.skillGuidance=skillReceipts.remember(skills.guidanceDetails(prompt,undefined,skillOptions()));}
         if(result?.classification?.primaryIntent==='draft_prompt'&&result.classification.confidence==='high'){promptDraft=true;format=null;}
         else if(reviewOuterIntent&&(!result?.classification||result.classification.confidence!=='high'))format={formats:[],error:'Do you want a written prompt in chat or the actual downloadable file it describes?'};
@@ -1788,6 +1789,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
         if(result?.aborted||controller.signal.aborted){send('chat:done',null);return;}
         const usage=normalizeUsage(result?.usage);if(usage)recordRunUsage(usage,'artifact-intent');
         if(Array.isArray(result?.selectedSkillIds))semanticSkillIds=result.selectedSkillIds;
+        if(result?.planning)semanticArtifactPlanning=result.planning;
       }
     }
     // An explicit, fully specified simple label chain has no missing facts and
@@ -1842,7 +1844,7 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
       let detailedNews=false,verifiedNews=false,missingNews=[],newsLocalFallback=false,newsLocalCopy=false,historyCopies=[],historyFallbacks=[],researchResult=null;
       const localNewsPlan=()=>{
         const selected=skills.guidanceDetails(prompt,'pptx',{mode:skillMode}).entries.find(x=>x.id==='anthropic-pptx');
-        const plan=newsExcerptPptPlan(evidence,missingNews,{presentationGuidance:!!selected,requestedSlides:files.exactPptxSlideCount(prompt),prompt});
+        const plan=files.applyArtifactFilename(newsExcerptPptPlan(evidence,missingNews,{presentationGuidance:!!selected,requestedSlides:files.exactPptxSlideCount(prompt),prompt}),'pptx',prompt);
         if(verifiedNews&&!require('./chat-artifact-news').validateOpenedNewsArtifact(files.parsePlan(JSON.stringify(plan),'pptx'),evidence,{missing:missingNews,requestedSlides:files.exactPptxSlideCount(prompt),prompt}))throw Object.assign(Error('Opened evidence or visible sources could not be verified.'),{code:'FLOW_ARTIFACT_EVIDENCE_INVALID'});
         // Guidance can influence this native plan, but no applied receipt is claimed until independently verified publication.
         return plan;
@@ -1947,7 +1949,9 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
             cards.push(await documentStore.create(raw,ext,{signal}));
           }else{
             let artifactConcurrency=1,artifactDiscovery=null;
-            const longSupported=!!(files.longDocumentSpec(ext,prompt)||files.longPptxSpec(ext,prompt));
+            const deterministicSpec=files.longDocumentSpec(ext,prompt)||files.longPptxSpec(ext,prompt);
+            const adaptiveSpec=files.longDocumentSpec(ext,prompt,semanticArtifactPlanning)||files.longPptxSpec(ext,prompt,semanticArtifactPlanning);
+            const longSupported=!!adaptiveSpec;
             if(initialScope&&longSupported){
               // Capability metadata is only an advertised ceiling. The real
               // gateway still admits/queues every worker independently.
@@ -1957,11 +1961,11 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
               }catch{/* Old/unavailable gateway remains safely single-worker. */}
               if(!current())return {aborted:true,sources:[]};
             }
-            const protectedMode=prompt===rawPrompt&&!voice&&!quick&&!images.length&&!documentAttachments&&!evidence.length&&!researchResult&&eligibleProtectedResume({original:host?.artifactOriginal,format,longSupported,discovery:artifactDiscovery});
+            const protectedMode=prompt===rawPrompt&&!voice&&!quick&&!images.length&&!documentAttachments&&!evidence.length&&!researchResult&&eligibleProtectedResume({original:host?.artifactOriginal,format,longSupported:!!deterministicSpec&&JSON.stringify(deterministicSpec)===JSON.stringify(adaptiveSpec),discovery:artifactDiscovery});
             const g1=protectedMode?{original:host.artifactOriginal,guard:current,checkpointAuthority:g1Authority(usageOwner,host.artifactOriginal),admitBeforeDispatch:()=>g1Preflight(usageOwner,signal,current),onSafePause:descriptor=>host.pauseArtifact(descriptor)}:null;
             const artifactGuidance=skillReceipts.remember(skills.guidanceDetails(prompt,ext,skillOptions()));
             if(g1&&Array.isArray(semanticSkillIds)&&!persistArtifactSkillSelection({session:engineOwnerSession,privateWorkflows,lease:usageOwner,original:g1.original,format:ext,prompt,selectedSkillIds:semanticSkillIds,guidance:artifactGuidance}))throw Error('Original artifact skill selection could not be safely prepared.');
-            const result=await files.generateArtifact({artifactConcurrency,adaptiveWorkerRecovery:!g1,...(g1&&{runId:host.runId,protectedResume:g1}),resumeOnly:artifactResumeOnly===true,resumeScope:initialScope,currentScope:resumeScope,checkpointStore,lookupRequestStatus:async({requestId,signal:lookupSignal})=>{if(host||!initialScope||resumeScope()!==initialScope)return null;const bounded=AbortSignal.any([signal,AbortSignal.timeout(3000),...(lookupSignal?[lookupSignal]:[])]);const status=await fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId,signal:bounded});return resumeScope()===initialScope&&!bounded.aborted?status:null;},format:ext,guidance:artifactGuidance,prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
+            const result=await files.generateArtifact({artifactConcurrency,artifactPlanning:g1?null:semanticArtifactPlanning,adaptiveWorkerRecovery:!g1,...(g1&&{runId:host.runId,protectedResume:g1}),resumeOnly:artifactResumeOnly===true,resumeScope:initialScope,currentScope:resumeScope,checkpointStore,lookupRequestStatus:async({requestId,signal:lookupSignal})=>{if(host||!initialScope||resumeScope()!==initialScope)return null;const bounded=AbortSignal.any([signal,AbortSignal.timeout(3000),...(lookupSignal?[lookupSignal]:[])]);const status=await fetchFlowRequestStatus({...requireSignedInGatewayAuth(),requestId,signal:bounded});return resumeScope()===initialScope&&!bounded.aborted?status:null;},format:ext,guidance:artifactGuidance,prompt,history:normalizedHistory,signal,auth,store:documentStore,runStage:(label,task,stageSignal)=>telemetry.trackTool(label,task,stageSignal),
               stream:async params=>{if(g1&&!g1.checkpointAuthority.dispatchIntent(params))throw Error("Protected original artifact dispatch intent unavailable");const output=g1?await host.stream({...params,onUnauthorizedRefresh:undefined,onAdmissionWaiting:undefined,recovery:undefined}):await measuredStream(params);return current()?output:{aborted:true};}});
             if(result?.pausedSafe&&g1)return {pausedSafe:true,sources:[]};
             if(!result||!current())return {aborted:true,sources:[]};

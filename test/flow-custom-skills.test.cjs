@@ -71,7 +71,7 @@ test('actual native host skill selection applies enabled custom and Learning Not
  const native=source.slice(start,end);
  async function choose(prompt,stream){
   const format=a.routeFiles(prompt);assert.ok(format?.formats.includes('pdf'));
-  const ctx={prompt,format,skillDraftRequest:false,promptDraft:false,reviewOuterIntent:false,quick:false,documentAttachments:null,images:[],continuation:null,artifactResumeOnly:false,semanticSkillIds:null,controller:new AbortController(),skills:r,skillMode:'chat',telemetry:{trackTool:async(_name,fn)=>fn()},selectNativeArtifactSkills,measuredStream:stream,auth:{},normalizeUsage:()=>null,recordRunUsage:()=>{},send:()=>assert.fail('not aborted'),Array};
+  const ctx={prompt,format,skillDraftRequest:false,promptDraft:false,reviewOuterIntent:false,quick:false,documentAttachments:null,images:[],continuation:null,artifactResumeOnly:false,semanticSkillIds:null,semanticArtifactPlanning:null,controller:new AbortController(),skills:r,skillMode:'chat',telemetry:{trackTool:async(_name,fn)=>fn()},selectNativeArtifactSkills,measuredStream:stream,auth:{},normalizeUsage:()=>null,recordRunUsage:()=>{},send:()=>assert.fail('not aborted'),Array};
   const ids=await vm.runInNewContext('(async()=>{'+native+';return semanticSkillIds;})()',ctx);
   assert.deepEqual(format,a.routeFiles(prompt));return {ids,format};
  }

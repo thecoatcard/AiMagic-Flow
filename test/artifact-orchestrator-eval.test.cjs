@@ -194,7 +194,7 @@ test('eval 2: 8–10 page Software Testing study guide generates real themed PDF
     },
   });
 
-  assert.equal(result.card.name, 'Document-Software Testing Study Guide.pdf');
+  assert.equal(result.card.name, 'Software Testing Study Guide.pdf');
   assert.deepEqual(finalPlan.sections.map((s) => s.heading), topics);
   const file = await store.read(result.card.id);
   assert.equal(file.bytes.subarray(0, 5).toString(), '%PDF-');

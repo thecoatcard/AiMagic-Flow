@@ -638,7 +638,7 @@ function dedupeEvidence(items){
 function evidencePlan(format,items,{prompt}={}){
   items=dedupeEvidence(items);
   if(!items.length)throw Error('No verified content was available for this document.');
-  const filename='Reference.'+format,title='Reference';
+  const filename=explicitArtifactFilename(prompt,format)||'Reference.'+format,title='Reference';
   const sections=items.map(({heading,text})=>({heading:heading.slice(0,150),paragraphs:text.match(/[\s\S]{1,3000}/gu)}));
   if(format==='pdf'||format==='docx')return applyArtifactTheme({filename,title,sections},format,prompt);
   if(format==='txt')return {filename,text:items.map(i=>i.heading+'\n'+i.text).join('\n\n')};
@@ -709,7 +709,7 @@ const schemas={
 const skills={
   docx:'Use a self-contained title, meaningful hierarchy, complete paragraphs, genuine bullets and tables only where comparison or structured data helps. Match the layout to the intended reader. Use consistent labels and concise headings; do not simulate layout with whitespace or duplicate paragraphs.',
   pdf:'Structure paginated content with readable hierarchy, full paragraphs, lists and tables when useful. Keep table columns few and meaningful; split exceptionally wide comparisons into related tables rather than shrink text or drop facts. Write complete Unicode text; the local renderer controls fonts and pagination.',
-  pptx:'Tell a coherent story around one takeaway per slide. Use a descriptive title (75 characters max), body (230 max), at most four bullets (150 characters each), and speaker notes for supporting detail (2,500 max). Choose exactly one supported named theme for the entire deck. Use up to 40 slides. Do not use filler, fake visuals, or unsupported schema fields. A visual is optional, selected per slide for the actual topic: hierarchy {kind,root,groups:[{title,items}]}, 2-3 groups with 1-3 items each; process {kind,steps:[{title,detail}]} with 3-6 steps; comparison {kind,columns:[{title,points}]} with 2-3 columns and 1-4 points each; table {kind,headers,rows} with 2-4 columns and 1-4 rows; or code {kind,language,lines,output} for an IDE-style code example (literal printable ASCII lines, 1-10 code lines and optional 1-3 illustrative output lines, at most 82 characters per line, spaces for indentation, split long examples across slides; no markup or execution); or canvas {kind,elements} for user-directed composition. Canvas uses normalized coordinates 0-1000 relative to its slide content area: rect/ellipse {kind,x,y,w,h,fill}, text {kind,x,y,w,h,text,size,color,bold,align}, line {kind,x1,y1,x2,y2,color} horizontal or vertical only. Colors must be semantic tokens dark, accent, soft, paper, ink, white, secondaryAccent, muted, error; text size 14-40; all geometry must fit inside the content area. 1-30 canvas elements, no markup, paths or external resources. With any visual, body <=125 characters and at most two takeaway bullets <=72 characters each. Choose a meaningful visual composition, never require a visual on all slides. For an ordinary overview, 6-9 focused slides is a suitable default unless the user requests a different count. Keep the title under 60 characters, body under 100 and takeaway bullets under 60 when a visual is present. Prefer semantic hierarchy/process/comparison/table to manual canvas when they express the idea. A visual-only slide with title and notes is valid. Put extra explanations in speaker notes or another slide, not oversized boxes. Never add a visual simply because a skill was loaded.',
+  pptx:'Tell a coherent story around one takeaway per slide. Use a descriptive title (75 characters max), body (230 max), at most four bullets (150 characters each), and speaker notes for supporting detail (2,500 max). Choose exactly one supported named theme for the entire deck. Use up to 40 slides. Do not use filler, fake visuals, or unsupported schema fields. A visual is optional, selected per slide for the actual topic: hierarchy {kind,root,groups:[{title,items}]}, 2-3 groups with 1-3 items each; process {kind,steps:[{title,detail}]} with 3-6 steps; comparison {kind,columns:[{title,points}]} with 2-3 columns and 1-4 points each; table {kind,headers,rows} with 2-4 columns and 1-4 rows; or code {kind,language,lines,output} for an IDE-style code example (literal printable ASCII lines, 1-10 code lines and optional 1-3 illustrative output lines, at most 82 characters per line, spaces for indentation, split long examples across slides; no markup or execution); or canvas {kind,elements} for user-directed composition. Canvas uses normalized coordinates 0-1000 relative to its slide content area: rect/ellipse {kind,x,y,w,h,fill}, text {kind,x,y,w,h,text,size,color,bold,align}, line {kind,x1,y1,x2,y2,color} horizontal or vertical only. Colors must be semantic tokens dark, accent, soft, paper, ink, white, secondaryAccent, muted, error; text size 14-40; all geometry must fit inside the content area. 1-30 canvas elements, no markup, paths or external resources. With any visual, body <=125 characters and at most two takeaway bullets <=72 characters each. Choose a meaningful visual composition, never require a visual on all slides. Choose a proportionate slide sequence from the audience, content and purpose. An explicit user count always overrides planning defaults. Keep the title under 60 characters, body under 100 and takeaway bullets under 60 when a visual is present. Prefer semantic hierarchy/process/comparison/table to manual canvas when they express the idea. A visual-only slide with title and notes is valid. Put extra explanations in speaker notes or another slide, not oversized boxes. Never add a visual simply because a skill was loaded.',
   xlsx:'Create meaningful uniquely named sheets, clear unique headers, consistent columns, correctly typed numeric values and units. Separate assumptions from results when relevant, preserve source precision, and check totals. Use literal numeric and text values unless a validated local formula is useful. The renderer supports bounded structured formulas, native conditional formatting and native column/bar/line charts, not arbitrary formula, chart markup, external references, macros or unsupported calculations. If requested features cannot be expressed, retain useful comparison values and assumptions and disclose the limitation. The renderer adds an explicit limitation section when a requested feature is missing. Do not invent unavailable features the user did not request. A worksheet may optionally contain supplemental tables: supplements:[{title:"Sources and assumptions",headers:["Detail","Value"],rows:[["Source","Provided data"]]}]. At most four supplemental tables per sheet, eight columns and 150 rows per table. They render to the side of the existing data, preserving its row/column boundaries. Use them instead of additional sheets when the user specifies an exact worksheet count. '+WORKBOOK_FEATURE_GUIDE,
   csv:'Use a consistent table, meaningful unique headers, typed literal values, and a complete row for each item. Formulas are unsupported.',
   txt:'Use readable plain text and provide the complete requested content. Prefer useful headings and bullets where the user asks for structure.',
@@ -822,6 +822,22 @@ function list(v,max){if(!Array.isArray(v)||v.length>max)bad();return v;}
 function filename(v,format){
   if(typeof v!=='string'||v.length>120||!v.endsWith('.'+format)||! /^[A-Za-z0-9][A-Za-z0-9 _.-]*$/.test(v)||v.includes('..')||/[ .]$/.test(v.slice(0,-format.length-1))||/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:[ .]|$)/i.test(v))bad();
   return v;
+}
+function explicitArtifactFilename(prompt,format){
+  const text=String(prompt||'').replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|^\s*>.*$/gm,' ');
+  const found=[];
+  const pattern=/\b(?:file\s*name|name (?:the |this )?(?:downloadable )?file|call (?:the |this )?file|save (?:the (?:file|document) )?as)\s*[:=]?\s*(?:"([^"\r\n]{1,180})"|'([^'\r\n]{1,180})'|([^\r\n,;]{1,140}?\.[a-z0-9]{2,5})(?=\s|[.!?,;]|$))/gi;
+  for(const match of text.matchAll(pattern)){
+    const value=(match[1]||match[2]||match[3]||'').trim();
+    if(!value.toLowerCase().endsWith('.'+format))continue;
+    const candidate=value.slice(0,-format.length)+format;
+    try{found.push(filename(candidate,format));}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a safe file name without folders or reserved characters.');}
+  }
+  if(new Set(found).size>1)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose one name for the requested file.');
+  return found[0]||null;
+}
+function applyArtifactFilename(plan,format,prompt){
+  const name=explicitArtifactFilename(prompt,format);return name?{...plan,filename:name}:plan;
 }
 function scalar(v){if(v===null||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v))return v;if(typeof v==='string')return str(v,4000,{empty:true});bad();}
 function table(o,{headers=30,rows=1000}={}){
@@ -1461,6 +1477,8 @@ async function generateSingleArtifact({format,guidance,prompt,history,signal,str
       if(slideRange&&(parsed.slides.length<slideRange.min||parsed.slides.length>slideRange.max))bad('deckCount');
       if(themedFormat(format)){const styled=applyArtifactTheme(parsed,format,prompt,chosen,customPalette);if(styled.theme!==parsed.theme||styled.customPalette){raw=JSON.stringify(styled);parsed=parsePlan(raw,format,{trustedPalette:true});}}
       if(format==='xlsx')validateWorkbookModelPlan(parsed,sheetCount);
+      const requestedName=!validatePlan?explicitArtifactFilename(prompt,format):null;
+      if(requestedName&&parsed.filename!==requestedName){parsed={...parsed,filename:requestedName};raw=JSON.stringify(parsed);}
       validatePlan?.(parsed);
       if(protectedOriginal&&!contentQuality(parsed,format).ok)bad('contentQuality');
       if(format==='pdf'&&!validatePlan&&requiresEndingCode(prompt)&&!endsWithCode(parsed))bad('endingCode');
@@ -1585,28 +1603,28 @@ function readerSectionHeadings(sections){
     return unscaffolded&&unscaffolded!==h?{...section,heading:unscaffolded}:section;
   });
 }
-function requestsBroadStructuredOutput(text){
-  // Only explicit depth plus a structured list may infer a planning size;
-  // keep unstructured questions and requests for a short output single-pass.
-  return /\b(?:comprehensive|detailed|in[- ]depth|thorough|masterclass|study guide|training guide)\b/i.test(text)&&
-    !/\b(?:short|brief|concise|single)[ -]+(?:pdf|document|guide|deck|pptx|presentation)\b|\b(?:keep it|make it)\s+(?:short|brief|concise)\b/i.test(text);
+function requestsCompactOutput(text){
+  // An explicit brevity preference wins over inferred planning complexity.
+  return /\b(?:short|brief|concise|single)[ -]+(?:(?:powerpoint|word|excel)\s+)?(?:pdf|document|guide|deck|pptx|presentation|workbook)\b|\b(?:keep it|make it)\s+(?:short|brief|concise)\b/i.test(text);
 }
-function longDocumentSpec(format,prompt){
+const modelLarge=plan=>plan?.estimatedTaskComplexity==='large';
+const modelParts=plan=>modelLarge(plan)&&Number.isSafeInteger(plan.preferredParts)&&plan.preferredParts>=2&&plan.preferredParts<=6?plan.preferredParts:null;
+const modelSlides=plan=>modelLarge(plan)&&Number.isSafeInteger(plan.preferredSlides)&&plan.preferredSlides>=2&&plan.preferredSlides<=150?plan.preferredSlides:null;
+function longDocumentSpec(format,prompt,planning=null){
   if(!['pdf','docx'].includes(format))return null;
   const text=String(prompt||''),length=quantity(text,'page',MAX_LONG_PAGES),topics=explicitDocumentTopics(text);
   if(!length){
-    if(!requestsBroadStructuredOutput(text)||topics.length<6||/\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|single)\s*[- ]?\s*pages?\b/i.test(text))return null;
+    if(requestsCompactOutput(text)||!modelLarge(planning)&&topics.length<6||/\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|single)\s*[- ]?\s*pages?\b/i.test(text))return null;
     if(topics.length>36)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose at most 36 explicit topics per export.');
-    const parts=Math.min(MAX_LONG_PARTS,Math.max(3,Math.ceil(topics.length/4)));
-    // Internal planning budget only: a user who omitted a page count must
-    // never be told a fabricated page target or rejected for pagination.
+    const structural=Math.min(MAX_LONG_PARTS,Math.max(2,Math.ceil(topics.length/3)));
+    // The model estimates independent parts; explicit topic breadth is the
+    // resilient fallback when that optional classification is unavailable.
+    const parts=Math.min(MAX_LONG_PARTS,Math.max(structural,modelParts(planning)||structural));
     return {min:parts*2,max:parts*3,parts,topics,targetWords:parts*780,minWords:parts*450,inferred:true};
   }
   if(length.target<MIN_LONG_PAGES&&length.kind!=='range'||length.kind==='range'&&length.max<MIN_LONG_PAGES)return null;
   const {min,max}=length,planningPages=length.kind==='range'?max:length.target;
   const parts=Math.min(MAX_LONG_PARTS,Math.max(2,Math.ceil(planningPages/5)));
-  // Avoid an extra outline model call only if every independent part can be
-  // assigned an actual explicit topic. Larger lists must remain bounded.
   if(topics.length>36)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose at most 36 explicit topics per export.');
   return {min,max,parts,topics,targetWords:Math.ceil((['range','approx'].includes(length.kind)?(min+max)/2:length.target)*(format==='pdf'?430:330)),minWords:Math.max(700,Math.floor(min*(format==='pdf'?240:260)))};
 }
@@ -2032,7 +2050,7 @@ async function generateLongArtifact(options,spec){
   // Individual successful draft parts are never exposed as finished files.
   const title=documentTitle(prompt,outline.title,titles);
   const stem=title.normalize('NFKD').replace(/[^A-Za-z0-9 _.-]+/g,' ').replace(/\.{2,}/g,'.').trim().replace(/^[^A-Za-z0-9]+|[ .]+$/g,'').slice(0,90).replace(/[ .]+$/g,'')||'Document';
-  const filename='Document-'+stem+'.'+format;
+  const filename=explicitArtifactFilename(prompt,format)||stem+'.'+format;
   const cleanedSections=readerSectionHeadings(assembled.sections);
   const buildRaw=secs=>JSON.stringify({filename,title,...(theme&&{theme}),sections:secs});
   let raw=buildRaw(cleanedSections);
@@ -2161,7 +2179,7 @@ async function generateLongArtifact(options,spec){
 // Large deck requests have an explicit bound and independent small plans.
 // A complete assembled deck uses a separate, internal validation limit. No
 // provider call may return >40 slides or >256 KiB; quotas remain unchanged.
-function longPptxSpec(format,prompt){
+function longPptxSpec(format,prompt,planning=null){
   if(format!=='pptx')return null;
   const raw=String(prompt||''),text=numericSlideWords(raw);
   const ranges=[...text.matchAll(/\b(\d{1,3})\s*(?:-|\u2013|\u2014|to)\s*(\d{1,3})\s*(?:-\s*)?slides?(?!\s+per\s+(?:module|chapter|unit|lesson|section|topic|part|group)\b)\b/gi)].map(m=>[Number(m[1]),Number(m[2])]);
@@ -2172,7 +2190,13 @@ function longPptxSpec(format,prompt){
   if(ranges.length){if(new Set(ranges.map(r=>r.join(':'))).size!==1)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Conflicting slide ranges. Choose one slide count.');[min,max]=ranges[0];}
   else if(count!==null){min=max=count;}
   else if(new Set(loose).size===1){min=max=loose[0];}
-  else if(requestsBroadStructuredOutput(raw)&&marks.length>=4&&!/\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|single)\s*[- ]?\s*slides?\b/i.test(raw)){min=max=Math.min(40,Math.max(24,marks.length*4));inferred=true;}
+  else if(!requestsCompactOutput(raw)&&(modelSlides(planning)||marks.length>=4)&&!/\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|single)\s*[- ]?\s*slides?\b/i.test(raw)){
+    // Model sizing is an internal plan, not a requested exact count. With no
+    // model estimate, derive from the actual explicit outline and subtopics.
+    const explicitSubtopics=[...raw.matchAll(/^\s*[-*]\s+[^\r\n]+$/gm)].length;
+    const structural=Math.min(MAX_ASSEMBLED_SLIDES,Math.max(marks.length,marks.length+explicitSubtopics));
+    min=max=Math.max(modelSlides(planning)||structural,marks.length);inferred=true;
+  }
   else return null;
   if(max<=40&&!inferred)return null;
   if(min<1||max<min||max>MAX_ASSEMBLED_SLIDES)throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Choose a deck with at most 150 requested slides.');
@@ -2189,7 +2213,7 @@ function longPptxSpec(format,prompt){
     return {heading:m[1].trim(),detail,topics};
   });
   const unique=new Set(modules.map(m=>normTopic(m.heading)));if(unique.size!==modules.length||modules.some(m=>m.detail.length>7000))throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Large deck modules must be distinct and bounded.');
-  return {min,max,target,modules,parts:Math.max(modules.length,Math.ceil(target/10)),...(inferred&&{inferred:true})};
+  return {min,max,target,modules,parts:Math.max(modules.length,Math.ceil(target/10),inferred?Math.min(target,modelParts(planning)||0):0),...(inferred&&{inferred:true})};
 }
 function largeDeckTitle(prompt){
   const raw=String(prompt||'');const bold=raw.match(/\btitled\s*:\s*\r?\n\s*\*\*([^\r\n*]{1,170})\*\*/i);
@@ -2602,7 +2626,7 @@ async function generateLongPptx(options,spec){
   if(signal?.aborted||!scopeCurrent())return cancel();
   if(assembled.slides.length!==spec.target||assembled.slides.length<spec.min||assembled.slides.length>spec.max)bad();
   const stem=(title||'Presentation').normalize('NFKD').replace(/[^A-Za-z0-9 _.-]+/g,' ').replace(/\.{2,}/g,'.').trim().replace(/^[^A-Za-z0-9]+|[ .]+$/g,'').slice(0,85).replace(/[ .]+$/g,'')||'Presentation';
-  const raw=JSON.stringify({filename:stem+'.pptx',title:title||'Presentation',theme:theme||DEFAULT_THEME,slides:assembled.slides,...(customPalette&&{customPalette})});
+  const raw=JSON.stringify({filename:explicitArtifactFilename(prompt,'pptx')||stem+'.pptx',title:title||'Presentation',theme:theme||DEFAULT_THEME,slides:assembled.slides,...(customPalette&&{customPalette})});
   let verifiedPlan;try{verifiedPlan=parsePlan(raw,'pptx',{assembledDeck:true,trustedPalette:true});}catch{throw artifactError('FLOW_ARTIFACT_SOURCE_LIMIT','Assembled presentation exceeded safe validation limits.');}
   if(options.protectedOriginal&&(!contentQuality(verifiedPlan,'pptx').ok||!hasRequiredStructures(verifiedPlan,'pptx',prompt)))bad('contentQuality');
   if(signal?.aborted||!scopeCurrent())return cancel();
@@ -2671,12 +2695,32 @@ async function resumeProtectedArtifact(options){
 async function generateArtifact(options){
   if(options.protectedResume){try{const c=protectedArtifactConfig(options);return await require('./protected-artifact-resume').execute(c.options,c.config,generateArtifact);}catch(error){if(error?.protectedArtifactBlocked)throw error;throw Object.assign(artifactError('FLOW_ARTIFACT_RESUME_UNAVAILABLE','Original artifact recovery is unavailable.'),{protectedArtifactBlocked:true});}}
   if(options.signal?.aborted)return null;
-  const deck=longPptxSpec(options.format,options.prompt);
-  const spec=deck?null:longDocumentSpec(options.format,options.prompt);
+  const deck=longPptxSpec(options.format,options.prompt,options.artifactPlanning);
+  const spec=deck?null:longDocumentSpec(options.format,options.prompt,options.artifactPlanning);
   const requirements=artifactRequirements({format:options.format,prompt:options.prompt,topics:spec?.topics||[],exactSlides:exactPptxSlideCount(options.prompt)});
   options={...options,requirements};
   if(deck)return generateLongPptx(options,deck);
   if(options.resumeOnly&&!spec)throw artifactError('FLOW_ARTIFACT_RESUME_UNAVAILABLE','No resumable document format');
+  // A changed/unavailable optional complexity decision must not bypass an
+  // already retained grouped checkpoint and start an unrelated one-shot file.
+  if(!spec&&['pdf','docx','pptx'].includes(options.format)&&options.resumeScope&&options.currentScope?.()===options.resumeScope){
+    const key=checkpointKey(options),memory=key&&longCheckpoints.get(key);
+    if(memory&&memory.expires>Date.now())throw artifactError('FLOW_ARTIFACT_RESUME_UNAVAILABLE','Saved grouped progress needs the original planning decision. No new file was started.');
+    if(key&&options.checkpointStore){
+      try{
+        let saved;
+        if(options.format==='pptx'){
+          saved=await options.checkpointStore.get(key);
+          if(saved&&Number.isSafeInteger(saved.expires)&&saved.expires<=Date.now())saved=null;
+        }else{
+          const runId=typeof options.runId==='string'&&options.runId.trim()&&options.runId.trim().length<=128?options.runId.trim():key;
+          saved=await createScopedCheckpointStore(options.checkpointStore,{accountKey:String(options.resumeScope),promptHash:key,runId,version:1,ttlMs:LONG_CHECKPOINT_TTL,strictRead:true}).read();
+        }
+        if(saved)throw artifactError('FLOW_ARTIFACT_RESUME_UNAVAILABLE','Saved grouped progress needs the original planning decision. No new file was started.');
+      }catch(error){if(error?.code==='FLOW_ARTIFACT_RESUME_UNAVAILABLE')throw error;throw checkpointStorageError();}
+      if(options.signal?.aborted||options.currentScope()!==options.resumeScope)return null;
+    }
+  }
   return spec?generateLongArtifact(options,spec):generateSingleArtifact(options);
 }
 // Grounded synthesis is separate from raw export. It receives only verified
@@ -2766,7 +2810,7 @@ async function generateEvidenceArtifact({format,guidance,prompt,evidence,signal,
       body:'['+item.id+'] '+item.heading.slice(0,140)+(item.publishedAt?'\nPublished: '+item.publishedAt:''),
       ...((item.publisher||(item.url&&item.url.length<=150))?{bullets:[item.publisher?'Publisher: '+item.publisher:'',item.url&&item.url.length<=150?item.url:''].filter(Boolean)}:{}),notes:sourceNote(item)});
   }
-  const finalPlan=JSON.stringify(parsed);
+  const finalPlan=JSON.stringify(applyArtifactFilename(parsed,format,prompt));
   // Appended provenance can cross section/slide/sheet or string limits.
   // Revalidate the entire final plan rather than allowing partial output.
   try{parsePlan(finalPlan,format,{trustedPalette:true});}catch{throw Object.assign(Error('Document and source appendix exceed supported limits.'),{code:'FLOW_ARTIFACT_SOURCE_LIMIT'});}
@@ -2820,7 +2864,7 @@ async function generateHistoryArtifact({format,evidence,synthesize,expandHistory
   // duplicate summary. Explicit analytical/design transformations use AI.
   const namedStyle=explicitArtifactTheme(planning.prompt);
   if(localExact&&!/\b(?:analysis|analy[sz]e|compare|comparison|summari[sz]e|summary|recommendations?|visual|diagram|chart|design)\b/i.test(planning.prompt||'')&&(!/\b(?:theme|palette)\b/i.test(planning.prompt||'')||namedStyle)){
-    const card=await store.create(JSON.stringify(applyArtifactTheme(localExact,format,planning.prompt)),format,{signal});
+    const card=await store.create(JSON.stringify(applyArtifactFilename(applyArtifactTheme(localExact,format,planning.prompt),format,planning.prompt)),format,{signal});
     return {card,localCopy:true};
   }
   let fallbackReason=null;
@@ -2835,7 +2879,7 @@ async function generateHistoryArtifact({format,evidence,synthesize,expandHistory
     }
   }
   const verbatim=/\b(?:verbatim|as[ -]is|exactly as (?:written|shown)|without (?:changes|summari[sz]ing)|raw export)\b/i.test(planning.prompt||'');
-  const raw=JSON.stringify(applyArtifactTheme(localExact||(verbatim?evidencePlan(format,evidence):historyExportPlan(format,evidence)),format,planning.prompt));
+  const raw=JSON.stringify(applyArtifactFilename(applyArtifactTheme(localExact||(verbatim?evidencePlan(format,evidence):historyExportPlan(format,evidence)),format,planning.prompt),format,planning.prompt));
   try{
     const parsed=parsePlan(raw,format,{trustedPalette:true});
     if(exact!==null&&parsed.slides.length!==exact)throw Error('Requested deck length does not fit the source content.');
@@ -2845,4 +2889,4 @@ async function generateHistoryArtifact({format,evidence,synthesize,expandHistory
   const card=await store.create(raw,format,{signal,...(format==='pdf'&&{style:pdfStyle(planning.prompt)})});
   return {card,localCopy:true,...(fallbackReason&&{fallbackReason})};
 }
-module.exports={inspectProtectedArtifactResume,reconcileProtectedArtifactPublication,resumeProtectedArtifact,comparisonScope,xlsxLimitations,annotateArtifactLimitations,validateExactHistoryWorkbook,publicEvidence,appEvidence,historyArtifactEvidence,historyExportPlan,routeFiles,evidencePlan,generateEvidenceArtifact,generateHistoryArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,longDocumentSpec,longPptxSpec,exactPptxSlideCount,isolatedSlideFailures,topicCovered,readerSectionHeadings,validPdfPageRepair,artifactExportError,clearLongCheckpoints,MAX_PLAN_BYTES,MAX_FILE_BYTES};
+module.exports={applyArtifactFilename,explicitArtifactFilename,inspectProtectedArtifactResume,reconcileProtectedArtifactPublication,resumeProtectedArtifact,comparisonScope,xlsxLimitations,annotateArtifactLimitations,validateExactHistoryWorkbook,publicEvidence,appEvidence,historyArtifactEvidence,historyExportPlan,routeFiles,evidencePlan,generateEvidenceArtifact,generateHistoryArtifact,FORMATS,artifactIntent,artifactInstruction,parsePlan,renderBuffer,verifyMagic,makeStore,downloadHandler,generateArtifact,longDocumentSpec,longPptxSpec,exactPptxSlideCount,isolatedSlideFailures,topicCovered,readerSectionHeadings,validPdfPageRepair,artifactExportError,clearLongCheckpoints,MAX_PLAN_BYTES,MAX_FILE_BYTES};

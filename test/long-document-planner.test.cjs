@@ -184,7 +184,7 @@ test('checkpointed 8-10 page study guide retains explicit whole-document title, 
   assert.equal(saves,0);fail=false;
   const result=await a.generateArtifact(base);
   assert.equal(result.longDocument.resumedParts,1);assert.equal(saves,1);
-  assert.equal(result.card.name,'Document-Software Testing Study Guide.pdf');
+  assert.equal(result.card.name,'Software Testing Study Guide.pdf');
   assert.equal(finalPlan.title,'Software Testing Study Guide');
   assert.deepEqual(finalPlan.sections.filter(s=>topics.includes(s.heading)).map(s=>s.heading),topics);
   assert.ok(finalPlan.sections.some(s=>s.heading==='Comparison table'&&s.blocks[0].rows.length===2));
@@ -206,7 +206,7 @@ test('untitled Java final document cannot inherit a draft part title when each g
     plan.title='Part '+task.currentPart+': '+task.assignedTopics.join(' & ');
     return {text:JSON.stringify(plan)};
   },store});
-  assert.equal(result.card.name,'Document-Java.pdf');
+  assert.equal(result.card.name,'Java.pdf');
   const pdf=(await store.read(result.card.id)).bytes;
   assert.match(pdf.toString('latin1'),/\/Title [0-9]+ 0 R/);
   assert.doesNotMatch(pdf.toString('latin1'),/\(Part 1: core Java & OOP\)/);
@@ -257,7 +257,7 @@ test('failed first group recovers with one proportional split and emits a comple
     assert.equal(saves,1);assert.equal(result.usage,null,'discarded failed group usage cannot be assumed');
     assert.deepEqual(finalPlan.sections.map(s=>s.heading),guideTopics);
     assert.equal(finalPlan.title,'Software Testing Study Guide');
-    assert.equal(result.card.name,'Document-Software Testing Study Guide.pdf');
+    assert.equal(result.card.name,'Software Testing Study Guide.pdf');
     assert.ok(stages.includes('Recover first document part in two smaller groups'));
     const firstAttempts=failure==='truncated'?1:2;
     assert.equal(calls.length,firstAttempts+3);
@@ -535,7 +535,7 @@ test('B04: 10-page Java Streams PDF accepts natural topic headings, gives target
   assert.equal(result.card.format,'pdf');
   const file=await store.read(result.card.id);
   assert.equal(file.bytes.subarray(0,5).toString(),'%PDF-');
-  assert.equal(file.card.name,'Document-Java Streams Guide.pdf');
+  assert.equal(file.card.name,'Java Streams Guide.pdf');
   a.clearLongCheckpoints();
 });
 

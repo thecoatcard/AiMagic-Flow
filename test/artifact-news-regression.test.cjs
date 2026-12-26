@@ -103,7 +103,7 @@ test('factual requested news decks need no AI planner; explicit analysis can sti
  const result=await collectArtifactNews(plan(),{search:async q=>q.includes('India')?[india]:[bad,world],lookup:async q=>q.includes('Parliament')?[indianExcerpt]:[worldExcerpt]});
  assert.equal(result.evidence.length,2);
  const local=parsePlan(JSON.stringify(newsExcerptPptPlan(result.evidence,[],{presentationGuidance:true})),'pptx');
- assert.equal(local.theme,'teal');assert.match(local.slides[1].title,/Coverage/);
+ assert.equal(local.theme,'charcoal');assert.match(local.slides[1].title,/Coverage/);
  assert.equal(local.slides.length,5);
  assert.match(local.slides[4].notes,/global\.example\.org/);
 });

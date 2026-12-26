@@ -417,9 +417,9 @@ test('four-worker adaptive PPTX repair preserves only failed group and final 120
 
 test('count-free detailed structured presentation uses internal group budget and no requestedRange',async()=>{
  const request='Create a detailed PowerPoint presentation.\n'+Array.from({length:6},(_,i)=>'### Module '+(i+1)+': Subject '+(i+1)+'\n- Specific methods and concepts '+(i+1)+'\n- Explanation and practice '+(i+1)).join('\n\n');
- const spec=a.longPptxSpec('pptx',request);assert.equal(spec.inferred,true);assert.equal(spec.target,24);assert.equal(spec.parts,6);
+ const spec=a.longPptxSpec('pptx',request);assert.equal(spec.inferred,true);assert.equal(spec.target,18);assert.equal(spec.parts,6);
  assert.equal(a.longPptxSpec('pptx',request.replace('detailed','short')),null);assert.equal(a.longPptxSpec('pptx',request.replace('detailed','detailed 6-slide')),null);
  const store=a.makeStore({owner:()=> 'inferred-pptx'});let calls=0;
  const result=await a.generateArtifact({format:'pptx',prompt:request,store,stream:async p=>{calls++;return fixture(p);}});
- assert.equal(calls,6);assert.equal(result.card.slideCount,24);assert.equal(result.longPptx.requestedRange,undefined);assert.ok((await store.read(result.card.id)).bytes.length>0);
+ assert.equal(calls,6);assert.equal(result.card.slideCount,18);assert.equal(result.longPptx.requestedRange,undefined);assert.ok((await store.read(result.card.id)).bytes.length>0);
 });
