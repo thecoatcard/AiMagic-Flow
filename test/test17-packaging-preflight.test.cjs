@@ -29,6 +29,13 @@ test('electron-builder.test17.json pins exact Test17 identity and does not colli
   assert.equal(test17.nsis.guid, 'd8a9cb3f-75ee-4d4a-a53a-7c1e625d8a17');
   assert.equal(test17.nsis.shortcutName, 'AiMagic Flow Test17');
   assert.equal(test17.publish, null);
+  assert.equal(test17.directories.output, 'dist/test17');
+  assert.equal(test17.nsis.perMachine, true);
+  assert.equal(test17.nsis.allowToChangeInstallationDirectory, false);
+  assert.equal(test17.nsis.runAfterFinish, false);
+  assert.equal(test17.nsis.deleteAppDataOnUninstall, false);
+  assert.equal(test17.nsis.createDesktopShortcut, false);
+  assert.equal(test17.nsis.createStartMenuShortcut, false);
 
   // Non-collision with standard production package.json build config
   assert.notEqual(test17.appId, pkg.build.appId);

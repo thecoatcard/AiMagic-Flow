@@ -94,4 +94,12 @@ function verifyInstalledRuntime(proofs,policy){
   return Object.freeze({kind:'owner-local-preview-evidence',activation:false,windowsAuthenticode:'unsigned',epoch:g[3],installedDigest:digest('installed',g),appId:i[14],profileNamespace:i[18],origin:i[19]});
  }catch{return null;}
 }
-module.exports={verifyBuildIntent,verifyDetachedPromotion,verifyInstalledRuntime};
+/** Pure syntax validation only; does not confer authority or activation. */
+function validatePhasePayload(kind,payload,clock,epoch){
+ try{
+  if(typeof kind!=='string'||!['build-intent','promotion','installed'].includes(kind))return false;
+  const x=canonical(payload),shape={'build-intent':intentShape,promotion:promotionShape,installed:installedShape}[kind];
+  return time(clock)&&positive(epoch)&&shape(x,clock,epoch)===true;
+ }catch{return false;}
+}
+module.exports={verifyBuildIntent,verifyDetachedPromotion,verifyInstalledRuntime,validatePhasePayload};

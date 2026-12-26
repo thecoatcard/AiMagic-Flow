@@ -1,166 +1,67 @@
 'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-
-const {
-  VALID_PHASES,
-  digestPayload,
-  spkiFingerprint,
-  signProof,
-  verifyProof
-} = require('../scripts/test17-local-sign-verify.cjs');
-
-function withEphemeralKeys(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test17-ephemeral-keys-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-
-  const primary = crypto.generateKeyPairSync('ed25519');
-  const wrong = crypto.generateKeyPairSync('ed25519');
-
-  const privPath = path.join(dir, 'test-private.pem');
-  const pubPath = path.join(dir, 'test-public.pem');
-  fs.writeFileSync(privPath, primary.privateKey.export({ type: 'pkcs8', format: 'pem' }), 'utf8');
-  fs.writeFileSync(pubPath, primary.publicKey.export({ type: 'spki', format: 'pem' }), 'utf8');
-
-  return {
-    privateKey: fs.readFileSync(privPath, 'utf8'),
-    publicKey: fs.readFileSync(pubPath, 'utf8'),
-    wrongPublicKey: wrong.publicKey,
-    fingerprint: spkiFingerprint(primary.publicKey)
-  };
+const test=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {digest,domainBytes}=require('../release-owner-preview-wire');
+const {readRuntimeInventory,inventoryDigest}=require('../release-owner-preview-inventory');
+const {verifyBuildIntent,verifyDetachedPromotion,verifyInstalledRuntime}=require('../release-owner-preview');
+const {signProof,verifyProof}=require('../scripts/test17-local-sign-verify.cjs');
+const now=1798185600000,epoch=1;
+const H=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+function fixture(t){
+ const parent=fs.realpathSync.native(os.tmpdir());
+ const root=fs.mkdtempSync(path.join(parent,'flow-test17-wire-fixture-'));
+ t.after(()=>{assert.equal(path.dirname(fs.realpathSync.native(root)),parent);assert.match(path.basename(root),/^flow-test17-wire-fixture-[A-Za-z0-9]+$/);fs.rmSync(root,{recursive:true,force:true});});
+ const {publicKey,privateKey}=crypto.generateKeyPairSync('ed25519');
+ const anchorFingerprint=H(publicKey.export({format:'der',type:'spki'}));
+ const runtime=path.join(root,'runtime'),release=path.join(root,'release');
+ fs.mkdirSync(runtime);fs.mkdirSync(release);
+ const exe=path.join(runtime,'AiMagic Flow Test17.exe'),installer=path.join(release,'AiMagic-Flow-Setup-1.0.30-x64-Test17.exe'),map=installer+'.blockmap',feed=path.join(release,'latest.yml');
+ // Synthetic file bytes are evidence only, not installer or platform-signature evidence.
+ fs.writeFileSync(exe,'synthetic runtime');fs.writeFileSync(installer,'synthetic installer');fs.writeFileSync(map,'synthetic map');fs.writeFileSync(feed,'synthetic feed');
+ const intent=[1,'build-intent','owner-local-unsigned',epoch,now-1000,now+60000,'1'.repeat(40),'2'.repeat(40),...'abcdef'.split('').map(c=>c.repeat(64)),'com.aimagicflow.desktop.test17','AiMagic Flow Test17','AiMagic Flow Test17.exe','d8a9cb3f-75ee-4d4a-a53a-7c1e625d8a17','AiMagicFlow-Test17','https://fixture.invalid','https://fixture.invalid','7'.repeat(64)];
+ const promotion=[1,'promotion','owner-local-unsigned',epoch,now-500,now+50000,digest('build-intent',intent),inventoryDigest(readRuntimeInventory(runtime)),H(fs.readFileSync(installer)),fs.statSync(installer).size,H(fs.readFileSync(map)),H(fs.readFileSync(feed)),H(fs.readFileSync(exe)),'unsigned'];
+ const installed=[1,'installed','owner-local-unsigned',epoch,now-100,now+40000,digest('promotion',promotion),'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',runtime,intent[18],intent[14]];
+ const policy={publicKey,anchorFingerprint,epochFloor:epoch,revoked:false,now:()=>now,expectedIntent:structuredClone(intent),approvedIntentDigest:digest('build-intent',intent),approvedPromotionDigest:digest('promotion',promotion),approvedInstalledDigest:digest('installed',installed),installInstanceId:installed[7],installPath:runtime,releaseRoot:release,stagedRuntimeRoot:runtime};
+ const signing=(phase,payload)=>({phase,payload,clock:now,epoch,privateKey,expectedPayloadDigest:digest(phase,payload),expectedAnchorFingerprint:anchorFingerprint});
+ const proofs={intent:signProof(signing('build-intent',intent)),promotion:signProof(signing('promotion',promotion)),installed:signProof(signing('installed',installed))};
+ return {publicKey,privateKey,anchorFingerprint,policy,signing,intent,promotion,installed,proofs,runtime,release,installer,exe};
 }
 
-test('positive lifecycle: build-intent -> promotion -> installed sign and verify', (t) => {
-  const keys = withEphemeralKeys(t);
-  const epoch = 1;
-
-  const intentPayload = {
-    appId: 'com.aimagicflow.desktop.test17',
-    nsisGuid: 'd8a9cb3f-75ee-4d4a-a53a-7c1e625d8a17',
-    installer: 'AiMagic-Flow-Setup-1.0.30-x64-Test17.exe',
-    commit: 'f3830ae'
-  };
-  const intentProof = signProof({
-    phase: 'build-intent',
-    epoch,
-    payload: intentPayload,
-    privateKey: keys.privateKey,
-    expectedPayloadDigest: digestPayload(intentPayload)
-  });
-  assert.equal(intentProof.authenticodeSigned, false);
-
-  const intentResult = verifyProof({
-    proof: intentProof,
-    phase: 'build-intent',
-    epoch,
-    payload: intentPayload,
-    publicKey: keys.publicKey,
-    expectedAnchorFingerprint: keys.fingerprint
-  });
-  assert.equal(intentResult.verified, true);
-  assert.equal(intentResult.authenticodeSigned, false);
-
-  const promotionPayload = {
-    intentDigest: intentProof.payloadDigest,
-    installerSha256: 'a'.repeat(64)
-  };
-  const promotionProof = signProof({
-    phase: 'promotion',
-    epoch,
-    payload: promotionPayload,
-    privateKey: keys.privateKey
-  });
-  const promotionResult = verifyProof({
-    proof: promotionProof,
-    phase: 'promotion',
-    epoch,
-    payload: promotionPayload,
-    publicKey: keys.publicKey,
-    expectedAnchorFingerprint: keys.fingerprint
-  });
-  assert.equal(promotionResult.verified, true);
-  assert.equal(promotionResult.authenticodeSigned, false);
-
-  const installedPayload = {
-    promotionDigest: promotionProof.payloadDigest,
-    installPath: 'C:\\Program Files\\AiMagic Flow Test17'
-  };
-  const installedProof = signProof({
-    phase: 'installed',
-    epoch,
-    payload: installedPayload,
-    privateKey: keys.privateKey
-  });
-  const installedResult = verifyProof({
-    proof: installedProof,
-    phase: 'installed',
-    epoch,
-    payload: installedPayload,
-    publicKey: keys.publicKey,
-    expectedAnchorFingerprint: keys.fingerprint
-  });
-  assert.equal(installedResult.verified, true);
-  assert.equal(installedResult.authenticodeSigned, false);
-  assert.deepEqual(VALID_PHASES, ['build-intent', 'promotion', 'installed']);
+test('fixture signer emits exact canonical wire independently accepted by all existing release verifiers',t=>{
+ const f=fixture(t);
+ assert.ok(verifyBuildIntent(f.proofs.intent,f.policy));
+ const p=verifyDetachedPromotion(f.proofs,f.policy,{releaseRoot:f.release,runtimeRoot:f.runtime});
+ assert.equal(p?.activation,false);assert.equal(p?.windowsAuthenticode,'unsigned');
+ const g=verifyInstalledRuntime(f.proofs,f.policy);
+ assert.equal(g?.activation,false);assert.equal(g?.windowsAuthenticode,'unsigned');
+ const independent=verifyProof({...f.signing('build-intent',f.intent),publicKey:f.publicKey,proof:f.proofs.intent});
+ assert.equal(independent.activation,false);assert.equal(independent.authenticodeSigned,false);
+ const sig=Buffer.from(f.proofs.intent[1],'base64url');
+ assert.equal(crypto.verify(null,domainBytes('build-intent',f.intent),f.publicKey,sig),true);
 });
 
-test('negative lifecycle: tampered payload, wrong key, wrong phase, missing signature, wrong epoch', (t) => {
-  const keys = withEphemeralKeys(t);
-  const payload = { appId: 'com.aimagicflow.desktop.test17', version: '1.0.30' };
-  const proof = signProof({
-    phase: 'build-intent',
-    epoch: 2,
-    payload,
-    privateKey: keys.privateKey
-  });
+test('fixture signer rejects malformed or unapproved payloads; independent verifier rejects wrong bytes and authority',t=>{
+ const f=fixture(t),args=f.signing('build-intent',f.intent);
+ for(const bad of [
+  {expectedPayloadDigest:undefined},{expectedAnchorFingerprint:undefined},
+  {expectedPayloadDigest:'0'.repeat(64)},{expectedAnchorFingerprint:'0'.repeat(64)},
+  {phase:'installed'},{epoch:2},{clock:now+60000},
+  {payload:{appId:f.intent[14]}},{payload:[...f.intent.slice(0,17),'12345678-1234-4234-8234-123456789abc',...f.intent.slice(18)]},
+  {privateKey:crypto.generateKeyPairSync('ed25519').privateKey}
+ ])assert.throws(()=>signProof({...args,...bad}));
+ const altered=structuredClone(f.proofs);altered.installed[0][8]=path.join(f.runtime,'altered');
+ assert.equal(verifyInstalledRuntime(altered,f.policy),null);
+ assert.equal(verifyInstalledRuntime(f.proofs,{...f.policy,revoked:true}),null);
+ assert.equal(verifyInstalledRuntime(f.proofs,{...f.policy,epochFloor:2}),null);
+ fs.writeFileSync(f.installer,'tampered installer');
+ assert.equal(verifyDetachedPromotion(f.proofs,f.policy,{releaseRoot:f.release,runtimeRoot:f.runtime}),null);
+ fs.writeFileSync(f.exe,'tampered runtime');
+ assert.equal(verifyInstalledRuntime(f.proofs,f.policy),null);
+});
 
-  // Tampered payload
-  assert.throws(() => verifyProof({
-    proof,
-    phase: 'build-intent',
-    epoch: 2,
-    payload: { ...payload, version: '1.0.31' },
-    publicKey: keys.publicKey
-  }), /digest mismatch/i);
-
-  // Wrong public key
-  assert.throws(() => verifyProof({
-    proof,
-    phase: 'build-intent',
-    epoch: 2,
-    payload,
-    publicKey: keys.wrongPublicKey
-  }), /anchorFingerprint/i);
-
-  // Wrong phase
-  assert.throws(() => verifyProof({
-    proof,
-    phase: 'promotion',
-    epoch: 2,
-    payload,
-    publicKey: keys.publicKey
-  }), /phase mismatch/i);
-
-  // Missing signature
-  assert.throws(() => verifyProof({
-    proof: { ...proof, signature: '' },
-    phase: 'build-intent',
-    epoch: 2,
-    payload,
-    publicKey: keys.publicKey
-  }), /signature/i);
-
-  // Wrong epoch
-  assert.throws(() => verifyProof({
-    proof,
-    phase: 'build-intent',
-    epoch: 3,
-    payload,
-    publicKey: keys.publicKey
-  }), /epoch mismatch/i);
+test('legacy object-envelope signer is not accepted by exact release wire verifier',t=>{
+ const f=fixture(t);
+ const oldDigest=H(Buffer.from(JSON.stringify(f.intent),'utf8'));
+ const oldSig=crypto.sign(null,Buffer.from('aimagic/test17/local-owner/v1/build-intent\0'+epoch+'\0'+oldDigest),f.privateKey).toString('base64url');
+ assert.equal(verifyBuildIntent({version:1,phase:'build-intent',epoch,payloadDigest:oldDigest,anchorFingerprint:f.anchorFingerprint,authenticodeSigned:false,signature:oldSig},f.policy),null);
 });

@@ -3,6 +3,7 @@
   "productName": "AiMagic Flow Test17",
   "artifactName": "AiMagic-Flow-Setup-${version}-${arch}-Test17.${ext}",
   "publish": null,
+  "directories": { "output": "dist/test17" },
   "beforePack": "./scripts/write-build-identity.cjs",
   "npmRebuild": false,
   "electronLanguages": [
@@ -48,9 +49,12 @@
   "nsis": {
     "guid": "d8a9cb3f-75ee-4d4a-a53a-7c1e625d8a17",
     "oneClick": false,
-    "allowToChangeInstallationDirectory": true,
-    "createDesktopShortcut": true,
-    "createStartMenuShortcut": true,
+    "perMachine": true,
+    "allowToChangeInstallationDirectory": false,
+    "runAfterFinish": false,
+    "deleteAppDataOnUninstall": false,
+    "createDesktopShortcut": false,
+    "createStartMenuShortcut": false,
     "shortcutName": "AiMagic Flow Test17"
   },
   "extraResources": [
