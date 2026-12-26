@@ -91,7 +91,7 @@ const {searchBingRss}=require('./chat-public-rss');
 const { publicQueryAllowed, searchStatusMessage, standalonePublicDate } = require('./chat-query-plan');
 const {planArtifactNews,collectArtifactNews,newsExcerptPptPlan,newsVisibleSourceSlides,newsCoverageError,shouldComposeNewsLocally}=require('./chat-artifact-news');
 const {collectResearchArtifact,validateResearchArtifact}=require('./chat-research-artifact');
-const {artifactIntentCandidate,classifySemanticArtifact}=require('./chat-artifact-semantic-intent');
+const {semanticTurnCandidate,classifySemanticArtifact}=require('./chat-artifact-semantic-intent');
 const {promptAuthoringOnly,requiresSemanticOuterReview,PROMPT_DRAFT_NOTE,runPromptAuthoring}=require('./flow-prompt-intent');
 const {createArtifactBundle}=require('./chat-artifact-bundle');
 
@@ -1761,17 +1761,17 @@ async function startChatRuntime({ prompt: rawPrompt, systemInstruction: rawSyste
       send('chat:chunk',message);send('chat:done',message);return;
     }
     const reviewOuterIntent=!promptDraft&&requiresSemanticOuterReview(prompt);
-    if(!promptDraft&&(!format||reviewOuterIntent)&&!quick&&!documentAttachments&&!images.length&&!continuation&&!controller.signal.aborted){
-      const candidate=artifactIntentCandidate(prompt);
+    if((!format||reviewOuterIntent||promptDraft)&&!quick&&!documentAttachments&&!images.length&&!continuation&&!controller.signal.aborted){
+      let candidates=[];try{candidates=skills.semanticCandidates?.({mode:skillMode})||[];}catch{}
+      const candidate=semanticTurnCandidate(prompt,{skillCandidates:candidates,plainGreeting});
       if(candidate){
-        let candidates=[];try{candidates=skills.semanticCandidates?.({mode:skillMode})||[];}catch{}
-        const result=await telemetry.trackTool('Identify artifact intent',()=>classifySemanticArtifact({prompt,candidate,stream:measuredStream,auth,signal:controller.signal,skillCandidates:candidates}),controller.signal);
+        const result=await telemetry.trackTool(candidate.skillOnly?'Choose relevant skills':'Identify artifact intent',()=>classifySemanticArtifact({prompt,candidate,stream:measuredStream,auth,signal:controller.signal,skillCandidates:candidates}),controller.signal);
         if(result?.aborted||controller.signal.aborted){send('chat:done',null);return;}
         const usage=normalizeUsage(result?.usage);if(usage)recordRunUsage(usage,'artifact-intent');
         if(result?.classification?.confidence==='high'&&Array.isArray(result.classification.selectedSkillIds)){semanticSkillIds=result.classification.selectedSkillIds;promptPolicy.skillGuidance=skillReceipts.remember(skills.guidanceDetails(prompt,undefined,skillOptions()));}
         if(result?.classification?.primaryIntent==='draft_prompt'&&result.classification.confidence==='high'){promptDraft=true;format=null;}
         else if(reviewOuterIntent&&(!result?.classification||result.classification.confidence!=='high'))format={formats:[],error:'Do you want a written prompt in chat or the actual downloadable file it describes?'};
-        else format=result?.route||null;
+        else if(!candidate.skillOnly)format=result?.route||null;
       }
     }
     // An explicit, fully specified simple label chain has no missing facts and
