@@ -30,7 +30,7 @@ test('real native editable short deck and restored SVG previews use exact seven 
  const svg=Buffer.from(store.preview(result.card.id,0).svgDataUrl.split(',')[1],'base64').toString();for(const role of ['background','surface','accent','secondaryAccent','text','muted'])assert.ok(svg.includes('#'+expected[role]),role);
  const svg2=Buffer.from(store.preview(result.card.id,1).svgDataUrl.split(',')[1],'base64').toString();assert.ok(svg2.includes('#F87171'));
  const plan=a.parsePlan(JSON.stringify({...model,customPalette:expected}),'pptx',{trustedPalette:true});const scene=renderer.sceneFor(plan,0);
- const badge=scene.items.find(e=>e.kind==='text'&&e.text==='01');assert.equal(badge.color,expected.background);assert.ok(p.contrast(badge.color,expected.accent)>=4.5);
+ const badge=scene.items.find(e=>e.kind==='text'&&e.text==='01');const backing=scene.items.find(e=>e.kind==='ellipse'&&e.x===1138&&e.y===35);assert.ok(badge&&backing);assert.ok(p.contrast(badge.color,backing.fill)>=4.5);
 });
 test('original exact 100–150-slide prompt yields real 125-slide editable native deck, same authored palette through every group', {skip:process.platform!=='win32'},async()=>{
  const store=a.makeStore({owner:()=> 'long-custom-fixture'});let calls=0;

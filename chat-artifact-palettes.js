@@ -16,7 +16,7 @@ const THEME_NAMES=Object.freeze(Object.keys(THEMES));
 const DEFAULT_THEME='charcoal';
 const isTheme=name=>typeof name==='string'&&Object.hasOwn(THEMES,name);
 const themedFormat=format=>['pdf','pptx','docx','xlsx'].includes(format);
-const THEME_GUIDANCE='Choose one named theme by the actual subject, audience, purpose, tone, and requested brand colors. Respect the user palette first; map custom colors to the closest available preset unless the runtime applies an explicit validated PPTX palette. Compare navy (blue), forest (green), teal (blue-green), charcoal (neutral), berry (rose), amber (ochre), plum (violet), terracotta (clay). Do not habitually choose navy or blue/white, alternate randomly, or use decoration unrelated to the subject. Keep one coherent palette throughout and preserve legibility.';
+const THEME_GUIDANCE='Choose one named theme by the actual subject, audience, purpose, tone, and requested brand colors. Respect the user palette first; map descriptive colors to the closest available preset unless the runtime applies an explicit validated native palette. Compare navy (blue), forest (green), teal (blue-green), charcoal (neutral), berry (rose), amber (ochre), plum (violet), terracotta (clay). Do not habitually choose navy or blue/white, alternate randomly, or use decoration unrelated to the subject. Keep one coherent palette throughout and preserve legibility.';
 const names=THEME_NAMES.join('|');
 function explicitArtifactTheme(prompt){
  const text=String(prompt||'').replace(/\b(?:titled|named|called|entitled)\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\u201c[^\u201d\r\n]*\u201d)/gi,' ');
@@ -51,7 +51,7 @@ function validateCustomPalette(value){
  for(const role of ['text','muted','accent','secondaryAccent','error'])for(const bg of ['background','surface'])if(contrast(value[role],value[bg])<4.5)throw paletteError('The custom palette does not meet readable text contrast for '+role+' on '+bg+'.');
  return Object.fromEntries(CUSTOM_ROLES.map(role=>[role,value[role]]));
 }
-function explicitPptxPalette(prompt){
+function explicitArtifactPalette(prompt){
  const rows=String(prompt||'').replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)/g,'').split(/\r?\n/),colors={};
  for(let row of rows){
   row=row.trim();if(row.startsWith('>'))continue;
@@ -69,6 +69,27 @@ function explicitPptxPalette(prompt){
  if(!Object.keys(colors).length)return null;
  if(!colors.background||!colors.accent||!colors.text)throw paletteError('Specify at least primary background, primary accent and primary text as six-digit HEX colors.');
  return validateCustomPalette({background:colors.background,surface:colors.surface||colors.background,accent:colors.accent,secondaryAccent:colors.secondaryAccent||colors.accent,text:colors.text,muted:colors.muted||colors.text,error:colors.error||colors.accent});
+}
+// Compatibility name for existing callers; all native formats use the same trusted input contract.
+const explicitPptxPalette=explicitArtifactPalette;
+function validatePresentationStyle(value){
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==3||!['minimal','showNumbers','firstSlide'].every(k=>Object.hasOwn(value,k))||typeof value.minimal!=='boolean'||typeof value.showNumbers!=='boolean'||!['auto','cover','content'].includes(value.firstSlide))throw paletteError('Invalid bounded presentation style.');
+ return {minimal:value.minimal,showNumbers:value.showNumbers,firstSlide:value.firstSlide};
+}
+function explicitPresentationStyle(prompt){
+ const text=String(prompt||'').replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)/g,' ').replace(/^\s*>.*$/gm,' ').replace(/"[^"\r\n]*"|\u201c[^\u201d\r\n]*\u201d/g,' ');
+ const minimal=/\b(?:minimal(?:ist)?|clean|simple)\s+(?:slide|presentation|deck|visual|layout|design|theme|style)\b|\b(?:no|without)\s+(?:decorative\s+)?(?:frames?|borders?|branding|watermarks?)\b/i.test(text);
+ const noNumbers=/\b(?:no|without|omit|remove)\s+(?:the\s+)?(?:slide\s+(?:numbers?|numbering)|number badges)\b/i.test(text);
+ const content=/\b(?:no|without|skip|omit)\s+(?:a\s+|the\s+)?(?:title|cover)\s+slide\b|\b(?:first|opening)\s+slide\s+(?:should|must|shall|to)\s+(?:be\s+)?(?:content|substantive)\b|\bstart\s+with\s+(?:the\s+)?(?:content|topic)\b/i.test(text);
+ const cover=/\b(?:include|add|start with|use)\s+(?:a\s+|the\s+)?(?:title|cover)\s+slide\b|\b(?:first|opening)\s+slide\s+(?:should|must|shall|to)\s+(?:be\s+)?(?:a\s+)?(?:cover|title)\b/i.test(text);
+ if(!minimal&&!noNumbers&&!content&&!cover)return null;
+ return validatePresentationStyle({minimal,showNumbers:!noNumbers,firstSlide:content&&!cover?'content':cover&&!content?'cover':'auto'});
+}
+function nativeDocumentPalette(theme,customPalette){
+ const p=isTheme(theme)?THEMES[theme]:THEMES[DEFAULT_THEME];
+ if(!customPalette)return {...p,onDark:'FFFFFF',secondaryAccent:p.dark,muted:p.dark,chartColors:[p.accent,p.dark,p.ink]};
+ const c=validateCustomPalette(customPalette);
+ return {dark:c.accent,accent:c.accent,soft:c.surface,paper:c.background,ink:c.text,onDark:c.background,secondaryAccent:c.secondaryAccent,muted:c.muted,chartColors:[c.accent,c.secondaryAccent,c.muted]};
 }
 const PAPER_COLORS=Object.freeze({white:'#FFFFFF',cream:'#FFF8E7',ivory:'#FFFFF0',parchment:'#F7F1E1',sand:'#F8F3EA',sage:'#F2F6F3',slate:'#F1F5F9'});
 const isPaper=name=>typeof name==='string'&&Object.hasOwn(PAPER_COLORS,name);
@@ -131,17 +152,19 @@ function pdfStyle(prompt){
  }
  return {...(paper&&{paper}),...(theme&&{theme})};
 }
-function applyArtifactTheme(plan,format,prompt,locked=null,forcedPalette=undefined,forcedPaper=null){
+function applyArtifactTheme(plan,format,prompt,locked=null,forcedPalette=undefined,forcedPaper=null,forcedPresentationStyle=undefined){
  if(!themedFormat(format))return plan;
  const style=format==='pdf'?pdfStyle(prompt):{};
  const theme=(isTheme(locked)?locked:null)||explicitArtifactTheme(prompt)||style.theme||(isTheme(plan.theme)?plan.theme:DEFAULT_THEME);
  const paper=format==='pdf'?((isPaper(forcedPaper)?forcedPaper:null)||style.paper||(isPaper(plan.paper)?plan.paper:null)):null;
- const palette=format==='pptx'?(forcedPalette===undefined?explicitPptxPalette(prompt):forcedPalette):null;
- const {customPalette:unused,paper:unusedPaper,...rest}=plan;
- return {...rest,theme,...(paper&&paper!=='white'&&{paper}),...(palette&&{customPalette:validateCustomPalette(palette)})};
+ const palette=forcedPalette===undefined?explicitArtifactPalette(prompt):forcedPalette;
+ const presentationStyle=format==='pptx'?(forcedPresentationStyle===undefined?explicitPresentationStyle(prompt):forcedPresentationStyle&&validatePresentationStyle(forcedPresentationStyle)):null;
+ const {customPalette:unused,paper:unusedPaper,presentationStyle:unusedStyle,...rest}=plan;
+ return {...rest,theme,...(paper&&paper!=='white'&&{paper}),...(palette&&{customPalette:validateCustomPalette(palette)}),...(presentationStyle&&{presentationStyle})};
 }
 const LEGACY_PDF=Object.freeze({ink:'#243447',heading:'#163553',muted:'#52667A',rule:'#DCE5EE',code:'#EFF4F8',codeInk:'#1C3850',stripe:'#F4F7FA',white:'#FFFFFF',paper:'#FFFFFF',surface:'#FFFFFF',onDark:'#FFFFFF'});
-const pdfPalette=(name,paper=null)=>{
+const pdfPalette=(name,paper=null,customPalette=null)=>{
+ if(customPalette){const p=nativeDocumentPalette(name,customPalette),hex=v=>'#'+v;return {ink:hex(p.ink),heading:hex(p.accent),muted:hex(p.muted),rule:hex(p.secondaryAccent),code:hex(p.soft),codeInk:hex(p.ink),stripe:hex(p.soft),white:hex(p.paper),paper:hex(p.paper),surface:hex(p.soft),onDark:hex(p.onDark)};}
  const bg=isPaper(paper)&&paper!=='white'?PAPER_COLORS[paper]:null;
  if(!isTheme(name)||name==='navy'){
   return bg?{...LEGACY_PDF,paper:bg,surface:bg}:LEGACY_PDF;
@@ -149,4 +172,4 @@ const pdfPalette=(name,paper=null)=>{
  const t=THEMES[name],hex=color=>'#'+color;
  return {ink:hex(t.ink),heading:hex(t.dark),muted:hex(t.dark),rule:hex(t.soft),code:hex(t.soft),codeInk:hex(t.ink),stripe:hex(t.paper),white:'#FFFFFF',paper:bg||'#FFFFFF',surface:bg||'#FFFFFF',onDark:'#FFFFFF'};
 };
-module.exports={PAPER_COLORS,isPaper,paperHex,pdfStyle,THEMES,THEME_NAMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme,pdfPalette,explicitPptxPalette,validateCustomPalette,contrast};
+module.exports={PAPER_COLORS,isPaper,paperHex,pdfStyle,THEMES,THEME_NAMES,DEFAULT_THEME,isTheme,themedFormat,THEME_GUIDANCE,explicitArtifactTheme,applyArtifactTheme,pdfPalette,explicitPptxPalette,explicitArtifactPalette,nativeDocumentPalette,validateCustomPalette,explicitPresentationStyle,validatePresentationStyle,contrast};

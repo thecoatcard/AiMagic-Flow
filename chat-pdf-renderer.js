@@ -85,7 +85,7 @@ async function renderPdf(plan,options={}){
 }
 
 async function renderPdfProfile(plan,{maxBytes,profile}){
-  const P=pdfPalette(plan.theme,plan.paper);
+  const P=pdfPalette(plan.theme,plan.paper,plan.customPalette);
   const doc=new PDFDocument({size:'A4',margin:0,bufferPages:true,info:{Title:plan.title,Producer:'AiMagic Flow'}});
   let total=0;const chunks=[];
   const output=new Promise((resolve,reject)=>{

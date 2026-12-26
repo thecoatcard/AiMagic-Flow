@@ -13,26 +13,36 @@ const escape=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;')
 const reference=(name,range)=>"'"+name.replaceAll("'","''")+"'!"+range.replace(/([A-Z]+)(\d+)/g,'$$$1$$$2');
 function stringCache(values){return '<c:strCache><c:ptCount val="'+values.length+'"/>'+values.map((v,i)=>'<c:pt idx="'+i+'"><c:v>'+escape(v)+'</c:v></c:pt>').join('')+'</c:strCache>';}
 function numberCache(values){return '<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="'+values.length+'"/>'+values.map((v,i)=>'<c:pt idx="'+i+'"><c:v>'+v+'</c:v></c:pt>').join('')+'</c:numCache>';}
-function chartSeries(chart){
+const hex=value=>typeof value==='string'&&/^[0-9A-F]{6}$/.test(value)?value:null;
+function chartPalette(value){
+ if(value===undefined||value===null)return null;
+ if(!hex(value.paper)||!hex(value.ink)||!Array.isArray(value.chartColors)||value.chartColors.length<1||value.chartColors.length>3||!value.chartColors.every(hex))throw Error('Invalid chart palette.');
+ return {paper:value.paper,ink:value.ink,colors:[...value.chartColors]};
+}
+const solid=color=>'<a:solidFill><a:srgbClr val="'+color+'"/></a:solidFill>';
+const textProps=palette=>palette?'<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr>'+solid(palette.ink)+'</a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>':'';
+function chartSeries(chart,palette){
  return chart.series.map((series,i)=>{
   const cat='<c:cat><c:strRef><c:f>'+escape(reference(chart.categories.sheet,chart.categories.range))+'</c:f>'+stringCache(chart.categories.values)+'</c:strRef></c:cat>';
   const val='<c:val><c:numRef><c:f>'+escape(reference(series.sheet,series.range))+'</c:f>'+numberCache(series.values)+'</c:numRef></c:val>';
   const marker=chart.kind==='line'?'<c:marker><c:symbol val="none"/></c:marker>':'';
-  return '<c:ser><c:idx val="'+i+'"/><c:order val="'+i+'"/><c:tx><c:v>'+escape(series.name)+'</c:v></c:tx>'+marker+cat+val+'</c:ser>';
+  const color=palette?.colors[i%palette.colors.length];
+  const shape=color?'<c:spPr>'+(chart.kind==='line'?'<a:ln w="25400">'+solid(color)+'</a:ln>':solid(color))+'</c:spPr>':'';
+  return '<c:ser><c:idx val="'+i+'"/><c:order val="'+i+'"/><c:tx><c:v>'+escape(series.name)+'</c:v></c:tx>'+shape+marker+cat+val+'</c:ser>';
  }).join('');
 }
-function axes(chart,x,y){
+function axes(chart,x,y,palette){
  const sideways=chart.kind==='bar',catPos=sideways?'l':'b',valPos=sideways?'b':'l';
- return '<c:catAx><c:axId val="'+x+'"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="'+catPos+'"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="'+y+'"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx>'+
- '<c:valAx><c:axId val="'+y+'"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="'+valPos+'"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="'+x+'"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>';
+ return '<c:catAx><c:axId val="'+x+'"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="'+catPos+'"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>'+textProps(palette)+'<c:crossAx val="'+y+'"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx>'+
+ '<c:valAx><c:axId val="'+y+'"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="'+valPos+'"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>'+textProps(palette)+'<c:crossAx val="'+x+'"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>';
 }
-function chartXml(chart,index){
+function chartXml(chart,index,palette){
  const x=10000+index*2,y=x+1,group=chart.kind==='line'?'lineChart':'barChart';
  const prefix=group==='lineChart'?'<c:grouping val="standard"/><c:varyColors val="0"/>':'<c:barDir val="'+(chart.kind==='bar'?'bar':'col')+'"/><c:grouping val="clustered"/><c:varyColors val="0"/>';
  const suffix=group==='barChart'?'<c:gapWidth val="150"/><c:overlap val="0"/>':'';
- const title='<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>'+escape(chart.title)+'</a:t></a:r></a:p></c:rich></c:tx><c:layout/><c:overlay val="0"/></c:title>';
- return XML+'<c:chartSpace xmlns:c="'+C+'" xmlns:a="'+A+'" xmlns:r="'+R+'"><c:lang val="en-US"/><c:chart>'+title+'<c:autoTitleDeleted val="0"/><c:plotArea><c:layout/><c:'+group+'>'+prefix+chartSeries(chart)+suffix+'<c:axId val="'+x+'"/><c:axId val="'+y+'"/></c:'+group+'>'+axes(chart,x,y)+'</c:plotArea>'+
- '<c:legend><c:legendPos val="b"/><c:layout/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/><c:showDLblsOverMax val="0"/></c:chart></c:chartSpace>';
+ const title='<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US">'+(palette?solid(palette.ink):'')+'</a:rPr><a:t>'+escape(chart.title)+'</a:t></a:r></a:p></c:rich></c:tx><c:layout/><c:overlay val="0"/></c:title>';
+ return XML+'<c:chartSpace xmlns:c="'+C+'" xmlns:a="'+A+'" xmlns:r="'+R+'"><c:lang val="en-US"/><c:chart>'+title+'<c:autoTitleDeleted val="0"/><c:plotArea><c:layout/><c:'+group+'>'+prefix+chartSeries(chart,palette)+suffix+'<c:axId val="'+x+'"/><c:axId val="'+y+'"/></c:'+group+'>'+axes(chart,x,y,palette)+'</c:plotArea>'+
+ '<c:legend><c:legendPos val="b"/><c:layout/><c:overlay val="0"/>'+textProps(palette)+'</c:legend><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/><c:showDLblsOverMax val="0"/></c:chart>'+(palette?'<c:spPr>'+solid(palette.paper)+'</c:spPr>'+textProps(palette):'')+'</c:chartSpace>';
 }
 function drawingAnchor(chart,id,idx){
  const col=chart.anchorColumn,row=1+idx*29;
@@ -45,7 +55,8 @@ const relationship=(id,type,target)=>'<Relationship Id="'+id+'" Type="'+R+'/'+ty
 // this even when an XML reader can follow a relationship and parse the chart.
 const PART_TYPES=Object.freeze({drawing:'application/vnd.openxmlformats-officedocument.drawing+xml',chart:'application/vnd.openxmlformats-officedocument.drawingml.chart+xml'});
 const overrides=(path,type)=>'<Override PartName="/'+path+'" ContentType="'+PART_TYPES[type]+'"/>';
-async function attachNativeCharts(buffer,charts){
+async function attachNativeCharts(buffer,charts,palette){
+ const style=chartPalette(palette);
  const zip=await JSZip.loadAsync(buffer),grouped=new Map();
  const original=await zip.file('xl/styles.xml').async('string');
  // ExcelJS emits name before size. Order only the generated font records,
@@ -91,7 +102,7 @@ async function attachNativeCharts(buffer,charts){
   for(const [{chart,id},offset] of items.map((v,i)=>[v,i])){
    const part='xl/charts/chart'+id+'.xml';
    if(zip.file(part))throw Error('Duplicate workbook chart part.');
-   zip.file(part,chartXml(chart,id));additions+=overrides(part,'chart');
+   zip.file(part,chartXml(chart,id,style));additions+=overrides(part,'chart');
    rels.push(relationship('rId'+id,'chart','../charts/chart'+id+'.xml'));
    anchors.push(drawingAnchor(chart,id,offset));
   }

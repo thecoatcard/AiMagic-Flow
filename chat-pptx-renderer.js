@@ -3,7 +3,7 @@
 // One deterministic slide scene drives both the local SVG thumbnail and the
 // editable PowerPoint shapes/text. Never interpret model markup or resources.
 const W=1280,H=720,SCALE=96;
-const {THEMES:themes,isTheme,validateCustomPalette,contrast}=require('./chat-artifact-palettes');
+const {THEMES:themes,isTheme,validateCustomPalette,validatePresentationStyle,contrast}=require('./chat-artifact-palettes');
 const esc=v=>String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
 const hex=v=>'#'+v;
 const seg=new Intl.Segmenter(undefined,{granularity:'grapheme'});
@@ -78,7 +78,9 @@ function sceneFor(plan,index){
  const slide=plan.slides[index];if(!slide)throw Error('Unknown slide.');
  const custom=plan.customPalette?validateCustomPalette(plan.customPalette):null;
  const palette=custom?{dark:custom.background,accent:custom.accent,soft:custom.surface,paper:custom.background,ink:custom.text}:isTheme(plan.theme)?themes[plan.theme]:themes.navy,items=[];
- const cover=index===0&&!slide.visual;
+ const style=plan.presentationStyle?validatePresentationStyle(plan.presentationStyle):{minimal:false,showNumbers:true,firstSlide:'auto'};
+ const requestedLayout=index===0&&style.firstSlide!=='auto'?style.firstSlide:slide.layout;
+ const cover=!slide.visual&&(requestedLayout==='cover'||requestedLayout!=='content'&&index===0&&(!slide.bullets||slide.bullets.length===0));
  const bg=cover?palette.dark:palette.paper,ink=custom?custom.text:cover?'FFFFFF':palette.ink;
  const muted=custom?custom.muted:cover?palette.soft:palette.dark;
  const panel=custom?custom.surface:'FFFFFF',rule=custom?custom.secondaryAccent:'D7E1EC',labelDark=custom?custom.text:palette.dark;
@@ -105,15 +107,12 @@ function sceneFor(plan,index){
   }
  }
  box(0,0,W,H,bg);
- // Quiet common frame, with restrained theme-specific decorative geometry.
- box(0,0,12,H,palette.accent);box(64,42,38,6,palette.accent,3);
- text('AI MAGIC FLOW   /   PRESENTATION',116,32,850,28,{size:15,min:14,bold:true,color:muted});
- circle(1138,35,72,cover?palette.accent:palette.soft);
- text(String(index+1).padStart(2,'0'),1138,35,72,72,{size:27,min:22,bold:true,color:cover?accentText:labelDark,align:'center',middle:true});
+ // Content is never branded with the app name. Keep optional geometry quiet.
+ if(!style.minimal){box(0,0,12,H,palette.accent);box(64,42,38,6,palette.accent,3);}
+ if(style.showNumbers&&!style.minimal){circle(1138,35,72,cover?palette.accent:palette.soft);text(String(index+1).padStart(2,'0'),1138,35,72,72,{size:27,min:22,bold:true,color:cover?accentText:labelDark,align:'center',middle:true});}
  text(slide.title,64,89,1040,105,{size:cover?52:43,min:29,bold:true,color:ink});
- text(String(plan.slides.length)+' SLIDES',64,674,300,25,{size:14,min:14,color:muted,bold:true});
- text(String(index+1)+' / '+plan.slides.length,1020,674,190,25,{size:14,min:14,color:muted,align:'right'});
- line(64,658,1216,658,custom?custom.secondaryAccent:cover?palette.accent:'D7E1EC',1);
+ if(style.showNumbers)text(String(index+1)+' / '+plan.slides.length,1020,674,190,25,{size:14,min:14,color:muted,align:'right'});
+ if(!style.minimal)line(64,658,1216,658,custom?custom.secondaryAccent:cover?palette.accent:'D7E1EC',1);
  const bullets=slide.bullets||[];
  // A compact intro and optional one-two takeaways accompany a visual, never
  // overlay it. The plan validator keeps this combination bounded.
@@ -227,19 +226,16 @@ function sceneFor(plan,index){
   let y=195;
   if(slide.body){
    const h=bullets.length?110:240;
-   box(64,y,1152,h,cover?palette.accent:panel,14,cover?null:rule);
-   box(64,y,7,h,cover?palette.soft:palette.accent,3);
-   text(slide.body,86,y+16,1107,h-32,{size:cover?29:27,min:18,color:cover?accentText:labelDark,bold:cover,middle:true});
+   if(!style.minimal){box(64,y,1152,h,cover?palette.accent:panel,14,cover?null:rule);box(64,y,7,h,cover?palette.soft:palette.accent,3);}
+   text(slide.body,86,y+16,1107,h-32,{size:cover?29:27,min:18,color:style.minimal?ink:cover?accentText:labelDark,bold:cover,middle:true});
    y+=h+18;
   }
   if(bullets.length){
    const cols=bullets.length===1?1:2,rows=Math.ceil(bullets.length/cols),gap=20,cw=(1152-(cols-1)*gap)/cols,ch=(641-y-(rows-1)*gap)/rows;
    bullets.forEach((point,i)=>{
     const x=64+(i%cols)*(cw+gap),yy=y+Math.floor(i/cols)*(ch+gap);
-    box(x,yy,cw,ch,cover?palette.soft:panel,14,cover?null:rule);
-    circle(x+18,yy+19,37,palette.accent);
-    text(String(i+1),x+18,yy+19,37,37,{size:19,min:17,color:accentText,bold:true,align:'center',middle:true});
-    text(point,x+69,yy+13,cw-86,ch-26,{size:cover?24:25,min:17,color:palette.ink,bold:true,middle:true});
+    if(style.minimal){circle(x+18,yy+26,9,cover?ink:palette.accent);text(point,x+41,yy+13,cw-58,ch-26,{size:cover?24:25,min:17,color:ink,bold:false,middle:true});}
+    else{box(x,yy,cw,ch,cover?palette.soft:panel,14,cover?null:rule);circle(x+18,yy+19,37,palette.accent);text(String(i+1),x+18,yy+19,37,37,{size:19,min:17,color:accentText,bold:true,align:'center',middle:true});text(point,x+69,yy+13,cw-86,ch-26,{size:cover?24:25,min:17,color:palette.ink,bold:true,middle:true});}
    });
   }
  }
