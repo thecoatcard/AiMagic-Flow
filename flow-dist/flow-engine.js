@@ -22463,6 +22463,76 @@ var require_websocket_server = __commonJS({
   }
 });
 
+// ../gateway-transport.js
+var require_gateway_transport = __commonJS({
+  "../gateway-transport.js"(exports2, module2) {
+    "use strict";
+    var { setTimeout: sleep } = require("node:timers/promises");
+    var FIRST_BYTE_TIMEOUT_MS2 = 2e4;
+    var RETRY_DELAYS_MS2 = Object.freeze([400, 1500]);
+    var RETRYABLE_STATUSES2 = /* @__PURE__ */ new Set([502, 503, 504]);
+    function startTiming2() {
+      if (process.env.FLOW_GATEWAY_TIMING !== "1") return;
+      const started = performance.now();
+      const seen = /* @__PURE__ */ new Set();
+      return (stage, requestId) => {
+        if (seen.has(stage)) return;
+        seen.add(stage);
+        const id = typeof requestId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(requestId) ? requestId : void 0;
+        console.info("[flow] gateway timing", { stage, requestId: id, elapsedMs: Math.round(performance.now() - started) });
+      };
+    }
+    function createRetryFetch2(GatewayError2) {
+      return async function fetchWithRetry2(fetchImpl, url, init = {}, {
+        timeoutMs = FIRST_BYTE_TIMEOUT_MS2,
+        delaysMs = RETRY_DELAYS_MS2,
+        totalTimeoutMs = Infinity,
+        retryTimeout = true,
+        retryJsonErrors = true
+      } = {}) {
+        const outer = init.signal;
+        const deadline = performance.now() + totalTimeoutMs;
+        const timeoutError = () => new GatewayError2("The AiMagic server did not respond in time.", { code: "TIMEOUT" });
+        for (let attempt = 0; ; attempt += 1) {
+          const remaining = Math.min(timeoutMs, deadline - performance.now());
+          if (remaining <= 0) throw timeoutError();
+          const controller = new AbortController();
+          let timedOut = false;
+          const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
+          const timer = Number.isFinite(remaining) ? setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, remaining) : null;
+          try {
+            const response = await fetchImpl(url, { ...init, signal });
+            if (RETRYABLE_STATUSES2.has(response.status) && attempt < delaysMs.length && (retryJsonErrors || !response.headers?.get?.("content-type")?.includes("application/json"))) {
+              try {
+                void Promise.resolve(response.body?.cancel?.()).catch(() => {
+                });
+              } catch {
+              }
+            } else {
+              return response;
+            }
+          } catch (err) {
+            if (outer?.aborted) throw err;
+            if (timedOut && !retryTimeout) throw timeoutError();
+            if (attempt >= delaysMs.length) {
+              if (timedOut) throw timeoutError();
+              throw err;
+            }
+          } finally {
+            clearTimeout(timer);
+          }
+          if (deadline - performance.now() <= delaysMs[attempt]) throw timeoutError();
+          await sleep(delaysMs[attempt], void 0, { signal: outer ?? void 0 });
+        }
+      };
+    }
+    module2.exports = { FIRST_BYTE_TIMEOUT_MS: FIRST_BYTE_TIMEOUT_MS2, RETRY_DELAYS_MS: RETRY_DELAYS_MS2, RETRYABLE_STATUSES: RETRYABLE_STATUSES2, createRetryFetch: createRetryFetch2, startTiming: startTiming2 };
+  }
+});
+
 // src/flow-entry.ts
 var flow_entry_exports = {};
 __export(flow_entry_exports, {
@@ -22470,7 +22540,7 @@ __export(flow_entry_exports, {
 });
 module.exports = __toCommonJS(flow_entry_exports);
 var import_node_crypto3 = require("node:crypto");
-var import_promises4 = require("node:fs/promises");
+var import_promises3 = require("node:fs/promises");
 var path11 = __toESM(require("node:path"));
 var import_electron6 = require("electron");
 var import_uiohook_napi2 = require("uiohook-napi");
@@ -25576,7 +25646,7 @@ var monthKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,
 
 // src/core/gateway.ts
 var import_node_crypto = require("node:crypto");
-var import_promises = require("node:timers/promises");
+var import_gateway_transport = __toESM(require_gateway_transport());
 var GatewayError = class extends Error {
   status;
   code;
@@ -25596,48 +25666,7 @@ function liveMessage(serverContent) {
 }
 var WS_OPEN = 1;
 var WS_CONNECTING = 0;
-var GATEWAY_FIRST_BYTE_TIMEOUT_MS = 2e4;
-var GATEWAY_RETRY_DELAYS_MS = [400, 1500];
-var RETRYABLE_STATUSES = /* @__PURE__ */ new Set([502, 503, 504]);
-async function fetchWithRetry(fetchFn, url, init, opts = {}) {
-  const timeoutMs = opts.timeoutMs ?? GATEWAY_FIRST_BYTE_TIMEOUT_MS;
-  const delays = opts.delaysMs ?? GATEWAY_RETRY_DELAYS_MS;
-  const outer = init.signal ?? void 0;
-  for (let attempt = 0; ; attempt++) {
-    const controller = new AbortController();
-    let timedOut = false;
-    const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    try {
-      const res = await fetchFn(url, { ...init, signal });
-      if (RETRYABLE_STATUSES.has(res.status) && attempt < delays.length) {
-        try {
-          await res.body?.cancel();
-        } catch {
-        }
-      } else {
-        return res;
-      }
-    } catch (err) {
-      if (outer?.aborted) throw err;
-      if (attempt >= delays.length) {
-        if (timedOut) {
-          throw new GatewayError("The AiMagic server did not respond in time.", {
-            code: "TIMEOUT",
-            cause: err
-          });
-        }
-        throw err;
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-    await (0, import_promises.setTimeout)(delays[attempt], void 0, { signal: outer });
-  }
-}
+var fetchWithRetry = (0, import_gateway_transport.createRetryFetch)(GatewayError);
 function normalizeBaseUrl(baseUrl) {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   let parsed;
@@ -25683,7 +25712,7 @@ async function parseJsonSafe(res) {
 }
 function httpErrorFromBody(status, body) {
   const code = typeof body.code === "string" ? body.code : void 0;
-  const message = typeof body.error === "string" && body.error ? body.error : code ? `Gateway error ${status} (${code})` : RETRYABLE_STATUSES.has(status) ? "AiMagic is temporarily unavailable. Try again soon." : `Gateway HTTP ${status}`;
+  const message = typeof body.error === "string" && body.error ? body.error : code ? `Gateway error ${status} (${code})` : import_gateway_transport.RETRYABLE_STATUSES.has(status) ? "AiMagic is temporarily unavailable. Try again soon." : `Gateway HTTP ${status}`;
   const requestId = typeof body.request_id === "string" ? body.request_id : typeof body.session_id === "string" ? body.session_id : void 0;
   return new GatewayError(message, {
     status,
@@ -25740,6 +25769,7 @@ function createGatewayCleanupClient(config, options = {}) {
   return {
     handlesRetries: true,
     async generate(system, user, signal, reqOptions) {
+      const timing = (0, import_gateway_transport.startTiming)();
       const token = await resolveAccessToken(config);
       const tools = (operation === "dictation_ask" || operation === "flow_ask") && reqOptions?.search ? ["google_search"] : [];
       const input = {
@@ -25771,6 +25801,7 @@ function createGatewayCleanupClient(config, options = {}) {
           }
         );
       }
+      timing?.("generateComplete", body.request_id);
       return body.text;
     }
   };
@@ -25783,6 +25814,7 @@ function createGatewaySpeaker(config, options = {}) {
   const model = options.model ?? "tts_default";
   return {
     async synthesize(text, signal) {
+      const timing = (0, import_gateway_transport.startTiming)();
       const token = await resolveAccessToken(config);
       const res = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/speak`, {
         method: "POST",
@@ -25803,6 +25835,7 @@ function createGatewaySpeaker(config, options = {}) {
       if (clip2.length < 44 || clip2.length > 8 * 1024 * 1024 || clip2.toString("ascii", 0, 4) !== "RIFF" || clip2.toString("ascii", 8, 12) !== "WAVE" || clip2.readUInt32LE(4) + 8 !== clip2.length) {
         throw new GatewayError("Gateway response is missing valid audio.", { status: res.status, code: "INVALID_RESPONSE" });
       }
+      timing?.("speechComplete", body.request_id);
       return clip2;
     }
   };
@@ -25826,6 +25859,7 @@ function createGatewayLiveConnect(config, options = {}) {
     }
     const token = await resolveAccessToken(config);
     signal?.throwIfAborted();
+    const timing = (0, import_gateway_transport.startTiming)();
     const sessionRes = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/live/sessions`, {
       method: "POST",
       signal,
@@ -25839,6 +25873,7 @@ function createGatewayLiveConnect(config, options = {}) {
     const sessionBody = await parseJsonSafe(sessionRes);
     if (!sessionRes.ok) throw httpErrorFromBody(sessionRes.status, sessionBody);
     const sessionId = typeof sessionBody.session_id === "string" ? sessionBody.session_id : "";
+    timing?.("liveSession", sessionId);
     const ticket = typeof sessionBody.ticket === "string" ? sessionBody.ticket : "";
     const connectPath = typeof sessionBody.connect_path === "string" && sessionBody.connect_path ? sessionBody.connect_path : "/v1/ai/live/connect";
     const subprotocol2 = typeof sessionBody.subprotocol === "string" && sessionBody.subprotocol ? sessionBody.subprotocol : "aimagic-live.v1";
@@ -25955,6 +25990,7 @@ function createGatewayLiveConnect(config, options = {}) {
         settled = true;
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
+        timing?.("liveReady", sessionId);
         resolve2(adapter);
       };
       const finishReject = (err) => {
@@ -26874,7 +26910,7 @@ var path6 = __toESM(require("node:path"));
 
 // src/desktop/speech.ts
 var import_node_child_process = require("node:child_process");
-var import_promises2 = require("node:fs/promises");
+var import_promises = require("node:fs/promises");
 var import_node_os = require("node:os");
 var import_node_path2 = require("node:path");
 var MAX_SPOKEN_CHARS = 2e5;
@@ -26931,10 +26967,10 @@ function splitForSpeech(text, max = CHUNK_CHARS) {
   return chunks;
 }
 function playWav(clip2, id) {
-  return (0, import_promises2.mkdtemp)((0, import_node_path2.join)((0, import_node_os.tmpdir)(), "flow-speak-")).then(async (dir) => {
+  return (0, import_promises.mkdtemp)((0, import_node_path2.join)((0, import_node_os.tmpdir)(), "flow-speak-")).then(async (dir) => {
     try {
       const file = (0, import_node_path2.join)(dir, "clip.wav");
-      await (0, import_promises2.writeFile)(file, clip2);
+      await (0, import_promises.writeFile)(file, clip2);
       if (id !== session) return;
       await new Promise((resolve2, reject) => {
         const child = process.platform === "darwin" ? (0, import_node_child_process.spawn)("afplay", [file], { stdio: "ignore" }) : (0, import_node_child_process.spawn)(
@@ -26951,7 +26987,7 @@ function playWav(clip2, id) {
         });
       });
     } finally {
-      await (0, import_promises2.rm)(dir, { recursive: true, force: true }).catch(() => {
+      await (0, import_promises.rm)(dir, { recursive: true, force: true }).catch(() => {
       });
     }
   });
@@ -27620,7 +27656,7 @@ var ConfigStore = class {
 
 // src/desktop/debug-log.ts
 var import_electron3 = require("electron");
-var import_promises3 = require("node:fs/promises");
+var import_promises2 = require("node:fs/promises");
 var path5 = __toESM(require("node:path"));
 var redact = (s2) => s2.replace(/AIza[\w-]{20,}/g, "[key]").replace(/key=[^&\s]+/gi, "key=[key]");
 function debugLog(event, data = {}) {
@@ -27628,7 +27664,7 @@ function debugLog(event, data = {}) {
     Object.entries(data).map(([k, v]) => [k, typeof v === "string" ? redact(v) : v])
   );
   const line = JSON.stringify({ t: (/* @__PURE__ */ new Date()).toISOString(), event, ...clean2 }) + "\n";
-  void (0, import_promises3.appendFile)(path5.join(import_electron3.app.getPath("userData"), "flow-debug.log"), line).catch(
+  void (0, import_promises2.appendFile)(path5.join(import_electron3.app.getPath("userData"), "flow-debug.log"), line).catch(
     () => void 0
   );
 }
@@ -29605,7 +29641,7 @@ function startFlowEngine(opts = {}) {
       filters: [{ name: "JSON", extensions: ["json"] }]
     });
     if (r2.canceled || !r2.filePath) return { ok: false };
-    await (0, import_promises4.writeFile)(r2.filePath, JSON.stringify(exportPersonalization(store.get()), null, 2));
+    await (0, import_promises3.writeFile)(r2.filePath, JSON.stringify(exportPersonalization(store.get()), null, 2));
     return { ok: true };
   });
   import_electron6.ipcMain.handle("personal:import", async () => {
@@ -29616,8 +29652,8 @@ function startFlowEngine(opts = {}) {
     const file = r2.filePaths[0];
     if (r2.canceled || !file) return { ok: false };
     try {
-      if ((await (0, import_promises4.stat)(file)).size > 1e6) throw new Error("File is too large.");
-      const next = importPersonalization(store.get(), JSON.parse(await (0, import_promises4.readFile)(file, "utf8")));
+      if ((await (0, import_promises3.stat)(file)).size > 1e6) throw new Error("File is too large.");
+      const next = importPersonalization(store.get(), JSON.parse(await (0, import_promises3.readFile)(file, "utf8")));
       store.update((c) => Object.assign(c, { ...next, app: c.app, models: c.models }));
       return { ok: true, personal: personal() };
     } catch (e2) {

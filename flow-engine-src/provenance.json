@@ -1,8 +1,8 @@
 {
   "shippedBundle": {
     "path": "flow-dist/flow-engine.js",
-    "bytes": 1179921,
-    "sha256": "afe994f72b2fb6267a07ca5ab10d0af31513e0bc4f8c8828f9cd0d1a40081af7"
+    "bytes": 1182222,
+    "sha256": "909dbc2129269c4f7ce4a4740c77b6f98605f0262b0e4a14ccd5ea6c390a6d50"
   },
   "sdk": "@google/genai 1.52.0",
   "flowDictationRevision": "178520f (desktop 0.0.26). The shipped bundle was built from a different revision.",
@@ -55,7 +55,7 @@
     },
     {
       "file": "src/core/gateway.ts",
-      "sha256": "0b1be5317fca25cd1095bf235fb11335bb9484480f600d7cc71562d19cfa2e97",
+      "sha256": "7d70716d4b53889ab27613d420a432a8bc947375e8fac9e3b12fd0febe302db3",
       "origin": "rewritten"
     },
     {
@@ -277,6 +277,11 @@
     {
       "file": "src/flow-entry.ts",
       "sha256": "773b2f3343a47fdb08b8475af9867d5dd3e867f543c43a9808a809491f4ec350",
+      "origin": "rewritten"
+    },
+    {
+      "file": "../gateway-transport.js",
+      "sha256": "30de4c96e87371e5130f15d633bb57c23e25340e1d8b3cb2a66bce48926963a6",
       "origin": "rewritten"
     }
   ]

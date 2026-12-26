@@ -1,6 +1,17 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const on = (ch, cb) => ipcRenderer.on(ch, (_e, p) => cb(p));
+// Control, voice and connected apps request the same snapshot on startup and focus.
+let pendingGates;
+on('auth:session-changed', () => { pendingGates = null; });
+function getGates() {
+  if (pendingGates) return pendingGates;
+  const read = ipcRenderer.invoke('gates:get').finally(() => {
+    if (pendingGates === read) pendingGates = null;
+  });
+  pendingGates = read;
+  return read;
+}
 let chatRequestId = 0;
 const onChat = (channel, callback) => on(channel, ({ requestId, value }) => {
   if (requestId === chatRequestId) callback(value);
@@ -46,8 +57,11 @@ contextBridge.exposeInMainWorld('api', {
     reviewDevice: (p) => ipcRenderer.invoke('tasks:review-device', {id:p?.id,runId:p?.runId}),
     onUpdated: (cb) => on('tasks:updated',cb),
   },
-  getGates: () => ipcRenderer.invoke('gates:get'),
-  setGate: (name, on) => ipcRenderer.invoke('gates:set', name, on === true),
+  getGates,
+  setGate: (name, on) => {
+    pendingGates = null;
+    return ipcRenderer.invoke('gates:set', name, on === true);
+  },
   listFeedback: () => ipcRenderer.invoke('feedback:list'),
   sendFeedback: (params) => ipcRenderer.invoke('feedback:send', params),
   onSessionChanged: (cb) => on('auth:session-changed', cb),

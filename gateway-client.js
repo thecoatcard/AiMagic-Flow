@@ -1,7 +1,8 @@
 'use strict';
 
-const crypto = require('node:crypto');
 const { setTimeout: sleep } = require('node:timers/promises');
+const crypto = require('node:crypto');
+const { FIRST_BYTE_TIMEOUT_MS, RETRYABLE_STATUSES, createRetryFetch, startTiming } = require('./gateway-transport');
 
 const FLOW_OPERATIONS = Object.freeze({
   CHAT: 'flow_chat',
@@ -27,17 +28,12 @@ const DEFAULT_CONNECT_PATH = '/v1/ai/live/connect';
 const LIVE_STARTUP_WAIT_MS = 20_000;
 const LIVE_STARTUP_MAX_RETRIES = 3;
 
-// Connect and first-byte timeout for one HTTP attempt. Bodies and streams have no overall cap.
-const FIRST_BYTE_TIMEOUT_MS = 20_000;
 // Streaming chat has no client-side elapsed-time cutoff. The user can Stop,
 // and the gateway still owns admission, transport and resource safety.
 function isBareChatGreeting({ text, history, images, files }) {
   return !history?.length && !images?.length && !files?.length &&
     /^(?:hi|hello|hey|namaste|good morning|good afternoon|good evening)[!.\s]*$/i.test(String(text ?? '').trim());
 }
-// Waits before retry 1 and retry 2. A cold Render start can fail the first calls with 502, 503 or 504.
-const RETRY_DELAYS_MS = Object.freeze([400, 1500]);
-const RETRYABLE_STATUSES = new Set([502, 503, 504]);
 const HEALTH_TIMEOUT_MS = 5000;
 const UNAVAILABLE_MESSAGE = 'AiMagic is temporarily unavailable. Try again soon.';
 
@@ -311,50 +307,7 @@ async function readErrorResponse(response) {
   return error;
 }
 
-// fetch with a first-byte timeout and up to two retries on network errors and 502, 503, 504.
-// The caller builds the headers once, so every retry carries the SAME Idempotency-Key.
-async function fetchWithRetry(fetchImpl, url, init = {}, {
-  timeoutMs = FIRST_BYTE_TIMEOUT_MS,
-  delaysMs = RETRY_DELAYS_MS,
-  totalTimeoutMs = Infinity,
-  retryTimeout = true,
-  retryJsonErrors = true,
-} = {}) {
-  const outer = init.signal;
-  const deadline = performance.now() + totalTimeoutMs;
-  const timeoutError = () => new GatewayError('The AiMagic server did not respond in time.', { code: 'TIMEOUT' });
-  for (let attempt = 0; ; attempt += 1) {
-    const remaining = Math.min(timeoutMs, deadline - performance.now());
-    if (remaining <= 0) throw timeoutError();
-    const controller = new AbortController();
-    let timedOut = false;
-    const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
-    const timer = Number.isFinite(remaining) ? setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, remaining) : null;
-    try {
-      const response = await fetchImpl(url, { ...init, signal });
-      if (RETRYABLE_STATUSES.has(response.status) && attempt < delaysMs.length &&
-          (retryJsonErrors || !response.headers?.get?.('content-type')?.includes('application/json'))) {
-        try { await response.body?.cancel?.(); } catch {}
-      } else {
-        return response;
-      }
-    } catch (err) {
-      if (outer?.aborted) throw err;
-      if (timedOut && !retryTimeout) throw timeoutError();
-      if (attempt >= delaysMs.length) {
-        if (timedOut) throw timeoutError();
-        throw err;
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-    if (deadline - performance.now() <= delaysMs[attempt]) throw timeoutError();
-    await sleep(delaysMs[attempt], undefined, { signal: outer ?? undefined });
-  }
-}
+const fetchWithRetry = createRetryFetch(GatewayError);
 
 // Wakes a sleeping host. Never throws, the result is only true or false.
 async function warmUpGateway({ gatewayUrl, fetchImpl = globalThis.fetch, timeoutMs = HEALTH_TIMEOUT_MS } = {}) {
@@ -469,6 +422,7 @@ async function streamFlowChat({
   freshRetry = false,
   continuationRetry = false,
 }) {
+  const timing = startTiming();
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
   }
@@ -557,6 +511,7 @@ async function streamFlowChat({
     if (event === 'delta') {
       const piece = typeof data?.text === 'string' ? data.text : '';
       if (piece) {
+        timing?.('firstText', requestId);
         accumulated += piece;
         onChunk?.(piece, data);
       }
@@ -567,6 +522,7 @@ async function streamFlowChat({
         && data.args && typeof data.args === 'object' && !Array.isArray(data.args)) {
         const sig = typeof data.thought_signature === 'string' ? data.thought_signature : '';
         const call = { id: data.id, name: data.name, args: data.args, ...(sig && { thoughtSignature: sig }) };
+        timing?.('firstToolCall', requestId);
         toolCalls.push(call);
         onToolCall?.(call);
       }
@@ -578,6 +534,7 @@ async function streamFlowChat({
       if (data?.usage) usage = data.usage;
       if (data?.state) state = data.state;
       if (!accumulated && typeof data?.text === 'string' && data.text) {
+        timing?.('firstText', requestId);
         accumulated = data.text;
         onChunk?.(data.text, data);
       }
@@ -622,6 +579,7 @@ async function streamFlowChat({
     }
   } catch (err) {
     if (signal?.aborted || err?.name === 'AbortError') {
+      timing?.('cancelled', requestId);
       return {
         text: accumulated,
         requestId,
@@ -662,17 +620,20 @@ async function streamFlowChat({
         throw recoveryError;
       }
     }
+    timing?.('streamError', requestId);
     if (err instanceof GatewayError) throw err;
     throw new GatewayError('The stream was interrupted before the final response.', {
       code: 'OUTCOME_UNKNOWN', requestId, partialText: accumulated,
     });
   }
   if (!completed && !signal?.aborted) {
+    timing?.('streamError', requestId);
     throw new GatewayError('The stream ended before the final response.', {
       code: 'OUTCOME_UNKNOWN', requestId, partialText: accumulated,
     });
   }
 
+  timing?.(signal?.aborted ? 'cancelled' : 'streamComplete', requestId);
   return {
     text: accumulated,
     requestId,
@@ -701,6 +662,7 @@ async function generateFlow({
   fetchImpl = globalThis.fetch,
   freshRetry = false,
 }) {
+  const timing = startTiming();
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
   }
@@ -768,6 +730,7 @@ async function generateFlow({
   if (typeof payload?.text !== 'string') {
     throw new GatewayError('Gateway response is missing text.', { code: 'INVALID_RESPONSE' });
   }
+  timing?.('generateComplete', payload?.request_id);
   return {
     requestId: payload?.request_id || null,
     modelUsed: payload?.model_used || null,
@@ -923,6 +886,7 @@ async function createFlowLiveSession({
   fetchImpl = globalThis.fetch,
   WebSocketImpl = globalThis.WebSocket,
 }) {
+  const timing = startTiming();
   if (typeof fetchImpl !== 'function') {
     throw new GatewayError('Fetch is unavailable.', { code: 'INVALID_CONFIG' });
   }
@@ -998,6 +962,7 @@ async function createFlowLiveSession({
 
   const meta = await sessionResponse.json();
   const sessionId = meta?.session_id;
+  timing?.('liveSession', sessionId);
   const ticket = meta?.ticket;
   const connectPath = String(meta?.connect_path || DEFAULT_CONNECT_PATH);
   const subprotocol = String(meta?.subprotocol || LIVE_SUBPROTOCOL);
@@ -1092,7 +1057,10 @@ async function createFlowLiveSession({
         if (ready && onAudio) {
           const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw)
             : ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : null;
-          if (bytes && bytes.byteLength > 0) onAudio(bytes);
+          if (bytes && bytes.byteLength > 0) {
+            timing?.('firstAudioReceived', sessionId);
+            onAudio(bytes);
+          }
         }
         return;
       }
@@ -1106,6 +1074,7 @@ async function createFlowLiveSession({
 
       if (!ready) {
         if (frame.type === 'ready') {
+          timing?.('liveReady', sessionId);
           ready = true;
           finish(null, frame);
           return;

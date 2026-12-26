@@ -1,7 +1,7 @@
 // Rewritten for AiMagic Flow: adds the product "flow" operations (flow_cleanup, flow_ask, flow_command) to the
 // dictation set from flow-dictation. The installation product is "flow", so the dictation_* ids would be denied.
 import { randomUUID } from 'node:crypto';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { FIRST_BYTE_TIMEOUT_MS, RETRY_DELAYS_MS, RETRYABLE_STATUSES, createRetryFetch, startTiming } from '../../../gateway-transport.js';
 import type { CleanupClient } from './cleanup';
 import type { LiveConnect, LiveHandlers, LiveSessionLike } from './stt';
 
@@ -105,58 +105,14 @@ function liveMessage(serverContent: LiveServerContent): LiveMessage {
 const WS_OPEN = 1;
 const WS_CONNECTING = 0;
 
-/** Connect and first-byte timeout for one HTTP attempt. Bodies and streams have no overall cap. */
-export const GATEWAY_FIRST_BYTE_TIMEOUT_MS = 20_000;
-/** Waits before retry 1 and retry 2. A cold Render start can fail the first calls with 502/503/504. */
-export const GATEWAY_RETRY_DELAYS_MS: readonly number[] = [400, 1500];
-const RETRYABLE_STATUSES = new Set([502, 503, 504]);
-
-/**
- * fetch with a first-byte timeout and up to two retries on network errors and 502/503/504.
- * The caller builds the headers once, so every retry carries the SAME Idempotency-Key.
- */
-export async function fetchWithRetry(
+export const GATEWAY_FIRST_BYTE_TIMEOUT_MS = FIRST_BYTE_TIMEOUT_MS;
+export const GATEWAY_RETRY_DELAYS_MS: readonly number[] = RETRY_DELAYS_MS;
+export const fetchWithRetry: (
   fetchFn: typeof fetch,
   url: string,
   init: RequestInit,
-  opts: { timeoutMs?: number; delaysMs?: readonly number[] } = {},
-): Promise<Response> {
-  const timeoutMs = opts.timeoutMs ?? GATEWAY_FIRST_BYTE_TIMEOUT_MS;
-  const delays = opts.delaysMs ?? GATEWAY_RETRY_DELAYS_MS;
-  const outer = init.signal ?? undefined;
-  for (let attempt = 0; ; attempt++) {
-    const controller = new AbortController();
-    let timedOut = false;
-    // Keep cancellation linked through body reads after the first-byte timer is cleared.
-    const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    try {
-      const res = await fetchFn(url, { ...init, signal });
-      if (RETRYABLE_STATUSES.has(res.status) && attempt < delays.length) {
-        try { await res.body?.cancel(); } catch { /* ignore */ }
-      } else {
-        return res;
-      }
-    } catch (err) {
-      if (outer?.aborted) throw err;
-      if (attempt >= delays.length) {
-        if (timedOut) {
-          throw new GatewayError('The AiMagic server did not respond in time.', {
-            code: 'TIMEOUT',
-            cause: err,
-          });
-        }
-        throw err;
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-    await sleep(delays[attempt]!, undefined, { signal: outer });
-  }
-}
+  opts?: { timeoutMs?: number; delaysMs?: readonly number[] },
+) => Promise<Response> = createRetryFetch(GatewayError);
 
 function normalizeBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '');
@@ -314,6 +270,7 @@ export function createGatewayCleanupClient(
       signal?: AbortSignal,
       reqOptions?: { search?: boolean },
     ): Promise<string> {
+      const timing = startTiming();
       const token = await resolveAccessToken(config);
       const tools =
         (operation === 'dictation_ask' || operation === 'flow_ask') && reqOptions?.search ? ['google_search'] : [];
@@ -343,6 +300,7 @@ export function createGatewayCleanupClient(
             code: body.state ? 'RESULT_NOT_REPLAYABLE' : 'INVALID_RESPONSE' },
         );
       }
+      timing?.('generateComplete', body.request_id);
       return body.text;
     },
   };
@@ -371,6 +329,7 @@ export function createGatewaySpeaker(config: GatewayClientConfig, options: Gatew
 
   return {
     async synthesize(text: string, signal?: AbortSignal): Promise<Buffer> {
+      const timing = startTiming();
       const token = await resolveAccessToken(config);
       const res = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/speak`, {
         method: 'POST',
@@ -393,6 +352,7 @@ export function createGatewaySpeaker(config: GatewayClientConfig, options: Gatew
           clip.readUInt32LE(4) + 8 !== clip.length) {
         throw new GatewayError('Gateway response is missing valid audio.', { status: res.status, code: 'INVALID_RESPONSE' });
       }
+      timing?.('speechComplete', body.request_id);
       return clip;
     },
   };
@@ -461,6 +421,7 @@ export function createGatewayLiveConnect(
     }
     const token = await resolveAccessToken(config);
     signal?.throwIfAborted();
+    const timing = startTiming();
     const sessionRes = await fetchWithRetry(fetchFn, `${baseUrl}/v1/ai/live/sessions`, {
       method: 'POST',
       signal,
@@ -476,6 +437,7 @@ export function createGatewayLiveConnect(
 
     const sessionId =
       typeof sessionBody.session_id === 'string' ? sessionBody.session_id : '';
+    timing?.('liveSession', sessionId);
     const ticket = typeof sessionBody.ticket === 'string' ? sessionBody.ticket : '';
     const connectPath =
       typeof sessionBody.connect_path === 'string' && sessionBody.connect_path
@@ -595,6 +557,7 @@ export function createGatewayLiveConnect(
         settled = true;
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
+        timing?.('liveReady', sessionId);
         resolve(adapter);
       };
 

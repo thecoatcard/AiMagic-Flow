@@ -54,6 +54,7 @@ const chatStreamScheduler = FlowChatRenderScheduler.create({
   render: flushStreamRender,
   getLength: () => chatStreamBuffer.length,
 });
+let chatSendTime = null;
 let chatScrollRaf = 0;
 let chatVoiceState = 'idle';
 let liveVoiceState = 'idle'; // Live Voice call state, see drawLiveVoice
@@ -611,6 +612,7 @@ async function chatSend() {
     }
     return;
   }
+  const sendTime = window.performance.now();
   let attachments = null;
   const revision = composerRevision;
   const attachedImage = chatAttachedImage;
@@ -654,6 +656,7 @@ async function chatSend() {
   chatStreamSources = [];
   chatStreamQuote = null;
   chatStreamEl = chatAppendBubble('ai', '', true);
+  chatSendTime = sendTime;
 
   window.api.startChat({
     prompt: rawPrompt || CHAT_DEFAULT_PROMPT,
@@ -1397,6 +1400,16 @@ function enhanceRenderedContent(container, engine, streaming) {
   });
 }
 
+// Measure the first reply text inserted in the DOM, including replies completed before the first frame.
+function measureFirstChatText(host, view) {
+  if (chatSendTime === null || host !== chatStreamEl || !view.textContent.trim()) return;
+  const start = chatSendTime;
+  chatSendTime = null;
+  const timing = window.performance;
+  timing.clearMeasures?.('flow.chat.send-to-first-text');
+  timing.measure?.('flow.chat.send-to-first-text', { start });
+}
+
 function paintChatMarkdown(host, text, streaming = false) {
   let state = chatMarkdownSlots.get(host);
   if (!state) {
@@ -1419,6 +1432,7 @@ function paintChatMarkdown(host, text, streaming = false) {
       view.classList.add('is-plain');
       view.textContent = state.text;
     }
+    measureFirstChatText(host, view);
     if (state.streaming) {
       const cursor = document.createElement('span');
       cursor.className = 'aiMagic-chat-cursor';
@@ -2728,14 +2742,22 @@ function watchConnection(slug) {
   clearInterval(appsState.pollTimer);
   appsState.pollUntil = Date.now() + 120000;
   helpSay('apps-msg', 'Finish authorization in your browser. This page updates when you return.');
-  appsState.pollTimer = setInterval(async () => {
+  let pending = false;
+  const timer = appsState.pollTimer = setInterval(async () => {
+    if (timer !== appsState.pollTimer) return;
     if (Date.now() > appsState.pollUntil) {
-      clearInterval(appsState.pollTimer);
+      clearInterval(timer);
+      appsState.pollTimer = 0;
       return helpSay('apps-msg', 'Authorization timed out. Press Refresh after you finish, or try again.', true);
     }
+    if (pending) return;
+    pending = true;
     const res = await window.api.appsList({ search: slug }).catch(() => null);
+    pending = false;
+    if (timer !== appsState.pollTimer) return;
     if (res?.ok && res.items.some((i) => i.slug === slug && i.connected)) {
-      clearInterval(appsState.pollTimer);
+      clearInterval(timer);
+      appsState.pollTimer = 0;
       void loadApps({ refresh: true });
     }
   }, 4000);
@@ -2786,6 +2808,7 @@ $('apps-more').onclick = () => void loadApps({ more: true });
 window.addEventListener('focus', () => { if (pageIsActive('apps')) void loadApps({ refresh: true }); });
 window.api.onSessionChanged(() => {
   clearInterval(appsState.pollTimer);
+  appsState.pollTimer = 0;
   Object.assign(appsState, { search: '', cursor: null, all: [], featured: [], seq: appsState.seq + 1 });
   $('apps-search').value = '';
   const count = $('apps-connected-count'); if (count) count.textContent = '';
