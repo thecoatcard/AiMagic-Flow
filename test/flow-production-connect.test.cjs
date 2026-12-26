@@ -14,7 +14,7 @@ function fixture(t){
  const storage=createOwnerStore({root,session,crypto:{isEncryptionAvailable:()=>true,encryptString:v=>Buffer.from(v).reverse(),decryptString:v=>Buffer.from(v).reverse().toString()}});
  const calls=[],opened=[];let freshProof=false;
  const host=createPrivateConnectedHost({session,storage,getAuth:()=>({gatewayUrl:identity.issuer,user:{accountId:identity.accountId},installationId:identity.installationId,accessToken:'synthetic-native',onUnauthorizedRefresh:()=>{throw Error('not allowed');}}),isAppsAvailable:()=>enabled,
-   sendApi:async args=>{calls.push(args);if(args.path===BASE+'/capabilities'){if(!cap)throw Error('503');return {version:1,readOnlyConnect:true,toolkits:advertised};}
+   sendApi:async args=>{calls.push(args);if(args.path===BASE+'/capabilities?clientCapabilityVersion=2'){if(!cap)throw Error('503');return {version:1,readOnlyConnect:true,toolkits:advertised};}
     if(args.path===BASE+'/start'){if(hold)await hold;return {state:'prepared',toolkit:args.body.toolkit,attemptId,expiresAtMs,setupUrl:url};}
     if(args.path===BASE+'/status/'+attemptId)return {state,toolkit:'gmail',attemptId,expiresAtMs};
     if(args.path.startsWith('/v1/composio/toolkits')){if(args.path.includes('slugs=gmail'))freshProof=true;return {items:[{slug:'gmail',name:'Gmail',connected:proof==='connected',connectionState:proof},{slug:'slack',name:'Slack',connected:false,connectionState:'disconnected'}]};}
@@ -24,9 +24,9 @@ function fixture(t){
 }
 test('verified production capability is per-toolkit, native URL and durable attempt are exact, completion requires fresh proof',async t=>{
  const h=fixture(t);
- let {items}=await h.apps.page();assert.equal(items[0].connectReady,true);assert.equal(items[1].connectReady,false);assert.equal(items[1].connectBlockReason,'toolkit_unsupported');
+ let {items}=await h.apps.page();assert.ok(h.calls.some(x=>x.path===BASE+'/capabilities?clientCapabilityVersion=2'));assert.equal(h.calls.some(x=>x.path===BASE+'/capabilities'),false);assert.equal(items[0].connectReady,true);assert.equal(items[1].connectReady,false);assert.equal(items[1].connectBlockReason,'toolkit_unsupported');
  await assert.rejects(()=>h.apps.connect('slack'),/authorization is not available/i);
- for(const route of [BASE+'/capabilities',BASE+'/start',BASE+'/status/'+h.attemptId,'/v1/composio/connect-attempt'])await assert.rejects(()=>h.host.request(route,{method:'POST'}),/unavailable/i);
+ for(const route of [BASE+'/capabilities',BASE+'/capabilities?clientCapabilityVersion=2',BASE+'/start',BASE+'/status/'+h.attemptId,'/v1/composio/connect-attempt'])await assert.rejects(()=>h.host.request(route,{method:'POST'}),/unavailable/i);
  const [a,b]=await Promise.all([h.apps.connect('gmail'),h.apps.connect('gmail')]);assert.equal(a.handle,b.handle);assert.equal(a.state,'awaiting_authorization');assert.deepEqual(h.opened,[SETUP]);
  assert.equal(h.calls.filter(x=>x.path===BASE+'/start').length,1);
  const post=h.calls.find(x=>x.path===BASE+'/start');assert.deepEqual(Object.keys(post.body).sort(),['clientRequestId','toolkit']);assert.equal(post.onUnauthorizedRefresh,undefined);
@@ -61,7 +61,7 @@ test('extended capabilities payload with capabilities and unsupportedReasons ena
  const toolkits=['gmail','github','notion','googlesheets','googledrive','googlecalendar'];
  const host=createPrivateConnectedHost({session,storage,getAuth:()=>({gatewayUrl:identity.issuer,user:{accountId:identity.accountId},installationId:identity.installationId,accessToken:'synthetic-native'}),isAppsAvailable:()=>true,
   sendApi:async args=>{
-   if(args.path===BASE+'/capabilities')return {version:1,readOnlyConnect:true,toolkits,capabilities:{readOnlyConnect:true,reconnect:false,disconnect:false,cloudWrites:false,gmailDraft:false,gmailSend:false},unsupportedReasons:{reconnect:'Reconnect disabled.',disconnect:'Disconnect requires approval.',cloudWrites:'Writes disabled.',gmailDraft:'Draft disabled.',gmailSend:'Send disabled.'}};
+   if(args.path===BASE+'/capabilities?clientCapabilityVersion=2')return {version:1,readOnlyConnect:true,toolkits,capabilities:{readOnlyConnect:true,reconnect:false,disconnect:false,cloudWrites:false,gmailDraft:false,gmailSend:false},unsupportedReasons:{reconnect:'Reconnect disabled.',disconnect:'Disconnect requires approval.',cloudWrites:'Writes disabled.',gmailDraft:'Draft disabled.',gmailSend:'Send disabled.'}};
    if(args.path.startsWith('/v1/composio/toolkits'))return {items:toolkits.map(slug=>({slug,name:slug,connected:false,connectionState:'disconnected'}))};
    throw Error('Unexpected route '+args.path);
   },openExternal:async()=>{},fetchImpl:async()=>({ok:true})});

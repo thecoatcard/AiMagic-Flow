@@ -28,7 +28,7 @@ function createProductionConnect({current,enabled,transport,openExternal,effect,
     records.delete(lease);
     const request=Promise.resolve().then(async()=>{
       try{
-        const value=await transport(BASE+'/capabilities',{lease,verb:'GET',noAuthRetry:true,signal:AbortSignal.timeout(5000)});
+        const value=await transport(BASE+'/capabilities?clientCapabilityVersion=2',{lease,verb:'GET',noAuthRetry:true,signal:AbortSignal.timeout(5000)});
         if(!eligible(lease)||!validCapability(value)||value.version!==1||value.readOnlyConnect!==true||!Array.isArray(value.toolkits)||value.toolkits.length>SUPPORTED.size||!value.toolkits.every(x=>SUPPORTED.has(x))||new Set(value.toolkits).size!==value.toolkits.length)return false;
         records.set(lease,{at:now(),toolkits:new Set(value.toolkits),unsupportedReasons:value.unsupportedReasons?Object.freeze({...value.unsupportedReasons}):null});
         return value.toolkits.length>0;

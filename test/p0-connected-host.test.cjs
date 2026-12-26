@@ -129,3 +129,16 @@ test('shared host is the actual main/preload route, static default absent and re
  assert.match(main,/stagingPin:require\('\.\/flow-connected-staging-policy'\)\.TRUSTED_CONNECTED_STAGING_PIN/);
  assert.match(read('flow-connected-staging-policy.js'),/const TRUSTED_CONNECTED_STAGING_PIN=null/);
 });
+test('exact server-reviewed Calendar operation names reach owner-bound read transport, while unknown aliases and external account selectors are denied',async t=>{
+ const h=setup(t);
+ for(const tool of ['GOOGLECALENDAR_LIST_CALENDARS','GOOGLECALENDAR_EVENTS_LIST','GOOGLECALENDAR_EVENTS_GET']){
+   await h.host.request('/v1/composio/execute',{method:'POST',body:{tool,arguments:{calendar_id:'primary'}}});
+   assert.equal(h.calls.at(-1).body.tool,tool);
+   assert.equal(h.calls.at(-1).onUnauthorizedRefresh,undefined);
+ }
+ for(const tool of ['GOOGLECALENDAR_CREATE_EVENT','GOOGLECALENDAR_LIST_EVENTS','GOOGLECALENDAR_GET_EVENT']){
+   await assert.rejects(()=>h.host.request('/v1/composio/execute',{method:'POST',body:{tool,arguments:{calendar_id:'primary'}}}),/unavailable/);
+ }
+ await assert.rejects(()=>h.host.request('/v1/composio/execute',{method:'POST',body:{tool:'GOOGLECALENDAR_EVENTS_LIST',arguments:{calendar_id:'primary',accountId:'foreign'}}}),/unavailable/);
+ for(const tool of ['GOOGLECALENDAR_LIST_CALENDARS','GOOGLECALENDAR_EVENTS_LIST','GOOGLECALENDAR_EVENTS_GET'])assert.equal(require('../flow-auto-approval').safeReadName(tool),false,'Calendar remains manual review without a proven bounded exact read scope');
+});

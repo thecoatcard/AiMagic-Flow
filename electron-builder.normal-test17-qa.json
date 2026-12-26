@@ -5,6 +5,7 @@
   "publish": null,
   "files": [
     "!flow-test18-normal-qa.json",
+    "!flow-test19-normal-qa.json",
     "!test/**",
     "!release-trust.js",
     "!flow-note-sync.js",

@@ -10,6 +10,7 @@
     "en-US"
   ],
   "files": [
+    "!flow-test19-normal-qa.json",
     "!test/**",
     "!flow-test17-normal-qa.json",
     "!flow-test18-normal-qa.json",

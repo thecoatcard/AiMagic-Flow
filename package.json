@@ -11,6 +11,7 @@
     "build:mermaid": "esbuild ./chat-mermaid.mjs --bundle --minify --format=iife --platform=browser --outfile=flow-dist/chat-mermaid.js",
     "build:win": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --win nsis",
     "build:win:test17": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --config electron-builder.test17.json --win nsis --publish never",
+    "build:win:test19:normal-qa": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --config electron-builder.normal-test19-qa.json --win nsis --x64 --publish never",
     "build:win:test18:normal-qa": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --config electron-builder.normal-test18-qa.json --win nsis --x64 --publish never",
     "build:win:test17:normal-qa": "npm run build:renderer && node scripts/prepare-browser-runtime.js && electron-builder --config electron-builder.normal-test17-qa.json --win nsis --x64 --publish never"
   },
@@ -51,6 +52,7 @@
       "!test/**",
       "!flow-test17-normal-qa.json",
       "!flow-test18-normal-qa.json",
+      "!flow-test19-normal-qa.json",
       "!release-trust.js",
       "!flow-note-sync.js",
       "!flow-sync-core.js",
